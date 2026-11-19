@@ -121,11 +121,27 @@ impl<T> ChatCompletionsCaller<T> {
             .get("message")
             .and_then(WireValue::as_object)
             .ok_or_else(|| provider_failed("openai-compatible response has no message"))?;
+        // What the model wrote, and the reasoning a server that separates it
+        // returns, as vLLM, llama.cpp and DeepSeek name it.
+        let written = |field: &str| {
+            message
+                .get(field)
+                .and_then(WireValue::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+        };
+        let said = ModelReply {
+            text: written("content"),
+            reasoning: written("reasoning_content").or_else(|| written("reasoning")),
+            served_by: response
+                .get("model")
+                .and_then(WireValue::as_str)
+                .map(str::to_owned),
+            usage,
+            ..ModelReply::default()
+        };
         let Some(calls) = message.get("tool_calls").filter(|value| !value.is_null()) else {
-            return Ok(ModelReply {
-                tool_uses: Vec::new(),
-                usage,
-            });
+            return Ok(said);
         };
         let calls = calls
             .as_array()
@@ -168,7 +184,7 @@ impl<T> ChatCompletionsCaller<T> {
         }
         Ok(ModelReply {
             tool_uses: uses,
-            usage,
+            ..said
         })
     }
 }

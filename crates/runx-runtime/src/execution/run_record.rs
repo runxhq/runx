@@ -69,6 +69,7 @@ enum RunEvent {
     Skipped(Skipped),
     Suspended(Box<SuspendedEvent>),
     Call(Box<CallEvent>),
+    ModelCall(Box<ModelCallEvent>),
     Clock(Box<ClockEvent>),
     Consumed(Box<ConsumedEvent>),
     Sealed(Box<SealedEvent>),
@@ -88,6 +89,7 @@ impl StreamEvent for RunEvent {
             Self::Skipped(_) => "skipped",
             Self::Suspended(_) => "suspended",
             Self::Call(_) => "call",
+            Self::ModelCall(_) => "model_call",
             Self::Clock(_) => "clock",
             Self::Consumed(_) => CONSUMED,
             Self::Sealed(_) => "sealed",
@@ -451,6 +453,16 @@ struct ConsumedEvent {
     attempt: u32,
     index: u32,
     answers: Vec<AnswerEvent>,
+}
+
+/// A call runx's own driver made to its model in the turn `step_id`'s
+/// `attempt` holds, as it ended (control.md §2).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelCallEvent {
+    step_id: String,
+    attempt: u32,
+    call: runx_contracts::ModelCall,
 }
 
 /// A script read the clock: what `ctx.now()` returned at its position in its
@@ -958,6 +970,9 @@ impl KeptCalls {
                 RunEvent::Clock(read) => {
                     self.clock.insert(read.index, read.millis);
                 }
+                // A model call takes no call's place: the turn's calls are
+                // what it ordered.
+                RunEvent::ModelCall(_) => {}
                 _ => {
                     return Err(RunRecordError::Invalid {
                         run_id: stream.to_owned(),
@@ -1431,6 +1446,31 @@ impl RunLog {
 
     /// Record what a script's `ctx.now()` read at position `index` of its
     /// step: `millis` since the epoch.
+    /// A call runx's own driver made to its model, on the step's calls
+    /// stream in order with its calls, before the driver acts on it.
+    pub(crate) fn record_model_call(
+        &self,
+        step_id: &str,
+        attempt: u32,
+        call: &runx_contracts::ModelCall,
+    ) -> Result<(), RunRecordError> {
+        self.append_call(
+            (step_id, attempt),
+            (
+                RunEvent::ModelCall(Box::new(ModelCallEvent {
+                    step_id: step_id.to_owned(),
+                    attempt,
+                    call: call.clone(),
+                })),
+                Vec::new(),
+                Vec::new(),
+            ),
+            None,
+            None,
+            Durability::Ordered,
+        )
+    }
+
     pub(crate) fn record_clock(
         &self,
         step_id: &str,
@@ -2667,7 +2707,7 @@ impl RunRecord {
                 });
             }
             RunEvent::Consumed(consumed) => record.consume(store, &consumed.answers)?,
-            RunEvent::Call(_) | RunEvent::Clock(_) => {
+            RunEvent::Call(_) | RunEvent::ModelCall(_) | RunEvent::Clock(_) => {
                 return Err(invalid("a call is recorded on its step's calls stream"));
             }
             // A new standing set leaves the run where it waits.

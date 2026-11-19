@@ -218,6 +218,13 @@ pub enum RunEventFact {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loaded: Option<Box<LoadedPackage>>,
     },
+    /// A call runx's own driver made to its model in the turn the step
+    /// holds, in order with the turn's calls.
+    ModelCall {
+        step_id: NonEmptyString,
+        attempt: u32,
+        call: Box<crate::ModelCall>,
+    },
     /// A script read the clock: what `ctx.now()` returned at its position
     /// in its step, in milliseconds since the epoch, so its replay returns
     /// the same.

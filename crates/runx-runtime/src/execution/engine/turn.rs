@@ -160,6 +160,10 @@ pub trait Turn {
     /// Take the pending call `index` further under `host`, which now brings
     /// something for what it waits on.
     fn settle(&mut self, host: &mut dyn Host, index: u32) -> Result<TurnCallResult, RuntimeError>;
+
+    /// Record a call runx's own driver made to its model in this turn, as
+    /// it ended.
+    fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError>;
 }
 
 /// Make the call the turn offers as `tool`.
@@ -3358,6 +3362,16 @@ where
 {
     fn invocation(&self) -> &TurnInvocation {
         self.invocation
+    }
+
+    fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+        let scope = &self.ledger.scope;
+        scope
+            .runtime
+            .options
+            .run
+            .record_model_call(scope.step_id, scope.attempt, call)
+            .map_err(RuntimeError::from)
     }
 
     fn step_id(&self) -> &str {

@@ -396,6 +396,69 @@ pub struct TurnUsageCall {
     pub rule: Option<NonEmptyString>,
 }
 
+/// One call runx's own driver made to a model while it drove a turn, as it
+/// ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its
+/// output cap, or a call that failed. A host that works a turn itself states
+/// the turn's usage instead. The request isn't kept: the replies before it
+/// and the results of the calls they made are what it sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCall {
+    /// The round of the turn it belongs to, from 1. A reply asked for again
+    /// is another call in the same round.
+    pub round: u32,
+    /// The model the operator configured.
+    pub model: NonEmptyString,
+    /// The model the provider says answered, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_by: Option<NonEmptyString>,
+    pub started_at: NonEmptyString,
+    pub ended_at: NonEmptyString,
+    pub outcome: ModelCallOutcome,
+    /// What the model wrote beside its calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The reasoning the provider returned with the reply, when it returns
+    /// any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// The tools the reply called, in order, by the names they were offered
+    /// under; a name that wasn't offered is `unrecognized`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<NonEmptyString>,
+    /// The tokens the provider reported, both or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ModelCallUsage>,
+}
+
+/// How a model call ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelCallOutcome {
+    /// The model replied.
+    Replied,
+    /// The reply was cut at its output cap, and asked for again with more
+    /// room when the cap allows.
+    Cut { output_cap: u32 },
+    /// The provider couldn't be reached or asked to wait, and the call may
+    /// be asked again.
+    Unavailable { detail: String },
+    /// The provider refused the call or answered with nothing usable.
+    Failed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
+/// The tokens one model call used, as its provider counted them: every
+/// input token it read, from a cache included, and every token it wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCallUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UncheckedTurnUsage {

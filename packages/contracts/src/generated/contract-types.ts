@@ -1714,6 +1714,47 @@ export type MissingFileContract = {
   readonly reason: string;
 };
 
+/** One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. The request isn't kept: the replies before it and the results of the calls they made are what it sent. */
+export type ModelCallContract = {
+  readonly ended_at: string;
+  /** The model the operator configured. */
+  readonly model: string;
+  readonly outcome: ModelCallOutcomeContract;
+  /** The reasoning the provider returned with the reply, when it returns any. */
+  readonly reasoning?: string;
+  /** The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round. */
+  readonly round: number;
+  /** The model the provider says answered, when it says. */
+  readonly served_by?: string;
+  readonly started_at: string;
+  /** What the model wrote beside its calls. */
+  readonly text?: string;
+  /** The tools the reply called, in order, by the names they were offered under; a name that wasn't offered is `unrecognized`. */
+  readonly tools?: readonly string[];
+  /** The tokens the provider reported, both or neither. */
+  readonly usage?: ModelCallUsageContract;
+};
+
+/** How a model call ended. */
+export type ModelCallOutcomeContract = {
+  readonly as: "replied";
+} | {
+  readonly as: "cut";
+  readonly output_cap: number;
+} | {
+  readonly as: "unavailable";
+  readonly detail: string;
+} | {
+  readonly as: "failed";
+  readonly detail?: string;
+};
+
+/** The tokens one model call used, as its provider counted them: every input token it read, from a cache included, and every token it wrote. */
+export type ModelCallUsageContract = {
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+};
+
 export type NoAuthContract = {};
 
 export type OfferVersionBindingContract = {
@@ -2929,6 +2970,11 @@ export type RunEventFactContract = {
   readonly target: CallTargetContract;
   /** The address of the turn the call was made in; a script's calls belong to no turn. */
   readonly turn?: string;
+} | {
+  readonly attempt: number;
+  readonly call: ModelCallContract;
+  readonly kind: "model_call";
+  readonly step_id: string;
 } | {
   readonly attempt: number;
   readonly index: number;

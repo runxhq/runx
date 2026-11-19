@@ -155,11 +155,26 @@ fn parse_reply(body: &str, ask: &ModelAsk) -> Result<ModelReply, RuntimeError> {
     if value.get("stop_reason").and_then(WireValue::as_str) == Some("max_tokens") {
         return Err(reply_cut(ask, usage));
     }
+    let said = ModelReply {
+        served_by: value
+            .get("model")
+            .and_then(WireValue::as_str)
+            .map(str::to_owned),
+        usage,
+        ..ModelReply::default()
+    };
     let Some(content) = value.get("content").and_then(WireValue::as_array) else {
-        return Ok(ModelReply {
-            tool_uses: Vec::new(),
-            usage,
-        });
+        return Ok(said);
+    };
+    // What the model wrote and its thinking, each in its blocks' order.
+    let joined = |kind: &str, field: &str| {
+        let parts = content
+            .iter()
+            .filter(|block| block.get("type").and_then(WireValue::as_str) == Some(kind))
+            .filter_map(|block| block.get(field).and_then(WireValue::as_str))
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     };
     let mut uses = Vec::new();
     for block in content {
@@ -183,7 +198,9 @@ fn parse_reply(body: &str, ask: &ModelAsk) -> Result<ModelReply, RuntimeError> {
     }
     Ok(ModelReply {
         tool_uses: uses,
-        usage,
+        text: joined("text", "text"),
+        reasoning: joined("thinking", "thinking"),
+        ..said
     })
 }
 
@@ -316,12 +333,12 @@ mod tests {
     #[test]
     fn parses_tool_use_from_response() -> Result<(), String> {
         let stub = StubTransport {
-            body: r#"{"content":[{"type":"text","text":"thinking"},{"type":"tool_use","id":"tu_1","name":"pay","input":{"amount":50}}]}"#
+            body: r#"{"model":"claude-served","content":[{"type":"thinking","thinking":"Fifty covers it."},{"type":"text","text":"Paying now."},{"type":"tool_use","id":"tu_1","name":"pay","input":{"amount":50}}]}"#
                 .to_owned(),
             status: 200,
             requests: RefCell::new(Vec::new()),
         };
-        let result = caller(&stub)
+        let reply = caller(&stub)
             .reply(
                 &tools("pay")?,
                 &[
@@ -330,7 +347,12 @@ mod tests {
                 ],
                 &ASK,
             )
-            .map(|reply| reply.tool_uses);
+            .map_err(|error| error.to_string())?;
+        // What the model wrote and thought, and which model answered.
+        assert_eq!(reply.text.as_deref(), Some("Paying now."));
+        assert_eq!(reply.reasoning.as_deref(), Some("Fifty covers it."));
+        assert_eq!(reply.served_by.as_deref(), Some("claude-served"));
+        let result: Result<_, String> = Ok(reply.tool_uses);
         assert!(
             matches!(
                 &result,

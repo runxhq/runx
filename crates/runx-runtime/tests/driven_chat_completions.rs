@@ -21,6 +21,10 @@ use tempfile::tempdir;
 struct ReadExecutor(Cell<u32>, AgentToolNameMap);
 
 impl ToolExecutor for ReadExecutor {
+    fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     fn tools(&self) -> &AgentToolNameMap {
         &self.1
     }
@@ -111,6 +115,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
     let model = ChatCompletionsCaller::new(transport, endpoint, None, "fixture-model".to_owned());
     let mut executor = ReadExecutor(Cell::new(0), tools);
     let config = AgentLoopConfig {
+        model: "fixture-model".to_owned(),
         max_rounds: 2,
         limits: runx_runtime::config::DriveLimits::default(),
         wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
@@ -204,6 +209,7 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
     let mut executor = ReadExecutor(Cell::new(0), tools);
     let Err(error) = run_agent_loop(
         &AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 2,
             limits: runx_runtime::config::DriveLimits::default(),
             wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
@@ -631,7 +637,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         serve_responses(
             listener,
             [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-load","type":"function","function":{"name":"load","arguments":"{\"skill\":\"skills/child\"}"}}]}}],"usage":{"prompt_tokens":1400,"completion_tokens":20}}),
+                json!({"model":"fixture-model-0301","choices":[{"finish_reason":"tool_calls","message":{"content":"I'll load the child first.","reasoning_content":"The task says to load the child.","tool_calls":[{"id":"call-load","type":"function","function":{"name":"load","arguments":"{\"skill\":\"skills/child\"}"}}]}}],"usage":{"prompt_tokens":1400,"completion_tokens":20}}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}],"usage":{"prompt_tokens":1700,"completion_tokens":9}}),
             ],
         )
@@ -716,6 +722,50 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         json!({"kind": "drive", "provider": "scripted"}),
         "{step}"
     );
+    // Each call to the model is the record's, in order with the calls its
+    // replies made: what the model wrote and reasoned, which model answered,
+    // what it called and used.
+    let place = |kind: &str| {
+        events
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record["event"]["kind"] == kind)
+            .map(|(at, record)| (at, &record["event"]))
+            .collect::<Vec<_>>()
+    };
+    let calls = place("model_call");
+    let [(first_at, first), (second_at, second)] = calls.as_slice() else {
+        return Err(format!("two model calls are recorded: {read}").into());
+    };
+    let load_at = events
+        .iter()
+        .position(|record| record["event"]["kind"] == "call")
+        .ok_or("the load has a place")?;
+    assert!(first_at < &load_at && &load_at < second_at, "{read}");
+    let first = &first["call"];
+    assert_eq!(first["round"], 1, "{first}");
+    assert_eq!(first["model"], "fixture-model", "{first}");
+    assert_eq!(first["served_by"], "fixture-model-0301", "{first}");
+    assert_eq!(first["outcome"], json!({"as": "replied"}), "{first}");
+    assert_eq!(first["text"], "I'll load the child first.", "{first}");
+    assert_eq!(
+        first["reasoning"], "The task says to load the child.",
+        "{first}"
+    );
+    assert_eq!(first["tools"], json!(["load"]), "{first}");
+    assert_eq!(
+        first["usage"],
+        json!({"input_tokens": 1400, "output_tokens": 20}),
+        "{first}"
+    );
+    assert!(
+        first["started_at"].is_string() && first["ended_at"].is_string(),
+        "{first}"
+    );
+    let second = &second["call"];
+    assert_eq!(second["round"], 2, "{second}");
+    assert_eq!(second["tools"], json!(["turn_complete"]), "{second}");
+    assert!(second.get("text").is_none(), "{second}");
     // Where it ran is recorded as it started, and read from the record.
     let started = events
         .iter()

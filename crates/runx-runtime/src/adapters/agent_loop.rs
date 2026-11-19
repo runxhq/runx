@@ -54,6 +54,9 @@ pub enum AgentLoopFailureReason {
     EmptyTurnBudgetExhausted,
     ToolExecutionFailed,
     RoundBudgetExhausted,
+    /// runx couldn't record a call it made to the model, so the turn stops
+    /// rather than go on with calls its record lacks.
+    NotRecorded,
 }
 
 impl AgentLoopFailureReason {
@@ -66,6 +69,7 @@ impl AgentLoopFailureReason {
             Self::EmptyTurnBudgetExhausted => SealReason::DriveEmptyTurnBudgetExhausted,
             Self::ToolExecutionFailed => SealReason::DriveToolExecutionFailed,
             Self::RoundBudgetExhausted => SealReason::DriveRoundBudgetExhausted,
+            Self::NotRecorded => SealReason::DriveResolutionFailed,
         }
     }
 }
@@ -154,12 +158,19 @@ pub struct CallUsage {
 }
 
 /// The model's reply to one call: its tool-use requests, named as the
-/// offered tools name them, and what the call used when the provider
-/// reported it.
-#[derive(Clone, Debug)]
+/// offered tools name them, what the call used when the provider reported
+/// it, and what the model wrote and the provider says of it.
+#[derive(Clone, Debug, Default)]
 pub struct ModelReply {
     pub tool_uses: Vec<AgentToolUse>,
     pub usage: Option<CallUsage>,
+    /// What the model wrote beside its calls, when it wrote anything.
+    pub text: Option<String>,
+    /// The reasoning its provider returned with the reply, when it returns
+    /// any.
+    pub reasoning: Option<String>,
+    /// The model the provider says answered.
+    pub served_by: Option<String>,
 }
 
 /// The limits of one request to the model.
@@ -334,6 +345,55 @@ pub trait ToolExecutor {
     fn admitted_tool_name(&self, tool: &str) -> Option<String>;
 
     fn execute(&mut self, tool: &str, input: &JsonValue) -> Result<ToolOutcome, RuntimeError>;
+
+    /// Record a call the loop made to its model, as it ended, before the
+    /// loop acts on it.
+    fn model_called(&mut self, call: runx_contracts::ModelCall) -> Result<(), RuntimeError>;
+}
+
+/// The calls one round made to its model, each as it ended, for the loop to
+/// hand its executor.
+struct ModelLog<'a> {
+    model: &'a str,
+    round: u32,
+    calls: Vec<runx_contracts::ModelCall>,
+}
+
+impl ModelLog<'_> {
+    fn ended(
+        &mut self,
+        started_at: String,
+        outcome: runx_contracts::ModelCallOutcome,
+        reply: Option<&ModelReply>,
+        usage: Option<CallUsage>,
+    ) {
+        use runx_contracts::schema::NonEmptyString;
+        self.calls.push(runx_contracts::ModelCall {
+            round: self.round,
+            model: self.model.into(),
+            served_by: reply
+                .and_then(|reply| reply.served_by.clone())
+                .and_then(NonEmptyString::new),
+            started_at: started_at.into(),
+            ended_at: crate::time::now_iso8601().into(),
+            outcome,
+            text: reply.and_then(|reply| reply.text.clone()),
+            reasoning: reply.and_then(|reply| reply.reasoning.clone()),
+            tools: reply
+                .map(|reply| {
+                    reply
+                        .tool_uses
+                        .iter()
+                        .filter_map(|tool_use| NonEmptyString::new(tool_use.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            usage: usage.map(|usage| runx_contracts::ModelCallUsage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+            }),
+        });
+    }
 }
 
 /// How one tool call ended for the loop.
@@ -362,6 +422,9 @@ pub struct AgentLoopEnd {
 /// Loop bounds and the name of the tool the model calls to finalize.
 #[derive(Clone, Debug)]
 pub struct AgentLoopConfig {
+    /// The model the operator configured, which each call the loop records
+    /// names.
+    pub model: String,
     pub max_rounds: u32,
     /// How the loop holds up against its model (contracts/driver.md).
     pub limits: DriveLimits,
@@ -402,8 +465,8 @@ fn next_tool_uses_resilient<M>(
     transcript: &[AgentTurn],
     (max_resamples, limits, wait): (u32, &DriveLimits, &Waiter),
     ask: &ModelAsk,
-    model_calls: &mut u32,
-    usage: &mut Option<CallUsage>,
+    (model_calls, usage): (&mut u32, &mut Option<CallUsage>),
+    log: &mut ModelLog<'_>,
 ) -> Result<Vec<AgentToolUse>, TurnStop>
 where
     M: ModelCaller + ?Sized,
@@ -415,8 +478,8 @@ where
             transcript,
             (limits, wait),
             ask.clone(),
-            model_calls,
-            usage,
+            (model_calls, usage),
+            log,
         )?;
         if !reply.tool_uses.is_empty() {
             return Ok(reply.tool_uses);
@@ -436,17 +499,25 @@ fn answered<M>(
     transcript: &[AgentTurn],
     (limits, wait): (&DriveLimits, &Waiter),
     mut ask: ModelAsk,
-    model_calls: &mut u32,
-    usage: &mut Option<CallUsage>,
+    (model_calls, usage): (&mut u32, &mut Option<CallUsage>),
+    log: &mut ModelLog<'_>,
 ) -> Result<ModelReply, TurnStop>
 where
     M: ModelCaller + ?Sized,
 {
+    use runx_contracts::ModelCallOutcome;
     let mut retried = 0_u32;
     loop {
         *model_calls = model_calls.saturating_add(1);
+        let started_at = crate::time::now_iso8601();
         match model.reply(tools, transcript, &ask) {
             Ok(reply) => {
+                log.ended(
+                    started_at,
+                    ModelCallOutcome::Replied,
+                    Some(&reply),
+                    reply.usage,
+                );
                 *usage = joined(*usage, reply.usage);
                 return Ok(reply);
             }
@@ -454,6 +525,14 @@ where
                 detail,
                 retry_after,
             }) => {
+                log.ended(
+                    started_at,
+                    ModelCallOutcome::Unavailable {
+                        detail: detail.clone(),
+                    },
+                    None,
+                    None,
+                );
                 *usage = None;
                 if retried >= limits.retries {
                     return Err(TurnStop::Unavailable(format!(
@@ -470,15 +549,14 @@ where
                 input_tokens,
                 output_tokens,
             }) => {
-                *usage = joined(
-                    *usage,
-                    input_tokens
-                        .zip(output_tokens)
-                        .map(|(input_tokens, output_tokens)| CallUsage {
-                            input_tokens,
-                            output_tokens,
-                        }),
-                );
+                let used = input_tokens
+                    .zip(output_tokens)
+                    .map(|(input_tokens, output_tokens)| CallUsage {
+                        input_tokens,
+                        output_tokens,
+                    });
+                log.ended(started_at, ModelCallOutcome::Cut { output_cap }, None, used);
+                *usage = joined(*usage, used);
                 if output_cap >= limits.max_output_tokens {
                     return Err(TurnStop::Provider(Some(format!(
                         "its reply was cut at {output_cap} tokens, the most agent.max_output_tokens gives it"
@@ -487,11 +565,20 @@ where
                 ask.output_tokens = output_cap.saturating_mul(2).min(limits.max_output_tokens);
             }
             Err(error) => {
-                *usage = None;
-                return Err(TurnStop::Provider(match error {
+                let detail = match error {
                     RuntimeError::ModelProvider { detail } => Some(detail),
                     _ => None,
-                }));
+                };
+                log.ended(
+                    started_at,
+                    ModelCallOutcome::Failed {
+                        detail: detail.clone(),
+                    },
+                    None,
+                    None,
+                );
+                *usage = None;
+                return Err(TurnStop::Provider(detail));
             }
         }
     }
@@ -570,7 +657,12 @@ where
             output_tokens: config.limits.output_tokens,
             required_tool: completion_required.then(|| config.final_result_tool.clone()),
         };
-        let uses = match next_tool_uses_resilient(
+        let mut log = ModelLog {
+            model: &config.model,
+            round,
+            calls: Vec::new(),
+        };
+        let asked = next_tool_uses_resilient(
             model,
             offered,
             &transcript,
@@ -580,9 +672,28 @@ where
                 &config.wait,
             ),
             &ask,
-            &mut model_calls,
-            &mut usage,
-        ) {
+            (&mut model_calls, &mut usage),
+            &mut log,
+        );
+        // Every call the round made to its model is the turn's record before
+        // the loop acts on any of them, a failed one included.
+        for call in log.calls {
+            if executor.model_called(call).is_err() {
+                return Err(AgentLoopFailure::new(
+                    AgentLoopFailureReason::NotRecorded,
+                    "runx couldn't record a call it made to its model",
+                    telemetry(
+                        round,
+                        model_calls,
+                        usage,
+                        tool_calls,
+                        tools,
+                        tool_executions,
+                    ),
+                ));
+            }
+        }
+        let uses = match asked {
             Ok(uses) => uses,
             Err(TurnStop::Unavailable(detail)) => {
                 return Err(AgentLoopFailure::new(
@@ -929,6 +1040,7 @@ mod tests {
     #[test]
     fn exact_output_contract_error_identifies_nested_field() -> Result<(), String> {
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 1,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -991,7 +1103,7 @@ mod tests {
     fn unmetered(tool_uses: Vec<AgentToolUse>) -> ModelReply {
         ModelReply {
             tool_uses,
-            usage: None,
+            ..ModelReply::default()
         }
     }
 
@@ -1011,6 +1123,10 @@ mod tests {
     struct CountingExecutor(Cell<u32>);
 
     impl ToolExecutor for CountingExecutor {
+        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
         fn tools(&self) -> &AgentToolNameMap {
             &NO_TOOLS
         }
@@ -1040,6 +1156,7 @@ mod tests {
             replay: None,
         };
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 2,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1123,6 +1240,7 @@ mod tests {
             replay: None,
         };
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 3,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1167,6 +1285,10 @@ mod tests {
 
     struct OkExecutor;
     impl ToolExecutor for OkExecutor {
+        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
         fn tools(&self) -> &AgentToolNameMap {
             &NO_TOOLS
         }
@@ -1218,6 +1340,7 @@ mod tests {
     #[test]
     fn loop_executes_tool_then_finalizes() {
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1249,6 +1372,10 @@ mod tests {
     fn a_call_waiting_on_a_human_ends_the_pass_without_an_answer() -> Result<(), String> {
         struct Waits(u32);
         impl ToolExecutor for Waits {
+            fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+
             fn tools(&self) -> &AgentToolNameMap {
                 &NO_TOOLS
             }
@@ -1267,6 +1394,7 @@ mod tests {
             }
         }
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1337,6 +1465,7 @@ mod tests {
             saw_contract_error: std::cell::Cell::new(false),
         };
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 2,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1459,6 +1588,7 @@ mod tests {
         ]);
         for exact in [false, true] {
             let config = AgentLoopConfig {
+                model: "fixture-model".to_owned(),
                 max_rounds: 2,
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
@@ -1494,6 +1624,7 @@ mod tests {
 
             let stopped = run_agent_loop(
                 &AgentLoopConfig {
+                    model: "fixture-model".to_owned(),
                     max_rounds: 1,
                     ..config
                 },
@@ -1554,6 +1685,7 @@ mod tests {
             }
         }
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 3,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1599,6 +1731,7 @@ mod tests {
             }
         }
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 3,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1667,6 +1800,7 @@ mod tests {
             }
         }
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1743,6 +1877,7 @@ mod tests {
                 input_tokens,
                 output_tokens,
             }),
+            ..ModelReply::default()
         }
     }
 
@@ -1752,6 +1887,7 @@ mod tests {
     #[test]
     fn the_loop_sums_every_calls_usage_a_resampled_prose_reply_included() -> Result<(), String> {
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1811,6 +1947,7 @@ mod tests {
     #[test]
     fn a_call_that_reports_no_usage_leaves_the_tokens_out() -> Result<(), String> {
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1845,6 +1982,10 @@ mod tests {
         calls: std::cell::Cell<u32>,
     }
     impl ToolExecutor for ErrExecutor {
+        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
         fn tools(&self) -> &AgentToolNameMap {
             &NO_TOOLS
         }
@@ -1876,6 +2017,7 @@ mod tests {
             calls: std::cell::Cell::new(0),
         };
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1928,6 +2070,7 @@ mod tests {
             }
         }
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 3,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -1978,6 +2121,7 @@ mod tests {
             }
         }
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 3,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -2041,6 +2185,10 @@ mod tests {
 
         struct PayOnlyExecutor;
         impl ToolExecutor for PayOnlyExecutor {
+            fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+
             fn tools(&self) -> &AgentToolNameMap {
                 &NO_TOOLS
             }
@@ -2060,6 +2208,7 @@ mod tests {
 
         let result = run_agent_loop(
             &AgentLoopConfig {
+                model: "fixture-model".to_owned(),
                 max_rounds: 2,
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
@@ -2086,6 +2235,10 @@ mod tests {
 
     struct FailingExecutor;
     impl ToolExecutor for FailingExecutor {
+        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
         fn tools(&self) -> &AgentToolNameMap {
             &NO_TOOLS
         }
@@ -2112,6 +2265,7 @@ mod tests {
         // A non-success tool output is a failure, not an error: the loop feeds it
         // back, records it in telemetry, and the model can still finalize.
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -2189,6 +2343,7 @@ mod tests {
         // three calls, retain the two distinct names in order, and dedupe the
         // repeated 'pay'. This catches broken dedup, lost distinct names, and order.
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 8,
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
@@ -2281,6 +2436,7 @@ mod tests {
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&waits);
         let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
             max_rounds: 2,
             limits,
             wait: Waiter::new(move |duration| {

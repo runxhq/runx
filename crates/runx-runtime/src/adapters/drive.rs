@@ -132,6 +132,7 @@ impl Drive {
             _ => runx_contracts::output_value_schema(envelope.output.as_ref()),
         };
         let loop_config = AgentLoopConfig {
+            model: config.model.clone(),
             max_rounds: self.max_rounds,
             limits: config.limits,
             wait: Waiter::sleeping(),
@@ -267,6 +268,10 @@ impl TurnCalls<'_> {
 impl ToolExecutor for TurnCalls<'_> {
     fn tools(&self) -> &AgentToolNameMap {
         &self.offered
+    }
+
+    fn model_called(&mut self, call: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+        self.turn.record_model_call(&call)
     }
 
     fn admitted_tool_name(&self, tool: &str) -> Option<String> {

@@ -660,6 +660,11 @@ fn project(
                 loaded: loaded.map(Box::new),
             }
         }
+        RunEvent::ModelCall(called) => RunEventFact::ModelCall {
+            step_id: called.step_id.into(),
+            attempt: called.attempt,
+            call: Box::new(called.call),
+        },
         RunEvent::Clock(read) => RunEventFact::Clock {
             step_id: read.step_id.into(),
             attempt: read.attempt,

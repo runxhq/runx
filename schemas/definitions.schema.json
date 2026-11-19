@@ -4341,6 +4341,162 @@
       "title": "MissingFile",
       "type": "object"
     },
+    "ModelCall": {
+      "additionalProperties": false,
+      "description": "One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. The request isn't kept: the replies before it and the results of the calls they made are what it sent.",
+      "properties": {
+        "ended_at": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "model": {
+          "description": "The model the operator configured.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCallOutcome"
+        },
+        "reasoning": {
+          "description": "The reasoning the provider returned with the reply, when it returns any.",
+          "type": "string"
+        },
+        "round": {
+          "description": "The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "served_by": {
+          "description": "The model the provider says answered, when it says.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "started_at": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "description": "What the model wrote beside its calls.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "The tools the reply called, in order, by the names they were offered under; a name that wasn't offered is `unrecognized`.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "usage": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCallUsage",
+          "description": "The tokens the provider reported, both or neither."
+        }
+      },
+      "required": [
+        "round",
+        "model",
+        "started_at",
+        "ended_at",
+        "outcome"
+      ],
+      "title": "ModelCall",
+      "type": "object"
+    },
+    "ModelCallOutcome": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "The model replied.",
+          "properties": {
+            "as": {
+              "const": "replied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "as"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The reply was cut at its output cap, and asked for again with more room when the cap allows.",
+          "properties": {
+            "as": {
+              "const": "cut",
+              "type": "string"
+            },
+            "output_cap": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "as",
+            "output_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The provider couldn't be reached or asked to wait, and the call may be asked again.",
+          "properties": {
+            "as": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "as",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The provider refused the call or answered with nothing usable.",
+          "properties": {
+            "as": {
+              "const": "failed",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "as"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "How a model call ended.",
+      "title": "ModelCallOutcome"
+    },
+    "ModelCallUsage": {
+      "additionalProperties": false,
+      "description": "The tokens one model call used, as its provider counted them: every input token it read, from a cache included, and every token it wrote.",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "ModelCallUsage",
+      "type": "object"
+    },
     "NoAuth": {
       "additionalProperties": false,
       "properties": {},
@@ -7564,6 +7720,34 @@
             "target",
             "input_digest",
             "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A call runx's own driver made to its model in the turn the step holds, in order with the turn's calls.",
+          "properties": {
+            "attempt": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "call": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCall"
+            },
+            "kind": {
+              "const": "model_call",
+              "type": "string"
+            },
+            "step_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "step_id",
+            "attempt",
+            "call"
           ],
           "type": "object"
         },

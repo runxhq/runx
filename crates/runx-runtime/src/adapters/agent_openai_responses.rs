@@ -106,9 +106,29 @@ impl<T> OpenAiResponsesCaller<T> {
                 replay: None,
             });
         }
+        // What the model wrote, and the summary of its reasoning the API
+        // returns, each in its items' order.
+        let joined = |kind: &str, parts: &str, part: &str| {
+            let texts = output
+                .iter()
+                .filter(|item| item.get("type").and_then(WireValue::as_str) == Some(kind))
+                .filter_map(|item| item.get(parts).and_then(WireValue::as_array))
+                .flatten()
+                .filter(|piece| piece.get("type").and_then(WireValue::as_str) == Some(part))
+                .filter_map(|piece| piece.get("text").and_then(WireValue::as_str))
+                .filter(|text| !text.trim().is_empty())
+                .collect::<Vec<_>>();
+            (!texts.is_empty()).then(|| texts.join("\n\n"))
+        };
         Ok(ModelReply {
             tool_uses: uses,
             usage,
+            text: joined("message", "content", "output_text"),
+            reasoning: joined("reasoning", "summary", "summary_text"),
+            served_by: response
+                .get("model")
+                .and_then(WireValue::as_str)
+                .map(str::to_owned),
         })
     }
 }
@@ -326,12 +346,17 @@ mod tests {
     fn a_text_only_reply_is_an_empty_turn() -> Result<(), String> {
         let stub = stub(
             200,
-            r#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ready"}]}]}"#,
+            r#"{"status":"completed","model":"gpt-served","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Nothing to call."}]},{"type":"message","content":[{"type":"output_text","text":"ready"}]}]}"#,
         );
         let reply = caller(&stub)
             .reply(&tools()?, &[AgentTurn::User("go".to_owned())], &ASK)
             .map_err(|error| error.to_string())?;
         assert!(reply.tool_uses.is_empty());
+        // What the model wrote, its reasoning's summary, and which model
+        // answered.
+        assert_eq!(reply.text.as_deref(), Some("ready"));
+        assert_eq!(reply.reasoning.as_deref(), Some("Nothing to call."));
+        assert_eq!(reply.served_by.as_deref(), Some("gpt-served"));
         assert_eq!(reply.usage, None, "a reply that reports no usage has none");
         Ok(())
     }
