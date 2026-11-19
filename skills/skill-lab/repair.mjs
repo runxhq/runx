@@ -1,20 +1,18 @@
-const SOURCE_BUDGET = 48 * 1024;
+const SOURCE_BUDGET = 32 * 1024;
 const BUNDLE_LIMIT = 16;
 
 /** Give a repair author the target's source and file paths in one turn. */
 export async function sources(ctx, { brief }) {
   const { target_dir, target_files: files, target } = await ctx.read(brief);
-  const relative = (file) => file.path.slice(target_dir.length + 1);
+  const relative = ({ path }) => path.slice(target_dir.length + 1);
   const modules = files.filter((file) => {
     const path = relative(file);
     return /\.(?:m?js|ts)$/.test(path) && !/\.(?:test|spec)\./.test(path) && !/^(?:fixtures|tests|evals)\//.test(path);
   });
   const manifests = files.filter((file) => relative(file) === "run.yaml");
-  const examples = files.filter((file) => /^tests\/[^/]+\.ya?ml$/.test(relative(file)))
-    .sort((a, b) => a.bytes - b.bytes);
   const paths = [];
   let remaining = SOURCE_BUDGET;
-  for (const file of [...manifests, ...modules, ...examples]) {
+  for (const file of [...modules, ...manifests]) {
     if (file.bytes > remaining || paths.length === BUNDLE_LIMIT) continue;
     paths.push(file.path);
     remaining -= file.bytes;

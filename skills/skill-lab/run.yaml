@@ -351,10 +351,11 @@ methods:
         inputs:
           objective: $input.objective
           project_context: $input.project_context
-          receipt_id: $input.receipt_id
-          receipt_summary: $input.receipt_summary
-          test_output: $input.test_output
-          failure_packet: $input.failure_packet
+          failure:
+            receipt: $input.receipt_id
+            observed: $input.receipt_summary
+            reproduction: $input.test_output
+            diagnosis: $input.failure_packet
           source: $steps.source
           target_dir: $input.target_dir
       - id: draft

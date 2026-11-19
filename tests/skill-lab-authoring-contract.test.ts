@@ -40,12 +40,21 @@ describe("Skill Lab authoring ownership", () => {
     }).raw.document as Record<string, any>;
     const methods = profile.methods;
     expect(stepIds(methods.design)).toEqual(["inspect", "author", "bind", "check"]);
-    expect(stepIds(methods.draft)).toEqual(["inspect", "author", "bind"]);
+    const repair = methods.draft;
+    const authorSteps = (repair.steps as Array<Record<string, any>>)
+      .filter((candidate) => candidate.agent)
+      .map((candidate) => candidate.id);
+    expect(authorSteps).toEqual(["author"]);
+    expect(step(repair, "author").inputs.source).toBe("$steps.source");
+    expect(step(repair, "author").inputs.failure.reproduction).toBe("$input.test_output");
+    expect(step(repair, "bind").tool).toBe("runx.skill.bind");
+    expect(step(repair, "bind").inputs.change_draft).toBe("$steps.draft.change_draft");
+    expect(step(repair, "draft").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
     expect(stepIds(methods.improve)).toEqual(["draft", "apply"]);
     for (const methodName of ["build", "test"]) {
       expect(stepIds(methods[methodName])).toEqual(["inspect", "author", "bind", "apply"]);
     }
-    for (const methodName of ["design", "build", "draft", "test"]) {
+    for (const methodName of ["design", "build", "test"]) {
       const method = methods[methodName];
       expect(step(method, "bind").tool).toBe("runx.skill.bind");
       expect(step(method, "author").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
@@ -65,8 +74,8 @@ describe("Skill Lab authoring ownership", () => {
       if (Object.keys(answers).length === 0) continue;
       // One turn authors: it decides and writes, and never states a digest.
       expect(Object.keys(answers)).toEqual(["author"]);
-      const draft = answers["author"].change_draft;
-      expect(draft.schema).toBe("runx.skill.change_draft.v1");
+      const draft = answers["author"].repair ?? answers["author"].change_draft;
+      expect(draft).toHaveProperty("decision");
       expect(draft).not.toHaveProperty("base_digest");
     }
   });
@@ -78,13 +87,18 @@ describe("Skill Lab authoring ownership", () => {
       "## Authoring rules",
       "## Agent task: skill-lab-author",
       "cold-operator trial",
-      "Never copy or calculate a digest",
+      "bind the change to the inspected package",
       "A change to a package keeps its name",
       "Every agent turn the change writes reads the person's memory",
-      "no workspace path",
+      "Invalid staged packages stop before the target package is touched",
     ]) {
       expect(manual).toContain(meaning);
     }
+    const repair = manual.split("## Agent task: skill-lab-repair")[1]
+      ?.split("## Agent task: skill-lab-author")[0];
+    expect(repair).toContain("source.methods");
+    expect(repair).toContain("expect.output.subset");
+    expect(repair).not.toContain("cold-operator trial");
   });
 });
 

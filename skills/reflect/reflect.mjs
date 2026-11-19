@@ -368,11 +368,6 @@ export async function survey(ctx, { reader, until: given }) {
   };
 }
 
-/** The refs a run's record holds that a finding may cite: each sealed receipt, and each event's address. */
-export function refsOf(records) {
-  return new Set(records.flatMap(eventRefs));
-}
-
 function eventRefs(record) {
   return [addressOf(record), record.event.receipt_id, record.event.outcome?.receipt_id].filter((ref) => typeof ref === "string");
 }
@@ -383,12 +378,18 @@ function eventRefs(record) {
  * it's dropped, and says why: a diagnosis that rests on nothing the record
  * holds is no diagnosis.
  */
-export function kept(criterion, finding, refs) {
+function kept(criterion, finding, { method, records }) {
+  const refs = new Set(records.flatMap(eventRefs));
   const evidence = Array.isArray(finding?.evidence) ? finding.evidence : [];
   const unknown = evidence.filter((ref) => !refs.has(ref));
   if (evidence.length === 0) return { criterion, dropped: "it cites no evidence" };
   if (unknown.length > 0) return { criterion, dropped: `it cites what the record doesn't hold: ${unknown.join(", ")}` };
-  return { criterion, finding };
+  if (finding.met === true) return { criterion, finding };
+  const citations = new Set(evidence);
+  const events = records
+    .filter((record) => eventRefs(record).some((ref) => citations.has(ref)))
+    .map((record) => ({ address: addressOf(record), event: record.event }));
+  return { criterion, finding, observation: JSON.stringify({ method, events }) };
 }
 
 /** A skill's purpose: its manual's front-matter description, and nothing of its design. */
@@ -413,29 +414,29 @@ export async function judge(ctx, { survey }) {
     for (;;) {
       const page = await ctx.read((await ctx.tool("run.read", { run_id, ...(after ? { after } : {}) })).run_read);
       records.push(...page.events);
-      if (!page.more) return records;
+      if (!page.more) return { method: page.run.method, records };
       after = page.cursor;
     }
   };
   for (const [index, resistance] of survey.resistance.entries()) {
     const criterion = `resisted_${index + 1}`;
-    const records = await recordOf(resistance.run);
-    const record = records.find((event) => eventRefs(event).includes(resistance.evidence));
+    const run = await recordOf(resistance.run);
+    const record = run.records.find((event) => eventRefs(event).includes(resistance.evidence));
     if (!record) {
       findings.push({ criterion, dropped: "the cited event is absent from the run's record" });
       continue;
     }
     const { finding } = await ctx.skill(".#diagnose", { resistance, record });
-    findings.push(kept(criterion, finding, refsOf(records)));
+    findings.push(kept(criterion, finding, run));
   }
   for (const [index, sampled] of survey.sampled.entries()) {
     const criterion = `sampled_${index + 1}`;
     const { purpose } = sampled;
-    const records = await recordOf(sampled.run);
+    const trace = await recordOf(sampled.run);
     // The run as its record holds it, and the skill's purpose: never its design.
-    const run = { run: sampled.run, skill: sampled.skill, method: sampled.method, events: records.map((record) => ({ address: `runx:run:${record.stream}@${record.version}`, ...record.event })) };
+    const run = { run: sampled.run, skill: sampled.skill, method: sampled.method, events: trace.records.map((record) => ({ address: `runx:run:${record.stream}@${record.version}`, ...record.event })) };
     const { finding } = await ctx.skill(".#challenge", { purpose, run });
-    findings.push(kept(criterion, finding, refsOf(records)));
+    findings.push(kept(criterion, finding, trace));
   }
   return { findings };
 }
@@ -551,13 +552,14 @@ export function repairsOf(survey, findings) {
   for (const entry of findings) {
     if (!entry.finding) continue;
     const [kind, ordinal] = [entry.criterion.slice(0, entry.criterion.lastIndexOf("_")), Number(entry.criterion.slice(entry.criterion.lastIndexOf("_") + 1)) - 1];
-    if (kind === "resisted") repairs.push({ criterion: entry.criterion, item: survey.resistance[ordinal], finding: entry.finding });
+    if (kind === "resisted") repairs.push({ criterion: entry.criterion, item: survey.resistance[ordinal], finding: entry.finding, observation: entry.observation });
     if (kind === "sampled" && entry.finding.met === false) {
       const run = survey.sampled[ordinal];
       repairs.push({
         criterion: entry.criterion,
         item: { kind: "wrong_result", run: run.run, skill: run.skill, skill_path: run.skill_path, stream: run.run, date: run.date, reason: entry.finding.summary, evidence: run.evidence },
         finding: entry.finding,
+        observation: entry.observation,
       });
     }
   }
@@ -610,7 +612,7 @@ export async function propose(ctx, { survey, findings }) {
     return ctx.read((await ctx.tool("runx.skill.validate", { skill_path: target_dir, change, allow_execute_test: false })).skill_validation);
   };
 
-  for (const { criterion, item, finding } of repairsOf(survey, findings)) {
+  for (const { criterion, item, finding, observation } of repairsOf(survey, findings)) {
     // Reflection never changes its own package, its checks or its cases.
     if (item.skill === SELF) {
       proposals.push({ criterion, target_dir: null, dropped: "reflection never changes its own package" });
@@ -648,7 +650,7 @@ export async function propose(ctx, { survey, findings }) {
         objective: `Fix ${item.skill}: ${finding.summary}`,
         target_dir,
         receipt_id: item.evidence,
-        receipt_summary: `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
+        receipt_summary: observation ?? `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
         test_output: finding.cause ?? finding.summary,
       });
     } catch (rejection) {

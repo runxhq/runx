@@ -398,6 +398,27 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
         "{decline}"
     );
     assert!(decline["record"].to_string().contains("Only the team."));
+    // The repair author receives the original event beside the diagnosis.
+    let author = requests
+        .iter()
+        .map(turn_inputs)
+        .find(|inputs| {
+            inputs["objective"]
+                .as_str()
+                .is_some_and(|text| text.contains("declined_ask"))
+        })
+        .ok_or("the repair author received the recorded decline")?;
+    let observed: serde_json::Value = serde_json::from_str(
+        author["failure"]["observed"]
+            .as_str()
+            .ok_or("the recorded observation")?,
+    )?;
+    assert_eq!(observed["method"], "asks", "{observed}");
+    assert_eq!(
+        observed["events"][0]["event"], decline["record"]["event"],
+        "{observed}"
+    );
+    assert_eq!(author["failure"]["reproduction"], "The record shows it.");
 
     let findings = first["result"]["findings"].as_array().ok_or("findings")?;
     let finding = |criterion: &str| {
