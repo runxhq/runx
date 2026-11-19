@@ -4,7 +4,7 @@
 //! writes the loop's file.
 
 use chrono::{DateTime, Utc};
-use runx_contracts::Actor;
+use runx_contracts::{Actor, JsonObject, JsonValue};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -58,7 +58,7 @@ struct Change {
     #[serde(default)]
     brief: Option<String>,
     #[serde(default)]
-    inputs: Option<Map<String, Value>>,
+    inputs: Option<JsonObject>,
     why: String,
 }
 
@@ -69,9 +69,9 @@ struct NewLoop {
     name: String,
     brief: String,
     #[serde(default)]
-    inputs: Map<String, Value>,
+    inputs: JsonObject,
     #[serde(default)]
-    on: Vec<Value>,
+    on: Vec<JsonValue>,
     why: String,
 }
 
@@ -229,11 +229,15 @@ pub(crate) fn checked(
     })
 }
 
-fn object(inputs: &Map<String, Value>) -> Result<runx_contracts::JsonObject, String> {
+fn object(inputs: &Map<String, Value>) -> Result<JsonObject, String> {
     match serde_json::from_value(Value::Object(inputs.clone())) {
-        Ok(runx_contracts::JsonValue::Object(object)) => Ok(object),
+        Ok(JsonValue::Object(object)) => Ok(object),
         _ => Err("inputs aren't a map".to_owned()),
     }
+}
+
+fn value<T: serde::Serialize>(written: &T) -> Result<Value, String> {
+    serde_json::to_value(written).map_err(|error| error.to_string())
 }
 
 /// A notice's action is a method of the loop's skill, taking the loop's
@@ -245,14 +249,10 @@ fn check_action(loops: &Loops, file: &LoopFile, action: &Action) -> Result<(), S
     };
     let skill = loops.skill_path(&calls)?;
     let declared = crate::pass::declared_inputs(&skill, &calls.method)?;
-    let mut inputs = file
-        .inputs
-        .iter()
-        .filter(|(key, _)| declared.contains(key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<Map<_, _>>();
+    let mut inputs = object(&file.inputs)?;
+    inputs.retain(|key, _| declared.contains(key.as_str()));
     inputs.extend(action.inputs.clone());
-    runx_runtime::check_method_inputs(&skill, &calls.method, &object(&inputs)?)
+    runx_runtime::check_method_inputs(&skill, &calls.method, &inputs)
         .map_err(|why| format!("its action's inputs don't validate: {why}"))
 }
 
@@ -271,7 +271,7 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), S
     }
     if let Some(inputs) = &change.inputs {
         let skill = loops.skill_path(&file.calls)?;
-        runx_runtime::check_method_inputs(&skill, &file.calls.method, &object(inputs)?)
+        runx_runtime::check_method_inputs(&skill, &file.calls.method, inputs)
             .map_err(|why| format!("its inputs don't validate: {why}"))?;
     }
     Ok(())
@@ -301,10 +301,10 @@ fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<Vec<u8>, Str
     written.insert("calls".to_owned(), Value::String(new.calls.clone()));
     written.insert("brief".to_owned(), Value::String(new.brief.clone()));
     if !new.inputs.is_empty() {
-        written.insert("inputs".to_owned(), Value::Object(new.inputs.clone()));
+        written.insert("inputs".to_owned(), value(&new.inputs)?);
     }
     if !new.on.is_empty() {
-        written.insert("on".to_owned(), Value::Array(new.on.clone()));
+        written.insert("on".to_owned(), value(&new.on)?);
     }
     if let Some(authority) = authority {
         written.insert("authority".to_owned(), Value::String(authority.to_owned()));
@@ -363,7 +363,10 @@ impl Loops {
                     map.insert("brief".to_owned(), Value::String(brief));
                 }
                 if let Some(inputs) = inputs {
-                    map.insert("inputs".to_owned(), Value::Object(inputs));
+                    map.insert(
+                        "inputs".to_owned(),
+                        value(&inputs).map_err(LoopError::Invalid)?,
+                    );
                 }
                 let next = runx_parser::write_yaml_document(&written)
                     .map_err(|error| LoopError::Invalid(error.to_string()))?;

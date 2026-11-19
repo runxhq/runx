@@ -1,0 +1,53 @@
+{
+  "$id": "https://schemas.runx.ai/runx/loop/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx loop show <loop> --json`: one loop in full.",
+  "properties": {
+    "answered_through": {
+      "description": "The inbox position it has answered for.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "file": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopFileView",
+      "description": "The file it runs; absent when it runs none that validates."
+    },
+    "notices": {
+      "description": "Every notice it keeps, newest last; its summary holds the latest.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopNotice"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "pending_revision": {
+      "description": "A revision of its file that widens what it may do, waiting for a start.",
+      "type": "string"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopViewSchema"
+    },
+    "summary": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
+      "description": "The loop as its listing shows it."
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "summary",
+    "answered_through"
+  ],
+  "title": "LoopView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.loop.v1"
+}

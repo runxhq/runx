@@ -1,0 +1,345 @@
+//! What a person sees of the loops (`control.md` §6): each view a fold at a
+//! position. The store's position is read first, so a view holds every
+//! commit up to its `at`. Nothing here is stored, and what a view says a
+//! person may do (`can`) sits beside the acts that allow it.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::pass::stamp;
+use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Waiting};
+use chrono::{DateTime, Utc};
+use runx_contracts::views::{
+    Failing, FailingWhat, FeedRead, HostStatus, LastRun, LiveRun, LoopAction, LoopFileView,
+    LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView,
+    LoopsViewSchema, OpenRun, Position, Trigger, WaitsOn, Webhook,
+};
+use runx_contracts::{JsonObject, loops::Ending};
+use serde::{Deserialize, Serialize};
+
+/// Something the always-on runx can't do, for a workspace, a loop of it or
+/// a loop's feed, and why, until it does. The host keeps them, and every
+/// view of what they touch shows them, so none is in its log alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trouble {
+    pub workspace: PathBuf,
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    pub loop_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<String>,
+    pub why: String,
+    pub since: String,
+}
+
+/// The always-on runx as a view of a workspace reads it: whether it's on,
+/// in its own words, and what it can't do for the workspace's loops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub status: HostStatus,
+    /// The workspace's troubles alone.
+    pub troubles: Vec<Trouble>,
+}
+
+/// Every loop of the workspace `loops` keeps, at `now`.
+///
+/// # Errors
+///
+/// Returns why the loops' store or a loop's record couldn't be read.
+pub fn loops_view(loops: &Loops, host: &Host, now: DateTime<Utc>) -> Result<LoopsView, LoopError> {
+    let at = position(loops)?;
+    let mut summaries = Vec::new();
+    for name in loops.names()? {
+        let state = loops.state(&name)?;
+        let (file, invalid) = runs(loops, &name, &state)?;
+        summaries.push(summary(
+            loops,
+            &name,
+            &state,
+            (file.as_ref(), invalid.as_deref()),
+            host,
+            now,
+        )?);
+    }
+    Ok(LoopsView {
+        schema: LoopsViewSchema::V1,
+        at,
+        loops: summaries,
+        host: host.status.clone(),
+    })
+}
+
+/// Loop `name` in full, at `now`.
+///
+/// # Errors
+///
+/// Returns that there's no such loop, or why its record couldn't be read.
+pub fn loop_view(
+    loops: &Loops,
+    name: &LoopName,
+    host: &Host,
+    now: DateTime<Utc>,
+) -> Result<LoopView, LoopError> {
+    let at = position(loops)?;
+    let state = loops.state(name)?;
+    if state.version == 0 && !name.path(loops.cwd()).exists() {
+        return Err(LoopError::Unknown(name.to_string()));
+    }
+    let (file, invalid) = runs(loops, name, &state)?;
+    Ok(LoopView {
+        schema: LoopViewSchema::V1,
+        at,
+        summary: summary(
+            loops,
+            name,
+            &state,
+            (file.as_ref(), invalid.as_deref()),
+            host,
+            now,
+        )?,
+        file: file
+            .as_ref()
+            .map(|file| file_view(file, &state))
+            .transpose()?,
+        answered_through: state.position,
+        pending_revision: state.pending.clone(),
+        notices: state.notices.iter().map(notice).collect(),
+    })
+}
+
+fn position(loops: &Loops) -> Result<Position, LoopError> {
+    let (store, sequence) = loops.position()?;
+    Ok(BTreeMap::from([(store, sequence)]))
+}
+
+/// The file loop `name` runs, or why its file doesn't validate, which is the
+/// loop's not being ready.
+fn runs(
+    loops: &Loops,
+    name: &LoopName,
+    state: &LoopState,
+) -> Result<(Option<LoopFile>, Option<String>), LoopError> {
+    match loops.file(name, state) {
+        Ok(file) => Ok((file, None)),
+        Err(LoopError::Invalid(why)) => Ok((None, Some(why))),
+        Err(error) => Err(error),
+    }
+}
+
+/// A loop as its listing shows it, given the file it runs, or why its file
+/// doesn't validate.
+fn summary(
+    loops: &Loops,
+    name: &LoopName,
+    state: &LoopState,
+    (runs, invalid): (Option<&LoopFile>, Option<&str>),
+    host: &Host,
+    now: DateTime<Utc>,
+) -> Result<LoopSummary, LoopError> {
+    let (state_name, why) = state_name(state, invalid);
+    let live = match &state.live {
+        Some(live) => {
+            let (waits_on, until) = waits_on(loops, &live.run)?;
+            Some(LiveRun {
+                run: live.run.clone().into(),
+                since: live.at.clone(),
+                waits_on,
+                until,
+            })
+        }
+        None => None,
+    };
+    let mut open = Vec::new();
+    for person in state.people.values() {
+        let (waits_on, until) = waits_on(loops, &person.run)?;
+        open.push(OpenRun {
+            run: person.run.clone().into(),
+            method: person.method.clone().into(),
+            waits_on,
+            until,
+        });
+    }
+    let waiting = live
+        .iter()
+        .map(|live| live.waits_on)
+        .chain(open.iter().map(|open| open.waits_on))
+        .filter(|waits_on| *waits_on == WaitsOn::Person)
+        .count();
+    let startable = runs.is_some() && !state.invalid_file && name.path(loops.cwd()).exists();
+    Ok(LoopSummary {
+        name: name.as_str().into(),
+        calls: runs.map(|file| file.calls.to_string()),
+        brief: runs.and_then(|file| file.brief.lines().next().map(str::to_owned)),
+        state: state_name,
+        why,
+        live,
+        last: state.last.as_ref().map(|last| LastRun {
+            run: last.run.clone().into(),
+            at: last.at.clone(),
+            ending: last.ending.clone(),
+        }),
+        next_wake: loops.next(name, state, now)?.map(stamp),
+        retry_at: state.retry_at.map(stamp),
+        failing: failing(name, state, &host.troubles),
+        notice: state.notices.last().map(notice),
+        proposals: state
+            .proposals
+            .values()
+            .map(|pending| LoopProposal {
+                id: pending.id.clone().into(),
+                run: pending.run.clone().into(),
+                at: pending.at.clone(),
+                proposal: pending.proposal.clone(),
+                outdated: state.outdated(pending),
+            })
+            .collect(),
+        open,
+        waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+        can: can(state, startable),
+    })
+}
+
+/// How the loop runs, and why when it isn't simply running or new. A
+/// person's pause or stop outranks a file that doesn't validate, which
+/// outranks a wake that couldn't run or failed.
+fn state_name(state: &LoopState, invalid: Option<&str>) -> (LoopStateName, Option<String>) {
+    match &state.status {
+        Status::Stopped { why, .. } => (LoopStateName::Stopped, Some(why.clone())),
+        Status::Paused { why } => (LoopStateName::Paused, Some(why.clone())),
+        _ if invalid.is_some() => (LoopStateName::NotReady, invalid.map(str::to_owned)),
+        _ if state.invalid_file => (LoopStateName::NotReady, state.couldnt.clone()),
+        Status::New => (LoopStateName::New, None),
+        Status::Running if state.couldnt.is_some() => {
+            (LoopStateName::CouldntRun, state.couldnt.clone())
+        }
+        Status::Running if state.failures > 0 => (
+            LoopStateName::Failing,
+            state.last.as_ref().map(|last| failed(&last.ending)),
+        ),
+        Status::Running => (LoopStateName::Running, None),
+    }
+}
+
+/// Why a run failed, in its own words, else its outcome.
+fn failed(ending: &Ending) -> String {
+    match ending {
+        Ending::Failed { why: Some(why), .. }
+        | Ending::FailedAfterChange { why: Some(why), .. }
+        | Ending::Unavailable { why: Some(why), .. }
+        | Ending::Refused { reason: why, .. } => why.clone(),
+        other => other.outcome().to_owned(),
+    }
+}
+
+/// What run `run` waits on, and until when when it's a time.
+fn waits_on(loops: &Loops, run: &str) -> Result<(WaitsOn, Option<String>), LoopError> {
+    Ok(match loops.waiting(run)? {
+        Some(Waiting::Person) => (WaitsOn::Person, None),
+        Some(Waiting::Until(at)) => (WaitsOn::Time, Some(stamp(at))),
+        Some(Waiting::Reconciling) => (WaitsOn::Reconciliation, None),
+        Some(Waiting::Turn) => (WaitsOn::Turn, None),
+        Some(Waiting::Orphaned) => (WaitsOn::Orphaned, None),
+        // Driving it, or its run ended and no pass has settled it yet.
+        Some(Waiting::Driving) | None => (WaitsOn::Nothing, None),
+    })
+}
+
+/// Each feed the loop can't read, and what the always-on runx can't do for
+/// it: a feed the loop's record holds failing is shown once.
+fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Failing> {
+    let mut failing = state
+        .feeds_failing
+        .iter()
+        .map(|(feed, failing)| Failing {
+            what: FailingWhat::Feed,
+            feed: Some(feed.clone()),
+            since: failing.since.clone(),
+            why: failing.why.clone(),
+        })
+        .collect::<Vec<_>>();
+    for trouble in troubles
+        .iter()
+        .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))
+    {
+        match &trouble.feed {
+            Some(feed) if state.feeds_failing.contains_key(feed) => {}
+            feed => failing.push(Failing {
+                what: if feed.is_some() {
+                    FailingWhat::Feed
+                } else {
+                    FailingWhat::Host
+                },
+                feed: feed.clone(),
+                since: trouble.since.clone(),
+                why: trouble.why.clone(),
+            }),
+        }
+    }
+    failing
+}
+
+/// What a person may do with the loop at `state`, as its acts allow:
+/// `startable` when its file, as written, validates.
+fn can(state: &LoopState, startable: bool) -> Vec<LoopAction> {
+    let mut can = Vec::new();
+    if startable && (state.status != Status::Running || state.pending.is_some()) {
+        can.push(LoopAction::Start);
+    }
+    if state.version > 0 && !matches!(state.status, Status::Stopped { .. }) {
+        can.push(LoopAction::Stop);
+    }
+    can.extend([LoopAction::RunNow, LoopAction::Message]);
+    if matches!(state.status, Status::Paused { .. }) {
+        can.push(LoopAction::Retry);
+        if state.live.is_none() {
+            can.push(LoopAction::Skip);
+        }
+    }
+    can
+}
+
+fn notice(notice: &Notice) -> LoopNotice {
+    LoopNotice {
+        id: notice.id.clone().into(),
+        run: notice.run.clone().into(),
+        text: notice.text.clone(),
+        at: notice.at.clone(),
+        action: notice.action.clone(),
+    }
+}
+
+/// The loop's file as it runs: each trigger with how far its events are
+/// taken.
+fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopError> {
+    let inputs: JsonObject = serde_json::from_value(serde_json::Value::Object(file.inputs.clone()))
+        .map_err(|error| LoopError::Runtime(format!("the loop's inputs: {error}")))?;
+    Ok(LoopFileView {
+        calls: file.calls.to_string(),
+        brief: file.brief.clone(),
+        wakes_on: file
+            .on
+            .iter()
+            .map(|trigger| Trigger {
+                trigger: trigger.to_string(),
+                feed: match trigger {
+                    crate::Trigger::Feed { connector, feed } => {
+                        let feed = format!("{connector}/{feed}");
+                        Some(FeedRead {
+                            read_up_to: state.cursors.get(&feed).cloned(),
+                            feed,
+                        })
+                    }
+                    _ => None,
+                },
+                webhook: match trigger {
+                    crate::Trigger::Webhook { name, .. } => Some(Webhook {
+                        name: name.clone(),
+                        has_address: state.tokens.contains_key(name),
+                    }),
+                    _ => None,
+                },
+            })
+            .collect(),
+        inputs,
+        authority: file.authority.clone(),
+    })
+}

@@ -7,7 +7,9 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use chrono::{DateTime, Local, Utc};
-use runx_loops::{Ending, LoopFile, LoopName, LoopState, Loops, Status, Waiting};
+use runx_contracts::loops::{Ending, Proposal};
+use runx_contracts::views::{FailingWhat, LiveRun, LoopStateName, LoopSummary, Trigger, WaitsOn};
+use runx_loops::{LoopFile, LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
 use serde_json::{Map, Value};
 
@@ -217,13 +219,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             ))
         }
         LoopAction::Show { name: loop_name } => {
-            let loop_name = name(loop_name)?;
-            let state = loops.state(&loop_name).map_err(fail)?;
-            return Ok(Done::Text(if plan.json {
-                show_json(&loops, &loop_name, &state, workspace)?
-            } else {
-                show(&loops, &loop_name, &state, workspace)?
-            }));
+            return show(&loops, &name(loop_name)?, workspace, plan.json).map(Done::Text);
         }
         LoopAction::Start { name: loop_name } => {
             let loop_name = name(loop_name)?;
@@ -317,11 +313,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         }
     };
     crate::always_on::ring(workspace);
-    let listing = if plan.json {
-        list_json(&loops, workspace)?
-    } else {
-        list(&loops, workspace)?
-    };
+    let listing = listing(&loops, workspace, plan.json)?;
     Ok(Done::Text(match said {
         Some(said) if !plan.json => format!("{said}\n{listing}"),
         _ => listing,
@@ -424,16 +416,209 @@ fn ago(at: &str, now: DateTime<Utc>) -> String {
     }
 }
 
-fn when(at: DateTime<Utc>) -> String {
-    at.with_timezone(&Local).format("%a %H:%M").to_string()
+fn when(at: &str) -> String {
+    DateTime::parse_from_rfc3339(at).map_or_else(
+        |_| at.to_owned(),
+        |at| at.with_timezone(&Local).format("%a %H:%M").to_string(),
+    )
 }
 
-fn status(state: &LoopState) -> String {
-    match &state.status {
-        Status::New => "not started".to_owned(),
-        Status::Running => "running".to_owned(),
-        Status::Paused { why } => format!("paused: {why}"),
-        Status::Stopped { why, .. } => format!("stopped: {why}"),
+fn json<T: serde::Serialize>(view: &T) -> Result<String, String> {
+    serde_json::to_string_pretty(view)
+        .map(|text| text + "\n")
+        .map_err(|error| error.to_string())
+}
+
+/// Every loop here, as `runx loops` prints it: the view itself with
+/// `--json`, else a few lines each.
+fn listing(loops: &Loops, workspace: &WorkspaceEnv, json_out: bool) -> Result<String, String> {
+    let now = Utc::now();
+    let view = runx_loops::loops_view(loops, &crate::always_on::host(workspace), now)
+        .map_err(|error| error.to_string())?;
+    if json_out {
+        return json(&view);
+    }
+    if view.loops.is_empty() {
+        return Ok("no loops here: `runx loop new <skill> <name>` makes one\n".to_owned());
+    }
+    let mut out = String::new();
+    for summary in &view.loops {
+        let calls = summary
+            .calls
+            .as_deref()
+            .unwrap_or("(its file doesn't validate)");
+        out.push_str(&format!(
+            "{}  {calls}  {}\n",
+            summary.name,
+            state_line(summary)
+        ));
+        for line in summary_lines(summary, now) {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out.push_str(&format!("\n{}\n", view.host.status));
+    Ok(out)
+}
+
+/// One loop in full, as `runx loop show` prints it.
+fn show(
+    loops: &Loops,
+    name: &LoopName,
+    workspace: &WorkspaceEnv,
+    json_out: bool,
+) -> Result<String, String> {
+    let now = Utc::now();
+    let view = runx_loops::loop_view(loops, name, &crate::always_on::host(workspace), now)
+        .map_err(|error| error.to_string())?;
+    if json_out {
+        return json(&view);
+    }
+    let summary = &view.summary;
+    let mut out = format!("{name}: {}\n", state_line(summary));
+    if let Some(file) = &view.file {
+        out.push_str(&format!("calls {}\nbrief: {}\n", file.calls, file.brief));
+        for trigger in &file.wakes_on {
+            out.push_str(&format!(
+                "wakes on {}{}\n",
+                trigger.trigger,
+                taken(name, trigger)
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "answered for its inbox up to {}\n",
+        view.answered_through
+    ));
+    if let Some(pending) = &view.pending_revision {
+        out.push_str(&format!(
+            "a revision that widens it waits for a start: {pending}\n"
+        ));
+    }
+    for line in summary_lines(summary, now)
+        .into_iter()
+        .filter(|line| !line.starts_with("told you"))
+    {
+        out.push_str(&format!("{line}\n"));
+    }
+    for notice in &view.notices {
+        out.push_str(&format!(
+            "notice {} {}: {}\n",
+            notice.id,
+            ago(&notice.at, now),
+            notice.text
+        ));
+    }
+    for pending in &summary.proposals {
+        if let Ok(detail) = serde_json::to_string_pretty(&pending.proposal) {
+            out.push_str(&format!("{detail}\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// How the loop runs, and why when it isn't simply running or new.
+fn state_line(summary: &LoopSummary) -> String {
+    let said = match summary.state {
+        LoopStateName::New => "not started",
+        LoopStateName::Running => "running",
+        LoopStateName::Paused => "paused",
+        LoopStateName::Stopped => "stopped",
+        LoopStateName::Failing => "failing",
+        LoopStateName::CouldntRun => "couldn't run",
+        LoopStateName::NotReady => "not ready",
+    };
+    match &summary.why {
+        Some(why) => format!("{said}: {why}"),
+        None => said.to_owned(),
+    }
+}
+
+/// A loop's summary, a line each: its live wake, its last run, what it
+/// can't do, when it's next due, the person's open runs, what it last told
+/// them and what it proposes.
+fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
+    let name = &summary.name;
+    let mut lines = Vec::new();
+    if let Some(live) = &summary.live {
+        lines.push(live_line(live, now));
+    }
+    if let Some(last) = &summary.last {
+        lines.push(format!(
+            "last run {}: {} {}",
+            last.run,
+            ending(&last.ending),
+            ago(&last.at, now)
+        ));
+    }
+    for failing in &summary.failing {
+        lines.push(match (&failing.what, &failing.feed) {
+            (FailingWhat::Feed, Some(feed)) => format!(
+                "can't read feed {feed} since {}: {}",
+                failing.since, failing.why
+            ),
+            _ => format!(
+                "the always-on runx can't serve it since {}: {}",
+                failing.since, failing.why
+            ),
+        });
+    }
+    if let Some(retry) = &summary.retry_at {
+        lines.push(format!("tries again: {}", when(retry)));
+    }
+    if let Some(next) = &summary.next_wake {
+        lines.push(format!("next due: {}", when(next)));
+    }
+    for open in &summary.open {
+        lines.push(format!(
+            "{} is open: {} (`runx resume {}`)",
+            open.method, open.run, open.run
+        ));
+    }
+    if let Some(notice) = &summary.notice {
+        let action = notice
+            .action
+            .as_ref()
+            .map(|action| format!(" -> `runx run {name} {}`", action.method))
+            .unwrap_or_default();
+        lines.push(format!("told you: {}{action}", notice.text));
+    }
+    for pending in &summary.proposals {
+        let answer = if pending.outdated {
+            format!(
+                "made against a revision the loop no longer runs: `runx loop decline {name} {}`",
+                pending.id
+            )
+        } else {
+            format!("`runx loop accept {name} {}`", pending.id)
+        };
+        lines.push(format!(
+            "proposes {}: {} ({answer})",
+            pending.id,
+            proposal_line(&pending.proposal)
+        ));
+    }
+    lines
+}
+
+/// The loop's live wake as the person reads it: one waiting on them says so,
+/// and how to answer it.
+fn live_line(live: &LiveRun, now: DateTime<Utc>) -> String {
+    let run = &live.run;
+    let since = ago(&live.since, now);
+    match live.waits_on {
+        WaitsOn::Person => format!("waits on you since {since}: {run} (`runx resume {run}`)"),
+        WaitsOn::Time => format!(
+            "waits until {}: {run}",
+            live.until.as_deref().map_or_else(String::new, when)
+        ),
+        WaitsOn::Reconciliation => {
+            format!("waits while runx finds out how an effect ended: {run}")
+        }
+        WaitsOn::Turn => format!("waits on its model's turn, which runx drives next: {run}"),
+        WaitsOn::Orphaned => {
+            format!("its process stopped mid-run, and runx takes it up again: {run}")
+        }
+        WaitsOn::Nothing => format!("working: {run} since {since}"),
     }
 }
 
@@ -456,308 +641,30 @@ fn ending(ending: &Ending) -> String {
     }
 }
 
-/// Every loop here, a few lines each: what it calls, its state, its last
-/// run, its next wake, and what waits on the person.
-fn list(loops: &Loops, workspace: &WorkspaceEnv) -> Result<String, String> {
-    let names = loops.names().map_err(|error| error.to_string())?;
-    if names.is_empty() {
-        return Ok("no loops here: `runx loop new <skill> <name>` makes one\n".to_owned());
-    }
-    let now = Utc::now();
-    let mut out = String::new();
-    for name in names {
-        let state = loops.state(&name).map_err(|error| error.to_string())?;
-        let calls = loops.file(&name).ok().flatten().map_or_else(
-            || "(its file doesn't validate)".to_owned(),
-            |file| file.calls.to_string(),
-        );
-        out.push_str(&format!("{name}  {calls}  {}\n", status(&state)));
-        if let Some(live) = live_line(loops, &state, now)? {
-            out.push_str(&format!("  {live}\n"));
-        }
-        if let Some(last) = &state.last {
-            out.push_str(&format!(
-                "  last: {} {}\n",
-                ending(&last.ending),
-                ago(&last.at, now)
-            ));
-        }
-        for line in failing(&state, &troubles_of(workspace, &name)) {
-            out.push_str(&format!("  {line}\n"));
-        }
-        if let Some(retry) = state.retry_at {
-            out.push_str(&format!("  tries again: {}\n", when(retry)));
-        }
-        if let Some(next) = loops.next(&name, now).map_err(|error| error.to_string())? {
-            out.push_str(&format!("  next due: {}\n", when(next)));
-        }
-        for person in state.people.values() {
-            out.push_str(&format!(
-                "  {} is open: {} (`runx resume {}`)\n",
-                person.method, person.run, person.run
-            ));
-        }
-        if let Some(notice) = state.notices.last() {
-            let action = notice
-                .action
-                .as_ref()
-                .map(|action| format!(" -> `runx run {name} {}`", action.method))
-                .unwrap_or_default();
-            out.push_str(&format!("  told you: {}{action}\n", notice.text));
-        }
-        for pending in state.proposals.values() {
-            let answer = if state.outdated(pending) {
-                format!(
-                    "made against a revision the loop no longer runs: `runx loop decline {name} {}`",
-                    pending.id
-                )
-            } else {
-                format!("`runx loop accept {name} {}`", pending.id)
-            };
-            out.push_str(&format!(
-                "  proposes: {} ({answer})\n",
-                proposal_line(&pending.proposal)
-            ));
-        }
-    }
-    let serving = crate::always_on::status_line(workspace);
-    out.push_str(&format!("\n{serving}\n"));
-    Ok(out)
-}
-
-fn proposal_line(proposal: &runx_loops::Proposal) -> String {
+fn proposal_line(proposal: &Proposal) -> String {
     match proposal {
-        runx_loops::Proposal::Change { why, .. } => format!("a change: {why}"),
-        runx_loops::Proposal::NewLoop { name, why, .. } => format!("a new loop {name}: {why}"),
-        runx_loops::Proposal::Wake { why, .. } => format!("a wake: {why}"),
-        runx_loops::Proposal::Notice { text, .. } => text.clone(),
-        runx_loops::Proposal::Done { why } => format!("done: {why}"),
+        Proposal::Change { why, .. } => format!("a change: {why}"),
+        Proposal::NewLoop { name, why, .. } => format!("a new loop {name}: {why}"),
+        Proposal::Wake { why, .. } => format!("a wake: {why}"),
+        Proposal::Notice { text, .. } => text.clone(),
+        Proposal::Done { why } => format!("done: {why}"),
     }
-}
-
-/// One loop in full: its state, its notices and what it proposes.
-/// What the loop can't do now, a line each: why it couldn't run, each feed
-/// it can't read, and what the always-on runx can't do for it.
-fn failing(state: &LoopState, troubles: &[crate::always_on::Trouble]) -> Vec<String> {
-    let mut lines = Vec::new();
-    if let Some(why) = &state.couldnt {
-        lines.push(format!("couldn't run: {why}"));
-    }
-    for (feed, failing) in &state.feeds_failing {
-        lines.push(format!(
-            "can't read feed {feed} since {}: {}",
-            failing.since, failing.why
-        ));
-    }
-    for trouble in troubles {
-        match &trouble.feed {
-            Some(feed) if state.feeds_failing.contains_key(feed) => {}
-            Some(feed) => lines.push(format!(
-                "can't read feed {feed} since {}: {}",
-                trouble.since, trouble.why
-            )),
-            None => lines.push(format!(
-                "the always-on runx can't serve it since {}: {}",
-                trouble.since, trouble.why
-            )),
-        }
-    }
-    lines
-}
-
-/// What the always-on runx can't do for loop `name` of `workspace` now.
-fn troubles_of(workspace: &WorkspaceEnv, name: &LoopName) -> Vec<crate::always_on::Trouble> {
-    let here = workspace.location().workspace;
-    crate::always_on::troubles(workspace)
-        .into_iter()
-        .filter(|trouble| {
-            trouble.workspace == here && trouble.loop_name.as_deref() == Some(name.as_str())
-        })
-        .collect()
-}
-
-fn show(
-    loops: &Loops,
-    name: &LoopName,
-    state: &LoopState,
-    workspace: &WorkspaceEnv,
-) -> Result<String, String> {
-    let now = Utc::now();
-    let mut out = format!("{name}: {}\n", status(state));
-    for line in failing(state, &troubles_of(workspace, name)) {
-        out.push_str(&format!("{line}\n"));
-    }
-    if let Some(file) = state.active_file().and_then(Result::ok) {
-        out.push_str(&format!("calls {}\nbrief: {}\n", file.calls, file.brief));
-        for trigger in &file.on {
-            out.push_str(&format!(
-                "wakes on {trigger}{}\n",
-                taken(name, trigger, state)
-            ));
-        }
-    }
-    out.push_str(&format!(
-        "answered for its inbox up to {}\n",
-        state.position
-    ));
-    if let Some(live) = live_line(loops, state, now)? {
-        out.push_str(&format!("{live}\n"));
-    }
-    if let Some(pending) = &state.pending {
-        out.push_str(&format!(
-            "a revision that widens it waits for a start: {pending}\n"
-        ));
-    }
-    if let Some(last) = &state.last {
-        out.push_str(&format!(
-            "last run {}: {} {}\n",
-            last.run,
-            ending(&last.ending),
-            ago(&last.at, now)
-        ));
-    }
-    for notice in &state.notices {
-        out.push_str(&format!(
-            "notice {} {}: {}\n",
-            notice.id,
-            ago(&notice.at, now),
-            notice.text
-        ));
-    }
-    for pending in state.proposals.values() {
-        out.push_str(&format!(
-            "proposal {}{}: {}\n",
-            pending.id,
-            if state.outdated(pending) {
-                ", made against a revision the loop no longer runs, so only declined"
-            } else {
-                ""
-            },
-            proposal_line(&pending.proposal)
-        ));
-        if let Ok(detail) = serde_json::to_string_pretty(&pending.proposal) {
-            out.push_str(&format!("{detail}\n"));
-        }
-    }
-    Ok(out)
 }
 
 /// How far a trigger's events are taken: a feed's cursor, or whether a
 /// webhook has an address yet.
-fn taken(name: &LoopName, trigger: &runx_loops::Trigger, state: &LoopState) -> String {
-    match trigger {
-        runx_loops::Trigger::Feed { connector, feed } => state
-            .cursors
-            .get(&format!("{connector}/{feed}"))
-            .map_or_else(
-                || ", read from its start".to_owned(),
-                |cursor| format!(", read up to {cursor}"),
-            ),
-        runx_loops::Trigger::Webhook { name: webhook, .. }
-            if !state.tokens.contains_key(webhook) =>
-        {
-            format!(", which has no address yet: `runx loop token {name} {webhook}` gives one")
-        }
+fn taken(name: &LoopName, trigger: &Trigger) -> String {
+    if let Some(feed) = &trigger.feed {
+        return feed.read_up_to.as_ref().map_or_else(
+            || ", read from its start".to_owned(),
+            |cursor| format!(", read up to {cursor}"),
+        );
+    }
+    match &trigger.webhook {
+        Some(webhook) if !webhook.has_address => format!(
+            ", which has no address yet: `runx loop token {name} {}` gives one",
+            webhook.name
+        ),
         _ => String::new(),
     }
-}
-
-/// What the loop's live wake waits on, or `None` when it has none, or its
-/// run ended and no pass has settled it yet.
-fn live_waiting(loops: &Loops, state: &LoopState) -> Result<Option<Waiting>, String> {
-    state.live.as_ref().map_or(Ok(None), |live| {
-        loops.waiting(&live.run).map_err(|error| error.to_string())
-    })
-}
-
-/// The loop's live wake as the person reads it: one waiting on them says so,
-/// and how to answer it.
-fn live_line(
-    loops: &Loops,
-    state: &LoopState,
-    now: DateTime<Utc>,
-) -> Result<Option<String>, String> {
-    let Some(live) = &state.live else {
-        return Ok(None);
-    };
-    let since = ago(&live.at, now);
-    Ok(Some(match live_waiting(loops, state)? {
-        Some(Waiting::Person) => format!(
-            "waits on you since {since}: {} (`runx resume {}`)",
-            live.run, live.run
-        ),
-        Some(Waiting::Until(at)) => format!("waits until {}: {}", when(at), live.run),
-        Some(Waiting::Reconciling) => format!(
-            "waits while runx finds out how an effect ended: {}",
-            live.run
-        ),
-        _ => format!("working: {} since {since}", live.run),
-    }))
-}
-
-fn show_json(
-    loops: &Loops,
-    name: &LoopName,
-    state: &LoopState,
-    workspace: &WorkspaceEnv,
-) -> Result<String, String> {
-    serde_json::to_string_pretty(&view(loops, name, state, workspace)?)
-        .map_err(|error| error.to_string())
-}
-
-fn view(
-    loops: &Loops,
-    name: &LoopName,
-    state: &LoopState,
-    workspace: &WorkspaceEnv,
-) -> Result<Value, String> {
-    // The live wake, and what it waits on while it waits: the person, a
-    // time, or how an effect ended.
-    let waiting = live_waiting(loops, state)?;
-    let live = state.live.as_ref().map(|live| {
-        let mut view = Map::new();
-        view.insert("run".to_owned(), Value::from(live.run.clone()));
-        view.insert("since".to_owned(), Value::from(live.at.clone()));
-        let waits_on = match &waiting {
-            Some(Waiting::Person) => Some("person"),
-            Some(Waiting::Until(at)) => {
-                view.insert("until".to_owned(), Value::from(at.to_rfc3339()));
-                Some("time")
-            }
-            Some(Waiting::Reconciling) => Some("reconciliation"),
-            _ => None,
-        };
-        if let Some(waits_on) = waits_on {
-            view.insert("waits_on".to_owned(), Value::from(waits_on));
-        }
-        Value::Object(view)
-    });
-    Ok(serde_json::json!({
-        "loop": name.as_str(),
-        "status": status(state),
-        "calls": state.active_file().and_then(Result::ok).map(|file| file.calls.to_string()),
-        "position": state.position,
-        "live": live,
-        "last": state.last.as_ref().map(|last| serde_json::json!({"run": last.run, "ending": last.ending, "at": last.at})),
-        "couldnt": state.couldnt,
-        "feeds_failing": state.feeds_failing,
-        "host_troubles": troubles_of(workspace, name),
-        "next_wake": loops.next(name, Utc::now()).map_err(|error| error.to_string())?,
-        "notices": state.notices.iter().map(|notice| serde_json::json!({"id": notice.id, "text": notice.text, "action": notice.action, "at": notice.at})).collect::<Vec<_>>(),
-        "proposals": state.proposals.values().map(|pending| serde_json::json!({"id": pending.id, "proposal": pending.proposal, "revision": pending.revision, "outdated": state.outdated(pending)})).collect::<Vec<_>>(),
-        "open": state.people.values().map(|person| serde_json::json!({"method": person.method, "run": person.run})).collect::<Vec<_>>(),
-        "cursors": state.cursors,
-        "webhooks_with_addresses": state.tokens.keys().collect::<Vec<_>>(),
-    }))
-}
-
-fn list_json(loops: &Loops, workspace: &WorkspaceEnv) -> Result<String, String> {
-    let mut all = Vec::new();
-    for name in loops.names().map_err(|error| error.to_string())? {
-        let state = loops.state(&name).map_err(|error| error.to_string())?;
-        all.push(view(loops, &name, &state, workspace)?);
-    }
-    serde_json::to_string_pretty(&serde_json::json!({"schema": "runx.loops.v1", "loops": all}))
-        .map(|text| text + "\n")
-        .map_err(|error| error.to_string())
 }

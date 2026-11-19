@@ -9,6 +9,16 @@ export type ActAddressContract = {
 /** What kind of act a governed call is. */
 export type ActFormContract = "observation" | "reply" | "review";
 
+/** A notice's action: a person's run of `method` with `inputs`. */
+export type ActionContract = {
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  /** The button's words. */
+  readonly label?: string;
+  readonly method: string;
+};
+
 /** Who did something. */
 export type ActorContract = {
   readonly client: string;
@@ -1028,6 +1038,32 @@ export type EmbeddedOfferVersionBindingContract = {
   readonly version: string;
 };
 
+/** How a run that held a loop's events ended, as §7 judges it: by its state, what it changed and who ended it. */
+export type EndingContract = {
+  readonly as: "answered";
+  readonly outcome: string;
+} | {
+  readonly as: "closed";
+  readonly outcome: string;
+} | {
+  readonly as: "refused";
+  readonly outcome: string;
+  readonly reason: string;
+} | {
+  readonly as: "failed";
+  readonly outcome: string;
+  readonly why?: string;
+} | {
+  readonly as: "failed_after_change";
+  readonly changed: number;
+  readonly outcome: string;
+  readonly why?: string;
+} | {
+  readonly as: "unavailable";
+  readonly outcome: string;
+  readonly why?: string;
+};
+
 export type EnvironmentReadinessContract = {
   readonly missing?: readonly string[];
   readonly status: EnvironmentReadinessStatusContract;
@@ -1139,6 +1175,18 @@ export type ExternalLedgerNotRequestedContract = "not_requested";
 /** The kinds of thing outside runx a connector's locators name: what its declared references classify and what its operations produce. */
 export type ExternalReferenceKindContract = "thread" | "comment" | "event" | "tracking_item" | "change_request" | "repository" | "external_url";
 
+/** Something a loop can't do now. */
+export type FailingContract = {
+  /** The feed, `<connector>/<feed>`, when it's a feed that fails. */
+  readonly feed?: string;
+  readonly since: string;
+  readonly what: FailingWhatContract;
+  readonly why: string;
+};
+
+/** What of a loop fails, beside a wake it couldn't run, which its state says. */
+export type FailingWhatContract = "feed" | "host";
+
 /** Where a feed's cursor goes in and comes back: the read's input that takes it, and the result field holding the next. */
 export type FeedCursorContract = {
   readonly input: string;
@@ -1149,6 +1197,14 @@ export type FeedCursorContract = {
 export type FeedEventsContract = {
   readonly id: string;
   readonly result: string;
+};
+
+/** How far a loop's feed is read. */
+export type FeedReadContract = {
+  /** `<connector>/<feed>`. */
+  readonly feed: string;
+  /** Its cursor; absent while it's read from its start. */
+  readonly read_up_to?: string;
 };
 
 /** One file `fs.apply_bundle` deleted, or found already absent. */
@@ -1390,6 +1446,13 @@ export type HostEvidenceContract = {
   readonly results: EvalResultsContract;
 };
 
+/** Whether the always-on runx is on for this workspace. */
+export type HostStatusContract = {
+  readonly on: boolean;
+  /** How it stands, in its own words, as `runx status` says it. */
+  readonly status: string;
+};
+
 /** How one credential authenticates a request. */
 export type HttpAuthContract = {
   readonly field?: string;
@@ -1580,6 +1643,13 @@ export type IntentContract = {
   readonly purpose: string;
 };
 
+/** How the loop's run last settled. */
+export type LastRunContract = {
+  readonly at: string;
+  readonly ending: EndingContract;
+  readonly run: string;
+};
+
 /** A release: the leased credential, whose resource is gone. */
 export type LeaseReleaseContract = {
   readonly release: string;
@@ -1609,6 +1679,15 @@ export type LineageContract = {
   readonly children: readonly ReferenceContract[];
   /** The receipt of the source run whose result a reused call settled with, which names that run and verifies on its own (reuse, D32). Absent when nothing was reused, so no other receipt changes. */
   readonly reused_from?: string;
+};
+
+/** The wake whose run works the loop now, and what it waits on. */
+export type LiveRunContract = {
+  readonly run: string;
+  readonly since: string;
+  /** When it waits for a time, that time. */
+  readonly until?: string;
+  readonly waits_on: WaitsOnContract;
 };
 
 /** One method of a loaded skill, as a model chooses it. */
@@ -1652,6 +1731,106 @@ export type LocalPlacementContract = {
   /** Required when any operation uses an `mcp` implementation. */
   readonly mcp_server?: McpServerContract;
 };
+
+/** What a person may do with a loop now. */
+export type LoopActionContract = "start" | "stop" | "run_now" | "message" | "retry" | "skip";
+
+/** A loop's file as it runs: what it calls, its brief, what wakes it and how far each is taken, and its inputs. */
+export type LoopFileViewContract = {
+  /** The saved authority its runs act under, when it names one. */
+  readonly authority?: string;
+  readonly brief: string;
+  readonly calls: string;
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  readonly wakes_on?: readonly TriggerContract[];
+};
+
+/** Something a run told the person, with the action it offers. */
+export type LoopNoticeContract = {
+  readonly action?: ActionContract;
+  readonly at: string;
+  readonly id: string;
+  readonly run: string;
+  readonly text: string;
+};
+
+/** A change or a new loop a run proposed, waiting on the person. */
+export type LoopProposalContract = {
+  readonly at: string;
+  readonly id: string;
+  /** Made against a revision the loop no longer runs, so only declined. */
+  readonly outdated: boolean;
+  readonly proposal: ProposalContract;
+  readonly run: string;
+};
+
+/** Whether a loop runs, as a person reads it. */
+export type LoopStateNameContract = "new" | "running" | "paused" | "stopped" | "failing" | "couldnt_run" | "not_ready";
+
+/** A loop as its listing shows it, and what may be done with it now. */
+export type LoopSummaryContract = {
+  /** Its brief's first line. */
+  readonly brief?: string;
+  /** The entry method it calls, `<skill>#<method>`; absent when no file of it validates. */
+  readonly calls?: string;
+  /** What may be done with it now. */
+  readonly can: readonly LoopActionContract[];
+  /** What it can't do now, each with since when and why. */
+  readonly failing?: readonly FailingContract[];
+  readonly last?: LastRunContract;
+  readonly live?: LiveRunContract;
+  readonly name: string;
+  /** When it next wakes by itself. */
+  readonly next_wake?: string;
+  /** The latest thing a run told the person. */
+  readonly notice?: LoopNoticeContract;
+  /** The person's own runs on it still open. */
+  readonly open?: readonly OpenRunContract[];
+  /** Changes and new loops its runs proposed, waiting on the person. */
+  readonly proposals?: readonly LoopProposalContract[];
+  /** When a wake it couldn't run or that failed is tried again. */
+  readonly retry_at?: string;
+  readonly state: LoopStateNameContract;
+  /** How many of its runs wait on the person. */
+  readonly waiting: number;
+  /** Why it's paused, stopped, failing, couldn't run or isn't ready. */
+  readonly why?: string;
+};
+
+/** `runx loops --json`: every loop of a workspace. */
+export type LoopsViewContract = {
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** Whether the always-on runx is on to wake them. */
+  readonly host: HostStatusContract;
+  readonly loops: readonly LoopSummaryContract[];
+  readonly schema: LoopsViewSchemaContract;
+};
+
+export type LoopsViewSchemaContract = "runx.loops.v1";
+
+/** `runx loop show <loop> --json`: one loop in full. */
+export type LoopViewContract = {
+  /** The inbox position it has answered for. */
+  readonly answered_through: number;
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** The file it runs; absent when it runs none that validates. */
+  readonly file?: LoopFileViewContract;
+  /** Every notice it keeps, newest last; its summary holds the latest. */
+  readonly notices?: readonly LoopNoticeContract[];
+  /** A revision of its file that widens what it may do, waiting for a start. */
+  readonly pending_revision?: string;
+  readonly schema: LoopViewSchemaContract;
+  /** The loop as its listing shows it. */
+  readonly summary: LoopSummaryContract;
+};
+
+export type LoopViewSchemaContract = "runx.loop.v1";
 
 /** One requested receipt `receipt.proof` found. */
 export type MatchedReceiptContract = {
@@ -1837,6 +2016,14 @@ export type OfferVersionBindingContract = {
   readonly profile_digest: string;
   /** The package version the offer is sold at. */
   readonly version: string;
+};
+
+/** A person's own run on a loop, still open, and what it waits on. */
+export type OpenRunContract = {
+  readonly method: string;
+  readonly run: string;
+  readonly until?: string;
+  readonly waits_on: WaitsOnContract;
 };
 
 export type OperationalPolicyContract = {
@@ -2358,6 +2545,37 @@ export type ProjectBindingContract = {
 };
 
 export type ProofKindContract = "effect_evidence" | "effect_finality" | "credential_resolution";
+
+/** What a run may propose to its loop (§8), as its `loop` output holds it. */
+export type ProposalContract = {
+  readonly at: string;
+  readonly kind: "wake";
+  readonly why: string;
+} | {
+  readonly action?: ActionContract;
+  readonly kind: "notice";
+  readonly text: string;
+} | {
+  readonly kind: "done";
+  readonly why: string;
+} | {
+  readonly brief?: string;
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  readonly kind: "change";
+  readonly why: string;
+} | {
+  readonly brief: string;
+  readonly calls: string;
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  readonly kind: "new_loop";
+  readonly name: string;
+  readonly on?: readonly unknown[];
+  readonly why: string;
+};
 
 /** One input/output provenance edge. */
 export type ProvenanceEntryContract = {
@@ -3912,6 +4130,16 @@ export type ToolProcessContract = {
   readonly timeout_seconds?: number;
 };
 
+/** One thing that wakes a loop, and how far its events are taken. */
+export type TriggerContract = {
+  /** A feed, and how far it's read. */
+  readonly feed?: FeedReadContract;
+  /** The trigger in its file's words. */
+  readonly trigger: string;
+  /** A webhook, and whether it has an address yet. */
+  readonly webhook?: WebhookContract;
+};
+
 /** How far the registry vouches for a publisher: runx's own packages, a publisher it verified, or anyone's. */
 export type TrustTierContract = "first_party" | "verified" | "community";
 
@@ -4212,6 +4440,15 @@ export type WaitedRequestContract = {
   readonly address: string;
   readonly request: ResolutionRequestContract;
   readonly request_digest: string;
+};
+
+/** What a run waits on. */
+export type WaitsOnContract = "nothing" | "person" | "time" | "reconciliation" | "turn" | "orphaned";
+
+/** A loop's webhook, by its name. */
+export type WebhookContract = {
+  readonly has_address: boolean;
+  readonly name: string;
 };
 
 /** The runtime's guarded public web read: one URL fetched with GET, redirects admitted against the call's host allowlist, private networks refused, the body bounded and extracted as text, metadata or links. */

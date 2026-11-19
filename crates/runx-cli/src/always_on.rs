@@ -29,7 +29,7 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
-use runx_loops::{Feed, LoopName};
+use runx_loops::{Feed, LoopName, Trouble};
 use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 use serde::{Deserialize, Serialize};
 
@@ -247,6 +247,23 @@ fn login_unit(workspace: &WorkspaceEnv) -> Option<crate::at_login::Unit> {
 
 /// A line saying whether runx is on, and when it is, how the local model it
 /// keeps up stands; then whether it comes on at login.
+/// The always-on runx as a view of `workspace` reads it: whether it's on,
+/// in its own words, and what it can't do for the workspace.
+pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
+    let dir = dir(workspace);
+    let here = workspace.location().workspace;
+    runx_loops::Host {
+        status: runx_contracts::views::HostStatus {
+            on: read_serving(&dir).is_some() && running(&dir),
+            status: status_line(workspace),
+        },
+        troubles: troubles(workspace)
+            .into_iter()
+            .filter(|trouble| trouble.workspace == here)
+            .collect(),
+    }
+}
+
 pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
     let dir = dir(workspace);
     let on = match read_serving(&dir).filter(|_| running(&dir)) {
@@ -267,7 +284,7 @@ pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
     let binary = std::env::current_exe().unwrap_or_default();
     let troubles = troubles(workspace)
         .iter()
-        .map(|trouble| format!("\n  {}", trouble.line()))
+        .map(|trouble| format!("\n  {}", trouble_line(trouble)))
         .collect::<String>();
     format!(
         "{on}{troubles}\n{}",
@@ -367,36 +384,23 @@ struct Bell {
     home: PathBuf,
 }
 
-/// What the always-on runx couldn't do for a workspace, one of its loops
-/// or a loop's feed, and why, until it does: `runx status` and `runx loops`
-/// show it, so nothing it can't do is in its log alone.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Trouble {
-    pub workspace: PathBuf,
-    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
-    pub loop_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feed: Option<String>,
-    pub why: String,
-    pub since: String,
-}
-
-impl Trouble {
-    /// The trouble as a line of `runx status`.
-    fn line(&self) -> String {
-        let workspace = self.workspace.display();
-        let since = &self.since;
-        match (&self.loop_name, &self.feed) {
-            (Some(name), Some(feed)) => format!(
-                "{name} in {workspace} can't read feed {feed} (since {since}): {}",
-                self.why
-            ),
-            (Some(name), None) => format!(
-                "{name} in {workspace} can't be served (since {since}): {}",
-                self.why
-            ),
-            _ => format!("{workspace} can't be served (since {since}): {}", self.why),
-        }
+/// A trouble as a line of `runx status`.
+fn trouble_line(trouble: &Trouble) -> String {
+    let workspace = trouble.workspace.display();
+    let since = &trouble.since;
+    match (&trouble.loop_name, &trouble.feed) {
+        (Some(name), Some(feed)) => format!(
+            "{name} in {workspace} can't read feed {feed} (since {since}): {}",
+            trouble.why
+        ),
+        (Some(name), None) => format!(
+            "{name} in {workspace} can't be served (since {since}): {}",
+            trouble.why
+        ),
+        _ => format!(
+            "{workspace} can't be served (since {since}): {}",
+            trouble.why
+        ),
     }
 }
 
@@ -1021,7 +1025,7 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::sync::{Arc, Condvar, Mutex};
 
-    use super::{Bell, Ringer, Trouble, answer};
+    use super::{Bell, Ringer, Trouble, answer, trouble_line};
 
     type Tested<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -1059,7 +1063,7 @@ mod tests {
         let first = kept()?;
         assert_eq!(first.len(), 1);
         assert_eq!(
-            first[0].line(),
+            trouble_line(&first[0]),
             format!(
                 "outreach in /work/acme can't read feed mail/events (since {}): no term covers it",
                 first[0].since

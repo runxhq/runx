@@ -28,6 +28,7 @@ pub mod input_digest;
 pub mod javascript_worker;
 pub mod json;
 pub mod list;
+pub mod loops;
 pub mod maturity;
 pub mod native_packets;
 pub mod operational_policy;
@@ -56,6 +57,7 @@ pub mod skill_output;
 pub mod source_packet;
 pub mod tools;
 pub mod verdict;
+pub mod views;
 pub mod work_outcome;
 pub mod x402;
 

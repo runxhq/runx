@@ -78,7 +78,9 @@ struct Bound {
     method: String,
 }
 
-pub(crate) fn stamp(at: DateTime<Utc>) -> String {
+/// A time as a loop's records write it.
+#[must_use]
+pub fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -273,29 +275,29 @@ impl Loops {
         Ok(())
     }
 
-    /// The file loop `name` runs: its active revision's, else its file as
-    /// written, when it validates.
-    pub fn file(&self, name: &LoopName) -> Result<Option<LoopFile>, LoopError> {
-        let state = self.read(name)?;
+    /// The file loop `name`, at `state`, runs: its active revision's, else
+    /// its file as written, refused in its own words when it doesn't
+    /// validate; none when it has neither.
+    pub fn file(&self, name: &LoopName, state: &LoopState) -> Result<Option<LoopFile>, LoopError> {
         if let Some(file) = state.active_file() {
             return file.map(Some);
         }
-        Ok(self.written(name)?.and_then(|written| written.file.ok()))
+        self.written(name)?.map(|written| written.file).transpose()
     }
 
-    /// When loop `name` is next due, when it runs: its next clock time, a
-    /// proposed wake, or a retry of events waiting.
+    /// When loop `name`, at `state`, is next due, when it runs: its next
+    /// clock time, a proposed wake, or a retry of events waiting.
     pub fn next(
         &self,
         name: &LoopName,
+        state: &LoopState,
         now: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
-        let state = self.read(name)?;
         if state.status != Status::Running {
             return Ok(None);
         }
         match state.active_file().transpose()? {
-            Some(file) => self.next_due(name, &state, &file, now),
+            Some(file) => self.next_due(name, state, &file, now),
             None => Ok(None),
         }
     }

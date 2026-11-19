@@ -1,0 +1,38 @@
+{
+  "$id": "https://schemas.runx.ai/runx/loops/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx loops --json`: every loop of a workspace.",
+  "properties": {
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "host": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HostStatus",
+      "description": "Whether the always-on runx is on to wake them."
+    },
+    "loops": {
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopsViewSchema"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "loops",
+    "host"
+  ],
+  "title": "LoopsView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.loops.v1"
+}

@@ -134,10 +134,10 @@ runx's loops meet them in code:
 - A wake takes at most `policy.batch` events and `policy.batch_bytes` of
   them.
 - Nothing a loop can't do is in a log alone. `runx loops` and `runx loop
-  show` say why it couldn't run, each feed it can't read and since when
-  (`feeds_failing` in `--json`), and what the always-on runx can't do for it
-  (`host_troubles`); each clears once it works. `runx status` lists all the
-  always-on runx can't do, a workspace it can't read among them.
+  show` say why it couldn't run (its `state` and `why` in `--json`), and
+  each feed it can't read and what the always-on runx can't do for it, with
+  since when (`failing`); each clears once it works. `runx status` lists all
+  the always-on runx can't do, a workspace it can't read among them.
 
 ## What Belongs Where
 

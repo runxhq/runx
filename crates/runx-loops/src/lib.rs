@@ -18,6 +18,7 @@ mod proposals;
 mod records;
 mod state;
 mod store;
+mod view;
 mod webhooks;
 
 use std::collections::BTreeMap;
@@ -30,12 +31,13 @@ pub use file::{
     Calls, DayZone, LOOPS_DIR, Late, LoopFile, LoopName, OnFailure, Policy, Span, Spend, Trigger,
     digest,
 };
-pub use pass::{Passed, Waiting};
+pub use pass::{Passed, Waiting, stamp};
 pub use records::{Action, Ending, HOST, InboxEvent, Proposal, RecordEvent};
 pub use state::{
     Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
     Status,
 };
+pub use view::{Host, Trouble, loop_view, loops_view};
 
 use runx_runtime::orchestrator::LocalOrchestrator;
 use runx_runtime::{HostName, HostStreamError, HostStreams};
@@ -174,6 +176,12 @@ impl Loops {
             }
         }
         Ok(names.into_iter().collect())
+    }
+
+    /// The store the loops are kept in, by its path, and the sequence of its
+    /// latest commit: a read after it holds every commit up to it.
+    pub fn position(&self) -> Result<(String, u64), LoopError> {
+        Ok(self.streams.position()?)
     }
 
     /// Loop `name`'s state, folded from its record.

@@ -1364,6 +1364,28 @@ export const runxSchemaArtifacts = {
         "title": "ActForm",
         "type": "string"
       },
+      "Action": {
+        "additionalProperties": false,
+        "description": "A notice's action: a person's run of `method` with `inputs`.",
+        "properties": {
+          "inputs": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "label": {
+            "description": "The button's words.",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "Action",
+        "type": "object"
+      },
       "Actor": {
         "anyOf": [
           {
@@ -3896,6 +3918,138 @@ export const runxSchemaArtifacts = {
         "title": "EmbeddedOfferVersionBinding",
         "type": "object"
       },
+      "Ending": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "Sealed by its own answer: the loop moves past its batch.",
+            "properties": {
+              "as": {
+                "const": "answered",
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sealed by the person: the loop moves past its batch, their skip.",
+            "properties": {
+              "as": {
+                "const": "closed",
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sealed by admission's refusal: the loop pauses for the person.",
+            "properties": {
+              "as": {
+                "const": "refused",
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "outcome",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Failed, killed or timed out having changed nothing: tried again on the retry ladder.",
+            "properties": {
+              "as": {
+                "const": "failed",
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Failed, killed or timed out after changing something: the loop pauses for the person to retry or skip.",
+            "properties": {
+              "as": {
+                "const": "failed_after_change",
+                "type": "string"
+              },
+              "changed": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "outcome",
+              "changed"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Its model couldn't be reached or answered nothing usable, having changed nothing: the loop couldn't run, which is no failure of its skill, and it's tried again later on the batch it held.",
+            "properties": {
+              "as": {
+                "const": "unavailable",
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "How a run that held a loop's events ended, as §7 judges it: by its state, what it changed and who ended it.",
+        "title": "Ending"
+      },
       "EnvironmentReadiness": {
         "additionalProperties": false,
         "properties": {
@@ -4258,6 +4412,41 @@ export const runxSchemaArtifacts = {
         "title": "ExternalReferenceKind",
         "type": "string"
       },
+      "Failing": {
+        "additionalProperties": false,
+        "description": "Something a loop can't do now.",
+        "properties": {
+          "feed": {
+            "description": "The feed, `<connector>/<feed>`, when it's a feed that fails.",
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/FailingWhat"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "what",
+          "since",
+          "why"
+        ],
+        "title": "Failing",
+        "type": "object"
+      },
+      "FailingWhat": {
+        "description": "What of a loop fails, beside a wake it couldn't run, which its state says.",
+        "enum": [
+          "feed",
+          "host"
+        ],
+        "title": "FailingWhat",
+        "type": "string"
+      },
       "FeedCursor": {
         "additionalProperties": false,
         "description": "Where a feed's cursor goes in and comes back: the read's input that takes it, and the result field holding the next.",
@@ -4296,6 +4485,25 @@ export const runxSchemaArtifacts = {
           "id"
         ],
         "title": "FeedEvents",
+        "type": "object"
+      },
+      "FeedRead": {
+        "additionalProperties": false,
+        "description": "How far a loop's feed is read.",
+        "properties": {
+          "feed": {
+            "description": "`<connector>/<feed>`.",
+            "type": "string"
+          },
+          "read_up_to": {
+            "description": "Its cursor; absent while it's read from its start.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feed"
+        ],
+        "title": "FeedRead",
         "type": "object"
       },
       "FileAppliedDelete": {
@@ -4566,6 +4774,25 @@ export const runxSchemaArtifacts = {
           "results"
         ],
         "title": "HostEvidence",
+        "type": "object"
+      },
+      "HostStatus": {
+        "additionalProperties": false,
+        "description": "Whether the always-on runx is on for this workspace.",
+        "properties": {
+          "on": {
+            "type": "boolean"
+          },
+          "status": {
+            "description": "How it stands, in its own words, as `runx status` says it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on",
+          "status"
+        ],
+        "title": "HostStatus",
         "type": "object"
       },
       "HostedAuth": {
@@ -5334,6 +5561,29 @@ export const runxSchemaArtifacts = {
         "title": "Intent",
         "type": "object"
       },
+      "LastRun": {
+        "additionalProperties": false,
+        "description": "How the loop's run last settled.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "ending": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Ending"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "at",
+          "ending"
+        ],
+        "title": "LastRun",
+        "type": "object"
+      },
       "LeaseRelease": {
         "additionalProperties": false,
         "description": "A release: the leased credential, whose resource is gone.",
@@ -5420,6 +5670,33 @@ export const runxSchemaArtifacts = {
           "children"
         ],
         "title": "Lineage",
+        "type": "object"
+      },
+      "LiveRun": {
+        "additionalProperties": false,
+        "description": "The wake whose run works the loop now, and what it waits on.",
+        "properties": {
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "description": "When it waits for a time, that time.",
+            "type": "string"
+          },
+          "waits_on": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitsOn"
+          }
+        },
+        "required": [
+          "run",
+          "since",
+          "waits_on"
+        ],
+        "title": "LiveRun",
         "type": "object"
       },
       "LoadedMethod": {
@@ -5575,6 +5852,232 @@ export const runxSchemaArtifacts = {
         ],
         "title": "LocalPlacement",
         "type": "object"
+      },
+      "LoopAction": {
+        "description": "What a person may do with a loop now.",
+        "enum": [
+          "start",
+          "stop",
+          "run_now",
+          "message",
+          "retry",
+          "skip"
+        ],
+        "title": "LoopAction",
+        "type": "string"
+      },
+      "LoopFileView": {
+        "additionalProperties": false,
+        "description": "A loop's file as it runs: what it calls, its brief, what wakes it and how far each is taken, and its inputs.",
+        "properties": {
+          "authority": {
+            "description": "The saved authority its runs act under, when it names one.",
+            "type": "string"
+          },
+          "brief": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {},
+            "minProperties": 1,
+            "type": "object"
+          },
+          "wakes_on": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Trigger"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "calls",
+          "brief"
+        ],
+        "title": "LoopFileView",
+        "type": "object"
+      },
+      "LoopNotice": {
+        "additionalProperties": false,
+        "description": "Something a run told the person, with the action it offers.",
+        "properties": {
+          "action": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Action"
+          },
+          "at": {
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run",
+          "text",
+          "at"
+        ],
+        "title": "LoopNotice",
+        "type": "object"
+      },
+      "LoopProposal": {
+        "additionalProperties": false,
+        "description": "A change or a new loop a run proposed, waiting on the person.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "outdated": {
+            "description": "Made against a revision the loop no longer runs, so only declined.",
+            "type": "boolean"
+          },
+          "proposal": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Proposal"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run",
+          "at",
+          "proposal",
+          "outdated"
+        ],
+        "title": "LoopProposal",
+        "type": "object"
+      },
+      "LoopStateName": {
+        "description": "Whether a loop runs, as a person reads it.",
+        "enum": [
+          "new",
+          "running",
+          "paused",
+          "stopped",
+          "failing",
+          "couldnt_run",
+          "not_ready"
+        ],
+        "title": "LoopStateName",
+        "type": "string"
+      },
+      "LoopSummary": {
+        "additionalProperties": false,
+        "description": "A loop as its listing shows it, and what may be done with it now.",
+        "properties": {
+          "brief": {
+            "description": "Its brief's first line.",
+            "type": "string"
+          },
+          "calls": {
+            "description": "The entry method it calls, `<skill>#<method>`; absent when no file of it validates.",
+            "type": "string"
+          },
+          "can": {
+            "description": "What may be done with it now.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopAction"
+            },
+            "type": "array"
+          },
+          "failing": {
+            "description": "What it can't do now, each with since when and why.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Failing"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "last": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LastRun"
+          },
+          "live": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LiveRun"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "next_wake": {
+            "description": "When it next wakes by itself.",
+            "type": "string"
+          },
+          "notice": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopNotice",
+            "description": "The latest thing a run told the person."
+          },
+          "open": {
+            "description": "The person's own runs on it still open.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/OpenRun"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "proposals": {
+            "description": "Changes and new loops its runs proposed, waiting on the person.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopProposal"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "retry_at": {
+            "description": "When a wake it couldn't run or that failed is tried again.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopStateName"
+          },
+          "waiting": {
+            "description": "How many of its runs wait on the person.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "why": {
+            "description": "Why it's paused, stopped, failing, couldn't run or isn't ready.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "waiting",
+          "can"
+        ],
+        "title": "LoopSummary",
+        "type": "object"
+      },
+      "LoopViewSchema": {
+        "enum": [
+          "runx.loop.v1"
+        ],
+        "title": "LoopViewSchema",
+        "type": "string"
+      },
+      "LoopsViewSchema": {
+        "enum": [
+          "runx.loops.v1"
+        ],
+        "title": "LoopsViewSchema",
+        "type": "string"
       },
       "MatchedReceipt": {
         "additionalProperties": false,
@@ -6119,6 +6622,33 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "properties": {},
         "title": "NoAuth",
+        "type": "object"
+      },
+      "OpenRun": {
+        "additionalProperties": false,
+        "description": "A person's own run on a loop, still open, and what it waits on.",
+        "properties": {
+          "method": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "waits_on": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitsOn"
+          }
+        },
+        "required": [
+          "run",
+          "method",
+          "waits_on"
+        ],
+        "title": "OpenRun",
         "type": "object"
       },
       "OperationAmount": {
@@ -7703,6 +8233,136 @@ export const runxSchemaArtifacts = {
         ],
         "title": "ProofKind",
         "type": "string"
+      },
+      "Proposal": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "Wake again at `at`.",
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "wake",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "at",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Tell the person something once, with an action that starts a person's run of one of the loop's entry methods.",
+            "properties": {
+              "action": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Action"
+              },
+              "kind": {
+                "const": "notice",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Stop the loop.",
+            "properties": {
+              "kind": {
+                "const": "done",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Change the loop's brief or inputs, when a person accepts it.",
+            "properties": {
+              "brief": {
+                "type": "string"
+              },
+              "inputs": {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "change",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Make another loop, when a person accepts it and chooses its authority.",
+            "properties": {
+              "brief": {
+                "type": "string"
+              },
+              "calls": {
+                "type": "string"
+              },
+              "inputs": {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              "kind": {
+                "const": "new_loop",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "on": {
+                "items": {},
+                "type": "array"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "calls",
+              "name",
+              "brief",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "What a run may propose to its loop (§8), as its `loop` output holds it.",
+        "title": "Proposal"
       },
       "ProvenanceEntry": {
         "additionalProperties": false,
@@ -11475,6 +12135,29 @@ export const runxSchemaArtifacts = {
         "title": "ToolProcess",
         "type": "object"
       },
+      "Trigger": {
+        "additionalProperties": false,
+        "description": "One thing that wakes a loop, and how far its events are taken.",
+        "properties": {
+          "feed": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/FeedRead",
+            "description": "A feed, and how far it's read."
+          },
+          "trigger": {
+            "description": "The trigger in its file's words.",
+            "type": "string"
+          },
+          "webhook": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Webhook",
+            "description": "A webhook, and whether it has an address yet."
+          }
+        },
+        "required": [
+          "trigger"
+        ],
+        "title": "Trigger",
+        "type": "object"
+      },
       "TrustTier": {
         "description": "How far the registry vouches for a publisher: runx's own packages, a publisher it verified, or anyone's.",
         "enum": [
@@ -12284,11 +12967,42 @@ export const runxSchemaArtifacts = {
         "title": "WaitedRequest",
         "type": "object"
       },
+      "WaitsOn": {
+        "description": "What a run waits on.",
+        "enum": [
+          "nothing",
+          "person",
+          "time",
+          "reconciliation",
+          "turn",
+          "orphaned"
+        ],
+        "title": "WaitsOn",
+        "type": "string"
+      },
       "WebImplementation": {
         "additionalProperties": false,
         "description": "The runtime's guarded public web read: one URL fetched with GET, redirects admitted against the call's host allowlist, private networks refused, the body bounded and extracted as text, metadata or links.",
         "properties": {},
         "title": "WebImplementation",
+        "type": "object"
+      },
+      "Webhook": {
+        "additionalProperties": false,
+        "description": "A loop's webhook, by its name.",
+        "properties": {
+          "has_address": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "has_address"
+        ],
+        "title": "Webhook",
         "type": "object"
       },
       "WorkProposal": {
@@ -13052,6 +13766,97 @@ export const runxSchemaArtifacts = {
     "title": "RunxListReport",
     "type": "object",
     "x-runx-schema": "runx.list.v1"
+  } as JsonSchema,
+  "loop.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/loop/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx loop show <loop> --json`: one loop in full.",
+    "properties": {
+      "answered_through": {
+        "description": "The inbox position it has answered for.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "file": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopFileView",
+        "description": "The file it runs; absent when it runs none that validates."
+      },
+      "notices": {
+        "description": "Every notice it keeps, newest last; its summary holds the latest.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopNotice"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "pending_revision": {
+        "description": "A revision of its file that widens what it may do, waiting for a start.",
+        "type": "string"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopViewSchema"
+      },
+      "summary": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
+        "description": "The loop as its listing shows it."
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "summary",
+      "answered_through"
+    ],
+    "title": "LoopView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.loop.v1"
+  } as JsonSchema,
+  "loops.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/loops/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx loops --json`: every loop of a workspace.",
+    "properties": {
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "host": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HostStatus",
+        "description": "Whether the always-on runx is on to wake them."
+      },
+      "loops": {
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopsViewSchema"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "loops",
+      "host"
+    ],
+    "title": "LoopsView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.loops.v1"
   } as JsonSchema,
   "maturity.schema.json": {
     "$id": "https://schemas.runx.ai/runx/maturity/v1.json",

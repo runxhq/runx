@@ -993,6 +993,24 @@ impl KernelStore {
         latest_kind_on(&connection, &self.path, kind, key)
     }
 
+    /// The store's position: the sequence of its latest commit, which every
+    /// commit after it passes (control.md §6). A view read at one position
+    /// is what the store held through it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the store can't be read.
+    pub fn position(&self) -> Result<u64, KernelStoreError> {
+        self.lock()
+            .query_row(
+                "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|sequence| u64::try_from(sequence).unwrap_or(0))
+            .map_err(|source| self.database("reading the store's position", source))
+    }
+
     pub(crate) fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
         self.lock()
             .query_row(

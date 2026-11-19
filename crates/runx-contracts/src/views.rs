@@ -1,0 +1,291 @@
+//! What a person sees of runx (`plans/0.12/contracts/control.md` §6): each
+//! view a fold of runx's records at a position, computed by runx, the same
+//! for every client: the CLI's JSON, an MCP resource, the UI's data.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::JsonObject;
+use crate::loops::{Action, Ending, Proposal};
+use crate::schema::{NonEmptyString, RunxSchema};
+
+/// Where a view was read: for each store it read, by the store's path, the
+/// sequence of the latest commit it holds. A view holds every commit up to
+/// its position, and may hold some after it.
+pub type Position = BTreeMap<String, u64>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum LoopsViewSchema {
+    #[serde(rename = "runx.loops.v1")]
+    V1,
+}
+
+/// `runx loops --json`: every loop of a workspace.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+#[runx_schema(id = "runx.loops.v1")]
+pub struct LoopsView {
+    pub schema: LoopsViewSchema,
+    pub at: Position,
+    pub loops: Vec<LoopSummary>,
+    /// Whether the always-on runx is on to wake them.
+    pub host: HostStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum LoopViewSchema {
+    #[serde(rename = "runx.loop.v1")]
+    V1,
+}
+
+/// `runx loop show <loop> --json`: one loop in full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+#[runx_schema(id = "runx.loop.v1")]
+pub struct LoopView {
+    pub schema: LoopViewSchema,
+    pub at: Position,
+    /// The loop as its listing shows it.
+    pub summary: LoopSummary,
+    /// The file it runs; absent when it runs none that validates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<LoopFileView>,
+    /// The inbox position it has answered for.
+    pub answered_through: u64,
+    /// A revision of its file that widens what it may do, waiting for a
+    /// start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_revision: Option<String>,
+    /// Every notice it keeps, newest last; its summary holds the latest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<LoopNotice>,
+}
+
+/// A loop as its listing shows it, and what may be done with it now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopSummary {
+    pub name: NonEmptyString,
+    /// The entry method it calls, `<skill>#<method>`; absent when no file of
+    /// it validates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<String>,
+    /// Its brief's first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    pub state: LoopStateName,
+    /// Why it's paused, stopped, failing, couldn't run or isn't ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastRun>,
+    /// When it next wakes by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_wake: Option<String>,
+    /// When a wake it couldn't run or that failed is tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<String>,
+    /// What it can't do now, each with since when and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<Failing>,
+    /// The latest thing a run told the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<LoopNotice>,
+    /// Changes and new loops its runs proposed, waiting on the person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<LoopProposal>,
+    /// The person's own runs on it still open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<OpenRun>,
+    /// How many of its runs wait on the person.
+    pub waiting: u32,
+    /// What may be done with it now.
+    pub can: Vec<LoopAction>,
+}
+
+/// Whether a loop runs, as a person reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopStateName {
+    /// Made, never started.
+    New,
+    Running,
+    Paused,
+    Stopped,
+    /// Running, its last wakes failing and tried again.
+    Failing,
+    /// Running, and it couldn't start its last wake.
+    CouldntRun,
+    /// Its file, as written now, doesn't validate.
+    NotReady,
+}
+
+/// The wake whose run works the loop now, and what it waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveRun {
+    pub run: NonEmptyString,
+    pub since: String,
+    pub waits_on: WaitsOn,
+    /// When it waits for a time, that time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// What a run waits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsOn {
+    /// Nothing: it's working.
+    Nothing,
+    /// The person's answer: an approval, a question, a purchase.
+    Person,
+    /// A time runx keeps.
+    Time,
+    /// runx finding out how an effect ended.
+    Reconciliation,
+    /// Its model's turn, which runx drives next.
+    Turn,
+    /// Its process stopped mid-run, and runx takes it up again.
+    Orphaned,
+}
+
+/// How the loop's run last settled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LastRun {
+    pub run: NonEmptyString,
+    pub at: String,
+    pub ending: Ending,
+}
+
+/// Something a loop can't do now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Failing {
+    pub what: FailingWhat,
+    /// The feed, `<connector>/<feed>`, when it's a feed that fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<String>,
+    pub since: String,
+    pub why: String,
+}
+
+/// What of a loop fails, beside a wake it couldn't run, which its state
+/// says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailingWhat {
+    /// A feed it can't read.
+    Feed,
+    /// What the always-on runx can't do for it.
+    Host,
+}
+
+/// Something a run told the person, with the action it offers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopNotice {
+    pub id: NonEmptyString,
+    pub run: NonEmptyString,
+    pub text: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+}
+
+/// A change or a new loop a run proposed, waiting on the person.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopProposal {
+    pub id: NonEmptyString,
+    pub run: NonEmptyString,
+    pub at: String,
+    pub proposal: Proposal,
+    /// Made against a revision the loop no longer runs, so only declined.
+    pub outdated: bool,
+}
+
+/// A person's own run on a loop, still open, and what it waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRun {
+    pub run: NonEmptyString,
+    pub method: NonEmptyString,
+    pub waits_on: WaitsOn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// What a person may do with a loop now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopAction {
+    Start,
+    Stop,
+    RunNow,
+    Message,
+    Retry,
+    Skip,
+}
+
+/// A loop's file as it runs: what it calls, its brief, what wakes it and how
+/// far each is taken, and its inputs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopFileView {
+    pub calls: String,
+    pub brief: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes_on: Vec<Trigger>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: JsonObject,
+    /// The saved authority its runs act under, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+}
+
+/// One thing that wakes a loop, and how far its events are taken.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Trigger {
+    /// The trigger in its file's words.
+    pub trigger: String,
+    /// A feed, and how far it's read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<FeedRead>,
+    /// A webhook, and whether it has an address yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<Webhook>,
+}
+
+/// How far a loop's feed is read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeedRead {
+    /// `<connector>/<feed>`.
+    pub feed: String,
+    /// Its cursor; absent while it's read from its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_up_to: Option<String>,
+}
+
+/// A loop's webhook, by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Webhook {
+    pub name: String,
+    pub has_address: bool,
+}
+
+/// Whether the always-on runx is on for this workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostStatus {
+    pub on: bool,
+    /// How it stands, in its own words, as `runx status` says it.
+    pub status: String,
+}

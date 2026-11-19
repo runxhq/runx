@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use chrono::{DateTime, Duration, Utc};
-use runx_loops::{Ending, LoopName, Loops, Status, Waiting};
+use runx_contracts::views::{FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn};
+use runx_loops::{Ending, Host, LoopName, Loops, Status, Trouble, Waiting, loop_view};
 use runx_runtime::orchestrator::LocalOrchestrator;
 
 /// The person these tests act as, at this machine's terminal.
@@ -15,6 +16,17 @@ fn kam() -> runx_contracts::Actor {
 }
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The always-on runx off, with nothing it can't do.
+fn off() -> Host {
+    Host {
+        status: HostStatus {
+            on: false,
+            status: "runx is off".to_owned(),
+        },
+        troubles: Vec::new(),
+    }
+}
 
 /// A skill whose `tick` counts what woke it in its own `ticks` stream and
 /// proposes its next wake, and with `propose` a brief; `fail` fails when
@@ -305,6 +317,26 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     assert_eq!(loops.waiting(person_run)?, Some(Waiting::Person));
     assert_eq!(state.reservations[person_run].micro_usd, 100_000);
     assert_eq!(state.left_today(1_000_000, "2026-11-17"), 800_000);
+
+    // Its view says both wait on the person, at the store's latest commit.
+    let view = loop_view(&loops, &asking, &off(), start + Duration::seconds(10))?;
+    let summary = &view.summary;
+    assert_eq!(summary.state, LoopStateName::Running);
+    assert_eq!(
+        summary.live.as_ref().map(|live| live.waits_on),
+        Some(WaitsOn::Person)
+    );
+    assert_eq!(summary.open[0].waits_on, WaitsOn::Person);
+    assert_eq!(summary.waiting, 2);
+    assert_eq!(
+        summary.can,
+        [LoopAction::Stop, LoopAction::RunNow, LoopAction::Message],
+        "a running loop isn't started again"
+    );
+    assert_eq!(
+        view.at.values().copied().collect::<Vec<_>>(),
+        [loops.position()?.1]
+    );
     Ok(())
 }
 
@@ -352,6 +384,15 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     assert!(file()?.contains(&accepted), "{}", file()?);
     let state = loops.state(&acme)?;
     assert!(state.outdated(state.proposals.get(older).ok_or("no proposal")?));
+    let view = loop_view(&loops, &acme, &off(), now)?;
+    assert_eq!(
+        view.summary
+            .proposals
+            .iter()
+            .map(|pending| (pending.id.as_str(), pending.outdated))
+            .collect::<Vec<_>>(),
+        [(older, true)]
+    );
 
     let refused = loops
         .accept(&acme, older, &kam(), None, now)
@@ -413,6 +454,29 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         "{:?}",
         state.status
     );
+    let paused = loop_view(&loops, &acme, &off(), start + Duration::minutes(8))?.summary;
+    assert_eq!(paused.state, LoopStateName::Paused);
+    assert!(
+        paused
+            .why
+            .as_deref()
+            .is_some_and(|why| why.starts_with("3 failures in a row"))
+    );
+    assert!(matches!(
+        paused.last.map(|last| last.ending),
+        Some(Ending::Failed { .. })
+    ));
+    assert_eq!(
+        paused.can,
+        [
+            LoopAction::Start,
+            LoopAction::Stop,
+            LoopAction::RunNow,
+            LoopAction::Message,
+            LoopAction::Retry,
+            LoopAction::Skip
+        ]
+    );
     // Paused, it runs nothing; the person's retry gives the batch a new attempt.
     assert_eq!(loops.pass(&acme, start + Duration::hours(1))?.woke, None);
     write_loop(
@@ -463,6 +527,16 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
         "nothing starts on a file that doesn't validate"
     );
     assert!(loops.state(&acme)?.couldnt.is_some());
+    let not_ready = loop_view(&loops, &acme, &off(), start + Duration::minutes(1))?.summary;
+    assert_eq!(not_ready.state, LoopStateName::NotReady);
+    assert!(
+        not_ready
+            .why
+            .as_deref()
+            .is_some_and(|why| why.contains("doesn't validate")),
+        "{not_ready:?}"
+    );
+    assert!(!not_ready.can.contains(&LoopAction::Start));
     write_loop(root, "acme", a)?;
     let fixed = loops.pass(&acme, start + Duration::minutes(2))?;
     assert!(
@@ -701,6 +775,38 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         .cloned()
         .ok_or("the failure isn't on the loop")?;
     assert_eq!(failing.why, refused.to_string());
+    // Its view says so once, beside what the always-on runx can't do for it.
+    let host = Host {
+        troubles: vec![
+            Trouble {
+                workspace: root.to_path_buf(),
+                loop_name: Some("acme".to_owned()),
+                feed: Some("example/mail/inbox".to_owned()),
+                why: "the same feed".to_owned(),
+                since: "2026-11-17T00:00:00Z".to_owned(),
+            },
+            Trouble {
+                workspace: root.to_path_buf(),
+                loop_name: Some("acme".to_owned()),
+                feed: None,
+                why: "its runner is gone".to_owned(),
+                since: "2026-11-17T00:00:00Z".to_owned(),
+            },
+        ],
+        ..off()
+    };
+    let view = loop_view(&loops, &acme, &host, Utc::now())?;
+    assert_eq!(
+        view.summary
+            .failing
+            .iter()
+            .map(|failing| (failing.what, failing.why.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (FailingWhat::Feed, refused.to_string().as_str()),
+            (FailingWhat::Host, "its runner is gone")
+        ]
+    );
     let version = loops.state(&acme)?.version;
     assert!(loops.poll(&acme, &feeds[0], wait).is_err());
     assert_eq!(

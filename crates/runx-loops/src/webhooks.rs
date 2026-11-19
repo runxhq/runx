@@ -58,8 +58,9 @@ impl Loops {
         webhook: Option<&str>,
         token_digest: &str,
     ) -> Result<String, LoopError> {
+        let state = self.read(name)?;
         let file = self
-            .file(name)?
+            .file(name, &state)?
             .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
         let named = webhooks(&file);
         let webhook = match (webhook, named.as_slice()) {
@@ -83,7 +84,6 @@ impl Loops {
             digest: token_digest.to_owned(),
             at: stamp(Utc::now()),
         };
-        let state = self.read(name)?;
         self.commit(name, &state, std::slice::from_ref(&token), None)?;
         Ok(webhook)
     }
