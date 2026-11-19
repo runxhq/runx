@@ -327,8 +327,8 @@ methods:
                   properties:
                     path: {type: string, minLength: 1}
                     line: {type: integer, minimum: 1}
-                    old: {type: string, minLength: 1}
-                    new: {type: string}
+                    old: {type: string, minLength: 1, description: "The smallest exact substring to replace on this line. Leave unchanged source out of the edit."}
+                    new: {type: string, description: "Replacement for old only. Unchanged text is kept by Runx."}
               writes:
                 type: array
                 items:
@@ -343,7 +343,7 @@ methods:
             then:
               properties:
                 writes:
-                  description: "A draft that writes adds the case its caller proves it by: a tests/<name>.yaml that fails on the package as it stands and passes on the change."
+                  description: "A draft that writes adds the case its caller proves it by: at least one case that fails on the package as it stands and passes with the change. A companion case may pass on both."
                   contains:
                     type: object
                     properties: {path: {type: string, pattern: "/tests/[^/]+\\.ya?ml$"}}

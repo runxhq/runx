@@ -95,7 +95,14 @@ Return one `repair` with a `decision`, `summary`, `edits`, `writes` and
 `line` where the exact `old` text starts, and its replacement `new`.
 Use the printed line number and the smallest substring that identifies the
 edit on that line. Unchanged text stays in the file without being copied
-into the edit. Line numbers always refer to the original file. Use
+into the edit. For a change inside one expression, return just the literal
+fragment that changes. For example, change `limit: 10` to `limit: 20`
+with `old: "10"` and `new: "20"` when `10` occurs once on that line.
+For a regular expression such as `/[abc](?=\s)/`, adding `d` takes just
+`old: "[abc]"` and `new: "[abcd]"`. Leave the lookahead and its escape out
+of both strings. The supplied source is JSON text, so its enclosing escapes
+are different from the literal characters in the file.
+Line numbers always refer to the original file. Use
 `writes` for the complete contents of new files, each with `path` and
 `contents`. A write adds a native `tests/<name>.yaml` case that reaches the
 defect on the old package and passes on the repair. A native case names
@@ -116,6 +123,14 @@ expect:
 
 Use the real method's inputs and output keys from `source.methods`. Replace
 the example values with the observed inputs and the behavior to prove.
+Include a companion case when the same change could admit something that
+should still be refused. That case should pass on both revisions. Fix the
+underlying fault and keep the guarantee of the original check intact.
+When a check received the wrong representation because an earlier step
+interpreted the input incorrectly, correct that interpretation. Changing
+the check to accept the misinterpreted input can also admit genuinely
+invalid results. Follow the value from its source to the first point where
+the bad result is introduced.
 
 Preserve the package's name, version, authority and unrelated behavior.
 When the evidence warrants `no_change`, `no_skill` or `needs_core`, say

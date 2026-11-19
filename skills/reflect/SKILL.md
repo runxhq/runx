@@ -64,11 +64,13 @@ then can't be met, and the mark it returns moves only past what it read.
   one: a copy pins its version, so reflection never makes one itself. Until
   then, and for one runx bundles or one outside the workspace, its repair is
   kept as an observation for whoever owns it, saying why. `skill-lab`'s own turns write the fix and its case. Code keeps the
-  draft only when it adds a case, names each case it changes or removes, and
-  two validations prove the new case where the package lies, so the skills it
-  calls resolve as they do for it: the new case fails on the package as the
-  workspace holds it with only that case added, and passes on the whole
-  change. Nothing is in the workspace until then. The change is
+  draft only when a new case fails on the package as it stands and all cases
+  pass with the fix. A new case that protects existing behavior may pass on
+  both revisions. Reflection reports any existing cases the draft changes or
+  removes. Both validations run where the package lies so sibling references
+  resolve normally. When only new cases fail on the candidate, the author
+  gets those cases and the actual native errors for one correction. The same
+  proof is required before the change is
   applied with `runx.skill.apply` under `effects: ask`, so the person approves
   the exact files. A decline writes nothing and its reason is kept in
   reflect's `declines` stream, keyed by the change's target and evidence, so
@@ -135,9 +137,18 @@ say so in `cause` and cite what it does show.
 You are given a skill's purpose, one sentence from its manual, and one of its
 runs that succeeded, as its record holds it: each step's output and each
 call's outcome. You are not given how the skill is built, and you don't need
-it. Judge whether the run did what the purpose asks: what a person relying on
-the skill for that purpose would have needed from it.
+it. Judge whether the run did what a person relying on the skill would have
+needed. A completed run can still return the wrong result.
 
-Return `finding`: `met`, whether it did; `summary`, what it did against what
-the purpose asks; and `evidence`, each receipt id or event address from the
-run that shows it, exactly as given.
+Compare the final decision to the facts recorded earlier in the run. A
+validator's finding, a refusal, or a success flag is the behavior being
+reviewed. When a check says support is missing, look for that support in the
+recorded evidence and compare the meaning of the underlying facts. When a
+check accepts something, look for any recorded fact that contradicts it.
+A check that wrongly accepts or withholds a result fails this review even
+when the workflow sealed successfully.
+
+Return `finding`: `met`, whether it did; `summary`, the expected and actual
+behavior and the specific fact that settles the comparison; and `evidence`,
+the exact event addresses or receipt ids for the decision and the underlying
+facts. Cite both when they are recorded separately.

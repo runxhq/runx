@@ -48,7 +48,7 @@ methods:
         max_calls: 200
         effects: ask
         outputs:
-          proposals: { type: array, items: { type: object }, description: "Each fix with its case and the cases it changes or removes, its proof that the new case fails on the old revision and passes on the fix, and whether it was applied, declined with the person's reason, or dropped and why." }
+          proposals: { type: array, items: { type: object }, description: "Each fix with its case and the cases it changes or removes, its proof that a new case fails on the old revision and all cases pass on the fix, and whether it was applied, declined with the person's reason, or dropped and why." }
       - id: promote
         # Each standing rule the repository doesn't hold, its exact words into
         # AGENTS.md under its Rules heading with its date and handle, the

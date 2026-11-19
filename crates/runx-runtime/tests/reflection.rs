@@ -552,6 +552,7 @@ fn fixed_greet(target_dir: &str) -> serde_json::Value {
         ],
         "writes": [
             {"path": format!("{target_dir}/tests/broken-insists.yaml"), "contents": "name: broken-insists\nmethod: broken\nexpect:\n  status: sealed\n  steps: [compare, insist]\n"},
+            {"path": format!("{target_dir}/tests/hello-still-digests.yaml"), "contents": "name: hello-still-digests\nmethod: hello\ninputs: {name: Team}\nexpect:\n  status: sealed\n  steps: [digest]\n"},
         ],
         "deletes": [],
     })
@@ -593,7 +594,19 @@ fn reflection_model(
         if offered.get("repair").is_some() {
             let objective = inputs["objective"].as_str().unwrap_or_default();
             let target_dir = inputs["target_dir"].as_str().unwrap_or_default();
-            return complete(serde_json::json!({"repair": drafted(objective, target_dir)}));
+            let mut repair = drafted(objective, target_dir);
+            let feedback = inputs["failure"]["reproduction"]
+                .as_str()
+                .unwrap_or_default();
+            if diagnoses == Diagnoses::Reworded
+                && repair["decision"] == "write"
+                && !feedback.contains("expect.output.subset")
+            {
+                repair["writes"][0]["contents"] = serde_json::json!(
+                    "name: broken-insists\nmethod: broken\nexpect:\n  output:\n    subset: {unproduced: true}\n"
+                );
+            }
+            return complete(serde_json::json!({"repair": repair}));
         }
         if let Some(resistance) = inputs.get("resistance") {
             // Misdirected, the stopped run's diagnosis cites a receipt no
@@ -740,6 +753,14 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
         .ok_or("an applied fix")?;
     assert_eq!(fix["proof"]["before"]["broken-insists"], "failed", "{fix}");
     assert_eq!(fix["proof"]["after"]["broken-insists"], "passed", "{fix}");
+    assert_eq!(
+        fix["proof"]["before"]["hello-still-digests"], "passed",
+        "{fix}"
+    );
+    assert_eq!(
+        fix["proof"]["after"]["hello-still-digests"], "passed",
+        "{fix}"
+    );
     assert!(
         proposals.iter().any(|entry| entry["dropped"]
             == "the author returned no_change: The record shows nothing in greet to fix."),

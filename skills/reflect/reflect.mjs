@@ -569,9 +569,8 @@ export function repairsOf(survey, findings) {
 /**
  * Propose a fix for each repair to a package the workspace owns, through
  * skill-lab#draft, whose own turns write the fix and its case. Code keeps a
- * proposal only when the draft adds a case, names each case it changes or
- * removes, and two validations where the package lies prove the new case
- * fails on the old revision and passes on the fix: the workspace's package
+ * proposal only when a new case fails on the old revision and the package
+ * with every new case passes on the fix. The two validations are: the workspace's package
  * with only the new case added, then the package with the whole change.
  * Nothing is in the workspace until then. The change
  * is applied by runx.skill.apply under effects: ask, so the person approves
@@ -612,7 +611,7 @@ export async function propose(ctx, { survey, findings }) {
     return ctx.read((await ctx.tool("runx.skill.validate", { skill_path: target_dir, change, allow_execute_test: false })).skill_validation);
   };
 
-  for (const { criterion, item, finding, observation } of repairsOf(survey, findings)) {
+  repair: for (const { criterion, item, finding, observation } of repairsOf(survey, findings)) {
     // Reflection never changes its own package, its checks or its cases.
     if (item.skill === SELF) {
       proposals.push({ criterion, target_dir: null, dropped: "reflection never changes its own package" });
@@ -644,83 +643,96 @@ export async function propose(ctx, { survey, findings }) {
       proposals.push({ criterion, target_dir, dropped: `its package at ${target_dir} holds more than 5000 files, too many to tell which cases are new` });
       continue;
     }
-    let draft;
-    try {
-      draft = await ctx.skill("runx/skill-lab#draft", {
-        objective: `Fix ${item.skill}: ${finding.summary}`,
-        target_dir,
-        receipt_id: item.evidence,
-        receipt_summary: observation ?? `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
-        test_output: finding.cause ?? finding.summary,
-      });
-    } catch (rejection) {
-      // A draft its plan refuses, or that fails, is this finding's, and the
-      // window goes on: it's kept as an observation, never written.
-      if (rejection?.code !== "failed") throw rejection;
-      proposals.push({ criterion, target_dir, dropped: `the draft failed: ${rejection.message ?? "no reason given"}` });
-      continue;
-    }
-    const bundle = await ctx.read(draft.change_bundle);
-    if (!bundle || bundle.decision !== "write") {
-      const dropped = bundle
-        ? `the author returned ${bundle.decision}: ${bundle.summary}`
-        : "the draft returned no change bundle";
-      proposals.push({ criterion, target_dir, dropped });
-      continue;
-    }
-    const cases = casesOf(target_dir, bundle.writes);
-    const added = cases.filter((written) => !oldCases.has(written.path));
-    const changed = cases.filter((written) => oldCases.has(written.path)).map((written) => written.path);
-    const removed = (bundle.deletes ?? []).filter((path) => fromPackage(target_dir, path).startsWith("tests/"));
-    if (added.length === 0) {
-      proposals.push({ criterion, target_dir, dropped: "it adds no case", changed, removed });
-      continue;
-    }
-    const names = added.map((written) => written.name);
-    const addedFiles = bundle.writes.filter((write) => added.some((written) => written.path === write.path));
-    const beforeValidation = await validate(target_dir, { writes: addedFiles });
-    const before = outcomes(beforeValidation, names);
-    const afterValidation = await validate(target_dir, bundle);
-    const after = outcomes(afterValidation, names);
-    const proof = { before, after, passed: afterValidation?.test?.status ?? null };
-    // A case that never ran, or ran to no verdict, proves nothing either way:
-    // its own failures say why, or its package's validation does.
-    const validations = [beforeValidation, afterValidation];
-    const unproven = names.filter((name) => ![before[name], after[name]].every((status) => status === "passed" || status === "failed"));
-    if (unproven.length > 0) {
-      // The reason is the side's that reached no verdict: a case that failed
-      // as expected before the change says nothing of why it didn't run after.
-      const verdictless = (entry) => entry && entry.status !== "passed" && entry.status !== "failed";
-      const failures = unproven.flatMap((name) => validations.flatMap((validation) => {
-        const entry = validation?.test?.cases?.find((found) => found.name === name);
-        return verdictless(entry) ? entry.failures ?? [] : [];
-      }));
-      const absent = (validation) => unproven.some((name) => !validation?.test?.cases?.some((found) => found.name === name));
-      const why = failures.find(Boolean) ?? validations.filter(absent).map((validation) => validation?.test?.reason).find(Boolean);
-      proposals.push({ criterion, target_dir, dropped: `its case ${unproven.join(", ")} reached no verdict: ${why ?? "the package's tests didn't run"}`, proof, changed, removed });
-      continue;
-    }
-    if (!names.every((name) => before[name] === "failed")) {
-      proposals.push({ criterion, target_dir, dropped: "its new case doesn't fail on the old revision", proof, changed, removed });
-      continue;
-    }
-    if (afterValidation?.test?.status !== "passed" || !names.every((name) => after[name] === "passed")) {
-      proposals.push({ criterion, target_dir, dropped: "the fix doesn't pass its cases", proof, changed, removed });
-      continue;
-    }
-    try {
-      const result = await ctx.tool("runx.skill.apply", { target_dir, mode: "improve", change_bundle: bundle });
-      proposals.push({ criterion, target_dir, applied: await ctx.read(result.apply_result), cases: names, changed, removed, proof });
-    } catch (rejection) {
-      if (rejection?.code !== "declined") throw rejection;
-      // A declined call's message is the person's reason.
-      const reason = rejection.message ?? null;
-      await ctx.operation(
-        "store/events.append",
-        { stream: DECLINES, key, expected_version: 0, type: "proposal.declined", data: { target_dir, evidence: item.evidence, summary: finding.summary, reason } },
-        { idempotency_key: `decline:${key}` },
-      );
-      proposals.push({ criterion, target_dir, declined: reason, again: false, cases: names, changed, removed, proof });
+    let testOutput = finding.cause ?? finding.summary;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let draft;
+      try {
+        draft = await ctx.skill("runx/skill-lab#draft", {
+          objective: `Fix ${item.skill}: ${finding.summary}`,
+          target_dir,
+          receipt_id: item.evidence,
+          receipt_summary: observation ?? `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
+          test_output: testOutput,
+        });
+      } catch (rejection) {
+        // A draft its plan refuses, or that fails, is this finding's, and the
+        // window goes on: it's kept as an observation, never written.
+        if (rejection?.code !== "failed") throw rejection;
+        proposals.push({ criterion, target_dir, dropped: `the draft failed: ${rejection.message ?? "no reason given"}` });
+        continue repair;
+      }
+      const bundle = await ctx.read(draft.change_bundle);
+      if (!bundle || bundle.decision !== "write") {
+        const dropped = bundle
+          ? `the author returned ${bundle.decision}: ${bundle.summary}`
+          : "the draft returned no change bundle";
+        proposals.push({ criterion, target_dir, dropped });
+        continue repair;
+      }
+      const cases = casesOf(target_dir, bundle.writes);
+      const added = cases.filter((written) => !oldCases.has(written.path));
+      const changed = cases.filter((written) => oldCases.has(written.path)).map((written) => written.path);
+      const removed = (bundle.deletes ?? []).filter((path) => fromPackage(target_dir, path).startsWith("tests/"));
+      if (added.length === 0) {
+        proposals.push({ criterion, target_dir, dropped: "it adds no case", changed, removed });
+        continue repair;
+      }
+      const names = added.map((written) => written.name);
+      const addedFiles = bundle.writes.filter((write) => added.some((written) => written.path === write.path));
+      const beforeValidation = await validate(target_dir, { writes: addedFiles });
+      const before = outcomes(beforeValidation, names);
+      const afterValidation = await validate(target_dir, bundle);
+      const after = outcomes(afterValidation, names);
+      const proof = { before, after, passed: afterValidation?.test?.status ?? null };
+      // A case that never ran, or ran to no verdict, proves nothing either way:
+      // its own failures say why, or its package's validation does.
+      const validations = [beforeValidation, afterValidation];
+      const unproven = names.filter((name) => ![before[name], after[name]].every((status) => status === "passed" || status === "failed"));
+      if (unproven.length > 0) {
+        // The reason is the side's that reached no verdict: a case that failed
+        // as expected before the change says nothing of why it didn't run after.
+        const verdictless = (entry) => entry && entry.status !== "passed" && entry.status !== "failed";
+        const failures = unproven.flatMap((name) => validations.flatMap((validation) => {
+          const entry = validation?.test?.cases?.find((found) => found.name === name);
+          return verdictless(entry) ? entry.failures ?? [] : [];
+        }));
+        const absent = (validation) => unproven.some((name) => !validation?.test?.cases?.some((found) => found.name === name));
+        const why = failures.find(Boolean) ?? validations.filter(absent).map((validation) => validation?.test?.reason).find(Boolean);
+        proposals.push({ criterion, target_dir, dropped: `its case ${unproven.join(", ")} reached no verdict: ${why ?? "the package's tests didn't run"}`, proof, changed, removed });
+        continue repair;
+      }
+      if (!names.some((name) => before[name] === "failed")) {
+        proposals.push({ criterion, target_dir, dropped: "none of its new cases fail on the old revision", proof, changed, removed });
+        continue repair;
+      }
+      if (afterValidation?.test?.status !== "passed" || !names.every((name) => after[name] === "passed")) {
+        const failures = (afterValidation?.test?.cases ?? []).filter(({ status }) => status !== "passed");
+        // One correction for a failed new case. A previously held behavior
+        // regressing or an inconclusive replay still stops the proposal.
+        if (attempt === 0 && failures.length > 0
+          && failures.every(({ name, status }) => names.includes(name) && status === "failed")) {
+          testOutput += "\n\nThe prior candidate failed native replay. Correct the new case or the edit using this evidence. Preserve the original behavior contract.\n"
+            + JSON.stringify({ cases: addedFiles, failures });
+          continue;
+        }
+        proposals.push({ criterion, target_dir, dropped: "the fix doesn't pass its cases", proof, changed, removed, failures });
+        continue repair;
+      }
+      try {
+        const result = await ctx.tool("runx.skill.apply", { target_dir, mode: "improve", change_bundle: bundle });
+        proposals.push({ criterion, target_dir, applied: await ctx.read(result.apply_result), cases: names, changed, removed, proof });
+      } catch (rejection) {
+        if (rejection?.code !== "declined") throw rejection;
+        // A declined call's message is the person's reason.
+        const reason = rejection.message ?? null;
+        await ctx.operation(
+          "store/events.append",
+          { stream: DECLINES, key, expected_version: 0, type: "proposal.declined", data: { target_dir, evidence: item.evidence, summary: finding.summary, reason } },
+          { idempotency_key: `decline:${key}` },
+        );
+        proposals.push({ criterion, target_dir, declined: reason, again: false, cases: names, changed, removed, proof });
+      }
+      break;
     }
   }
   return { proposals };
