@@ -82,6 +82,131 @@ pub struct RunxAgentConfig {
     /// contract §15).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serve: Option<String>,
+    /// What the operator says its model costs (control.md §3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prices: Option<ModelPrices>,
+}
+
+/// What the operator says its model costs (control.md §3), in micro-USD per
+/// million tokens, kept with the model it was set for: it holds only while
+/// `agent.model` is that model, so a changed model is unpriced until it's
+/// priced. runx names no model's price itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelPrices {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    /// Input read from the provider's cache; the input price when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input: Option<u64>,
+}
+
+/// One of a model's prices, set in US dollars per million tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriceSetting {
+    Input,
+    Output,
+    CachedInput,
+}
+
+impl PriceSetting {
+    pub const ALL: [Self; 3] = [Self::Input, Self::Output, Self::CachedInput];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Input => "agent.input_price",
+            Self::Output => "agent.output_price",
+            Self::CachedInput => "agent.cached_input_price",
+        }
+    }
+
+    fn slot(self, prices: &mut ModelPrices) -> &mut Option<u64> {
+        match self {
+            Self::Input => &mut prices.input,
+            Self::Output => &mut prices.output,
+            Self::CachedInput => &mut prices.cached_input,
+        }
+    }
+
+    /// Its price in micro-USD per million tokens, when set for `model`.
+    #[must_use]
+    pub fn get(self, prices: &ModelPrices, model: &str) -> Option<u64> {
+        (prices.model == model)
+            .then(|| *self.slot(&mut prices.clone()))
+            .flatten()
+    }
+
+    /// US dollars per million tokens, such as `0.30`, in micro-USD: at most
+    /// six decimal places, so nothing is rounded.
+    pub fn parse(self, value: &str) -> Result<u64, ConfigError> {
+        let invalid = || ConfigError::InvalidAgentSetting {
+            key: self.key(),
+            message: "expected US dollars per million tokens, such as 0.30",
+        };
+        let value = value.trim();
+        let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+        if whole.is_empty() && fraction.is_empty()
+            || fraction.len() > 6
+            || !whole
+                .chars()
+                .chain(fraction.chars())
+                .all(|digit| digit.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        let whole = if whole.is_empty() {
+            Ok(0)
+        } else {
+            whole.parse::<u64>()
+        };
+        let fraction = format!("{fraction:0<6}").parse::<u64>();
+        whole
+            .ok()
+            .zip(fraction.ok())
+            .and_then(|(whole, fraction)| whole.checked_mul(1_000_000)?.checked_add(fraction))
+            .ok_or_else(invalid)
+    }
+}
+
+/// What each token of the configured model costs, in micro-USD per million:
+/// the operator's prices for it, or nothing for a model served on this
+/// machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pricing {
+    pub input: u64,
+    pub output: u64,
+    pub cached_input: u64,
+}
+
+impl Pricing {
+    /// The most a call can cost before it's sent: every byte it sends at the
+    /// input price, since a text token is at least a byte, and its whole
+    /// output cap at the output price.
+    #[must_use]
+    pub fn most(&self, request_bytes: u64, output_cap: u32) -> u64 {
+        per_million(request_bytes, self.input)
+            .saturating_add(per_million(u64::from(output_cap), self.output))
+    }
+
+    /// What a call cost, from the tokens its provider counted: its input,
+    /// the part of it read from the cache, and its output.
+    #[must_use]
+    pub fn cost(&self, input: u64, cached: u64, output: u64) -> u64 {
+        let cached = cached.min(input);
+        per_million(input - cached, self.input)
+            .saturating_add(per_million(cached, self.cached_input))
+            .saturating_add(per_million(output, self.output))
+    }
+}
+
+/// `tokens` at `price` micro-USD per million, rounded up.
+fn per_million(tokens: u64, price: u64) -> u64 {
+    let micro = (u128::from(tokens) * u128::from(price)).div_ceil(1_000_000);
+    u64::try_from(micro).unwrap_or(u64::MAX)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +240,7 @@ pub enum ConfigKey {
     AgentThinking,
     AgentServe,
     Drive(DriveSetting),
+    Price(PriceSetting),
 }
 
 /// One of the operator's settings for how a driven turn holds up
@@ -262,6 +388,9 @@ pub struct DriveConfig {
     pub auth_mode: DriveAuthMode,
     pub thinking: DriveThinking,
     pub limits: DriveLimits,
+    /// What its calls cost, when that's known: priced by the operator, or a
+    /// model served on this machine.
+    pub pricing: Option<Pricing>,
 }
 
 /// Whether a driven turn's model reasons before it answers: as the model
@@ -404,6 +533,12 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
             .into_iter()
             .find(|setting| setting.key() == key)
             .map(ConfigKey::Drive)
+            .or_else(|| {
+                PriceSetting::ALL
+                    .into_iter()
+                    .find(|setting| setting.key() == key)
+                    .map(ConfigKey::Price)
+            })
             .ok_or_else(|| ConfigError::UnsupportedKey {
                 key: key.to_owned(),
             }),
@@ -540,8 +675,55 @@ pub fn update_runx_config_value(
             // The settings bound one another, so the whole set is checked.
             crate::agent_config::drive_limits(&std::collections::BTreeMap::new(), &config)?;
         }
+        ConfigKey::Price(setting) => {
+            let price = setting.parse(value)?;
+            let mut agent = config.agent.unwrap_or_default();
+            let Some(model) = agent.model.clone() else {
+                return Err(ConfigError::InvalidAgentSetting {
+                    key: setting.key(),
+                    message: "a price is its model's: set agent.model first",
+                });
+            };
+            // Prices set for another model don't carry over to this one.
+            let mut prices = agent
+                .prices
+                .take()
+                .filter(|prices| prices.model == model)
+                .unwrap_or(ModelPrices {
+                    model,
+                    ..ModelPrices::default()
+                });
+            *setting.slot(&mut prices) = Some(price);
+            agent.prices = Some(prices);
+            config.agent = Some(agent);
+        }
     }
     Ok(config)
+}
+
+/// The model's price is unset again.
+pub fn clear_runx_price(mut config: RunxConfigFile, setting: PriceSetting) -> RunxConfigFile {
+    if let Some(prices) = config
+        .agent
+        .as_mut()
+        .and_then(|agent| agent.prices.as_mut())
+    {
+        *setting.slot(prices) = None;
+    }
+    config
+}
+
+/// Micro-USD per million tokens as US dollars, as it was set.
+#[must_use]
+pub fn dollars(micro: u64) -> String {
+    let (whole, fraction) = (micro / 1_000_000, micro % 1_000_000);
+    if fraction == 0 {
+        format!("{whole}.00")
+    } else {
+        let fraction = format!("{fraction:06}");
+        let fraction = fraction.trim_end_matches('0');
+        format!("{whole}.{fraction:0<2}")
+    }
 }
 
 /// The drive's setting is the default again.
@@ -603,6 +785,12 @@ pub fn lookup_runx_config_value(config: &RunxConfigFile, key: ConfigKey) -> Opti
         ConfigKey::Drive(setting) => setting
             .get(config.agent.as_ref()?)
             .map(|value| value.to_string()),
+        ConfigKey::Price(setting) => {
+            let agent = config.agent.as_ref()?;
+            setting
+                .get(agent.prices.as_ref()?, agent.model.as_deref()?)
+                .map(dollars)
+        }
     }
 }
 
@@ -633,6 +821,81 @@ pub(crate) fn normalize_drive_provider(value: &str) -> Option<NonEmptyString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A price is US dollars per million tokens, kept exactly, and its
+    /// model's: a changed model is unpriced until it's priced.
+    #[test]
+    fn a_price_is_its_models_and_kept_exactly() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(PriceSetting::Input.parse("0.30")?, 300_000);
+        assert_eq!(PriceSetting::Input.parse("2.5")?, 2_500_000);
+        assert_eq!(PriceSetting::Input.parse(".075")?, 75_000);
+        for refused in ["", ".", "0.1234567", "-1", "1e3", "one"] {
+            assert!(PriceSetting::Input.parse(refused).is_err(), "{refused}");
+        }
+        assert_eq!(dollars(300_000), "0.30");
+        assert_eq!(dollars(2_500_000), "2.50");
+        assert_eq!(dollars(75_000), "0.075");
+
+        let refused = update_runx_config_value(
+            RunxConfigFile::default(),
+            ConfigKey::Price(PriceSetting::Input),
+            "0.30",
+        )
+        .err()
+        .ok_or("no model yet")?;
+        assert!(
+            refused.to_string().contains("set agent.model first"),
+            "{refused}"
+        );
+        let config =
+            update_runx_config_value(RunxConfigFile::default(), ConfigKey::AgentModel, "gemini-a")?;
+        let config =
+            update_runx_config_value(config, ConfigKey::Price(PriceSetting::Input), "0.30")?;
+        let config =
+            update_runx_config_value(config, ConfigKey::Price(PriceSetting::Output), "2.50")?;
+        assert_eq!(
+            lookup_runx_config_value(&config, ConfigKey::Price(PriceSetting::Output)).as_deref(),
+            Some("2.50")
+        );
+        let changed = update_runx_config_value(config, ConfigKey::AgentModel, "gemini-b")?;
+        assert_eq!(
+            lookup_runx_config_value(&changed, ConfigKey::Price(PriceSetting::Input)),
+            None
+        );
+        let repriced =
+            update_runx_config_value(changed, ConfigKey::Price(PriceSetting::Input), "0.10")?;
+        let prices = repriced
+            .agent
+            .and_then(|agent| agent.prices)
+            .ok_or("priced")?;
+        assert_eq!(
+            prices,
+            ModelPrices {
+                model: "gemini-b".to_owned(),
+                input: Some(100_000),
+                ..ModelPrices::default()
+            },
+            "the other model's prices don't carry over"
+        );
+        Ok(())
+    }
+
+    /// The most a call can cost bounds what it costs: each byte it sends at
+    /// the input price and its whole cap at the output price, rounded up.
+    #[test]
+    fn the_most_a_call_can_cost_bounds_what_it_costs() {
+        let pricing = Pricing {
+            input: 300_000,
+            output: 2_500_000,
+            cached_input: 75_000,
+        };
+        assert_eq!(pricing.most(10_000, 1_000), 3_000 + 2_500);
+        assert_eq!(pricing.cost(4_000, 1_000, 100), 900 + 75 + 250);
+        assert!(pricing.cost(4_000, 1_000, 100) <= pricing.most(4_000, 100));
+        assert_eq!(Pricing::default().most(10_000, 1_000), 0);
+        // A fraction of a micro-USD is a whole one.
+        assert_eq!(pricing.cost(1, 0, 0), 1);
+    }
 
     #[test]
     fn runx_serves_only_a_model_on_this_machine() -> Result<(), Box<dyn std::error::Error>> {

@@ -59,6 +59,10 @@ impl<T> OpenAiResponsesCaller<T> {
             Some(CallUsage {
                 input_tokens: usage.get("input_tokens")?.as_u64()?,
                 output_tokens: usage.get("output_tokens")?.as_u64()?,
+                cached_input_tokens: usage
+                    .pointer("/input_tokens_details/cached_tokens")
+                    .and_then(WireValue::as_u64)
+                    .unwrap_or(0),
             })
         });
         if response.get("status").and_then(WireValue::as_str) == Some("incomplete") {
@@ -312,7 +316,8 @@ mod tests {
             reply.usage,
             Some(CallUsage {
                 input_tokens: 310,
-                output_tokens: 24
+                output_tokens: 24,
+                cached_input_tokens: 0,
             })
         );
 

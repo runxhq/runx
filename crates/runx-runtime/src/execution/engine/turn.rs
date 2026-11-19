@@ -161,10 +161,19 @@ pub trait Turn {
     /// something for what it waits on.
     fn settle(&mut self, host: &mut dyn Host, index: u32) -> Result<TurnCallResult, RuntimeError>;
 
+    /// Hold what the driver's next call to its model can cost, at most
+    /// `most_micro_usd`, against the run's money limit before it's sent.
+    /// Nothing is held for an unpriced model.
+    fn reserve_model_call(&mut self, most_micro_usd: Option<u64>) -> Result<(), RuntimeError>;
+
     /// Record a call runx's own driver made to its model in this turn, as
-    /// it ended.
+    /// it ended, settling what it held at what it cost.
     fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError>;
 }
+
+/// How many times a model call's spend is held or settled again when
+/// another call of the run spent first.
+const MODEL_SPEND_RETRIES: u32 = 8;
 
 /// Make the call the turn offers as `tool`.
 pub(crate) fn call_tool(
@@ -584,6 +593,9 @@ struct StepRecord {
 pub(super) struct OpenTurn<'a, A> {
     ledger: CallLedger<'a, A>,
     invocation: &'a TurnInvocation,
+    /// The spend key of what the driver's call to its model now in flight
+    /// holds against the run's money limit.
+    model_spend: Option<String>,
 }
 
 /// A call as its host made it: its place in the turn, the id its host
@@ -891,6 +903,7 @@ where
                 given: Vec::new(),
             },
             invocation,
+            model_spend: None,
         })
     }
 
@@ -3364,14 +3377,109 @@ where
         self.invocation
     }
 
+    fn reserve_model_call(&mut self, most_micro_usd: Option<u64>) -> Result<(), RuntimeError> {
+        self.model_spend = None;
+        // An unpriced model's call holds nothing: it runs only where a
+        // person is there to start it.
+        let Some(most) = most_micro_usd else {
+            return Ok(());
+        };
+        let scope = &self.ledger.scope;
+        let options = &scope.runtime.options;
+        let run = &options.run;
+        // Each hold is its own: one whose call a crash cut off stays held
+        // at its most, as an unsettled reservation counts, and never
+        // stands for the next call's.
+        let index = run.model_calls(scope.step_id, scope.attempt)?;
+        let hold = crate::mint_id("hold").map_err(|()| {
+            RuntimeError::effect_state(
+                "holding a model call's spend",
+                "the system's random source could not be read",
+            )
+        })?;
+        let key = format!(
+            "{}/model/{index}/{hold}",
+            super::super::run_record::calls_key(run.run_id(), scope.step_id, scope.attempt)
+        );
+        // A run with no money limit still records what each call cost.
+        let limit = options
+            .run_authority
+            .as_ref()
+            .and_then(|authority| authority.max_spend_micro_usd)
+            .unwrap_or(u64::MAX);
+        let intent = runx_contracts::sha256_prefixed(key.as_bytes());
+        let holding =
+            |error: String| RuntimeError::effect_state("holding a model call's spend", error);
+        for _ in 0..MODEL_SPEND_RETRIES {
+            let cover = match crate::kernel::spend::cover(
+                run.store(),
+                run.run_id(),
+                limit,
+                &key,
+                &intent,
+                most,
+            ) {
+                Ok(cover) => cover,
+                Err(error @ crate::kernel::spend::SpendError::Exceeded { .. }) => {
+                    return Err(RuntimeError::CostLimitExceeded {
+                        step_id: scope.step_id.to_owned(),
+                        reason: error.to_string(),
+                    });
+                }
+                Err(error) => return Err(holding(error.to_string())),
+            };
+            let held = match cover
+                .reservation()
+                .map_err(|error| holding(error.to_string()))?
+            {
+                None => true,
+                Some(reservation) => match run.hold_spend(reservation) {
+                    Ok(()) => true,
+                    // Another call of the run spent first: check the limit
+                    // again against the ledger as it now stands.
+                    Err(crate::execution::run_record::RunRecordError::Contended { .. }) => false,
+                    Err(error) => return Err(error.into()),
+                },
+            };
+            if held {
+                self.model_spend = Some(key);
+                return Ok(());
+            }
+        }
+        Err(holding(
+            "the run's other calls kept spending; run the step again".to_owned(),
+        ))
+    }
+
     fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError> {
         let scope = &self.ledger.scope;
-        scope
-            .runtime
-            .options
-            .run
-            .record_model_call(scope.step_id, scope.attempt, call)
-            .map_err(RuntimeError::from)
+        let run = &scope.runtime.options.run;
+        let held = self.model_spend.take();
+        for _ in 0..MODEL_SPEND_RETRIES {
+            let spent = match &held {
+                Some(key) => crate::kernel::spend::settle_at(
+                    run.store(),
+                    run.run_id(),
+                    key,
+                    call.cost_micro_usd.unwrap_or(0),
+                )
+                .map_err(|error| {
+                    RuntimeError::effect_state("settling a model call's spend", error.to_string())
+                })?,
+                None => None,
+            };
+            match run.record_model_call(scope.step_id, scope.attempt, call, spent) {
+                // Another call of the run spent between the read and the
+                // commit: settle against the ledger as it now stands.
+                Err(crate::execution::run_record::RunRecordError::Contended { .. })
+                    if held.is_some() => {}
+                recorded => return recorded.map_err(RuntimeError::from),
+            }
+        }
+        Err(RuntimeError::effect_state(
+            "recording a model call",
+            "the run's other calls kept spending; run the step again",
+        ))
     }
 
     fn step_id(&self) -> &str {

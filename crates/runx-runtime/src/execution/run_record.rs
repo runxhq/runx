@@ -946,6 +946,8 @@ struct KeptCalls {
     clock: BTreeMap<u32, i64>,
     /// The place the step's next call event takes among its call events.
     order: u64,
+    /// How many calls runx's driver made to its model in the step's turn.
+    model_calls: u64,
 }
 
 impl KeptCalls {
@@ -972,7 +974,7 @@ impl KeptCalls {
                 }
                 // A model call takes no call's place: the turn's calls are
                 // what it ordered.
-                RunEvent::ModelCall(_) => {}
+                RunEvent::ModelCall(_) => self.model_calls += 1,
                 _ => {
                     return Err(RunRecordError::Invalid {
                         run_id: stream.to_owned(),
@@ -1448,11 +1450,14 @@ impl RunLog {
     /// step: `millis` since the epoch.
     /// A call runx's own driver made to its model, on the step's calls
     /// stream in order with its calls, before the driver acts on it.
+    /// `spent` settles what the call held against the run's money limit, in
+    /// the same commit.
     pub(crate) fn record_model_call(
         &self,
         step_id: &str,
         attempt: u32,
         call: &runx_contracts::ModelCall,
+        spent: Option<Append>,
     ) -> Result<(), RunRecordError> {
         self.append_call(
             (step_id, attempt),
@@ -1466,9 +1471,31 @@ impl RunLog {
                 Vec::new(),
             ),
             None,
-            None,
+            spent.into_iter().collect(),
             Durability::Ordered,
         )
+    }
+
+    /// How many calls runx's driver has made to its model in the turn
+    /// `step_id`'s `attempt` holds, as the step's calls stream records them.
+    pub(crate) fn model_calls(&self, step_id: &str, attempt: u32) -> Result<u64, RunRecordError> {
+        self.kept_calls(step_id, attempt, |calls| calls.model_calls)
+    }
+
+    /// Hold what a call to the model can cost against the run's money
+    /// limit, durably, before it's sent.
+    pub(crate) fn hold_spend(&self, reservation: Append) -> Result<(), RunRecordError> {
+        match self
+            .0
+            .store
+            .append_as(vec![reservation], Durability::Durable)
+        {
+            Ok(_) => Ok(()),
+            Err(KernelStoreError::Conflict { .. }) => Err(RunRecordError::Contended {
+                run_id: self.0.run_id.clone(),
+            }),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(crate) fn record_clock(
@@ -1491,7 +1518,7 @@ impl RunLog {
                 Vec::new(),
             ),
             None,
-            None,
+            Vec::new(),
             Durability::Ordered,
         )
     }
@@ -2061,11 +2088,22 @@ impl RunLog {
                 answers: event.answers.clone(),
             }))
         });
+        let settled = match settlement {
+            Some(settlement) => {
+                settlement
+                    .appends(&self.0.store)
+                    .map_err(|error| RunRecordError::Invalid {
+                        run_id: self.0.run_id.clone(),
+                        reason: format!("settling the step's effect: {error}"),
+                    })?
+            }
+            None => Vec::new(),
+        };
         self.append_call(
             (call.step_id, call.attempt),
             (RunEvent::Call(Box::new(event)), blobs, indexed),
             consumed,
-            settlement,
+            settled,
             call.durability,
         )
     }
@@ -2266,7 +2304,7 @@ impl RunLog {
         (step_id, attempt): (&str, u32),
         (event, blobs, receipts): (RunEvent, Vec<Blob>, Vec<IndexedReceipt>),
         run_event: Option<RunEvent>,
-        settlement: Option<&Settlement>,
+        also: Vec<Append>,
         durability: Durability,
     ) -> Result<(), RunRecordError> {
         let key = calls_key(&self.0.run_id, step_id, attempt);
@@ -2289,14 +2327,7 @@ impl RunLog {
                 .with_blobs(blobs)
                 .with_receipts(receipts),
         ];
-        if let Some(settlement) = settlement {
-            batch.extend(settlement.appends(&self.0.store).map_err(|error| {
-                RunRecordError::Invalid {
-                    run_id: self.0.run_id.clone(),
-                    reason: format!("settling the step's effect: {error}"),
-                }
-            })?);
-        }
+        batch.extend(also);
         let mut version = self.version();
         if *version == 0 {
             return Err(RunRecordError::Invalid {

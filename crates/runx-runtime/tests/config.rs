@@ -215,6 +215,8 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
             auth_mode: runx_runtime::DriveAuthMode::ApiKey,
             thinking: runx_runtime::DriveThinking::Default,
             limits: DriveLimits::default(),
+            // runx names no model's price: unpriced until the operator says.
+            pricing: None,
         })
     );
 
@@ -242,6 +244,7 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
             auth_mode: runx_runtime::DriveAuthMode::ApiKey,
             thinking: runx_runtime::DriveThinking::Default,
             limits: DriveLimits::default(),
+            pricing: None,
         })
     );
 
@@ -493,6 +496,8 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
             auth_mode: DriveAuthMode::LocalNone,
             thinking: runx_runtime::DriveThinking::Default,
             limits: DriveLimits::default(),
+            // A model served on this machine costs nothing.
+            pricing: Some(runx_runtime::Pricing::default()),
         })
     );
 

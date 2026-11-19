@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fs};
 use runx_contracts::{JsonObject, JsonValue};
 use runx_runtime::adapters::agent_chat_completions::ChatCompletionsCaller;
 use runx_runtime::adapters::agent_loop::{
-    AgentLoopConfig, AgentTurn, ToolExecutor, ToolOutcome, run_agent_loop,
+    AgentLoopConfig, AgentTurn, ModelMeterError, ToolExecutor, ToolOutcome, run_agent_loop,
 };
 use runx_runtime::adapters::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
 use runx_runtime::{
@@ -21,7 +21,11 @@ use tempfile::tempdir;
 struct ReadExecutor(Cell<u32>, AgentToolNameMap);
 
 impl ToolExecutor for ReadExecutor {
-    fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+    fn model_calling(&mut self, _: Option<u64>) -> Result<(), ModelMeterError> {
+        Ok(())
+    }
+
+    fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
         Ok(())
     }
 
@@ -116,6 +120,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
     let mut executor = ReadExecutor(Cell::new(0), tools);
     let config = AgentLoopConfig {
         model: "fixture-model".to_owned(),
+        pricing: None,
         max_rounds: 2,
         limits: runx_runtime::config::DriveLimits::default(),
         wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
@@ -210,6 +215,7 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
     let Err(error) = run_agent_loop(
         &AgentLoopConfig {
             model: "fixture-model".to_owned(),
+            pricing: None,
             max_rounds: 2,
             limits: runx_runtime::config::DriveLimits::default(),
             wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
@@ -2409,5 +2415,122 @@ fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
     ])?;
     assert_eq!(local["outcome"], "completed", "{local}");
     assert_eq!(finish_server(server)?.len(), 1);
+    Ok(())
+}
+
+/// A priced model's call holds the most it can cost against its run's money
+/// limit before it's sent, and settles at what its provider counted, which
+/// is the run's spend; a call its limit can't cover is never sent
+/// (control.md §3).
+#[test]
+fn a_priced_models_calls_hold_and_settle_against_the_runs_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("priced");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: priced\ndescription: Answers once.\n---\n# Priced\n\n## Agent task: work\n\nFinish.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let home = temp.path().join("home");
+    runx_runtime::write_runx_config_file(
+        &home.join("config.json"),
+        &runx_runtime::RunxConfigFile {
+            agent: Some(runx_runtime::RunxAgentConfig {
+                prices: Some(runx_runtime::ModelPrices {
+                    model: "fixture-model".to_owned(),
+                    input: Some(1_000_000),
+                    output: Some(2_000_000),
+                    cached_input: None,
+                }),
+                ..runx_runtime::RunxAgentConfig::default()
+            }),
+            ..runx_runtime::RunxConfigFile::default()
+        },
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}],"usage":{"prompt_tokens":1400,"completion_tokens":20}}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        ("RUNX_HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let request = |authority: Option<runx_runtime::RunAuthority>| SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: authority,
+        act: None,
+        skill_path: skill_dir.clone(),
+        receipt_dir: Some(temp.path().join("receipts")),
+        run_id: None,
+        answers: None,
+        inputs: BTreeMap::new(),
+        env: env.clone(),
+        cwd: temp.path().to_path_buf(),
+        drive: DrivePolicy::inline(Some(2)).unwrap_or_default(),
+    };
+    let result =
+        LocalOrchestrator::default().run_skill_with_binding(&request(None), None, None, None)?;
+    finish_server(server)?;
+    let output = serde_json::to_value(&result.output)?;
+    assert_eq!(output["status"], "sealed", "{output}");
+    let run_id = output["run_id"].as_str().ok_or("the run has an id")?;
+    // 1,400 input tokens at $1 and 20 output at $2, per million.
+    assert_eq!(
+        runx_runtime::committed_spend(&env, temp.path(), run_id)?,
+        1_440
+    );
+    let read = serde_json::to_value(runx_runtime::run_record::read_run(
+        &env,
+        temp.path(),
+        run_id,
+        None,
+    )?)?;
+    let call = read["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|record| &record["event"])
+        .find(|event| event["kind"] == "model_call")
+        .ok_or_else(|| format!("the model call is recorded: {read}"))?;
+    assert_eq!(call["call"]["cost_micro_usd"], 1_440, "{call}");
+
+    // A limit the call's most can't fit in refuses it before it's sent: no
+    // server answers this run.
+    let capped = LocalOrchestrator::default().run_skill_with_binding(
+        &request(Some(runx_runtime::RunAuthority {
+            max_spend_micro_usd: Some(10),
+            ..runx_runtime::RunAuthority::default()
+        })),
+        None,
+        None,
+        None,
+    )?;
+    let capped = serde_json::to_value(&capped.output)?;
+    assert!(
+        capped
+            .to_string()
+            .contains("could cost more than the run has left"),
+        "{capped}"
+    );
     Ok(())
 }

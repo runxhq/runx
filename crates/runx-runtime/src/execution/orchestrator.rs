@@ -34,12 +34,13 @@ pub enum DrivePolicy {
         /// `agent.rounds` (contracts/driver.md). No limit but the operator's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_rounds: Option<u32>,
-        /// Each turn is driven only while the model it would call costs
-        /// nothing, read at that turn; on any other it's handed back to the
-        /// host. How a run nobody watches is driven, so a model changed while
-        /// it runs never charges for its next turn.
+        /// Each turn is driven only on a model whose spend runx can bound,
+        /// read at that turn: priced by the operator, or served on this
+        /// machine. On any other it's handed back to the host. How a run
+        /// nobody watches is driven: its money limit bounds what it spends,
+        /// so a model changed while it runs is bounded too.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        zero_price_only: bool,
+        bounded_only: bool,
     },
 }
 
@@ -50,27 +51,28 @@ impl DrivePolicy {
         }
         Ok(Self::Inline {
             max_rounds,
-            zero_price_only: false,
+            bounded_only: false,
         })
     }
 
     /// How a run nobody watches is driven: inline, each turn only on a
-    /// zero-price model, read at that turn.
+    /// model whose spend runx can bound, read at that turn.
     #[must_use]
     pub const fn unattended() -> Self {
         Self::Inline {
             max_rounds: None,
-            zero_price_only: true,
+            bounded_only: true,
         }
     }
 
-    /// Whether each turn is driven only on a zero-price model.
+    /// Whether each turn is driven only on a model whose spend runx can
+    /// bound.
     #[must_use]
-    pub const fn zero_price_only(&self) -> bool {
+    pub const fn bounded_only(&self) -> bool {
         matches!(
             self,
             Self::Inline {
-                zero_price_only: true,
+                bounded_only: true,
                 ..
             }
         )

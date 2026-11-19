@@ -127,6 +127,41 @@ fn a_settled_spend_stays_spent_and_closes_once() {
     assert!(settle(&store, "run-1", "never").unwrap().is_none());
 }
 
+/// A model call holds the most it can cost and settles at what it cost,
+/// freeing the rest for the run's next call; it never settles above what it
+/// held.
+#[test]
+fn a_spend_settled_below_what_it_held_frees_the_rest() {
+    let root = tempfile::tempdir().unwrap();
+    let store = KernelStore::open(root.path()).unwrap();
+    reserve(&store, "run-1", 10_000, "model-0", 9_000);
+    assert!(matches!(
+        cover(&store, "run-1", 10_000, "model-1", "intent", 2_000),
+        Err(SpendError::Exceeded { .. })
+    ));
+    store
+        .append(vec![
+            settle_at(&store, "run-1", "model-0", 1_500)
+                .unwrap()
+                .unwrap(),
+        ])
+        .unwrap();
+    assert_eq!(status(&store, "run-1").unwrap().committed_usd_micro, 1_500);
+    reserve(&store, "run-1", 10_000, "model-1", 2_000);
+    assert_eq!(status(&store, "run-1").unwrap().committed_usd_micro, 3_500);
+
+    reserve(&store, "run-2", 10_000, "model-0", 100);
+    store
+        .append(vec![
+            settle_at(&store, "run-2", "model-0", 101).unwrap().unwrap(),
+        ])
+        .unwrap();
+    assert!(matches!(
+        status(&store, "run-2"),
+        Err(SpendError::InvalidHistory)
+    ));
+}
+
 #[test]
 fn child_runs_spend_from_their_roots_limit() {
     let root = tempfile::tempdir().unwrap();

@@ -143,6 +143,7 @@ fn usage(value: &WireValue) -> Option<CallUsage> {
             .saturating_add(cached("cache_creation_input_tokens")?)
             .saturating_add(cached("cache_read_input_tokens")?),
         output_tokens: count("output_tokens")?,
+        cached_input_tokens: cached("cache_read_input_tokens")?,
     })
 }
 
@@ -404,14 +405,17 @@ mod tests {
             )?,
             Some(CallUsage {
                 input_tokens: 4020,
-                output_tokens: 50
+                output_tokens: 50,
+                // Read from the cache, which a model may price apart.
+                cached_input_tokens: 3000,
             })
         );
         assert_eq!(
             usage(r#"{"content":[],"usage":{"input_tokens":20,"output_tokens":5}}"#)?,
             Some(CallUsage {
                 input_tokens: 20,
-                output_tokens: 5
+                output_tokens: 5,
+                cached_input_tokens: 0,
             })
         );
         assert_eq!(usage(r#"{"content":[]}"#)?, None);

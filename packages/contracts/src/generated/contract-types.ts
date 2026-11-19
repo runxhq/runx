@@ -1716,6 +1716,10 @@ export type MissingFileContract = {
 
 /** One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. The request isn't kept: the replies before it and the results of the calls they made are what it sent. */
 export type ModelCallContract = {
+  /** Whether that's the most it could have cost, because its provider counted no tokens, as a run's money limit takes it. */
+  readonly cost_is_most?: true;
+  /** What it cost, in micro-USD, at the operator's prices for its model, from the tokens its provider counted, and nothing for a call that got no reply. Absent for an unpriced model. */
+  readonly cost_micro_usd?: number;
   readonly ended_at: string;
   /** The model the operator configured. */
   readonly model: string;
@@ -1751,6 +1755,8 @@ export type ModelCallOutcomeContract = {
 
 /** The tokens one model call used, as its provider counted them: every input token it read, from a cache included, and every token it wrote. */
 export type ModelCallUsageContract = {
+  /** How many of its input tokens were read from the provider's cache, which a model may price apart. */
+  readonly cached_input_tokens?: number;
   readonly input_tokens: number;
   readonly output_tokens: number;
 };

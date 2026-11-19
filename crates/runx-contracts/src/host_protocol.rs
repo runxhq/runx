@@ -429,6 +429,15 @@ pub struct ModelCall {
     /// The tokens the provider reported, both or neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ModelCallUsage>,
+    /// What it cost, in micro-USD, at the operator's prices for its model,
+    /// from the tokens its provider counted, and nothing for a call that got
+    /// no reply. Absent for an unpriced model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
+    /// Whether that's the most it could have cost, because its provider
+    /// counted no tokens, as a run's money limit takes it.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub cost_is_most: bool,
 }
 
 /// How a model call ended.
@@ -457,6 +466,10 @@ pub enum ModelCallOutcome {
 pub struct ModelCallUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// How many of its input tokens were read from the provider's cache,
+    /// which a model may price apart.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub cached_input_tokens: u64,
 }
 
 #[derive(Deserialize)]

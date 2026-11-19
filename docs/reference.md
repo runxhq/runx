@@ -591,6 +591,22 @@ read from `RUNX_AGENT_<KEY>` over `runx config set`:
   (`chat_template_kwargs.enable_thinking`). It's sent only when off, since
   some providers refuse a field they don't know.
 
+What the model costs is the operator's to say, since runx names no model's
+price: `agent.input_price`, `agent.output_price` and, optionally,
+`agent.cached_input_price`, in US dollars per million tokens, such as
+`runx config set agent.input_price 0.30`. They're kept with the model they
+were set for, so changing `agent.model` leaves the new model unpriced until
+it's priced. A model served on this machine costs nothing. Each call to a
+priced model holds the most it can cost against the run's money limit before
+it's sent (every byte it sends at the input price, and its whole output cap at
+the output price), and settles at what the provider counted; a call the limit
+can't cover isn't sent. Every call runx's driver makes is in the run's record,
+`runx history <run-id>`, with what the model wrote, its reasoning when the
+provider returns it, its tokens and what it cost. A loop's wake, which nobody
+watches, runs only on a model runx can bound: one that's priced or served on
+this machine, and, when it charges, within the loop's
+`policy.spend.per_day_usd`.
+
 Prepared context never asks for performative approval: it binds the selected
 skill, inputs, closure, and drift guards into the receipt. A
 consequential action stops once at its owning boundary. An `operation` step

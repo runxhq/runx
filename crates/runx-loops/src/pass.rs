@@ -367,7 +367,7 @@ impl Loops {
         };
         let (from, through) = (*from, *through);
         let bound = match self
-            .zero_price()
+            .unattended(file)
             .and_then(|()| self.bind(&file.calls))
             .and_then(|bound| {
                 let inputs = to_store(Value::Object(file.inputs.clone()))
@@ -758,10 +758,11 @@ impl Loops {
                         (_, this) => this,
                     });
                 }
-                // A model's turn is the loop's only on a zero-price model, as
-                // a wake is; on any other it's the person's to drive.
+                // A model's turn is the loop's only on a model whose spend
+                // runx can bound, as a wake's is; on any other it's the
+                // person's to drive.
                 Ok(Judged::Open(match waiting.unwrap_or(Waiting::Person) {
-                    Waiting::Turn if self.zero_price().is_err() => Waiting::Person,
+                    Waiting::Turn if self.bounded_model().is_err() => Waiting::Person,
                     waiting => waiting,
                 }))
             }
@@ -914,23 +915,37 @@ impl Loops {
         })
     }
 
-    /// Whether unattended wakes have a zero-price model: a local one, which
-    /// nothing charges for. The runtime checks it again at every turn.
-    fn zero_price(&self) -> Result<(), String> {
+    /// What unattended wakes' model costs, when runx can bound it: priced
+    /// by the operator, or served on this machine (control.md §3). The
+    /// runtime checks it again at every turn.
+    fn bounded_model(&self) -> Result<runx_runtime::Pricing, String> {
         let config = runx_runtime::load_drive_config(&self.env, &self.cwd)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| {
-                "no model is set up for unattended wakes: set agent.provider and agent.endpoint_url to a local model with `runx config set`".to_owned()
+                "no model is set up for unattended wakes: set agent.provider and agent.model with `runx config set`".to_owned()
             })?;
-        if runx_runtime::is_zero_price(&config) {
-            Ok(())
-        } else {
-            Err(format!(
-                "unattended wakes run only on a zero-price model, and agent.provider {} at {} may charge: point it at a local model",
-                config.provider.as_str(),
-                config.endpoint_url
-            ))
+        config.pricing.ok_or_else(|| {
+            format!(
+                "unattended wakes run only on a model whose spend runx can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or point it at a model served on this machine",
+                config.model,
+                config.provider.as_str()
+            )
+        })
+    }
+
+    /// Whether a wake of `file` can run with nobody watching: on a model
+    /// whose spend runx can bound, and, when that model charges, within the
+    /// loop's day budget, which every wake's money limit is a share of.
+    fn unattended(&self, file: &LoopFile) -> Result<(), String> {
+        let pricing = self.bounded_model()?;
+        if pricing != runx_runtime::Pricing::default() && file.policy.spend.per_day_micro_usd() == 0
+        {
+            return Err(
+                "its model charges, and the loop has no day budget to bound it: set policy.spend.per_day_usd in its file"
+                    .to_owned(),
+            );
         }
+        Ok(())
     }
 
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
@@ -1342,7 +1357,7 @@ impl Loops {
             authority,
             DrivePolicy::Inline {
                 max_rounds: None,
-                zero_price_only: false,
+                bounded_only: false,
             },
         )?;
         let claim = HostEvents {
@@ -1407,6 +1422,81 @@ mod tests {
     /// The person these tests act as, at this machine's terminal.
     fn kam() -> runx_contracts::Actor {
         runx_contracts::Actor::person_at_terminal("kam".into())
+    }
+
+    /// An unattended wake runs only on a model whose spend runx can bound,
+    /// and, when that model charges, within its loop's day budget, which
+    /// every wake's money limit is a share of (control.md §3).
+    #[test]
+    fn an_unattended_wake_needs_a_bounded_model_and_a_budget_when_it_charges()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("skills/counter"))?;
+        std::fs::create_dir_all(root.join("loops"))?;
+        std::fs::write(
+            root.join("skills/counter/SKILL.md"),
+            "---\nname: counter\ndescription: Digest a value.\n---\n\nDigest.\n",
+        )?;
+        std::fs::write(
+            root.join("skills/counter/run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  tick:\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
+        )?;
+        std::fs::write(
+            root.join("loops/plain.yaml"),
+            "calls: ./skills/counter#tick\nbrief: Digest a value.\n",
+        )?;
+        std::fs::write(
+            root.join("loops/budgeted.yaml"),
+            "calls: ./skills/counter#tick\nbrief: Digest a value.\npolicy:\n  spend:\n    per_day_usd: 2\n",
+        )?;
+        let home = root.join("home");
+        let env = [
+            ("RUNX_HOME", home.display().to_string()),
+            ("RUNX_CWD", root.display().to_string()),
+            ("RUNX_AGENT_PROVIDER", "gemini".into()),
+            ("RUNX_AGENT_MODEL", "gemini-test".into()),
+            ("RUNX_AGENT_API_KEY", "key".into()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect::<BTreeMap<_, _>>();
+        let loops = Loops::open(
+            env,
+            root,
+            runx_runtime::LocalOrchestrator::with_effects(
+                runx_runtime::RuntimeEffectRegistry::local()?,
+            ),
+        )?;
+        let file = |name: &str| -> Result<LoopFile, Box<dyn std::error::Error>> {
+            let name = LoopName::new(name)?;
+            loops.start(&name, &kam(), Utc::now())?;
+            Ok(loops.read(&name)?.active_file().ok_or("no active file")??)
+        };
+        let (plain, budgeted) = (file("plain")?, file("budgeted")?);
+
+        let unpriced = loops.unattended(&plain).err().unwrap_or_default();
+        assert!(unpriced.contains("has no price"), "{unpriced}");
+
+        runx_runtime::write_runx_config_file(
+            &home.join("config.json"),
+            &runx_runtime::RunxConfigFile {
+                agent: Some(runx_runtime::RunxAgentConfig {
+                    prices: Some(runx_runtime::ModelPrices {
+                        model: "gemini-test".to_owned(),
+                        input: Some(300_000),
+                        output: Some(2_500_000),
+                        cached_input: None,
+                    }),
+                    ..runx_runtime::RunxAgentConfig::default()
+                }),
+                ..runx_runtime::RunxConfigFile::default()
+            },
+        )?;
+        let unbudgeted = loops.unattended(&plain).err().unwrap_or_default();
+        assert!(unbudgeted.contains("no day budget"), "{unbudgeted}");
+        assert_eq!(loops.unattended(&budgeted), Ok(()));
+        Ok(())
     }
 
     #[test]

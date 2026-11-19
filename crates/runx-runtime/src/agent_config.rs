@@ -66,6 +66,27 @@ pub fn is_zero_price(config: &DriveConfig) -> bool {
             })
 }
 
+/// What the drive's calls cost: its model's prices, when the operator set
+/// all it needs for this model, or nothing for a model served on this
+/// machine. Otherwise it's unpriced, and its spend can't be bounded.
+fn pricing(
+    agent: Option<&crate::config::RunxAgentConfig>,
+    drive: &DriveConfig,
+) -> Option<crate::config::Pricing> {
+    let stated = agent
+        .and_then(|agent| agent.prices.as_ref())
+        .filter(|prices| prices.model == drive.model)
+        .and_then(|prices| {
+            let (input, output) = (prices.input?, prices.output?);
+            Some(crate::config::Pricing {
+                input,
+                output,
+                cached_input: prices.cached_input.unwrap_or(input),
+            })
+        });
+    stated.or_else(|| is_zero_price(drive).then(crate::config::Pricing::default))
+}
+
 pub fn load_drive_config(
     env: &BTreeMap<String, String>,
     cwd: &Path,
@@ -272,6 +293,11 @@ pub fn load_drive_config(
                 DriveThinking::parse(value)
             })?,
         limits: drive_limits(env, &config)?,
+        pricing: None,
+    })
+    .map(|mut drive| {
+        drive.pricing = pricing(config.agent.as_ref(), &drive);
+        drive
     }))
 }
 

@@ -160,8 +160,10 @@ pub fn parse_config_plan(args: &[OsString]) -> Result<ConfigPlan, String> {
             if !matches!(
                 key.as_str(),
                 "agent.endpoint_url" | "agent.dialect" | "agent.secret" | "agent.serve"
-            ) && !matches!(parse_config_key(&key), Ok(ConfigKey::Drive(_)))
-            {
+            ) && !matches!(
+                parse_config_key(&key),
+                Ok(ConfigKey::Drive(_) | ConfigKey::Price(_))
+            ) {
                 return Err(UNSET_ONLY.to_owned());
             }
             Ok(ConfigPlan {
@@ -266,6 +268,9 @@ fn execute_config_plan(
                 "agent.serve" => clear_runx_agent_serve(config),
                 key => match parse_config_key(key) {
                     Ok(ConfigKey::Drive(setting)) => clear_runx_drive_setting(config, setting),
+                    Ok(ConfigKey::Price(setting)) => {
+                        runx_runtime::clear_runx_price(config, setting)
+                    }
                     _ => return Err(ConfigCliError::InvalidArgs(UNSET_ONLY.to_owned())),
                 },
             };
@@ -281,7 +286,7 @@ fn execute_config_plan(
 
 /// The settings whose absence means something: the provider's own profile,
 /// or a drive whose model names no key.
-const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve or a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds); set another value with runx config set";
+const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds) or a price (agent.input_price, agent.output_price, agent.cached_input_price); set another value with runx config set";
 
 fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
     plan.key
@@ -318,6 +323,15 @@ fn flatten_config(config: &RunxConfigFile) -> Vec<(&'static str, String)> {
         for setting in runx_runtime::DriveSetting::ALL {
             if let Some(value) = setting.get(agent) {
                 drive.push((setting.key(), value.to_string()));
+            }
+        }
+        // A price shows only while it's its model's: a changed model is
+        // unpriced until it's priced.
+        if let (Some(prices), Some(model)) = (agent.prices.as_ref(), agent.model.as_deref()) {
+            for setting in runx_runtime::PriceSetting::ALL {
+                if let Some(price) = setting.get(prices, model) {
+                    drive.push((setting.key(), runx_runtime::dollars(price)));
+                }
             }
         }
         if let Some(provider) = agent.provider.as_deref() {

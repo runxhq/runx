@@ -470,7 +470,7 @@ mod tests {
             plan.drive,
             runx_runtime::DrivePolicy::Inline {
                 max_rounds: Some(3),
-                zero_price_only: false,
+                bounded_only: false,
             }
         );
 

@@ -19,7 +19,8 @@ use super::agent::DriveError;
 use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
-    AgentLoopConfig, AgentTurn, ModelCaller, ToolExecutor, ToolOutcome, Waiter, run_agent_loop,
+    AgentLoopConfig, AgentTurn, ModelCaller, ModelMeterError, ToolExecutor, ToolOutcome, Waiter,
+    run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
@@ -39,7 +40,7 @@ pub(crate) struct Drive {
     env: BTreeMap<String, String>,
     skill_directory: PathBuf,
     max_rounds: u32,
-    zero_price_only: bool,
+    bounded_only: bool,
 }
 
 impl Drive {
@@ -47,13 +48,13 @@ impl Drive {
         env: BTreeMap<String, String>,
         skill_directory: PathBuf,
         max_rounds: u32,
-        zero_price_only: bool,
+        bounded_only: bool,
     ) -> Self {
         Self {
             env,
             skill_directory,
             max_rounds,
-            zero_price_only,
+            bounded_only,
         }
     }
 
@@ -96,10 +97,10 @@ impl Drive {
         else {
             return Ok(None);
         };
-        // A run nobody watches calls only a model that costs nothing, read
-        // now, at this turn: on any other the turn is the host's, so a model
-        // changed while the run works never charges for it.
-        if self.zero_price_only && !crate::agent_config::is_zero_price(&config) {
+        // A run nobody watches calls only a model whose spend runx can bound,
+        // read now, at this turn: on any other the turn is the host's. Its
+        // money limit bounds what it spends.
+        if self.bounded_only && config.pricing.is_none() {
             return Ok(None);
         }
         // This agent harness starts each turn from its act alone, and has no tools
@@ -133,6 +134,7 @@ impl Drive {
         };
         let loop_config = AgentLoopConfig {
             model: config.model.clone(),
+            pricing: config.pricing,
             max_rounds: self.max_rounds,
             limits: config.limits,
             wait: Waiter::sleeping(),
@@ -270,8 +272,21 @@ impl ToolExecutor for TurnCalls<'_> {
         &self.offered
     }
 
-    fn model_called(&mut self, call: runx_contracts::ModelCall) -> Result<(), RuntimeError> {
-        self.turn.record_model_call(&call)
+    fn model_calling(&mut self, most_micro_usd: Option<u64>) -> Result<(), ModelMeterError> {
+        self.turn
+            .reserve_model_call(most_micro_usd)
+            .map_err(|error| match error {
+                RuntimeError::CostLimitExceeded { reason, .. } => {
+                    ModelMeterError::OverLimit(reason)
+                }
+                _ => ModelMeterError::NotRecorded,
+            })
+    }
+
+    fn model_called(&mut self, call: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+        self.turn
+            .record_model_call(&call)
+            .map_err(|_| ModelMeterError::NotRecorded)
     }
 
     fn admitted_tool_name(&self, tool: &str) -> Option<String> {
@@ -987,6 +1002,7 @@ mod tests {
             auth_mode: crate::config::DriveAuthMode::ApiKey,
             thinking: crate::config::DriveThinking::Default,
             limits: crate::config::DriveLimits::default(),
+            pricing: None,
         };
         let mut envelope = prompt_envelope("Review", JsonObject::new(), Vec::new());
         let mut kept = profile_file("../AGENTS.md", "Root rules.");

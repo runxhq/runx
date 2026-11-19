@@ -30,6 +30,11 @@ enum SpendEvent {
     },
     Settled {
         spend_key: String,
+        /// What the call cost, when it cost less than it reserved: a model
+        /// call reserves the most it can cost and settles at what its
+        /// provider counted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usd_micro: Option<u64>,
     },
     Released {
         spend_key: String,
@@ -166,8 +171,16 @@ pub(crate) fn status(store: &KernelStore, root: &str) -> Result<SpendStatus, Spe
                     return Err(SpendError::InvalidHistory);
                 }
             }
-            SpendEvent::Settled { spend_key } => match status.spends.get_mut(&spend_key) {
-                Some(spend) if !spend.settled => spend.settled = true,
+            SpendEvent::Settled {
+                spend_key,
+                usd_micro,
+            } => match status.spends.get_mut(&spend_key) {
+                Some(spend)
+                    if !spend.settled && usd_micro.is_none_or(|cost| cost <= spend.usd_micro) =>
+                {
+                    spend.settled = true;
+                    spend.usd_micro = usd_micro.unwrap_or(spend.usd_micro);
+                }
                 _ => return Err(SpendError::InvalidHistory),
             },
             SpendEvent::Released { spend_key } => {
@@ -232,6 +245,21 @@ pub(crate) fn settle(
 ) -> Result<Option<Append>, SpendError> {
     close(store, run_id, spend_key, |spend_key| SpendEvent::Settled {
         spend_key,
+        usd_micro: None,
+    })
+}
+
+/// Settle the attempt's reservation at `usd_micro`, what it cost, at most
+/// what it reserved. None when it holds no open reservation.
+pub(crate) fn settle_at(
+    store: &KernelStore,
+    run_id: &str,
+    spend_key: &str,
+    usd_micro: u64,
+) -> Result<Option<Append>, SpendError> {
+    close(store, run_id, spend_key, |spend_key| SpendEvent::Settled {
+        spend_key,
+        usd_micro: Some(usd_micro),
     })
 }
 

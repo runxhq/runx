@@ -123,7 +123,11 @@ runx's loops meet them in code:
   its policy waits for a start.
 - Each wake reserves from the day's budget (`policy.spend.per_day_usd`, zero
   when absent), so a loop that calls a priced operation needs one.
-- An unattended wake runs only on a zero-price model.
+- An unattended wake runs only on a model runx can bound: one priced with
+  `agent.input_price` and `agent.output_price`, or served on this machine.
+  When the model charges, the loop needs a day budget too, since each wake's
+  money limit is its share of it, and each of its model calls is held against
+  that limit before it's sent.
 - A failed wake is tried again on a ladder (`policy.retry`), and failures in
   a row pause the loop for the person, three by default
   (`policy.on_failure.pause_after`).

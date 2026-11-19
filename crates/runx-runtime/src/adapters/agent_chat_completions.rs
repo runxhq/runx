@@ -106,6 +106,10 @@ impl<T> ChatCompletionsCaller<T> {
             Some(CallUsage {
                 input_tokens: usage.get("prompt_tokens")?.as_u64()?,
                 output_tokens: usage.get("completion_tokens")?.as_u64()?,
+                cached_input_tokens: usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(WireValue::as_u64)
+                    .unwrap_or(0),
             })
         });
         let choices = response
