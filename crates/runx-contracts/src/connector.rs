@@ -705,6 +705,11 @@ pub struct ConnectorOperation {
     /// implementation through a private driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<Implementation>,
+    /// How its input reads to the person asked to approve it: a kind of
+    /// content and each of its fields by a JSON pointer into the input
+    /// (control.md §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presents: Option<crate::Presents>,
 }
 
 impl ConnectorOperation {

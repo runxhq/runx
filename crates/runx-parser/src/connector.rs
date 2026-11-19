@@ -699,6 +699,11 @@ fn validate_operation(
     let field = format!("operations.{name}");
     let read = operation.access() == OperationAccess::Read;
     let auth = &manifest.auth;
+    if let Some(presents) = &operation.presents
+        && let Err(why) = presents.check()
+    {
+        errors.push(&format!("{field}.presents"), why);
+    }
 
     let mut seen_scopes = BTreeSet::new();
     for scope in operation.scopes.iter() {

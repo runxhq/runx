@@ -392,6 +392,9 @@ operations:
     target:
       template: "https://api.x.com/2/tweets"
     approval: required
+    presents:
+      kind: document
+      fields: {body: /text}
     input_schema:
       type: object
       required: [text]
@@ -428,6 +431,9 @@ operations:
     target:
       template: {"$concat": ["https://api.x.com/2/tweets/", {"$argument": "/in_reply_to"}]}
     approval: required
+    presents:
+      kind: document
+      fields: {body: /text}
     input_schema:
       type: object
       required: [text, in_reply_to]
@@ -467,6 +473,9 @@ operations:
     target:
       template: {"$concat": ["https://api.x.com/2/tweets/", {"$argument": "/quote_of"}]}
     approval: required
+    presents:
+      kind: document
+      fields: {body: /text}
     input_schema:
       type: object
       required: [text, quote_of]

@@ -2919,12 +2919,14 @@ fn human(
         summary: Some(summary),
         payload: None,
         payload_artifact: None,
+        presented: None,
     };
     // What executes is the operation's input, the value `payload_digest`
     // already names.
     crate::approval::carry_payload(
         &mut gate,
         JsonValue::Object(context.call.inputs.clone()),
+        admitted.operation().presents.as_ref(),
         &context.lanes.artifacts,
         &context.lanes.run_id,
     )

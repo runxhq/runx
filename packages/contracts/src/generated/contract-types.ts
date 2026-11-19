@@ -125,6 +125,8 @@ export type ApprovalGateContract = {
   readonly payload?: unknown;
   /** What executes, when it is larger: a project artifact whose bytes are its canonical JSON. */
   readonly payload_artifact?: ArtifactContract;
+  /** What executes as a person reads it, drawn from the payload itself, when what executes says how (control.md §4). */
+  readonly presented?: PresentedContract;
   readonly reason: string;
   /** Shallow summary payload. `payload_digest` in it is the stable digest (`runx.stable-json.v1`) of what executes once the gate is approved. */
   readonly summary?: {
@@ -466,6 +468,14 @@ export type CatalogTrustContract = {
   readonly trust: TrustTierContract;
 };
 
+/** One file a change makes: its path and diff, and the digests of what it held and holds. */
+export type ChangedFileContract = {
+  readonly after_digest?: string;
+  readonly before_digest?: string;
+  readonly diff?: string;
+  readonly path: string;
+};
+
 export type CheckOutcomeContract = "pass" | "fail" | "required" | "unknown";
 
 /** What `cli.capture_help` returns: one CLI's help output, redacted, and how it exited. */
@@ -667,6 +677,8 @@ export type ConnectorOperationContract = {
   };
   /** What the call does to a lease: takes it from the provider's answer, renews it, or releases it. */
   readonly lease?: OperationLeaseContract;
+  /** How its input reads to the person asked to approve it: a kind of content and each of its fields by a JSON pointer into the input (control.md §4). */
+  readonly presents?: PresentsContract;
   /** The provider's own permissions, needed under delegated auth. */
   readonly provider_scopes?: readonly string[];
   readonly result_fields?: readonly string[];
@@ -685,6 +697,46 @@ export type ConnectorPlacementsContract = {
 
 export type ConnectorSchemaContract = "runx.connector.v1";
 
+/** What a payload is, as a person reads it. */
+export type ContentContract = {
+  readonly attachments?: readonly string[];
+  readonly bcc?: readonly string[];
+  readonly body?: string;
+  readonly cc?: readonly string[];
+  readonly format?: ContentFormatContract;
+  readonly from?: string;
+  readonly kind: "message";
+  readonly subject?: string;
+  readonly to?: readonly string[];
+} | {
+  readonly files?: readonly ChangedFileContract[];
+  readonly kind: "change";
+} | {
+  readonly argv?: readonly string[];
+  readonly cwd?: string;
+  readonly env?: readonly string[];
+  readonly kind: "command";
+} | {
+  readonly amount_minor?: number;
+  readonly currency?: string;
+  readonly kind: "payment";
+  readonly memo?: string;
+  readonly method?: string;
+  readonly payee?: string;
+} | {
+  readonly body?: string;
+  readonly format?: ContentFormatContract;
+  readonly kind: "document";
+  readonly title?: string;
+} | {
+  readonly columns?: readonly string[];
+  readonly kind: "table";
+  readonly rows?: readonly {
+    readonly [key: string]: unknown;
+  }[];
+  readonly stage?: string;
+};
+
 /** A content digest with how it was taken and what it was taken over. */
 export type ContentDigestContract = {
   readonly algorithm: DigestAlgorithmContract;
@@ -692,6 +744,12 @@ export type ContentDigestContract = {
   readonly derived_from: readonly ReferenceContract[];
   readonly value: string;
 };
+
+/** How a body's text is written. */
+export type ContentFormatContract = "text" | "markdown" | "html";
+
+/** The kinds of [`Content`]. */
+export type ContentKindContract = "message" | "change" | "command" | "payment" | "document" | "table";
 
 /** One entry of context a turn is given (`runx.context_entry.v1`): memory, a skill's instructions, or any other context, with the labels that say how it may be read and where it may go. A core packet, because the kernel reads it through a step's `context.entries`. */
 export type ContextEntryContract = {
@@ -2169,6 +2227,22 @@ export type PolicyLintEngineContract = "runx policy";
 
 /** Whether the policy parsed and linted clean. */
 export type PolicyLintStatusContract = "pass" | "fail";
+
+/** A payload as a person reads it: its content, and every value of the payload no field of it reaches, by its pointer, so nothing that executes is hidden. */
+export type PresentedContract = {
+  readonly content: ContentContract;
+  readonly unmapped?: {
+    readonly [key: string]: unknown;
+  };
+};
+
+/** How a payload maps onto a kind of content: each of its fields by a JSON pointer into the payload, such as `{to: /to, body: /text}`. */
+export type PresentsContract = {
+  readonly fields: {
+    readonly [key: string]: string;
+  };
+  readonly kind: ContentKindContract;
+};
 
 export type PriceChoiceContract = string | number | boolean;
 

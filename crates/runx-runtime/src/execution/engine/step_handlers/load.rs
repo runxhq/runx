@@ -739,6 +739,7 @@ fn ask_trust<A>(
         )])),
         payload: None,
         payload_artifact: None,
+        presented: None,
     };
     let payload = JsonValue::from_serialize(&serde_json::json!({
         "package": bound.package,
@@ -749,6 +750,7 @@ fn ask_trust<A>(
     crate::approval::carry_payload(
         &mut gate,
         payload,
+        None,
         &RunxPaths::resolve(&options.env, workflow_dir).artifacts(),
         options.run.run_id(),
     )

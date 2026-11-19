@@ -3,7 +3,7 @@ use runx_contracts::{
     StandingEdits, StandingOperations,
 };
 
-use super::{Change, covering, covers};
+use super::{Change, covering, covers, local_presents};
 use crate::capability::LocalEffect;
 use crate::kernel::operation::OperationWrite;
 
@@ -145,6 +145,7 @@ fn open(
             summary: serde_json::from_value(summary).ok(),
             payload: Some(object(payload)),
             payload_artifact: None,
+            presented: None,
         }),
     }
 }
@@ -362,5 +363,44 @@ fn only_an_append_to_a_said_stream_on_private_keeps_the_persons_words()
     assert_eq!(append("private", "said")?, Some(false));
     // A package's own store state is no one's words.
     assert_eq!(append("store", "said:personal")?, Some(false));
+    Ok(())
+}
+
+/// runx's own effects read as what they are: an edit as the change it makes,
+/// with each file's diff, and a process as the command it runs, with the
+/// input it reads left unmapped and shown.
+#[test]
+fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
+-> Result<(), Box<dyn std::error::Error>> {
+    let edit: runx_contracts::JsonValue = serde_json::from_value(serde_json::json!({
+        "kind": "edit",
+        "files": [{"path": "README.md", "diff": "+hello\n", "after_digest": "sha256:a"}],
+    }))?;
+    let presented = local_presents(&edit)
+        .ok_or("an edit reads as a change")?
+        .present(&edit);
+    let runx_contracts::Content::Change { files } = &presented.content else {
+        return Err(format!("{presented:?}").into());
+    };
+    assert_eq!(files[0].path.as_str(), "README.md");
+    assert_eq!(files[0].diff.as_deref(), Some("+hello\n"));
+
+    let process: runx_contracts::JsonValue = serde_json::from_value(serde_json::json!({
+        "kind": "process",
+        "argv": ["git", "push"],
+        "input": {"branch": "main"},
+    }))?;
+    let presented = local_presents(&process)
+        .ok_or("a process reads as a command")?
+        .present(&process);
+    assert_eq!(
+        presented.content,
+        runx_contracts::Content::Command {
+            argv: vec!["git".to_owned(), "push".to_owned()],
+            cwd: None,
+            env: Vec::new(),
+        }
+    );
+    assert!(presented.unmapped.contains_key("/input"), "{presented:?}");
     Ok(())
 }

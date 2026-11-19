@@ -2273,6 +2273,7 @@ where
             "reason".to_owned(),
             JsonValue::String(reason),
         )])),
+        None,
         &crate::paths::RunxPaths::resolve(&runtime.options.env, workflow_dir).artifacts(),
         runtime.options.run.run_id(),
     )
@@ -2520,6 +2521,7 @@ pub(super) fn approval_gate(ask: &AskGate, reason: &str, inputs: &JsonObject) ->
         summary: (!inputs.is_empty()).then(|| inputs.clone()),
         payload: None,
         payload_artifact: None,
+        presented: None,
     }
 }
 

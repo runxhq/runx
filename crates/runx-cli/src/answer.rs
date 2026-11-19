@@ -129,6 +129,103 @@ impl Terminal<'_> {
         Ok(())
     }
 
+    /// Content as a person reads it at a terminal.
+    fn content(&mut self, content: &runx_contracts::Content) -> Result<(), String> {
+        use runx_contracts::Content;
+        let mut line = |label: &str, value: &str| self.say(&format!("    {label}: {value}"));
+        match content {
+            Content::Message {
+                from,
+                to,
+                cc,
+                bcc,
+                subject,
+                body,
+                attachments,
+                ..
+            } => {
+                for (label, value) in [
+                    ("From", from.clone().unwrap_or_default()),
+                    ("To", to.join(", ")),
+                    ("Cc", cc.join(", ")),
+                    ("Bcc", bcc.join(", ")),
+                    ("Subject", subject.clone().unwrap_or_default()),
+                    ("Attached", attachments.join(", ")),
+                ] {
+                    if !value.is_empty() {
+                        line(label, &value)?;
+                    }
+                }
+                if let Some(body) = body {
+                    self.text(body)?;
+                }
+            }
+            Content::Change { files } => {
+                for file in files {
+                    self.say(&format!("    {}", file.path))?;
+                    if let Some(diff) = &file.diff {
+                        self.text(diff)?;
+                    }
+                }
+            }
+            Content::Command { argv, cwd, env } => {
+                line("Runs", &argv.join(" "))?;
+                if let Some(cwd) = cwd {
+                    line("In", cwd)?;
+                }
+                if !env.is_empty() {
+                    line("With", &env.join(", "))?;
+                }
+            }
+            Content::Payment {
+                amount_minor,
+                currency,
+                payee,
+                method,
+                memo,
+            } => {
+                let amount = amount_minor
+                    .map(|amount| amount.to_string())
+                    .unwrap_or_default();
+                for (label, value) in [
+                    (
+                        "Pays",
+                        format!("{amount} {}", currency.clone().unwrap_or_default()),
+                    ),
+                    ("To", payee.clone().unwrap_or_default()),
+                    ("With", method.clone().unwrap_or_default()),
+                    ("For", memo.clone().unwrap_or_default()),
+                ] {
+                    if !value.trim().is_empty() {
+                        line(label, value.trim())?;
+                    }
+                }
+            }
+            Content::Document { title, body, .. } => {
+                if let Some(title) = title {
+                    line("Title", title)?;
+                }
+                if let Some(body) = body {
+                    self.text(body)?;
+                }
+            }
+            Content::Table { rows, .. } => {
+                for row in rows {
+                    self.json(&JsonValue::Object(row.clone()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Text, indented under what it belongs to.
+    fn text(&mut self, text: &str) -> Result<(), String> {
+        for line in text.lines() {
+            self.say(&format!("      {line}"))?;
+        }
+        Ok(())
+    }
+
     /// The exact act, as the gate holds it, and the person's yes or no.
     fn approve(
         &mut self,
@@ -139,9 +236,26 @@ impl Terminal<'_> {
         if let Some(summary) = &gate.summary {
             self.json(&JsonValue::Object(summary.clone()))?;
         }
-        if let Some(payload) = &gate.payload {
-            self.say("  Exactly:")?;
-            self.json(payload)?;
+        match (&gate.presented, &gate.payload) {
+            // Drawn from the payload itself, with every value no field
+            // reaches listed after it, so nothing that executes is hidden.
+            (Some(presented), _) => {
+                self.say("  Exactly:")?;
+                self.content(&presented.content)?;
+                if !presented.unmapped.is_empty() {
+                    self.say("  And:")?;
+                    for (pointer, value) in &presented.unmapped {
+                        let value =
+                            serde_json::to_string(value).map_err(|error| error.to_string())?;
+                        self.say(&format!("    {pointer}: {value}"))?;
+                    }
+                }
+            }
+            (None, Some(payload)) => {
+                self.say("  Exactly:")?;
+                self.json(payload)?;
+            }
+            (None, None) => {}
         }
         if let Some(artifact) = &gate.payload_artifact {
             self.say(&format!(
@@ -315,6 +429,36 @@ mod tests {
             second.reason.as_ref().map(|reason| reason.as_str()),
             Some("Too pushy for a first email")
         );
+        Ok(())
+    }
+
+    /// A gate whose payload says how it reads shows the message it sends,
+    /// and every value no field reaches after it.
+    #[test]
+    fn an_approval_shows_what_executes_as_it_reads() -> Result<(), Box<dyn std::error::Error>> {
+        let waiting = vec![waited(serde_json::json!({
+            "address": "send",
+            "request_digest": "sha256:send",
+            "request": {"kind": "approval", "id": "send", "gate": {
+                "id": "send", "reason": "Send one email",
+                "payload": {"to": "ann@example.test", "subject": "Hello", "body": "Hi Ann.", "track": true},
+                "presented": {
+                    "content": {"kind": "message", "to": ["ann@example.test"], "subject": "Hello", "body": "Hi Ann."},
+                    "unmapped": {"/track": true}
+                }
+            }},
+        }))?];
+        let mut shown = Vec::new();
+        answer_at_terminal(&waiting, &mut "y\n".as_bytes(), &mut shown)?;
+        let shown = String::from_utf8(shown)?;
+        for line in [
+            "To: ann@example.test",
+            "Subject: Hello",
+            "Hi Ann.",
+            "/track: true",
+        ] {
+            assert!(shown.contains(line), "{line} in {shown}");
+        }
         Ok(())
     }
 

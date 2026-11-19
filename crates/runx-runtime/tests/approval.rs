@@ -188,6 +188,7 @@ fn approval_optional_fields_omit_null_via_host_protocol_serde()
             summary: None,
             payload: None,
             payload_artifact: None,
+            presented: None,
         }),
     };
 
@@ -252,6 +253,7 @@ fn gate() -> ApprovalGate {
         summary: Some(summary()),
         payload: None,
         payload_artifact: None,
+        presented: None,
     }
 }
 

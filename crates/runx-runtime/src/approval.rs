@@ -174,15 +174,19 @@ pub fn approval_idempotency_key(gate: &ApprovalGate) -> Result<String, ApprovalE
 const GATE_PAYLOAD_INLINE_BYTES: usize = 64 * 1024;
 
 /// Carry `value`, what executes once `gate` is approved, on the gate: its
-/// stable digest as `summary.payload_digest`, and the value itself inline,
-/// or over 64 KiB as a project artifact of run `run_id` whose bytes are its
-/// canonical JSON, so a host recomputes the digest before it offers Approve.
+/// stable digest as `summary.payload_digest`, the value itself inline, or
+/// over 64 KiB as a project artifact of run `run_id` whose bytes are its
+/// canonical JSON, so a host recomputes the digest before it offers Approve,
+/// and, when `presents` says how, the value as a person reads it, drawn from
+/// the value itself.
 pub(crate) fn carry_payload(
     gate: &mut ApprovalGate,
     value: JsonValue,
+    presents: Option<&runx_contracts::Presents>,
     artifacts: &std::path::Path,
     run_id: &str,
 ) -> Result<(), String> {
+    gate.presented = presents.map(|presents| presents.present(&value));
     let bytes = runx_contracts::to_canonical_bytes(&value).map_err(|error| error.to_string())?;
     gate.summary.get_or_insert_with(JsonObject::new).insert(
         "payload_digest".to_owned(),

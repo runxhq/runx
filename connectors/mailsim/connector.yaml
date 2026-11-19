@@ -22,6 +22,9 @@ operations:
     credentials: [api_key]
     cost: {usd_micro: 0, per: success, source: docs, source_url: 'https://runx.ai'}
     approval: required
+    presents:
+      kind: message
+      fields: {from: /from_email, to: /to, subject: /subject, body: /body}
     guarantees:
       provider_idempotency: enforced
     target:

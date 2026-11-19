@@ -195,11 +195,14 @@ pub(super) fn hold<A>(
         )])),
         payload: None,
         payload_artifact: None,
+        presented: None,
     };
     let stale = changed(&effect);
+    let presents = local_presents(&effect.payload);
     crate::approval::carry_payload(
         &mut gate,
         effect.payload,
+        presents.as_ref(),
         &crate::paths::RunxPaths::resolve(&options.env, workflow_dir).artifacts(),
         options.run.run_id(),
     )
@@ -324,6 +327,27 @@ fn local_effect<A>(
         ))),
         _ => Ok(None),
     }
+}
+
+/// How runx's own local effect reads to the person asked about it: a file
+/// edit as the change it makes, and a process as the command it runs.
+fn local_presents(payload: &JsonValue) -> Option<runx_contracts::Presents> {
+    let kind = payload.as_object()?.get("kind")?.as_str()?;
+    let (content, fields): (_, &[(&str, &str)]) = match kind {
+        "edit" => (runx_contracts::ContentKind::Change, &[("files", "/files")]),
+        "process" => (
+            runx_contracts::ContentKind::Command,
+            &[("argv", "/argv"), ("cwd", "/cwd")],
+        ),
+        _ => return None,
+    };
+    Some(runx_contracts::Presents {
+        kind: content,
+        fields: fields
+            .iter()
+            .map(|(field, pointer)| ((*field).to_owned(), (*pointer).into()))
+            .collect(),
+    })
 }
 
 /// A process runx runs for a skill: its argv, where, and the input it reads.

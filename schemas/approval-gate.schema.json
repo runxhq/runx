@@ -15,6 +15,10 @@
       "$ref": "https://schemas.runx.ai/runx/artifact/v1.json",
       "description": "What executes, when it is larger: a project artifact whose bytes are its canonical JSON."
     },
+    "presented": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Presented",
+      "description": "What executes as a person reads it, drawn from the payload itself, when what executes says how (control.md §4)."
+    },
     "reason": {
       "minLength": 1,
       "type": "string"

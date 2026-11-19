@@ -93,6 +93,21 @@ fn valid_manifests_produce_digests() {
     assert_eq!(nitrosend.operation_digests.len(), 2);
 }
 
+/// An operation's mapping names only its kind's fields, each by a JSON
+/// pointer into its input.
+#[test]
+fn an_operation_reads_only_as_its_kinds_fields_by_pointer() {
+    let presents = |fields: &str| {
+        FORGE.replace(
+            "    approval: required",
+            &format!("    approval: required\n    presents: {{kind: message, fields: {fields}}}"),
+        )
+    };
+    assert!(validate(&presents("{body: /body}")).is_ok());
+    assert_rejects(&presents("{argv: /argv}"), "has no field argv");
+    assert_rejects(&presents("{body: body}"), "isn't a JSON pointer");
+}
+
 #[test]
 fn reads_cannot_require_approval_or_carry_standing() {
     assert_rejects(

@@ -443,6 +443,7 @@ mod tests {
                 summary: None,
                 payload: None,
                 payload_artifact: None,
+                presented: None,
             }),
         }
     }

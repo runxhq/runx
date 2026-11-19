@@ -153,6 +153,7 @@ fn approval(id: &str) -> ResolutionRequest {
             summary: None,
             payload: None,
             payload_artifact: None,
+            presented: None,
         }),
     }
 }

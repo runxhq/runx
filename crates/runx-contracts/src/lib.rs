@@ -13,6 +13,7 @@ pub mod authority;
 pub mod canonical_json;
 pub mod connector;
 pub mod connector_instance;
+pub mod content;
 pub mod conversation_source;
 pub mod copyable_command;
 pub mod decision;
@@ -87,6 +88,7 @@ pub use connector::{
     OperationName, OperationVerb, Placement,
 };
 pub use connector_instance::{ConnectorInstance, InstanceAuthority};
+pub use content::{ChangedFile, Content, ContentFormat, ContentKind, Presented, Presents};
 pub use conversation_source::{ConversationObservation, ConversationPage};
 pub use copyable_command::{CommandShell, CopyableCommand, render_posix_command};
 pub use decision::{Decision, DecisionChoice};

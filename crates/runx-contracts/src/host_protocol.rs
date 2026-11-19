@@ -316,6 +316,10 @@ pub struct ApprovalGate {
     /// its canonical JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_artifact: Option<crate::Artifact>,
+    /// What executes as a person reads it, drawn from the payload itself,
+    /// when what executes says how (control.md §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presented: Option<crate::Presented>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]

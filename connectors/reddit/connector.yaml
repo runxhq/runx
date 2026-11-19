@@ -271,6 +271,9 @@ operations:
     - host:browser:read
     - host:browser:write
     approval: required
+    presents:
+      kind: document
+      fields: {body: /body}
     target:
       template:
         $argument: /target_url
@@ -337,6 +340,9 @@ operations:
     - host:browser:read
     - host:browser:write
     approval: required
+    presents:
+      kind: document
+      fields: {title: /title, body: /body}
     target:
       template:
         $argument: /target_url

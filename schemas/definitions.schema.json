@@ -1153,6 +1153,32 @@
       "title": "CatalogTrust",
       "type": "object"
     },
+    "ChangedFile": {
+      "additionalProperties": false,
+      "description": "One file a change makes: its path and diff, and the digests of what it held and holds.",
+      "properties": {
+        "after_digest": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "before_digest": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "ChangedFile",
+      "type": "object"
+    },
     "CheckOutcome": {
       "enum": [
         "pass",
@@ -1446,6 +1472,10 @@
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/OperationLease",
           "description": "What the call does to a lease: takes it from the provider's answer, renews it, or releases it."
         },
+        "presents": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Presents",
+          "description": "How its input reads to the person asked to approve it: a kind of content and each of its fields by a JSON pointer into the input (control.md §4)."
+        },
         "provider_scopes": {
           "description": "The provider's own permissions, needed under delegated auth.",
           "items": {
@@ -1509,6 +1539,204 @@
       "title": "ConnectorSchema",
       "type": "string"
     },
+    "Content": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "A message sent to people.",
+          "properties": {
+            "attachments": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "bcc": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "body": {
+              "type": "string"
+            },
+            "cc": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "format": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ContentFormat"
+            },
+            "from": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "message",
+              "type": "string"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "to": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Files changed, each with its diff.",
+          "properties": {
+            "files": {
+              "items": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ChangedFile"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "const": "change",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A command run: its argv, where, and the names of what its environment carries.",
+          "properties": {
+            "argv": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Money moved: how much, in what, to whom.",
+          "properties": {
+            "amount_minor": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "payment",
+              "type": "string"
+            },
+            "memo": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "payee": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A document published or written.",
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "format": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ContentFormat"
+            },
+            "kind": {
+              "const": "document",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Rows, grouped by `stage` when a column names it.",
+          "properties": {
+            "columns": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "const": "table",
+              "type": "string"
+            },
+            "rows": {
+              "items": {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "stage": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a payload is, as a person reads it.",
+      "title": "Content",
+      "x-runx-schema": "runx.content.v1"
+    },
     "ContentDigest": {
       "additionalProperties": false,
       "description": "A content digest with how it was taken and what it was taken over.",
@@ -1539,6 +1767,29 @@
       ],
       "title": "ContentDigest",
       "type": "object"
+    },
+    "ContentFormat": {
+      "description": "How a body's text is written.",
+      "enum": [
+        "text",
+        "markdown",
+        "html"
+      ],
+      "title": "ContentFormat",
+      "type": "string"
+    },
+    "ContentKind": {
+      "description": "The kinds of [`Content`].",
+      "enum": [
+        "message",
+        "change",
+        "command",
+        "payment",
+        "document",
+        "table"
+      ],
+      "title": "ContentKind",
+      "type": "string"
     },
     "ContextEntrySchema": {
       "description": "A context entry's schema, `runx.context_entry.v1`.",
@@ -5775,6 +6026,47 @@
       ],
       "title": "PolicyLintStatus",
       "type": "string"
+    },
+    "Presented": {
+      "additionalProperties": false,
+      "description": "A payload as a person reads it: its content, and every value of the payload no field of it reaches, by its pointer, so nothing that executes is hidden.",
+      "properties": {
+        "content": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Content"
+        },
+        "unmapped": {
+          "additionalProperties": {},
+          "minProperties": 1,
+          "type": "object"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "title": "Presented",
+      "type": "object"
+    },
+    "Presents": {
+      "additionalProperties": false,
+      "description": "How a payload maps onto a kind of content: each of its fields by a JSON pointer into the payload, such as `{to: /to, body: /text}`.",
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ContentKind"
+        }
+      },
+      "required": [
+        "kind",
+        "fields"
+      ],
+      "title": "Presents",
+      "type": "object"
     },
     "PriceChoice": {
       "oneOf": [
