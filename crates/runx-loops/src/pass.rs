@@ -245,6 +245,7 @@ impl Loops {
                     due: stamp(due.latest),
                     late: late.then_some(due.count),
                     why: Some(trigger.to_string()),
+                    away: late.then(|| self.away_over(due.latest)).flatten(),
                 })
             };
             self.commit(name, state, &record, inbox.as_ref())?;
@@ -268,6 +269,7 @@ impl Loops {
                     due: stamp(wake.at),
                     late: None,
                     why: Some(wake.why.clone()),
+                    away: None,
                 }),
             )?;
             *state = self.read(name)?;
@@ -411,11 +413,19 @@ impl Loops {
             InboxEvent::Clock {
                 late: Some(count),
                 due,
+                away,
                 ..
-            } => Some(json!({
-                "occurrences": count,
-                "seconds": instant(due).map(|due| (now - due).num_seconds()),
-            })),
+            } => {
+                let mut late = json!({
+                    "occurrences": count,
+                    "seconds": instant(due).map(|due| (now - due).num_seconds()),
+                });
+                // Why, when its host says it wasn't running then.
+                if let (Some(away), Some(late)) = (away, late.as_object_mut()) {
+                    late.insert("away".to_owned(), json!(away));
+                }
+                Some(late)
+            }
             _ => None,
         });
         let batch = events

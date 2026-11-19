@@ -38,6 +38,14 @@ impl Keys {
     }
 }
 
+/// A time a loop's host wasn't running: switched off, stopped or asleep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Away {
+    pub from: String,
+    pub until: String,
+}
+
 /// What can wake a loop, each under its identity (§5.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -51,6 +59,10 @@ pub enum InboxEvent {
         late: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// When its host wasn't running across the time it was due, as the
+        /// host said on appending it: why a late one is late.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        away: Option<Away>,
     },
     /// The person's "run now".
     Manual { identity: String, by: Actor },

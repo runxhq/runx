@@ -32,7 +32,7 @@ pub use file::{
     digest,
 };
 pub use pass::{Passed, Waiting, stamp};
-pub use records::{Action, Ending, HOST, InboxEvent, Proposal, RecordEvent};
+pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};
 pub use state::{
     Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
     Status,
@@ -97,6 +97,8 @@ pub struct Loops {
     streams: HostStreams,
     orchestrator: LocalOrchestrator,
     going_off: Option<GoingOff>,
+    /// When its host last wasn't running, from and until.
+    away: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
 }
 
 impl Loops {
@@ -114,6 +116,7 @@ impl Loops {
             streams,
             orchestrator,
             going_off: None,
+            away: None,
         })
     }
 
@@ -124,6 +127,29 @@ impl Loops {
     pub fn served(mut self, going_off: GoingOff) -> Self {
         self.going_off = Some(going_off);
         self
+    }
+
+    /// These loops as a host serves them that wasn't running from `from`
+    /// until `until`: a clock's wake that came due in between is late for
+    /// that, and its event says so.
+    #[must_use]
+    pub fn away(
+        mut self,
+        from: chrono::DateTime<chrono::Utc>,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        self.away = Some((from, until));
+        self
+    }
+
+    /// The time its host wasn't running that `due` fell in.
+    fn away_over(&self, due: chrono::DateTime<chrono::Utc>) -> Option<Away> {
+        self.away
+            .filter(|(from, until)| *from <= due && due <= *until)
+            .map(|(from, until)| Away {
+                from: stamp(from),
+                until: stamp(until),
+            })
     }
 
     fn going_off(&self) -> bool {

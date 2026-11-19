@@ -35,6 +35,13 @@ use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
 const MOST_WAIT: StdDuration = StdDuration::from_secs(60);
+
+/// The file it notes it's running in, at most once in each `MOST_WAIT`.
+const ALIVE: &str = "alive";
+
+/// How long since it last noted it was running before it wasn't: longer than
+/// any turn of its loop takes, so only a stop or a sleeping machine is one.
+const AWAY_AFTER: StdDuration = StdDuration::from_secs(180);
 /// How long a feed's read may be held open while nothing arrives: within
 /// the time a provider's call is given.
 const FEED_WAIT: StdDuration = StdDuration::from_secs(50);
@@ -382,6 +389,9 @@ struct Bell {
     /// kept in `troubles.json` in its directory as it changes.
     troubles: BTreeMap<(String, Option<String>, Option<String>), Trouble>,
     home: PathBuf,
+    /// When it last wasn't running, from and until: off, stopped or asleep.
+    /// A clock's wake that came due in between is late for that.
+    away: Option<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
 /// A trouble as a line of `runx status`.
@@ -533,7 +543,30 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     };
     let in_pass = |served: &BTreeMap<Key, Served>| served.values().any(|entry| entry.in_pass);
     let mut rung = true;
+    // When it last ran, as the last runx here noted it, then as this one
+    // turns; and when this one last noted it.
+    let mut ran_at = last_alive(&dir);
+    let mut noted_at: Option<DateTime<Utc>> = None;
     loop {
+        let now = Utc::now();
+        if let Some(from) = ran_at.filter(|ran_at| away_between(*ran_at, now)) {
+            log(&format!(
+                "wasn't running from {} until now",
+                from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            ));
+            if let Ok(mut state) = bell.0.lock() {
+                state.away = Some((from, now));
+            }
+        }
+        ran_at = Some(now);
+        if noted_at.is_none_or(|noted_at| {
+            (now - noted_at)
+                .to_std()
+                .is_ok_and(|since| since >= MOST_WAIT)
+        }) {
+            let _ = std::fs::write(dir.join(ALIVE), runx_loops::stamp(now));
+            noted_at = Some(now);
+        }
         take_ended(&mut served);
         if off(&bell) {
             let deadline = std::time::Instant::now() + OFF_GRACE;
@@ -628,6 +661,21 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     let _ = std::fs::remove_file(dir.join("state.json"));
     log("off");
     Ok(String::new())
+}
+
+/// When the always-on runx in `dir` last noted it was running.
+fn last_alive(dir: &Path) -> Option<DateTime<Utc>> {
+    let noted = std::fs::read_to_string(dir.join(ALIVE)).ok()?;
+    DateTime::parse_from_rfc3339(noted.trim())
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// Whether runx wasn't running between `ran_at`, when it last was, and `now`.
+fn away_between(ran_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    (now - ran_at)
+        .to_std()
+        .is_ok_and(|since| since > AWAY_AFTER)
 }
 
 /// The runx binary this process runs, as it was on disk when it started.
@@ -848,7 +896,13 @@ fn pass_loop(
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
-        .map(|loops| loops.served(going_off));
+        .map(|loops| {
+            let loops = loops.served(going_off);
+            match bell.0.lock().ok().and_then(|state| state.away) {
+                Some((from, until)) => loops.away(from, until),
+                None => loops,
+            }
+        });
     let passed = match loops {
         Ok(loops) => loops
             .pass(name, Utc::now())
@@ -1025,7 +1079,16 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::sync::{Arc, Condvar, Mutex};
 
-    use super::{Bell, Ringer, Trouble, answer, trouble_line};
+    use super::{Bell, Ringer, Trouble, answer, away_between, trouble_line};
+
+    #[test]
+    fn it_wasnt_running_once_its_last_note_is_older_than_any_turn_of_its_loop() {
+        let now = chrono::Utc::now();
+        assert!(!away_between(now - chrono::Duration::seconds(170), now));
+        assert!(away_between(now - chrono::Duration::seconds(181), now));
+        // A clock set back never reads as time away.
+        assert!(!away_between(now + chrono::Duration::hours(1), now));
+    }
 
     type Tested<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

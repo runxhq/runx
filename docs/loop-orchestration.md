@@ -88,6 +88,9 @@ once its inputs are what the method takes.
 - **The always-on runx**, one per runx home, serves every workspace with a
   started loop, each loop on its own, and sleeps until something is due. A
   sleeping machine runs nothing; on waking it runs what came due, marked late.
+  It notes that it's running about once a minute, so after sleep, a stop or a
+  crash it knows from when it wasn't, and a clock's wake that came due in
+  between carries that time (`away`, from and until) as why it's late.
 
 `runx loops` lists every loop, what waits on the person, and what's next.
 

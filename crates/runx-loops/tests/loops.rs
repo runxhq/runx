@@ -59,6 +59,7 @@ methods:
           count: {type: integer}
           kinds: {type: array, items: {type: string}}
           brief: {type: string}
+          late: {type: object, optional: true}
 "#,
     )?;
     std::fs::write(
@@ -89,6 +90,7 @@ methods:
     count: version,
     kinds: batch.events.map((event) => event.kind),
     brief: wake.brief,
+    ...(wake.late ? { late: wake.late } : {}),
   };
 }
 "#,
@@ -245,6 +247,21 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
         .map(|wake| wake.at)
         .collect();
     assert_eq!(wakes, [start + Duration::minutes(92)]);
+
+    // Acme's host wasn't running across its next two hours: its clock's wake
+    // comes late, and the wake is told why.
+    let back = start + Duration::minutes(185);
+    let loops =
+        Loops::open(env(root), root, orchestrator()?)?.away(start + Duration::minutes(70), back);
+    let late = loops.pass(&acme, back)?;
+    let run = late.woke.ok_or("its late clock didn't run")?;
+    let told = result(root, &run)?;
+    assert_eq!(told["late"]["occurrences"], 2, "{told}");
+    assert_eq!(
+        told["late"]["away"],
+        serde_json::json!({"from": "2026-11-17T01:10:00.000Z", "until": "2026-11-17T03:05:00.000Z"}),
+        "{told}"
+    );
     Ok(())
 }
 
