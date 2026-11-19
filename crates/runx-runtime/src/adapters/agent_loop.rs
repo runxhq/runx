@@ -376,18 +376,78 @@ struct Meter<'a> {
     model: &'a str,
     round: u32,
     pricing: Option<Pricing>,
+    /// The sizes of the parts the prompt's opening turns were built from.
+    parts: PromptParts,
+}
+
+/// The parts a turn's prompt was assembled from, in bytes, which its opening
+/// turns hold as one text each: the task's instructions and the loaded
+/// manuals in the first, and the earlier calls in the second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PromptParts {
+    pub instructions: u64,
+    pub manuals: u64,
+    pub calls: u64,
 }
 
 impl Meter<'_> {
-    /// The most a call of `tools` and `transcript` can cost, asking `ask`.
-    fn most(
+    /// What a request of `tools` and `transcript` sends, in bytes, by part.
+    /// A text token is at least a byte, so its total bounds its input
+    /// tokens.
+    fn sent(
         &self,
         tools: &AgentToolNameMap,
         transcript: &[AgentTurn],
-        ask: &ModelAsk,
-    ) -> Option<u64> {
+    ) -> runx_contracts::ModelCallSent {
+        let json = |value: &JsonValue| serde_json::to_string(value).map_or(0, |text| text.len());
+        let bytes = |length: usize| u64::try_from(length).unwrap_or(u64::MAX);
+        let offered = tools
+            .definitions()
+            .iter()
+            .map(|tool| tool.name.len() + tool.description.len() + json(&tool.input_schema))
+            .sum::<usize>();
+        let (mut system, mut opening, mut rounds) = (0_usize, None, 0_usize);
+        for turn in transcript {
+            match turn {
+                AgentTurn::System(text) => system += text.len(),
+                // The first of the person's turns is the prompt's own.
+                AgentTurn::User(text) if opening.is_none() => opening = Some(text.len()),
+                AgentTurn::User(text) => rounds += text.len(),
+                AgentTurn::AssistantToolUses(uses) => {
+                    rounds += uses
+                        .iter()
+                        .map(|tool_use| {
+                            tool_use.id.len() + tool_use.name.len() + json(&tool_use.input)
+                        })
+                        .sum::<usize>();
+                }
+                AgentTurn::ToolResults(results) => {
+                    rounds += results
+                        .iter()
+                        .map(|result| result.tool_use_id.len() + result.content.len())
+                        .sum::<usize>();
+                }
+            }
+        }
+        let (system, opening) = (bytes(system), bytes(opening.unwrap_or(0)));
+        let instructions = self.parts.instructions.min(system);
+        let manuals = self.parts.manuals.min(system - instructions);
+        let calls = self.parts.calls.min(opening);
+        runx_contracts::ModelCallSent {
+            policy: system - instructions - manuals,
+            instructions,
+            manuals,
+            context: opening - calls,
+            calls,
+            tools: bytes(offered),
+            transcript: bytes(rounds),
+        }
+    }
+
+    /// The most a call sending `sent` can cost, asking `ask`.
+    fn most(&self, sent: &runx_contracts::ModelCallSent, ask: &ModelAsk) -> Option<u64> {
         self.pricing
-            .map(|pricing| pricing.most(request_bytes(tools, transcript), ask.output_tokens))
+            .map(|pricing| pricing.most(sent.total(), ask.output_tokens))
     }
 
     /// The call as it ended, with what it cost: what its provider counted;
@@ -396,7 +456,7 @@ impl Meter<'_> {
     /// generates.
     fn ended(
         &self,
-        started_at: String,
+        (started_at, sent): (String, runx_contracts::ModelCallSent),
         outcome: runx_contracts::ModelCallOutcome,
         reply: Option<&ModelReply>,
         (usage, most): (Option<CallUsage>, Option<u64>),
@@ -450,35 +510,9 @@ impl Meter<'_> {
             }),
             cost_micro_usd,
             cost_is_most,
+            sent: Some(sent),
         }
     }
-}
-
-/// What a request to the model sends, in bytes: its tools and its
-/// transcript. A text token is at least a byte, so this bounds its input
-/// tokens.
-fn request_bytes(tools: &AgentToolNameMap, transcript: &[AgentTurn]) -> u64 {
-    let json = |value: &JsonValue| serde_json::to_string(value).map_or(0, |text| text.len());
-    let offered = tools
-        .definitions()
-        .iter()
-        .map(|tool| tool.name.len() + tool.description.len() + json(&tool.input_schema))
-        .sum::<usize>();
-    let turns = transcript
-        .iter()
-        .map(|turn| match turn {
-            AgentTurn::System(text) | AgentTurn::User(text) => text.len(),
-            AgentTurn::AssistantToolUses(uses) => uses
-                .iter()
-                .map(|tool_use| tool_use.id.len() + tool_use.name.len() + json(&tool_use.input))
-                .sum(),
-            AgentTurn::ToolResults(results) => results
-                .iter()
-                .map(|result| result.tool_use_id.len() + result.content.len())
-                .sum(),
-        })
-        .sum::<usize>();
-    u64::try_from(offered + turns).unwrap_or(u64::MAX)
 }
 
 /// How one tool call ended for the loop.
@@ -530,6 +564,8 @@ pub struct AgentLoopConfig {
     pub final_result_output: Option<BTreeMap<String, OutputField>>,
     /// Exact root schema when packet contracts refine or wrap the field map.
     pub final_result_schema: Option<JsonValue>,
+    /// The sizes of the parts its prompt was assembled from.
+    pub prompt: PromptParts,
 }
 
 /// Why asking the model for a turn ended the loop.
@@ -612,14 +648,15 @@ where
     use runx_contracts::ModelCallOutcome;
     let mut retried = 0_u32;
     loop {
-        let most = meter.most(tools, transcript, &ask);
+        let sent = meter.sent(tools, transcript);
+        let most = meter.most(&sent, &ask);
         executor.model_calling(most)?;
         *model_calls = model_calls.saturating_add(1);
         let started_at = crate::time::now_iso8601();
         match model.reply(tools, transcript, &ask) {
             Ok(reply) => {
                 executor.model_called(meter.ended(
-                    started_at,
+                    (started_at, sent),
                     ModelCallOutcome::Replied,
                     Some(&reply),
                     (reply.usage, most),
@@ -632,7 +669,7 @@ where
                 retry_after,
             }) => {
                 executor.model_called(meter.ended(
-                    started_at,
+                    (started_at, sent),
                     ModelCallOutcome::Unavailable {
                         detail: detail.clone(),
                     },
@@ -663,7 +700,7 @@ where
                         cached_input_tokens: 0,
                     });
                 executor.model_called(meter.ended(
-                    started_at,
+                    (started_at, sent),
                     ModelCallOutcome::Cut { output_cap },
                     None,
                     (used, most),
@@ -682,7 +719,7 @@ where
                     _ => None,
                 };
                 executor.model_called(meter.ended(
-                    started_at,
+                    (started_at, sent),
                     ModelCallOutcome::Failed {
                         detail: detail.clone(),
                     },
@@ -756,6 +793,8 @@ where
         _ => true,
     });
     transcript.insert(0, AgentTurn::System(instructions));
+    // A manual the pass loads joins its instructions, and is counted there.
+    let mut parts = config.prompt;
     let mut model_calls: u32 = 0;
     // What the pass's model calls used, until one reports nothing.
     let mut usage = Some(CallUsage::default());
@@ -776,6 +815,7 @@ where
             model: &config.model,
             round,
             pricing: config.pricing,
+            parts,
         };
         let uses = match next_tool_uses_resilient(
             (model, executor),
@@ -1038,6 +1078,9 @@ where
             for manual in guidance {
                 instructions.push_str("\n\n");
                 instructions.push_str(&manual);
+                parts.manuals = parts
+                    .manuals
+                    .saturating_add(u64::try_from(manual.len() + 2).unwrap_or(u64::MAX));
             }
         }
     }
@@ -1172,6 +1215,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: Some(
@@ -1240,6 +1284,7 @@ mod tests {
                 output: 2_000_000,
                 cached_input: 1_000_000,
             }),
+            parts: PromptParts::default(),
         };
         let counted = CallUsage {
             input_tokens: 100,
@@ -1248,7 +1293,7 @@ mod tests {
         };
         let replied = |usage| {
             meter.ended(
-                "t".to_owned(),
+                ("t".to_owned(), runx_contracts::ModelCallSent::default()),
                 ModelCallOutcome::Replied,
                 None,
                 (usage, Some(500)),
@@ -1259,7 +1304,7 @@ mod tests {
         let call = replied(None);
         assert_eq!((call.cost_micro_usd, call.cost_is_most), (Some(500), true));
         let call = meter.ended(
-            "t".to_owned(),
+            ("t".to_owned(), runx_contracts::ModelCallSent::default()),
             ModelCallOutcome::Unavailable {
                 detail: "down".to_owned(),
             },
@@ -1336,6 +1381,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -1421,6 +1467,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -1526,6 +1573,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -1588,6 +1636,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -1660,6 +1709,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: Some(BTreeMap::from([(
                 "change_draft".to_owned(),
@@ -1784,6 +1834,7 @@ mod tests {
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
                 max_empty_turn_resamples: 0,
+                prompt: PromptParts::default(),
                 final_result_tool: FINAL.to_owned(),
                 final_result_schema: exact
                     .then(|| runx_contracts::output_value_schema(Some(&output))),
@@ -1883,6 +1934,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -1930,6 +1982,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2000,6 +2053,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2089,6 +2143,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2150,6 +2205,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2225,6 +2281,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2279,6 +2336,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2331,6 +2389,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2426,6 +2485,7 @@ mod tests {
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
                 max_empty_turn_resamples: 0,
+                prompt: PromptParts::default(),
                 final_result_tool: FINAL.to_owned(),
                 final_result_output: None,
                 final_result_schema: None,
@@ -2488,6 +2548,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2567,6 +2628,7 @@ mod tests {
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -2665,6 +2727,7 @@ mod tests {
                 }
             }),
             max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,

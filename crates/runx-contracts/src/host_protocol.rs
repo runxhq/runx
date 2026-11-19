@@ -446,6 +446,46 @@ pub struct ModelCall {
     /// counted no tokens, as a run's money limit takes it.
     #[serde(default, skip_serializing_if = "crate::schema::is_default")]
     pub cost_is_most: bool,
+    /// What it sent, in bytes, by part. Absent on a call recorded before
+    /// runx kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<ModelCallSent>,
+}
+
+/// What a call to the model sent, in bytes, by part, as runx assembled it:
+/// where a round's input went. The parts sum to the whole request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCallSent {
+    /// runx's own standing words: its context policy, and how a turn works
+    /// and ends.
+    pub policy: u64,
+    /// The task's own instructions, from its skill's manual.
+    pub instructions: u64,
+    /// The manuals of the skills the turn loaded.
+    pub manuals: u64,
+    /// The run context the turn was given.
+    pub context: u64,
+    /// The start of each call the turn made before this pass.
+    pub calls: u64,
+    /// The tools offered: their names, descriptions and schemas.
+    pub tools: u64,
+    /// This pass's rounds so far: the model's calls and their results.
+    pub transcript: u64,
+}
+
+impl ModelCallSent {
+    /// The whole request, in bytes.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.policy
+            .saturating_add(self.instructions)
+            .saturating_add(self.manuals)
+            .saturating_add(self.context)
+            .saturating_add(self.calls)
+            .saturating_add(self.tools)
+            .saturating_add(self.transcript)
+    }
 }
 
 /// How a model call ended.

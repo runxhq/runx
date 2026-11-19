@@ -19,8 +19,8 @@ use super::agent::DriveError;
 use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
-    AgentLoopConfig, AgentTurn, ModelCaller, ModelMeterError, ToolExecutor, ToolOutcome, Waiter,
-    run_agent_loop,
+    AgentLoopConfig, AgentTurn, ModelCaller, ModelMeterError, PromptParts, ToolExecutor,
+    ToolOutcome, Waiter, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
@@ -120,7 +120,10 @@ impl Drive {
             return Err(fail(refusal));
         }
         let mut given = BTreeSet::new();
-        let prompt = build_prompt(
+        let Prompt {
+            turns: prompt,
+            parts,
+        } = build_prompt(
             &turn.invocation().task,
             &TurnViewEnvelope::from(&envelope),
             &turn.calls()?,
@@ -142,6 +145,7 @@ impl Drive {
             final_result_tool: TURN_COMPLETE_TOOL.to_owned(),
             final_result_output: envelope.output,
             final_result_schema: envelope.output_schema,
+            prompt: parts,
         };
         let mut calls = TurnCalls {
             turn,
@@ -586,7 +590,7 @@ fn build_prompt(
     envelope: &TurnViewEnvelope,
     calls: &[TurnCallResult],
     given: &mut BTreeSet<String>,
-) -> Result<Vec<AgentTurn>, DriveError> {
+) -> Result<Prompt, DriveError> {
     let context = pretty(&AgentPromptContext::new(task, envelope))?;
     let mut manuals = String::new();
     let mut made = String::new();
@@ -640,7 +644,22 @@ fn build_prompt(
         String::new()
     };
     let data = format!("{purpose}Run context (JSON){index}:\n{context}{made}");
-    Ok(vec![AgentTurn::System(instructions), AgentTurn::User(data)])
+    let bytes = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
+    Ok(Prompt {
+        parts: PromptParts {
+            instructions: bytes(envelope.instructions.as_str()),
+            manuals: bytes(&manuals),
+            calls: bytes(&made),
+        },
+        turns: vec![AgentTurn::System(instructions), AgentTurn::User(data)],
+    })
+}
+
+/// A turn's prompt: its opening turns, and the sizes of the parts they were
+/// assembled from, which each model call's record keeps.
+struct Prompt {
+    turns: Vec<AgentTurn>,
+    parts: PromptParts,
 }
 
 /// The most of an earlier call's result a prompt shows; the rest reads by
@@ -743,7 +762,7 @@ mod tests {
             "issue_title".to_owned(),
             JsonValue::String("bug report".to_owned()),
         );
-        let prompt = build_prompt(
+        let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("classify"),
             &TurnViewEnvelope::from(&prompt_envelope("Triage", inputs, Vec::new())),
             &[],
@@ -804,7 +823,7 @@ mod tests {
             skill_directory: non_empty("/workspace/skills/review"),
             tool_roots: Some(vec![non_empty("/workspace/tools")]),
         });
-        let prompt = build_prompt(
+        let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &TurnViewEnvelope::from(&envelope),
             &[],
@@ -857,7 +876,7 @@ mod tests {
 
         // A turn holding nothing to read isn't offered turn_read, so its
         // prompt doesn't name it.
-        let bare = build_prompt(
+        let Prompt { turns: bare, .. } = build_prompt(
             &non_empty("review"),
             &TurnViewEnvelope::from(&prompt_envelope("Review", JsonObject::new(), Vec::new())),
             &[],
@@ -900,7 +919,7 @@ mod tests {
                 artifacts: BTreeMap::new(),
             },
         };
-        let prompt = build_prompt(
+        let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &TurnViewEnvelope::from(&prompt_envelope("Review", JsonObject::new(), Vec::new())),
             &[call, long],
@@ -959,7 +978,7 @@ mod tests {
             })
         };
         let mut given = BTreeSet::new();
-        let prompt = build_prompt(
+        let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &TurnViewEnvelope::from(&prompt_envelope("Review", JsonObject::new(), Vec::new())),
             &[load(0)?, load(1)?],

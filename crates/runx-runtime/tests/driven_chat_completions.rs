@@ -125,6 +125,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
         limits: runx_runtime::config::DriveLimits::default(),
         wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
         max_empty_turn_resamples: 0,
+        prompt: Default::default(),
         final_result_tool: "runx_final_result".to_owned(),
         final_result_output: None,
         final_result_schema: Some(serde_json::from_value(
@@ -220,6 +221,7 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
             limits: runx_runtime::config::DriveLimits::default(),
             wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
             max_empty_turn_resamples: 0,
+            prompt: Default::default(),
             final_result_tool: "runx_final_result".to_owned(),
             final_result_output: None,
             final_result_schema: None,
@@ -772,6 +774,22 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     assert_eq!(second["round"], 2, "{second}");
     assert_eq!(second["tools"], json!(["turn_complete"]), "{second}");
     assert!(second.get("text").is_none(), "{second}");
+    // What each call sent is kept by part. The first holds no manual and no
+    // round before it; the second holds the manual its load brought and the
+    // round that loaded it.
+    let part = |call: &serde_json::Value, part: &str| call["sent"][part].as_u64();
+    for held in ["policy", "instructions", "context", "tools"] {
+        assert!(part(first, held) > Some(0), "{held}: {first}");
+    }
+    assert_eq!(
+        (part(first, "manuals"), part(first, "transcript")),
+        (Some(0), Some(0)),
+        "{first}"
+    );
+    assert!(
+        part(second, "manuals") > Some(0) && part(second, "transcript") > Some(0),
+        "{second}"
+    );
     // Where it ran is recorded as it started, and read from the record.
     let started = events
         .iter()

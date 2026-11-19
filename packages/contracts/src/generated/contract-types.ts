@@ -1973,6 +1973,8 @@ export type ModelCallContract = {
   readonly reasoning?: string;
   /** The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round. */
   readonly round: number;
+  /** What it sent, in bytes, by part. Absent on a call recorded before runx kept it. */
+  readonly sent?: ModelCallSentContract;
   /** The model the provider says answered, when it says. */
   readonly served_by?: string;
   readonly started_at: string;
@@ -1996,6 +1998,24 @@ export type ModelCallOutcomeContract = {
 } | {
   readonly as: "failed";
   readonly detail?: string;
+};
+
+/** What a call to the model sent, in bytes, by part, as runx assembled it: where a round's input went. The parts sum to the whole request. */
+export type ModelCallSentContract = {
+  /** The start of each call the turn made before this pass. */
+  readonly calls: number;
+  /** The run context the turn was given. */
+  readonly context: number;
+  /** The task's own instructions, from its skill's manual. */
+  readonly instructions: number;
+  /** The manuals of the skills the turn loaded. */
+  readonly manuals: number;
+  /** runx's own standing words: its context policy, and how a turn works and ends. */
+  readonly policy: number;
+  /** The tools offered: their names, descriptions and schemas. */
+  readonly tools: number;
+  /** This pass's rounds so far: the model's calls and their results. */
+  readonly transcript: number;
 };
 
 /** The tokens one model call used, as its provider counted them: every input token it read, from a cache included, and every token it wrote. */

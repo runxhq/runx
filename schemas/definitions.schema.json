@@ -5143,6 +5143,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "sent": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCallSent",
+          "description": "What it sent, in bytes, by part. Absent on a call recorded before runx kept it."
+        },
         "served_by": {
           "description": "The model the provider says answered, when it says.",
           "minLength": 1,
@@ -5253,6 +5257,58 @@
       ],
       "description": "How a model call ended.",
       "title": "ModelCallOutcome"
+    },
+    "ModelCallSent": {
+      "additionalProperties": false,
+      "description": "What a call to the model sent, in bytes, by part, as runx assembled it: where a round's input went. The parts sum to the whole request.",
+      "properties": {
+        "calls": {
+          "description": "The start of each call the turn made before this pass.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "context": {
+          "description": "The run context the turn was given.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instructions": {
+          "description": "The task's own instructions, from its skill's manual.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manuals": {
+          "description": "The manuals of the skills the turn loaded.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "policy": {
+          "description": "runx's own standing words: its context policy, and how a turn works and ends.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tools": {
+          "description": "The tools offered: their names, descriptions and schemas.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcript": {
+          "description": "This pass's rounds so far: the model's calls and their results.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "policy",
+        "instructions",
+        "manuals",
+        "context",
+        "calls",
+        "tools",
+        "transcript"
+      ],
+      "title": "ModelCallSent",
+      "type": "object"
     },
     "ModelCallUsage": {
       "additionalProperties": false,
