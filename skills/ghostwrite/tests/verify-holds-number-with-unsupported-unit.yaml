@@ -1,0 +1,31 @@
+name: verify-holds-number-with-unsupported-unit
+method: verify
+inputs:
+  evidence_context:
+    decision: ready
+    objective: Draft a grounded workshop update.
+    audience: Workshop members
+    channel: email
+    evidence_assurance: operator_supplied_facts
+    evidence_packet_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+    source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]
+    evidence_log:
+      - claim: The workshop opened in 2024.
+        source_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+    writing_contexts: []
+  content_draft:
+    decision: ready
+    draft:
+      title: Workshop update
+      body: The workshop ran 2024 classes.
+      claims:
+        - claim: The workshop ran 2024 classes.
+          source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]
+    context_binding: {applied: []}
+    review_checklist: []
+expect:
+  status: sealed
+  output:
+    subset:
+      content_draft_packet:
+        decision: needs_more_evidence
