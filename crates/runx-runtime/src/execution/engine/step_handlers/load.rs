@@ -740,6 +740,7 @@ fn ask_trust<A>(
         payload: None,
         payload_artifact: None,
         presented: None,
+        revisable: Vec::new(),
     };
     let payload = JsonValue::from_serialize(&serde_json::json!({
         "package": bound.package,

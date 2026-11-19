@@ -86,14 +86,31 @@ impl ResolutionAnswers {
                         decision
                             .insert("choice".to_owned(), JsonValue::String(choice.into_string()));
                     }
+                    // What the person changed before they approved, which only
+                    // a yes carries (control.md §5).
+                    match approval.revise {
+                        Some(revise) if approved && !revise.is_empty() => {
+                            decision.insert("revise".to_owned(), JsonValue::Object(revise));
+                        }
+                        Some(_) => {
+                            return Err(invalid(format!(
+                                "{address} revises only an approval it approves, naming at least one field"
+                            )));
+                        }
+                        None => {}
+                    }
                     JsonValue::Object(decision)
                 }
-                (None, Some(value)) if approval.reason.is_none() && approval.choice.is_none() => {
+                (None, Some(value))
+                    if approval.reason.is_none()
+                        && approval.choice.is_none()
+                        && approval.revise.is_none() =>
+                {
                     value
                 }
                 _ => {
                     return Err(invalid(format!(
-                        "{address} takes approved, with a reason or a purchase's choice, for an approval, or a value alone for a retry"
+                        "{address} takes approved, with a reason, a purchase's choice or a revision, for an approval, or a value alone for a retry"
                     )));
                 }
             };
@@ -444,6 +461,7 @@ mod tests {
                 payload: None,
                 payload_artifact: None,
                 presented: None,
+                revisable: Vec::new(),
             }),
         }
     }

@@ -598,6 +598,7 @@ impl Fixture {
                 chain,
                 clock: &crate::RunClock::System,
                 reconciliation: self.reconciliation,
+                revision: None,
             })
             .map(|admission| admission.expect("an operation step is owned by the effect"))
     }
@@ -3023,6 +3024,7 @@ methods:
                 chain: &[],
                 clock: &crate::RunClock::System,
                 reconciliation: None,
+                revision: None,
             })
             .unwrap()
             .unwrap();
@@ -4258,6 +4260,7 @@ fn a_claim_is_made_after_approval_and_a_moved_record_refuses_the_write_unsent() 
             {
                 EffectPreparationOutcome::Ready(admission) => Ok((*admission, host.requests.len())),
                 EffectPreparationOutcome::Pending { .. } => Err(format!("{step} still waits")),
+                EffectPreparationOutcome::Revised { .. } => Err(format!("{step} was revised")),
             }
         };
     let execute_step = |step: &str, admission: &EffectAdmission| {

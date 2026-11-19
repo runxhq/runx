@@ -128,6 +128,8 @@ export type ApprovalGateContract = {
   /** What executes as a person reads it, drawn from the payload itself, when what executes says how (control.md §4). */
   readonly presented?: PresentedContract;
   readonly reason: string;
+  /** The fields of `presented` the person may change before approving, answered as `revise` (control.md §5). */
+  readonly revisable?: readonly string[];
   /** Shallow summary payload. `payload_digest` in it is the stable digest (`runx.stable-json.v1`) of what executes once the gate is approved. */
   readonly summary?: {
     readonly [key: string]: unknown;
@@ -345,6 +347,10 @@ export type BoundApprovalContract = {
   readonly choice?: string;
   readonly reason?: string;
   readonly request_digest: string;
+  /** What the person changed before approving, by the content field its gate offers to revise, such as `{subject: "..."}` (control.md §5): what executes is the revised payload, admitted again. */
+  readonly revise?: {
+    readonly [key: string]: unknown;
+  };
   readonly value?: unknown;
 };
 
@@ -682,6 +688,8 @@ export type ConnectorOperationContract = {
   /** The provider's own permissions, needed under delegated auth. */
   readonly provider_scopes?: readonly string[];
   readonly result_fields?: readonly string[];
+  /** The fields of `presents` a person may change before approving, such as a message's subject and body (control.md §5). What they change is admitted again before it executes. */
+  readonly revisable?: readonly string[];
   /** Grant scopes, all required. */
   readonly scopes: readonly string[];
   /** The resource a term's `targets` are checked against. Every operation names one, but one the runtime's own `store` implements: its target is the stream the runtime renders under the calling package (§4.8). */

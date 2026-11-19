@@ -196,6 +196,7 @@ pub(super) fn hold<A>(
         payload: None,
         payload_artifact: None,
         presented: None,
+        revisable: Vec::new(),
     };
     let stale = changed(&effect);
     let presents = local_presents(&effect.payload);

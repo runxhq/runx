@@ -154,6 +154,7 @@ fn approval(id: &str) -> ResolutionRequest {
             payload: None,
             payload_artifact: None,
             presented: None,
+            revisable: Vec::new(),
         }),
     }
 }

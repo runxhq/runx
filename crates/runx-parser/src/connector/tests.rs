@@ -106,6 +106,20 @@ fn an_operation_reads_only_as_its_kinds_fields_by_pointer() {
     assert!(validate(&presents("{body: /body}")).is_ok());
     assert_rejects(&presents("{argv: /argv}"), "has no field argv");
     assert_rejects(&presents("{body: body}"), "isn't a JSON pointer");
+    // Only a field it draws is one a person may revise.
+    let revisable = |fields: &str| {
+        presents("{body: /body}").replace(
+            "    presents: {kind: message, fields: {body: /body}}",
+            &format!(
+                "    presents: {{kind: message, fields: {{body: /body}}}}\n    revisable: {fields}"
+            ),
+        )
+    };
+    assert!(validate(&revisable("[body]")).is_ok());
+    assert_rejects(
+        &revisable("[subject]"),
+        "subject isn't a field its presents draws",
+    );
 }
 
 #[test]

@@ -710,6 +710,11 @@ pub struct ConnectorOperation {
     /// (control.md §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presents: Option<crate::Presents>,
+    /// The fields of `presents` a person may change before approving, such
+    /// as a message's subject and body (control.md §5). What they change is
+    /// admitted again before it executes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisable: Vec<String>,
 }
 
 impl ConnectorOperation {

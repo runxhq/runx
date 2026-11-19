@@ -23,6 +23,14 @@
       "minLength": 1,
       "type": "string"
     },
+    "revisable": {
+      "description": "The fields of `presented` the person may change before approving, answered as `revise` (control.md §5).",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "summary": {
       "additionalProperties": {},
       "description": "Shallow summary payload. `payload_digest` in it is the stable digest (`runx.stable-json.v1`) of what executes once the gate is approved.",

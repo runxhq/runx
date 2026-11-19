@@ -320,6 +320,10 @@ pub struct ApprovalGate {
     /// when what executes says how (control.md §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presented: Option<crate::Presented>,
+    /// The fields of `presented` the person may change before approving,
+    /// answered as `revise` (control.md §5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisable: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]

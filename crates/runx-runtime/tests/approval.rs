@@ -189,6 +189,7 @@ fn approval_optional_fields_omit_null_via_host_protocol_serde()
             payload: None,
             payload_artifact: None,
             presented: None,
+            revisable: Vec::new(),
         }),
     };
 
@@ -254,6 +255,7 @@ fn gate() -> ApprovalGate {
         payload: None,
         payload_artifact: None,
         presented: None,
+        revisable: Vec::new(),
     }
 }
 

@@ -34,6 +34,22 @@ pub enum EffectPreparationOutcome {
         reason: String,
         request: Box<runx_contracts::ResolutionRequest>,
     },
+    /// The person approved the call as they revised it: what executes is
+    /// `inputs`, admitted again, and approved by `revision` (control.md §5).
+    Revised {
+        inputs: runx_contracts::JsonObject,
+        revision: Revision,
+    },
+}
+
+/// A person's approval of a call as they revised it: who, the key of their
+/// approval, and the intent they revised, which the revised call's receipt
+/// names beside its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revision {
+    pub by: runx_contracts::Actor,
+    pub key: String,
+    pub revised_from: String,
 }
 
 pub trait RuntimeEffect: Send + Sync {
@@ -206,6 +222,9 @@ pub struct EffectStepRequest<'a> {
     pub clock: &'a crate::RunClock,
     /// How a claimed step whose run stopped is taken further, when it is.
     pub(crate) reconciliation: Option<Reconciliation>,
+    /// The person's approval of this call as they revised it, when it's the
+    /// revised call admitted again.
+    pub(crate) revision: Option<&'a Revision>,
 }
 
 /// How a claimed step that may have reached its provider is taken further

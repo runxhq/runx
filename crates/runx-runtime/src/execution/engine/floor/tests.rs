@@ -146,6 +146,7 @@ fn open(
             payload: Some(object(payload)),
             payload_artifact: None,
             presented: None,
+            revisable: Vec::new(),
         }),
     }
 }

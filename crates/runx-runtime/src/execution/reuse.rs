@@ -202,6 +202,7 @@ impl Today<'_> {
             chain: &self.chain,
             clock: &self.options.clock,
             reconciliation: None,
+            revision: None,
         }
     }
 }

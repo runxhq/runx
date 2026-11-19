@@ -494,6 +494,11 @@ pub(crate) struct OperationAdmission {
     /// The record the write claims before it acts, when it claims one: an
     /// admitted store append of its own, which settles with the write.
     claim: Option<Box<OperationAdmission>>,
+    /// The step's inputs as given, which a person's revision changes.
+    step_inputs: JsonObject,
+    /// The person's approval of this call as they revised it, when it's the
+    /// revised call admitted again (control.md §5).
+    revision: Option<crate::effects::Revision>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -953,6 +958,8 @@ impl RuntimeEffect for OperationEffect {
             caller: request.chain.last().cloned(),
             reconciliation: request.reconciliation,
             claim,
+            step_inputs: request.inputs.clone(),
+            revision: request.revision.cloned(),
         };
         let admitted = &context.admitted;
         let intent = admitted.intent();
@@ -1015,6 +1022,9 @@ impl RuntimeEffect for OperationEffect {
                 }
                 Lane::Pending { reason, request } => {
                     return Ok(EffectPreparationOutcome::Pending { reason, request });
+                }
+                Lane::Revised { inputs, revision } => {
+                    return Ok(EffectPreparationOutcome::Revised { inputs, revision });
                 }
             }
         }
@@ -2767,6 +2777,12 @@ enum Lane {
         reason: String,
         request: Box<ResolutionRequest>,
     },
+    /// The person approved the call as they revised it: `inputs` is what
+    /// executes, admitted again.
+    Revised {
+        inputs: JsonObject,
+        revision: crate::effects::Revision,
+    },
 }
 
 struct Approved {
@@ -2800,6 +2816,21 @@ fn approve(
     step: &WorkflowStep,
     host: &mut dyn crate::Host,
 ) -> Result<Lane, RuntimeEffectError> {
+    // The revised call is approved by the revision the person made: they
+    // approved exactly this, and its receipt names what they revised.
+    if let Some(revision) = &context.revision {
+        return Ok(Lane::Approved(Box::new(Approved::new(
+            ApprovalRecord::new(
+                revision.by.clone(),
+                revision.key.clone(),
+                context.admitted.clock().now(),
+            ),
+            vec![Reference::with_uri(
+                ReferenceType::Verification,
+                format!("runx:revised_from:{}", revision.revised_from),
+            )],
+        ))));
+    }
     if let Some(record) = context
         .admitted
         .pending
@@ -2920,6 +2951,7 @@ fn human(
         payload: None,
         payload_artifact: None,
         presented: None,
+        revisable: admitted.operation().revisable.clone(),
     };
     // What executes is the operation's input, the value `payload_digest`
     // already names.
@@ -2945,6 +2977,19 @@ fn human(
         ApprovalResolution::Approved {
             by,
             idempotency_key,
+            revise: Some(revise),
+            ..
+        } => Ok(Lane::Revised {
+            inputs: revised(context, &revise)?,
+            revision: crate::effects::Revision {
+                by,
+                key: idempotency_key,
+                revised_from: admitted.intent_digest().as_str().to_owned(),
+            },
+        }),
+        ApprovalResolution::Approved {
+            by,
+            idempotency_key,
             ..
         } => Ok(Lane::Approved(Box::new(Approved::new(
             ApprovalRecord::new(by, idempotency_key, admitted.clock().now()),
@@ -2960,6 +3005,62 @@ fn human(
             request: Box::new(request),
         }),
     }
+}
+
+/// The step's inputs with `revise` applied: each field the operation lets a
+/// person revise, written where its `presents` reads it from.
+fn revised(
+    context: &OperationAdmission,
+    revise: &JsonObject,
+) -> Result<JsonObject, RuntimeEffectError> {
+    let operation = context.admitted.operation();
+    let offered = || {
+        if operation.revisable.is_empty() {
+            "it offers nothing to revise".to_owned()
+        } else {
+            format!("it offers {}", operation.revisable.join(", "))
+        }
+    };
+    let presents = operation
+        .presents
+        .as_ref()
+        .ok_or_else(|| denied(format!("this call can't be revised: {}", offered())))?;
+    let mut inputs = serde_json::to_value(&context.call.inputs)
+        .map_err(|error| state(format!("reading the call's input: {error}")))?;
+    for (field, value) in revise {
+        let pointer = presents
+            .fields
+            .get(field)
+            .filter(|_| operation.revisable.contains(field))
+            .ok_or_else(|| denied(format!("{field} can't be revised: {}", offered())))?;
+        let value = serde_json::to_value(value)
+            .map_err(|error| state(format!("reading the revised {field}: {error}")))?;
+        let (parent, key) = pointer
+            .as_str()
+            .rsplit_once('/')
+            .ok_or_else(|| state(format!("{pointer} isn't a JSON pointer")))?;
+        let key = key.replace("~1", "/").replace("~0", "~");
+        let into = if parent.is_empty() {
+            Some(&mut inputs)
+        } else {
+            inputs.pointer_mut(parent)
+        };
+        match into {
+            Some(serde_json::Value::Object(object)) => {
+                object.insert(key, value);
+            }
+            _ => {
+                return Err(denied(format!(
+                    "{field} can't be revised: the call's input has nothing at {pointer}"
+                )));
+            }
+        }
+    }
+    let inputs = serde_json::from_value(inputs)
+        .map_err(|error| state(format!("writing the revised input: {error}")))?;
+    let mut step_inputs = context.step_inputs.clone();
+    step_inputs.insert("inputs".to_owned(), JsonValue::Object(inputs));
+    Ok(step_inputs)
 }
 
 /// A caller's key names one act, scoped to its connector, operation and

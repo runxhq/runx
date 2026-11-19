@@ -183,6 +183,14 @@ export const runxSchemaArtifacts = {
         "minLength": 1,
         "type": "string"
       },
+      "revisable": {
+        "description": "The fields of `presented` the person may change before approving, answered as `revise` (control.md §5).",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
       "summary": {
         "additionalProperties": {},
         "description": "Shallow summary payload. `payload_digest` in it is the stable digest (`runx.stable-json.v1`) of what executes once the gate is approved.",
@@ -2095,6 +2103,11 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "revise": {
+            "additionalProperties": {},
+            "description": "What the person changed before approving, by the content field its gate offers to revise, such as `{subject: \"...\"}` (control.md §5): what executes is the revised payload, admitted again.",
+            "type": "object"
+          },
           "value": {}
         },
         "required": [
@@ -2816,6 +2829,14 @@ export const runxSchemaArtifacts = {
           "result_fields": {
             "items": {
               "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "revisable": {
+            "description": "The fields of `presents` a person may change before approving, such as a message's subject and body (control.md §5). What they change is admitted again before it executes.",
+            "items": {
               "type": "string"
             },
             "minItems": 1,

@@ -704,6 +704,19 @@ fn validate_operation(
     {
         errors.push(&format!("{field}.presents"), why);
     }
+    // A person revises what they're shown, so only a drawn field revises.
+    for revisable in &operation.revisable {
+        if !operation
+            .presents
+            .as_ref()
+            .is_some_and(|presents| presents.fields.contains_key(revisable))
+        {
+            errors.push(
+                &format!("{field}.revisable"),
+                format!("{revisable} isn't a field its presents draws"),
+            );
+        }
+    }
 
     let mut seen_scopes = BTreeSet::new();
     for scope in operation.scopes.iter() {

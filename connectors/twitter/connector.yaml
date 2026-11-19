@@ -395,6 +395,7 @@ operations:
     presents:
       kind: document
       fields: {body: /text}
+    revisable: [body]
     input_schema:
       type: object
       required: [text]
@@ -434,6 +435,7 @@ operations:
     presents:
       kind: document
       fields: {body: /text}
+    revisable: [body]
     input_schema:
       type: object
       required: [text, in_reply_to]
@@ -476,6 +478,7 @@ operations:
     presents:
       kind: document
       fields: {body: /text}
+    revisable: [body]
     input_schema:
       type: object
       required: [text, quote_of]

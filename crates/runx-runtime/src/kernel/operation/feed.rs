@@ -157,6 +157,7 @@ pub(crate) fn read(
             chain: &[],
             clock: &FEED_CLOCK,
             reconciliation: None,
+            revision: None,
         })
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("feed {} is read through no operation", read.feed))?;

@@ -31,7 +31,7 @@ use super::super::workflow::{
     LoadedStepSkill, StepSkillLoadOptions, bind_run_inputs, load_step_skill,
 };
 use super::admission::{
-    EffectReceiptContext, StepAuthorityContext, enforce_step_authority_admission,
+    EffectReceiptContext, Prepared, StepAuthorityContext, enforce_step_authority_admission,
     finalize_effect_output_before_success, persist_effect_state_for_step, prepare_effect_execution,
     prepare_effect_output_before_gate,
 };
@@ -273,24 +273,46 @@ where
     } else {
         Vec::new()
     };
-    let effect_request = EffectStepRequest {
-        step,
-        target: ResolvedEffectTarget {
-            tool: step.catalog_tool(),
-        },
-        inputs: &inputs,
-        env: &runtime.options.env,
-        workflow_dir,
-        run_id: runtime.options.run.run_id(),
-        run_authority: runtime.options.run_authority.as_ref(),
-        held_by_effects,
-        chain: &chain,
-        clock: &runtime.options.clock,
-        reconciliation,
+    // A call the person approved as they revised it is admitted again as
+    // they changed it, once, and runs as that: their revision is its
+    // approval (control.md §5).
+    let mut inputs = inputs;
+    let mut revision = None;
+    let authority = loop {
+        let effect_request = EffectStepRequest {
+            step,
+            target: ResolvedEffectTarget {
+                tool: step.catalog_tool(),
+            },
+            inputs: &inputs,
+            env: &runtime.options.env,
+            workflow_dir,
+            run_id: runtime.options.run.run_id(),
+            run_authority: runtime.options.run_authority.as_ref(),
+            held_by_effects,
+            chain: &chain,
+            clock: &runtime.options.clock,
+            reconciliation,
+            revision: revision.as_ref(),
+        };
+        let authority = enforce_step_authority_admission(effect_request, &runtime.options.effects)?;
+        match prepare_effect_execution(effect_request, authority, host, &runtime.options.effects)? {
+            Prepared::Ready(authority) => break authority,
+            Prepared::Revised {
+                inputs: revised,
+                revision: given,
+            } if revision.is_none() => {
+                inputs = revised;
+                revision = Some(given);
+            }
+            Prepared::Revised { .. } => {
+                return Err(RuntimeError::effect_state(
+                    "admitting a revised call",
+                    "its revision was asked to be revised again",
+                ));
+            }
+        }
     };
-    let authority = enforce_step_authority_admission(effect_request, &runtime.options.effects)?;
-    let authority =
-        prepare_effect_execution(effect_request, authority, host, &runtime.options.effects)?;
     // Work that runs by itself holds a place in its root run's pool while it
     // runs, so the run's max_concurrency bounds its whole tree.
     let place = matches!(step.kind, StepKind::Tool(_) | StepKind::Operation(_))
@@ -2522,6 +2544,7 @@ pub(super) fn approval_gate(ask: &AskGate, reason: &str, inputs: &JsonObject) ->
         payload: None,
         payload_artifact: None,
         presented: None,
+        revisable: Vec::new(),
     }
 }
 

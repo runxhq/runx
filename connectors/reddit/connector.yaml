@@ -274,6 +274,7 @@ operations:
     presents:
       kind: document
       fields: {body: /body}
+    revisable: [body]
     target:
       template:
         $argument: /target_url
@@ -343,6 +344,7 @@ operations:
     presents:
       kind: document
       fields: {title: /title, body: /body}
+    revisable: [title, body]
     target:
       template:
         $argument: /target_url

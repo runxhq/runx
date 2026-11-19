@@ -29,6 +29,7 @@ mod process;
 mod registry;
 #[path = "../../runx-runtime/tests/registry_fixture.rs"]
 mod registry_fixture;
+mod revisions;
 mod router;
 mod skill;
 mod skill_lab_authoring;

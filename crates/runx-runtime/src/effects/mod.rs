@@ -10,7 +10,7 @@ pub use state::EffectAdmission;
 pub(crate) use types::Reconciliation;
 pub use types::{
     EffectOutputRequest, EffectPreparationOutcome, EffectReceiptRequest, EffectStepRequest,
-    EffectToolOutput, EffectToolRequest, ResolvedEffectTarget, RuntimeEffect,
+    EffectToolOutput, EffectToolRequest, ResolvedEffectTarget, Revision, RuntimeEffect,
 };
 
 #[cfg(test)]
@@ -133,6 +133,7 @@ mod tests {
             chain: &[],
             clock: &crate::RunClock::System,
             reconciliation: None,
+            revision: None,
         });
         assert!(
             matches!(
@@ -179,6 +180,7 @@ mod tests {
             chain: &[],
             clock: &crate::RunClock::System,
             reconciliation: None,
+            revision: None,
         });
 
         assert!(
@@ -224,6 +226,7 @@ mod tests {
             chain: &[],
             clock: &crate::RunClock::System,
             reconciliation: None,
+            revision: None,
         });
 
         assert!(

@@ -618,6 +618,22 @@ native effect owns the consequential decision. There is no persistent or
 environment-based auto-approval override; development configuration must not
 silently acquire live authority.
 
+An approval shows what executes as a person reads it, drawn from the exact
+payload its digest binds: an operation says how with `presents` in
+`connector.yaml`, a kind (`message`, `change`, `command`, `payment`,
+`document` or `table`) and each of its fields by a JSON pointer into the
+operation's input, such as `{kind: message, fields: {to: /to, body: /body}}`.
+runx draws its own file edits and commands the same way. Every value of the
+payload no field reaches is listed with it, so nothing that executes is
+hidden. An operation's `revisable` lists the fields a person may change before
+approving, such as a message's `subject` and `body`. Their answer carries
+`revise`, as `{"approved": true, "revise": {"body": "..."}}` under
+`approvals`, and at a terminal `runx resume` offers `e` to edit them. The
+revised call is admitted again, its authority, target and policy checked as
+any call's, and what executes is the revision, which the person's answer
+approved; its receipt names the intent they revised. A field the operation
+doesn't offer is refused, saying which it does.
+
 Provider-backed skills list the connectors they call in `run.yaml`; bind an
 account with `runx connector use <connector>`: the credential's variable when it
 is set, else the secret asked for or piped on stdin, or `--session` or

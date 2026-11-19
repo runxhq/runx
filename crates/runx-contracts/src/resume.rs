@@ -182,6 +182,11 @@ pub struct BoundApproval {
     /// The instance of the purchase request's method the person pays with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<NonEmptyString>,
+    /// What the person changed before approving, by the content field its
+    /// gate offers to revise, such as `{subject: "..."}` (control.md §5):
+    /// what executes is the revised payload, admitted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revise: Option<crate::JsonObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<JsonValue>,
 }

@@ -48,6 +48,7 @@ where
             chain: &chain,
             clock: &runtime.options.clock,
             reconciliation: None,
+            revision: None,
         };
         match runtime.options.effects.admit_declared(request) {
             Ok(()) => {}
@@ -97,6 +98,7 @@ where
         chain: &chain,
         clock: &runtime.options.clock,
         reconciliation: None,
+        revision: None,
     };
     runtime
         .options
@@ -120,19 +122,32 @@ pub(super) fn enforce_step_authority_admission(
         .map_err(|source| runtime_effect_error(request.step, source))
 }
 
+/// How an effect step stands once it's prepared: ready, or revised by the
+/// person, to admit again as they changed it.
+pub(super) enum Prepared {
+    Ready(Option<StepAuthorityContext>),
+    Revised {
+        inputs: JsonObject,
+        revision: crate::effects::Revision,
+    },
+}
+
 pub(super) fn prepare_effect_execution(
     request: EffectStepRequest<'_>,
     authority: Option<StepAuthorityContext>,
     host: &mut dyn crate::Host,
     effects: &RuntimeEffectRegistry,
-) -> Result<Option<StepAuthorityContext>, RuntimeError> {
+) -> Result<Prepared, RuntimeError> {
     let Some(authority) = authority else {
-        return Ok(None);
+        return Ok(Prepared::Ready(None));
     };
     let step = request.step;
     match effects.prepare_execution(request, authority.admission, host) {
         Ok(EffectPreparationOutcome::Ready(admission)) => {
-            Ok(Some(StepAuthorityContext::new(*admission)))
+            Ok(Prepared::Ready(Some(StepAuthorityContext::new(*admission))))
+        }
+        Ok(EffectPreparationOutcome::Revised { inputs, revision }) => {
+            Ok(Prepared::Revised { inputs, revision })
         }
         Ok(EffectPreparationOutcome::Pending { reason, request }) => {
             Err(RuntimeError::ResolutionPending {

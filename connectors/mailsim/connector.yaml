@@ -25,6 +25,7 @@ operations:
     presents:
       kind: message
       fields: {from: /from_email, to: /to, subject: /subject, body: /body}
+    revisable: [subject, body]
     guarantees:
       provider_idempotency: enforced
     target:

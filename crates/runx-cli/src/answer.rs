@@ -81,6 +81,7 @@ fn bound(request_digest: &NonEmptyString) -> BoundApproval {
         reason: None,
         choice: None,
         value: None,
+        revise: None,
     }
 }
 
@@ -263,10 +264,38 @@ impl Terminal<'_> {
                 serde_json::to_string(artifact).map_err(|error| error.to_string())?
             ))?;
         }
-        let approved = self.yes("  Approve? [y/N] ")?;
+        // A gate that offers fields to revise takes them here, each a line,
+        // and the person approves what they revised (control.md §5).
+        if gate.revisable.is_empty() {
+            let approved = self.yes("  Approve? [y/N] ")?;
+            return Ok(BoundApproval {
+                approved: Some(approved),
+                reason: if approved { None } else { self.why()? },
+                ..bound(digest)
+            });
+        }
+        let choice = self.ask(&format!(
+            "  Approve, edit {} first, or no? [y/e/N] ",
+            gate.revisable.join(", ")
+        ))?;
+        let (approved, edit) = match choice.to_ascii_lowercase().as_str() {
+            "y" | "yes" => (true, false),
+            "e" | "edit" => (true, true),
+            _ => (false, false),
+        };
+        let mut revise = JsonObject::new();
+        if edit {
+            for field in &gate.revisable {
+                let value = self.ask(&format!("  New {field} (enter keeps it): "))?;
+                if !value.is_empty() {
+                    revise.insert(field.clone(), JsonValue::String(value));
+                }
+            }
+        }
         Ok(BoundApproval {
             approved: Some(approved),
             reason: if approved { None } else { self.why()? },
+            revise: (!revise.is_empty()).then_some(revise),
             ..bound(digest)
         })
     }
@@ -459,6 +488,37 @@ mod tests {
         ] {
             assert!(shown.contains(line), "{line} in {shown}");
         }
+        Ok(())
+    }
+
+    /// A gate that offers fields to revise takes the person's new words for
+    /// each at the terminal, and their approval carries what they changed.
+    #[test]
+    fn an_approval_at_the_terminal_revises_what_its_gate_offers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let waiting = vec![waited(serde_json::json!({
+            "address": "send",
+            "request_digest": "sha256:send",
+            "request": {"kind": "approval", "id": "send", "gate": {
+                "id": "send", "reason": "Send one email",
+                "payload": {"to": "ann@example.test", "subject": "Hello", "body": "Hi Ann."},
+                "revisable": ["subject", "body"]
+            }},
+        }))?];
+        let document = answer_at_terminal(
+            &waiting,
+            &mut "e\n\nA shorter note.\n".as_bytes(),
+            &mut Vec::new(),
+        )?;
+        let send = &document.approvals["send"];
+        assert_eq!(send.approved, Some(true));
+        assert_eq!(
+            send.revise,
+            Some(serde_json::from_value(
+                serde_json::json!({"body": "A shorter note."})
+            )?),
+            "a field left as it was isn't revised"
+        );
         Ok(())
     }
 

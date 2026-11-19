@@ -29,12 +29,15 @@ pub enum ApprovalError {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalResolution {
     Approved {
         by: Actor,
         idempotency_key: String,
         reason: Option<String>,
+        /// What the person changed before approving, by the field its gate
+        /// offered to revise (control.md §5).
+        revise: Option<JsonObject>,
     },
     /// A person said no.
     Declined {
@@ -213,6 +216,7 @@ struct CachedApproval {
     by: Actor,
     approved: bool,
     reason: Option<String>,
+    revise: Option<JsonObject>,
 }
 
 impl CachedApproval {
@@ -236,6 +240,7 @@ impl CachedApproval {
                 by,
                 approved,
                 reason: None,
+                revise: None,
             }),
             JsonValue::Object(object) => {
                 let Some(JsonValue::Bool(approved)) = object.get("approved") else {
@@ -248,10 +253,19 @@ impl CachedApproval {
                     }
                     Some(_) => return Err(reject()),
                 };
+                // Only a yes revises: a decline changes nothing.
+                let revise = match object.get("revise") {
+                    None | Some(JsonValue::Null) => None,
+                    Some(JsonValue::Object(revise)) if *approved && !revise.is_empty() => {
+                        Some(revise.clone())
+                    }
+                    Some(_) => return Err(reject()),
+                };
                 Ok(Self {
                     by,
                     approved: *approved,
                     reason,
+                    revise,
                 })
             }
             _ => Err(reject()),
@@ -264,6 +278,7 @@ impl CachedApproval {
                 by: self.by.clone(),
                 idempotency_key,
                 reason: self.reason.clone(),
+                revise: self.revise.clone(),
             }
         } else {
             ApprovalResolution::Declined {

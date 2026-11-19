@@ -767,6 +767,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "revise": {
+          "additionalProperties": {},
+          "description": "What the person changed before approving, by the content field its gate offers to revise, such as `{subject: \"...\"}` (control.md §5): what executes is the revised payload, admitted again.",
+          "type": "object"
+        },
         "value": {}
       },
       "required": [
@@ -1488,6 +1493,14 @@
         "result_fields": {
           "items": {
             "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "revisable": {
+          "description": "The fields of `presents` a person may change before approving, such as a message's subject and body (control.md §5). What they change is admitted again before it executes.",
+          "items": {
             "type": "string"
           },
           "minItems": 1,
