@@ -519,12 +519,11 @@ mod tests {
     }
 
     /// An address nothing listens at.
+    /// An endpoint nothing ever listens at: port 0 is never a listener's, so
+    /// no test running beside this one can take it, as it can a port freed
+    /// a moment before.
     fn silent() -> Result<String, std::io::Error> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        Ok(format!(
-            "http://{}/v1/chat/completions",
-            listener.local_addr()?
-        ))
+        Ok("http://127.0.0.1:0/v1/chat/completions".to_owned())
     }
 
     const ANSWERS: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 41\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"o\"}}]}";
