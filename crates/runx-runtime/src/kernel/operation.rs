@@ -27,9 +27,7 @@ use runx_parser::WorkflowStep;
 
 use super::admission::{self, AdmissionDecision, AdmitError, Admitted, Context, Evaluation};
 use super::connectors::ConnectorScope;
-use super::custody::{
-    Acknowledgement, ApprovalActor, ApprovalRecord, Attempt, CustodyError, EffectCustody,
-};
+use super::custody::{Acknowledgement, ApprovalRecord, Attempt, CustodyError, EffectCustody};
 use super::instances::Instances;
 use super::spend;
 use super::store::KernelStore;
@@ -2781,8 +2779,10 @@ impl Approved {
     fn new(record: ApprovalRecord, refs: Vec<Reference>) -> Self {
         let evidence = AuthorityApproval {
             approval_ref: Reference::with_uri(ReferenceType::Verification, record.uri()),
-            approved_by_ref: None,
-            approved_at: (record.actor == ApprovalActor::Human)
+            approved_by_ref: record.approved_by(),
+            approved_at: record
+                .by
+                .is_person()
                 .then(|| IsoDateTime::from(record.recorded_at.clone())),
         };
         Self {
@@ -2943,13 +2943,11 @@ fn human(
     {
         // The resolver admits only host-attested human answers.
         ApprovalResolution::Approved {
-            idempotency_key, ..
+            by,
+            idempotency_key,
+            ..
         } => Ok(Lane::Approved(Box::new(Approved::new(
-            ApprovalRecord::new(
-                ApprovalActor::Human,
-                idempotency_key,
-                admitted.clock().now(),
-            ),
+            ApprovalRecord::new(by, idempotency_key, admitted.clock().now()),
             Vec::new(),
         )))),
         ApprovalResolution::Declined { reason, .. } => Err(RuntimeEffectError::Declined {

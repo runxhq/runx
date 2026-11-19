@@ -30,7 +30,7 @@ use runx_contracts::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::custody::{ApprovalActor, ApprovalRecord, Attempt, EffectCustody, Pending, Settlement};
+use super::custody::{ApprovalRecord, Attempt, EffectCustody, Pending, Settlement};
 use super::operation::hosted::{HostedClient, HostedSession};
 use super::operation::packet::Readback;
 use super::spend::{self, SpendError};
@@ -450,7 +450,7 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
         method: method.paid.clone(),
         spend: spend.clone(),
     };
-    let approval = ApprovalRecord::new(ApprovalActor::Human, request_digest.clone(), at.clone());
+    let approval = ApprovalRecord::new(response.by.clone(), request_digest.clone(), at.clone());
     custody
         .attempt_with(
             &Attempt {

@@ -37,7 +37,8 @@ use super::usage::UseCover;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApprovalRecord {
-    pub actor: ApprovalActor,
+    /// The person who approved this exact intent.
+    pub by: runx_contracts::Actor,
     pub key: String,
     /// When this call first accepted the approval evidence. This is the
     /// person's approval time only for an exact human resolution.
@@ -45,34 +46,30 @@ pub(crate) struct ApprovalRecord {
 }
 
 impl ApprovalRecord {
-    /// An approval `actor` gave the intent `key`, recorded at `recorded_at`.
-    pub(crate) fn new(actor: ApprovalActor, key: String, recorded_at: String) -> Self {
+    /// An approval `by` gave the intent `key`, recorded at `recorded_at`.
+    pub(crate) fn new(by: runx_contracts::Actor, key: String, recorded_at: String) -> Self {
         Self {
-            actor,
+            by,
             key,
             recorded_at,
         }
     }
 
-    /// The approval as a receipt names it: who approved, and the key of the
-    /// exact intent approved.
+    /// The approval as a receipt names it: the key of the exact intent
+    /// approved.
     pub(crate) fn uri(&self) -> String {
-        format!("runx:approval:{}:{}", self.actor.as_str(), self.key)
+        format!("runx:approval:{}", self.key)
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ApprovalActor {
-    /// A person approved this exact intent.
-    Human,
-}
-
-impl ApprovalActor {
-    /// The actor's wire name.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Human => "human",
+    /// Who approved, as a receipt names a principal: the person's id in the
+    /// runx home.
+    pub(crate) fn approved_by(&self) -> Option<runx_contracts::Reference> {
+        match &self.by {
+            runx_contracts::Actor::Person { id, .. } => Some(runx_contracts::Reference::runx(
+                runx_contracts::ReferenceType::Principal,
+                id.as_str(),
+            )),
+            _ => None,
         }
     }
 }
