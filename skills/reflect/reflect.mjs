@@ -658,7 +658,12 @@ export async function propose(ctx, { survey, findings }) {
         // A draft its plan refuses, or that fails, is this finding's, and the
         // window goes on: it's kept as an observation, never written.
         if (rejection?.code !== "failed") throw rejection;
-        proposals.push({ criterion, target_dir, dropped: `the draft failed: ${rejection.message ?? "no reason given"}` });
+        const reason = rejection.message ?? "no reason given";
+        if (attempt === 0) {
+          testOutput += `\n\nThe prior draft failed. Correct it using this result.\n${reason}`;
+          continue;
+        }
+        proposals.push({ criterion, target_dir, dropped: `the draft failed: ${reason}` });
         continue repair;
       }
       const bundle = await ctx.read(draft.change_bundle);
@@ -673,6 +678,10 @@ export async function propose(ctx, { survey, findings }) {
       const added = cases.filter((written) => !oldCases.has(written.path));
       const changed = cases.filter((written) => oldCases.has(written.path)).map((written) => written.path);
       const removed = (bundle.deletes ?? []).filter((path) => fromPackage(target_dir, path).startsWith("tests/"));
+      if (attempt > 0 && (changed.length > 0 || removed.length > 0)) {
+        proposals.push({ criterion, target_dir, dropped: "the correction changes existing cases", changed, removed });
+        continue repair;
+      }
       if (added.length === 0) {
         proposals.push({ criterion, target_dir, dropped: "it adds no case", changed, removed });
         continue repair;
@@ -707,12 +716,11 @@ export async function propose(ctx, { survey, findings }) {
       }
       if (afterValidation?.test?.status !== "passed" || !names.every((name) => after[name] === "passed")) {
         const failures = (afterValidation?.test?.cases ?? []).filter(({ status }) => status !== "passed");
-        // One correction for a failed new case. A previously held behavior
-        // regressing or an inconclusive replay still stops the proposal.
-        if (attempt === 0 && failures.length > 0
-          && failures.every(({ name, status }) => names.includes(name) && status === "failed")) {
-          testOutput += "\n\nThe prior candidate failed native replay. Correct the new case or the edit using this evidence. Preserve the original behavior contract.\n"
-            + JSON.stringify({ cases: addedFiles, failures });
+        // A concrete regression is also useful to the author. An inconclusive
+        // replay proves nothing and remains terminal.
+        if (attempt === 0 && failures.length > 0 && failures.every(({ status }) => status === "failed")) {
+          testOutput += "\n\nThe prior candidate failed native replay. Correct the edit and any new case using these results. Preserve the original behavior contract and existing cases.\n"
+            + JSON.stringify({ cases: addedFiles, baseline: outcomes(beforeValidation, failures.map(({ name }) => name)), failures });
           continue;
         }
         proposals.push({ criterion, target_dir, dropped: "the fix doesn't pass its cases", proof, changed, removed, failures });

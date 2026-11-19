@@ -68,8 +68,9 @@ then can't be met, and the mark it returns moves only past what it read.
   pass with the fix. A new case that protects existing behavior may pass on
   both revisions. Reflection reports any existing cases the draft changes or
   removes. Both validations run where the package lies so sibling references
-  resolve normally. When only new cases fail on the candidate, the author
-  gets those cases and the actual native errors for one correction. The same
+  resolve normally. The author gets one correction with the actual error
+  if drafting fails, or with the new cases and native replay failures if the
+  candidate regresses. The correction preserves existing cases. The same
   proof is required before the change is
   applied with `runx.skill.apply` under `effects: ask`, so the person approves
   the exact files. A decline writes nothing and its reason is kept in

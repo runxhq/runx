@@ -86,8 +86,12 @@ the skill needs a change. The failure carries the receipt reference, observed
 behavior, and any reproduction or diagnosis the caller supplied. Use the
 recorded inputs when supplied. Keep the skill's identity, authority, and
 evidence checks intact. `source.methods` identifies method inputs and
-outputs. `source.files` holds the implementation available up front. For a
-file missing from that snapshot, use its path from `source.paths` to read
+outputs. `source.files` holds the implementation and may include an existing
+case for the recorded method. Use that case as the template for its input
+shape and output assertions. Keep input state fields that select the branch
+under test. Match the final output keys to `source.methods`; assert an
+intermediate output under `expect.step_outputs` only.
+For a file missing from that snapshot, use its path from `source.paths` to read
 it with `fs.read_bundle`, or use `fs.search` to locate a symbol and its line.
 
 Return one `repair` with a `decision`, `summary`, `edits`, `writes` and

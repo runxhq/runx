@@ -293,9 +293,9 @@ methods:
           authoring_brief: {type: object}
       - id: source
         script: {module: repair.mjs, export: sources}
-        inputs: {brief: $steps.inspect.authoring_brief}
+        inputs: {brief: $steps.inspect.authoring_brief, observation: $input.receipt_summary}
         calls: {tools: [fs.read_bundle]}
-        max_calls: 3
+        max_calls: 4
         effects: none
         outputs:
           files: {type: array, items: {type: object}}

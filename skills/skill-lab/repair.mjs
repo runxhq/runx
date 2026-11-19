@@ -2,7 +2,7 @@ const SOURCE_BUDGET = 32 * 1024;
 const BUNDLE_LIMIT = 16;
 
 /** Give a repair author the target's source and file paths in one turn. */
-export async function sources(ctx, { brief }) {
+export async function sources(ctx, { brief, observation }) {
   const { target_dir, target_files: files, target } = await ctx.read(brief);
   const relative = ({ path }) => path.slice(target_dir.length + 1);
   const modules = files.filter((file) => {
@@ -10,9 +10,27 @@ export async function sources(ctx, { brief }) {
     return /\.(?:m?js|ts)$/.test(path) && !/\.(?:test|spec)\./.test(path) && !/^(?:fixtures|tests|evals)\//.test(path);
   });
   const manifests = files.filter((file) => relative(file) === "run.yaml");
+  const recorded = await ctx.read(observation);
+  // A reflection supplies the method and cited events as its receipt summary.
+  // Free-form caller summaries still work without a method-specific example.
+  let method;
+  if (typeof recorded === "string") {
+    try {
+      method = JSON.parse(recorded)?.method;
+    } catch {
+      // The summary is prose.
+    }
+  }
+  const example = (target?.methods ?? []).some(({ name }) => name === method)
+    ? files.filter((file) => {
+        const name = relative(file);
+        return /^tests\/[^/]+\.ya?ml$/.test(name)
+          && (name.startsWith(`tests/${method}-`) || name === `tests/${method}.yaml`);
+      }).sort((a, b) => a.bytes - b.bytes)[0]
+    : undefined;
   const paths = [];
   let remaining = SOURCE_BUDGET;
-  for (const file of [...modules, ...manifests]) {
+  for (const file of [...modules, ...(example ? [example] : []), ...manifests]) {
     if (file.bytes > remaining || paths.length === BUNDLE_LIMIT) continue;
     paths.push(file.path);
     remaining -= file.bytes;
@@ -92,7 +110,10 @@ function applyEdits(path, text, edits) {
     const at = text.indexOf(old, start);
     const next = text.indexOf(old, at + 1);
     if (start === undefined || end === undefined || at < start || at >= end || (next >= 0 && next < end)) {
-      throw new Error(`The edit must start exactly once on line ${line} of ${path}.`);
+      throw new Error(
+        `The edit must start exactly once on line ${line} of ${path}. `
+        + `Requested old: ${JSON.stringify(old)}. Source line: ${JSON.stringify(lines[line - 1] ?? null)}.`,
+      );
     }
     return { start: at, end: at + old.length, replacement };
   }).sort((a, b) => b.start - a.start);
