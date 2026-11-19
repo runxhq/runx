@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use runx_contracts::Actor;
 
 use crate::records::{Ending, Proposal, RecordEvent};
 
@@ -19,7 +20,7 @@ pub enum Status {
     },
     Stopped {
         why: String,
-        by: String,
+        by: Actor,
     },
 }
 
@@ -46,7 +47,7 @@ pub struct FeedFailing {
 pub struct PersonRun {
     pub run: String,
     pub method: String,
-    pub by: String,
+    pub by: Actor,
     pub revision: String,
 }
 
@@ -103,7 +104,7 @@ pub struct Answer {
     pub id: String,
     pub proposal: Proposal,
     pub accepted: bool,
-    pub by: String,
+    pub by: Actor,
     pub words: Option<String>,
     pub at: String,
 }

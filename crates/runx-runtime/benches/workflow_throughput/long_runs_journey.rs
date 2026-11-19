@@ -307,6 +307,7 @@ impl Workspace {
     fn make_turn_calls(&self, run_id: &str, calls: usize) -> Result<Counted, Box<dyn Error>> {
         let session = Self::orchestrator()?.open_turns(&TurnRequest {
             run_id: run_id.to_owned(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(self.root().join("receipts")),
             env: self.env.clone(),
             cwd: self.root().to_path_buf(),
@@ -395,7 +396,10 @@ impl Workspace {
             .collect::<serde_json::Map<_, _>>();
         Ok(Self::orchestrator()?.resume(&ResumeRequest {
             run_id: run_id.to_owned(),
-            answers: serde_json::from_value(serde_json::json!({ "approvals": approvals }))?,
+            answers: runx_runtime::Answers {
+                document: serde_json::from_value(serde_json::json!({ "approvals": approvals }))?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(self.root().join("receipts")),
             env: self.env.clone(),
             cwd: self.root().to_path_buf(),
@@ -472,6 +476,7 @@ impl Workspace {
         )?;
         let session = orchestrator.open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(self.root().join("receipts")),
             env,
             cwd: self.root().to_path_buf(),

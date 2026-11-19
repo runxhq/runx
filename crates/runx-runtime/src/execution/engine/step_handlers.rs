@@ -18,8 +18,7 @@ use output::{build_ephemeral_step_output, build_step_output_projection, contract
 
 use runx_contracts::{
     ApprovalGate, ArtifactLabels, CallAct, ContextEntry, ExecutionEvent, JsonObject, JsonValue,
-    ProvenanceEntry, Receipt, Reference, ResolutionRequest, ResolutionResponse,
-    ResolutionResponseActor, RunOutcome,
+    ProvenanceEntry, Receipt, Reference, ResolutionRequest, ResolutionResponse, RunOutcome,
 };
 use runx_core::state_machine::StepAdmissionWitness;
 use runx_parser::{AskGate, AskReason, OutputArtifacts, StepKind, ToolTarget, WorkflowStep};
@@ -2435,7 +2434,7 @@ where
             child: None,
         });
     };
-    if response.actor != runx_contracts::ResolutionResponseActor::Human {
+    if !response.by.is_person() {
         return Err(RuntimeError::ContinuationRejected {
             reason: format!("questions {} are the person's to answer", ask.gate),
         });
@@ -2546,8 +2545,8 @@ pub(super) fn approval_outputs(
         "status".to_owned(),
         JsonValue::String(approval_status(resolution).to_owned()),
     );
-    if let Some(actor) = resolution.actor() {
-        data.insert("actor".to_owned(), JsonValue::String(actor_name(actor)));
+    if let Some(by) = resolution.by() {
+        data.insert("by".to_owned(), crate::approval::actor_value(by));
     }
     if let Some(reason) = resolution.reason() {
         data.insert("reason".to_owned(), JsonValue::String(reason.to_owned()));
@@ -2582,13 +2581,6 @@ pub(super) fn approval_status(resolution: &ApprovalResolution) -> &'static str {
         ApprovalResolution::Approved { .. } => "approved",
         ApprovalResolution::Declined { .. } => "declined",
         ApprovalResolution::Pending { .. } => "pending",
-    }
-}
-
-pub(super) fn actor_name(actor: &ResolutionResponseActor) -> String {
-    match actor {
-        ResolutionResponseActor::Human => "human".to_owned(),
-        ResolutionResponseActor::Agent => "agent".to_owned(),
     }
 }
 

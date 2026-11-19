@@ -541,7 +541,7 @@ fn prepared_context_digest(
         skill_path: &summary.skill_path,
         cwd: &summary.cwd,
         method: &summary.method,
-        answers: request.answers.as_ref(),
+        answers: request.answers.as_ref().map(|answers| &answers.document),
         inputs: &request.inputs,
         act: request.act.as_ref(),
         run_authority: request.run_authority.as_ref(),

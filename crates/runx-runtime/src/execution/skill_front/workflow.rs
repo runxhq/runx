@@ -9,8 +9,8 @@ use super::{
 use std::collections::BTreeMap;
 
 use runx_contracts::{
-    CallAct, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse, ResolutionResponseActor,
-    RunDriver, TurnCallOutcome, TurnCallResult, TurnStatus,
+    CallAct, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse, RunDriver,
+    TurnCallOutcome, TurnCallResult, TurnStatus,
 };
 use runx_parser::{SkillMethodDefinition, Workflow};
 
@@ -44,7 +44,9 @@ impl BoundRun {
     /// drive it as far as it goes.
     pub(crate) fn execute(&self) -> Result<RunResult, SkillRunError> {
         let answers = match &self.request.answers {
-            Some(answers) => ResolutionAnswers::from_document(answers.clone())?,
+            Some(answers) => {
+                ResolutionAnswers::from_document(answers.document.clone(), &answers.by)?
+            }
             None => ResolutionAnswers::default(),
         };
         let mut host = RunHost::new(answers);
@@ -175,7 +177,7 @@ impl BoundRun {
             if let Some(standing) = host
                 .answers
                 .standing()
-                .map(<[_]>::to_vec)
+                .map(|(approvals, _)| approvals.to_vec())
                 .or_else(|| existing.as_ref().and_then(|record| record.standing.clone()))
             {
                 authority.standing_approvals = standing;
@@ -275,10 +277,13 @@ impl BoundRun {
         // Decisions recorded earlier that no step has used yet are used now.
         // The person's new standing approvals replace the run's set for every
         // later step, and approve each open local effect they cover.
-        if let Some(approvals) = host.answers.standing().map(<[_]>::to_vec)
+        if let Some((approvals, by)) = host
+            .answers
+            .standing()
+            .map(|(approvals, by)| (approvals.to_vec(), by.clone()))
             && existing.is_some()
         {
-            log.record_standing(&approvals)?;
+            log.record_standing(&approvals, &by)?;
             let artifacts = self.workspace.paths().artifacts();
             for request in &waiting {
                 let request_value: ResolutionRequest = serde_json::to_value(&request.value)
@@ -286,7 +291,7 @@ impl BoundRun {
                     .map_err(|source| RuntimeError::json("reading a waited request", source))?;
                 if crate::execution::engine::floor::covers(&request_value, &approvals, &artifacts)?
                 {
-                    host.answers.grant(&request.id, &request.digest);
+                    host.answers.grant(&request.id, &request.digest, &by);
                 }
             }
         }
@@ -503,8 +508,8 @@ impl BoundRun {
         .map_err(RuntimeError::from)?;
         *through = read_to;
         let mut answers = ResolutionAnswers::default();
-        for document in documents {
-            let mut delivered = ResolutionAnswers::from_document(document)?;
+        for delivery in documents {
+            let mut delivered = ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
             delivered.retain_waiting(waiting);
             if delivered.check_waiting(log.run_id(), waiting).is_ok() {
                 answers.absorb(delivered);
@@ -724,6 +729,8 @@ impl Driven<'_> {
 pub(super) struct TurnAct {
     pub(super) turn: String,
     pub(super) action: TurnAction,
+    /// The agent acting, as its channel knows it.
+    pub(super) by: runx_contracts::Actor,
 }
 
 pub(super) enum TurnAction {
@@ -772,8 +779,9 @@ pub(super) enum TurnActed {
 /// suspends the run where it asks.
 pub(super) struct RunHost {
     answers: ResolutionAnswers,
-    /// The answers turns are given while the run is driven, by address.
-    given: BTreeMap<String, JsonValue>,
+    /// The answers turns are given while the run is driven, by address, and
+    /// who gave each.
+    given: BTreeMap<String, (runx_contracts::Actor, JsonValue)>,
     act: Option<TurnAct>,
     /// Whether the act only records what an executed call came to.
     records: bool,
@@ -1053,32 +1061,25 @@ pub(super) fn leading_call(turn: &str) -> Option<(String, u32)> {
     })
 }
 
-/// The answer `given` or `answers` hold for `request`, by its address.
+/// The answer `given` or `answers` hold for `request`, by its address, and
+/// who gave it.
 fn answer_from(
-    given: &mut BTreeMap<String, JsonValue>,
+    given: &mut BTreeMap<String, (runx_contracts::Actor, JsonValue)>,
     answers: &ResolutionAnswers,
     request: &ResolutionRequest,
 ) -> Result<Option<ResolutionResponse>, RuntimeError> {
     let request_id = resolution_request_id(request).to_owned();
-    if let Some(answer) = given.remove(&request_id) {
-        return Ok(Some(ResolutionResponse {
-            actor: ResolutionResponseActor::Agent,
-            payload: answer,
-        }));
+    if let Some((by, payload)) = given.remove(&request_id) {
+        return Ok(Some(ResolutionResponse { by, payload }));
     }
     let current = crate::execution::run_record::request_digest(request)?;
-    let Some(answer) = answers.get(&request_id, &current).cloned() else {
+    let (Some(payload), Some(by)) = (
+        answers.get(&request_id, &current).cloned(),
+        answers.by(&request_id).cloned(),
+    ) else {
         return Ok(None);
     };
-    let actor = if answers.is_human_approval(&request_id) {
-        ResolutionResponseActor::Human
-    } else {
-        ResolutionResponseActor::Agent
-    };
-    Ok(Some(ResolutionResponse {
-        actor,
-        payload: answer,
-    }))
+    Ok(Some(ResolutionResponse { by, payload }))
 }
 
 impl Host for RunHost {
@@ -1173,7 +1174,7 @@ impl Host for RunHost {
                     TurnActed::Call(Box::new(turn.conclude(*executed)?))
                 }
                 TurnAction::Continue { answer, .. } => {
-                    self.given.insert(address, answer);
+                    self.given.insert(address, (act.by.clone(), answer));
                     TurnActed::Completed
                 }
                 TurnAction::Settle => TurnActed::Completed,
@@ -1184,7 +1185,8 @@ impl Host for RunHost {
         if let Some(managed) = self.managed.clone()
             && let Some(output) = managed.drive(turn, self)?
         {
-            self.given.insert(address, output);
+            self.given
+                .insert(address, (runx_contracts::Actor::Runx, output));
         }
         Ok(())
     }
@@ -1304,6 +1306,7 @@ mod tests {
         let acting = RunHost::acting(TurnAct {
             turn: "answer".to_owned(),
             action: TurnAction::Status,
+            by: runx_contracts::Actor::mcp_agent(),
         });
         assert!(acting.check_driver("run", RunDriver::Attached).is_ok());
         assert!(acting.check_driver("run", RunDriver::Managed).is_err());
@@ -1320,6 +1323,7 @@ mod tests {
                 .into(),
                 ..Default::default()
             },
+            &runx_contracts::Answerers::mcp(),
         )?);
         let refused = agent_work
             .check_driver("run", RunDriver::Managed)

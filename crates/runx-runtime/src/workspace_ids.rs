@@ -16,7 +16,6 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -435,20 +434,10 @@ fn old_path(paths: &RunxPaths, old: &Path) -> String {
 
 /// A new workspace id: `ws_` and 128 random bits in hex.
 fn mint() -> Result<String, WorkspaceIdError> {
-    let mut bytes = [0_u8; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| WorkspaceIdError::Io {
-            path: "the system's random source".to_owned(),
-            message: "could not be read".to_owned(),
-        })?;
-    Ok(format!(
-        "ws_{}",
-        bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
+    crate::mint_id("ws").map_err(|()| WorkspaceIdError::Io {
+        path: "the system's random source".to_owned(),
+        message: "could not be read".to_owned(),
+    })
 }
 
 fn io(path: &Path, error: &std::io::Error) -> WorkspaceIdError {

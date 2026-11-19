@@ -215,10 +215,10 @@ fn a_resume_takes_its_run_whole_once() {
         let resumed = orchestrator
             .resume(&crate::execution::orchestrator::ResumeRequest {
                 run_id: run_id.clone(),
-                answers: serde_json::from_value(serde_json::json!({"approvals": {
+                answers: crate::execution::orchestrator::Answers { document: serde_json::from_value(serde_json::json!({"approvals": {
                     held.address.as_str(): {"request_digest": held.request_digest.as_str(), "approved": true}
                 }}))
-                .unwrap(),
+                .unwrap(), by: runx_contracts::Answerers::terminal("person".into()) },
                 receipt_dir: Some(root.path().join("receipts")),
                 env: env.clone(),
                 cwd: root.path().to_path_buf(),
@@ -311,10 +311,10 @@ fn a_resume_reads_the_same_whatever_its_settled_steps_called() {
         orchestrator
             .resume(&crate::execution::orchestrator::ResumeRequest {
                 run_id,
-                answers: serde_json::from_value(serde_json::json!({"approvals": {
+                answers: crate::execution::orchestrator::Answers { document: serde_json::from_value(serde_json::json!({"approvals": {
                     held.address.as_str(): {"request_digest": held.request_digest.as_str(), "approved": true}
                 }}))
-                .unwrap(),
+                .unwrap(), by: runx_contracts::Answerers::terminal("person".into()) },
                 receipt_dir: Some(root.path().join("receipts")),
                 env,
                 cwd: root.path().to_path_buf(),
@@ -395,10 +395,10 @@ fn a_resume_reads_each_event_of_its_run_once() {
         let (resumed, reads) = crate::work_counts::stream_reads(|| {
             orchestrator.resume(&crate::execution::orchestrator::ResumeRequest {
                 run_id: run_id.clone(),
-                answers: serde_json::from_value(serde_json::json!({"approvals": {
+                answers: crate::execution::orchestrator::Answers { document: serde_json::from_value(serde_json::json!({"approvals": {
                     held.address.as_str(): {"request_digest": held.request_digest.as_str(), "approved": true}
                 }}))
-                .unwrap(),
+                .unwrap(), by: runx_contracts::Answerers::terminal("person".into()) },
                 receipt_dir: Some(root.path().join("receipts")),
                 env: env.clone(),
                 cwd: root.path().to_path_buf(),

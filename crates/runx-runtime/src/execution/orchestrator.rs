@@ -113,10 +113,10 @@ pub struct SkillRunRequest {
     pub skill_path: PathBuf,
     pub receipt_dir: Option<PathBuf>,
     pub run_id: Option<String>,
-    /// What the host brings the run `run_id` names (`runx.resume.v1`): agent
-    /// answers and a person's approvals, each bound to the request it
-    /// answers, or a close.
-    pub answers: Option<runx_contracts::ResumeDocument>,
+    /// What the host brings the run `run_id` names: agent answers and a
+    /// person's approvals, each bound to the request it answers, or a close,
+    /// and who they come from.
+    pub answers: Option<Answers>,
     pub inputs: BTreeMap<String, JsonValue>,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
@@ -125,13 +125,22 @@ pub struct SkillRunRequest {
     pub drive: DrivePolicy,
 }
 
+/// What a host brings a paused run (`runx.resume.v1`), and who it comes
+/// from, as the channel it arrived on knows them (control.md §1): never what
+/// the document says of itself.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answers {
+    pub document: runx_contracts::ResumeDocument,
+    pub by: runx_contracts::Answerers,
+}
+
 /// Continue a paused run with the answers its host brings. The run's skill,
 /// method and digests come from its record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResumeRequest {
     pub run_id: String,
-    /// What the host brings the run (`runx.resume.v1`).
-    pub answers: runx_contracts::ResumeDocument,
+    pub answers: Answers,
     pub receipt_dir: Option<PathBuf>,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
@@ -147,6 +156,8 @@ pub struct ResumeRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnRequest {
     pub run_id: String,
+    /// The agent that works the turns, as its channel knows it.
+    pub by: runx_contracts::Actor,
     pub receipt_dir: Option<PathBuf>,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
@@ -412,7 +423,7 @@ impl LocalOrchestrator {
             closure_digest: request.closure_digest.as_deref(),
         };
         // A close seals the run from its record, binding nothing.
-        if request.answers.close.is_some() {
+        if request.answers.document.close.is_some() {
             return Ok(super::skill_front::close_run(continuation)?);
         }
         match super::skill_front::bind_paused_run(continuation, &self.effects) {
@@ -445,7 +456,7 @@ impl LocalOrchestrator {
             },
             &self.effects,
         )?;
-        Ok(TurnSession::open(run)?)
+        Ok(TurnSession::open(run, request.by.clone())?)
     }
 
     pub fn prepare_skill(

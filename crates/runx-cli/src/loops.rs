@@ -161,16 +161,6 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
     Ok(LoopsPlan { action, json })
 }
 
-/// Who acts from this terminal: the person, by their account's name.
-pub(crate) fn person(workspace: &WorkspaceEnv) -> String {
-    let user = workspace
-        .env()
-        .get("USER")
-        .or_else(|| workspace.env().get("USERNAME"))
-        .map_or("local", String::as_str);
-    format!("person:{user}")
-}
-
 pub(crate) fn open(workspace: &WorkspaceEnv) -> Result<Loops, String> {
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
@@ -210,7 +200,8 @@ fn name(text: &str) -> Result<LoopName, String> {
 
 fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     let loops = open(workspace)?;
-    let by = person(workspace);
+    // Only an act needs its actor: a listing makes no person.
+    let by = || crate::person::actor(workspace);
     let now = Utc::now();
     let fail = |error: runx_loops::LoopError| error.to_string();
     let said = match &plan.action {
@@ -236,7 +227,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         }
         LoopAction::Start { name: loop_name } => {
             let loop_name = name(loop_name)?;
-            loops.start(&loop_name, &by, now).map_err(fail)?;
+            loops.start(&loop_name, &by()?, now).map_err(fail)?;
             crate::always_on::serve_workspace(workspace)?;
             Some(format!("started {loop_name}\n"))
         }
@@ -248,7 +239,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             loops
                 .stop(
                     &loop_name,
-                    &by,
+                    &by()?,
                     why.as_deref().unwrap_or("the person stopped it"),
                     now,
                 )
@@ -261,7 +252,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             ..
         } => {
             let loop_name = name(loop_name)?;
-            loops.run_now(&loop_name, &by).map_err(fail)?;
+            loops.run_now(&loop_name, &by()?).map_err(fail)?;
             Some(format!("{loop_name} wakes now\n"))
         }
         LoopAction::Run {
@@ -271,19 +262,19 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         } => {
             let loop_name = name(loop_name)?;
             let result = loops
-                .person_run(&loop_name, method, inputs.clone(), &by, now)
+                .person_run(&loop_name, method, inputs.clone(), &by()?, now)
                 .map_err(fail)?;
             crate::always_on::ring(workspace);
             return Ok(Done::Run(Box::new(result)));
         }
         LoopAction::Retry { name: loop_name } => {
             let loop_name = name(loop_name)?;
-            loops.retry(&loop_name, &by, now).map_err(fail)?;
+            loops.retry(&loop_name, &by()?, now).map_err(fail)?;
             Some(format!("{loop_name} tries its batch again\n"))
         }
         LoopAction::Skip { name: loop_name } => {
             let loop_name = name(loop_name)?;
-            loops.skip(&loop_name, &by, now).map_err(fail)?;
+            loops.skip(&loop_name, &by()?, now).map_err(fail)?;
             Some(format!("{loop_name} moved past its failed batch\n"))
         }
         LoopAction::Message {
@@ -291,7 +282,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             text,
         } => {
             let loop_name = name(loop_name)?;
-            loops.message(&loop_name, &by, text).map_err(fail)?;
+            loops.message(&loop_name, &by()?, text).map_err(fail)?;
             Some(format!("told {loop_name}\n"))
         }
         LoopAction::Token {
@@ -309,7 +300,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         } => {
             let loop_name = name(loop_name)?;
             loops
-                .accept(&loop_name, proposal, &by, authority.as_deref(), now)
+                .accept(&loop_name, proposal, &by()?, authority.as_deref(), now)
                 .map_err(fail)?;
             Some(format!("accepted {proposal}\n"))
         }
@@ -320,7 +311,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         } => {
             let loop_name = name(loop_name)?;
             loops
-                .decline(&loop_name, proposal, &by, why.as_deref(), now)
+                .decline(&loop_name, proposal, &by()?, why.as_deref(), now)
                 .map_err(fail)?;
             Some(format!("declined {proposal}\n"))
         }

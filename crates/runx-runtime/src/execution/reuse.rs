@@ -279,7 +279,7 @@ fn made_by(record: &super::run_record::RunRecord, model: Option<&str>) -> bool {
     let mut turns = record
         .answers
         .iter()
-        .filter(|answer| !answer.human)
+        .filter(|answer| !answer.by.is_person())
         .peekable();
     turns.peek().is_some()
         && turns.all(|answer| super::outcome::stated_model(&answer.value) == Ok(Some(model)))
@@ -1042,7 +1042,7 @@ const SPEND_GATE: &str = "provider_usage";
 /// spend isn't asking. Any other answer from a person is something runx
 /// can't see again.
 fn answer_allowed(answer: &super::run_record::Answer) -> bool {
-    if answer.human {
+    if answer.by.is_person() {
         answer.gate.as_deref() == Some(SPEND_GATE)
     } else {
         answered_by_runx(answer)
@@ -1052,7 +1052,7 @@ fn answer_allowed(answer: &super::run_record::Answer) -> bool {
 /// Whether a turn runx drove gave `answer`: no person did, and it states
 /// the model that answered and that the turn started from a fresh context.
 fn answered_by_runx(answer: &super::run_record::Answer) -> bool {
-    !answer.human
+    !answer.by.is_person()
         && super::outcome::stated_model(&answer.value).is_ok_and(|model| model.is_some())
         && super::outcome::states_met(&answer.value, runx_contracts::TurnRequirement::FreshContext)
 }
@@ -1206,7 +1206,11 @@ mod tests {
                 request_id: "read".to_owned(),
                 request_digest: "sha256:request".to_owned(),
                 value: serde_json::from_value(value).unwrap(),
-                human,
+                by: if human {
+                    runx_contracts::Actor::person_at_terminal("person".into())
+                } else {
+                    runx_contracts::Actor::Runx
+                },
                 input_digest: None,
                 gate: gate.map(str::to_owned),
             }
@@ -1284,7 +1288,7 @@ mod tests {
             request_id: "turn".to_owned(),
             request_digest: "sha256:request".to_owned(),
             value: serde_json::from_value(value).unwrap(),
-            human: false,
+            by: runx_contracts::Actor::Runx,
             input_digest: None,
             gate: None,
         };

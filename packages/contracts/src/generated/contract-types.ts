@@ -9,6 +9,26 @@ export type ActAddressContract = {
 /** What kind of act a governed call is. */
 export type ActFormContract = "observation" | "reply" | "review";
 
+/** Who did something. */
+export type ActorContract = {
+  readonly client: string;
+  readonly id: string;
+  readonly kind: "person";
+  readonly proof: ActorProofContract;
+} | {
+  readonly client: string;
+  readonly kind: "agent";
+  readonly proof: ActorProofContract;
+} | {
+  readonly id: string;
+  readonly kind: "run";
+} | {
+  readonly kind: "runx";
+};
+
+/** What proves an actor came through its client. */
+export type ActorProofContract = "none" | "local_user";
+
 /** The checks admission runs, in order; each refuses before the next. */
 export type AdmissionCheckContract = "requirement" | "instance" | "capability" | "delegation" | "cost" | "approval" | "implementation" | "tolerance";
 
@@ -83,11 +103,10 @@ export type AmountBindingContract = {
 
 export type AmountRuleContract = "none" | AmountBindingContract;
 
-export type ApprovalDecisionActorContract = "human" | "agent";
-
 export type ApprovalDecisionPacketContract = {
-  readonly actor?: ApprovalDecisionActorContract;
   readonly approved: boolean | null;
+  /** Who decided, once someone has. */
+  readonly by?: ActorContract;
   readonly gate_id: string;
   readonly gate_type?: string;
   readonly idempotency_key: string;
@@ -2731,12 +2750,11 @@ export type ResolutionRequestContract = {
 };
 
 export type ResolutionResponseContract = {
-  readonly actor: ResolutionResponseActorContract;
+  /** Who answered, as the channel the answer came on knows them. */
+  readonly by: ActorContract;
   /** Shallow response payload. */
   readonly payload: unknown;
 };
-
-export type ResolutionResponseActorContract = "human" | "agent";
 
 /** Each map is keyed by the address of the request it answers. `answers` is the agent's lane; `approvals` and `standing_approvals` are the person's, and every entry in them resolves as theirs. A close comes alone. */
 export type ResumeDocumentContract = {
@@ -2918,17 +2936,22 @@ export type RunEventFactContract = {
   readonly millis: number;
   readonly step_id: string;
 } | {
+  /** Who closed it, for a run its host closed. */
+  readonly closed_by?: ActorContract;
   readonly kind: "sealed";
   readonly outcome: RunOutcomeContract;
   readonly receipt_id: string;
 } | {
   readonly approvals: readonly StandingApprovalContract[];
+  /** The person who gave them. */
+  readonly by: ActorContract;
   readonly kind: "standing";
 } | {
-  readonly actor: ResolutionResponseActorContract;
   readonly address: string;
   /** `sha256:` over the answer's value. */
   readonly answer_digest: string;
+  /** Who decided, as the channel the decision came on knows them. */
+  readonly by: ActorContract;
   readonly kind: "answered";
   readonly request_digest: string;
 };

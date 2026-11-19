@@ -367,12 +367,12 @@ methods:
   ]);
   const resumed = parseJson(resumedResult.stdout, "approval resume");
   const diagnostics = readArtifact(resumed.diagnostics_artifact);
-  const actor = diagnostics.context?.step_outputs?.approve?.approval_decision?.actor;
+  const actor = diagnostics.context?.step_outputs?.approve?.approval_decision?.by?.kind;
   const proof = path.join(root, "approval-proof.txt");
   if (
     resumed.status !== "sealed"
     || (resumed.requests?.length ?? 0) !== 0
-    || actor !== "human"
+    || actor !== "person"
     || !existsSync(proof)
     || readFileSync(proof, "utf8") !== "one host-attested human approval"
     || preparedRunCount(resumedResult.stderr) !== 0

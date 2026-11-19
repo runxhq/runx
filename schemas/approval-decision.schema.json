@@ -3,9 +3,6 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "actor": {
-      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ApprovalDecisionActor"
-    },
     "approved": {
       "anyOf": [
         {
@@ -15,6 +12,10 @@
           "type": "null"
         }
       ]
+    },
+    "by": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+      "description": "Who decided, once someone has."
     },
     "gate_id": {
       "type": "string"

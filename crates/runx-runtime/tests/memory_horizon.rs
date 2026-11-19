@@ -602,7 +602,10 @@ impl Workspace {
                 skill_path: self.directory.path().join(skill),
                 receipt_dir: None,
                 run_id,
-                answers,
+                answers: answers.map(|document| runx_runtime::Answers {
+                    document,
+                    by: runx_contracts::Answerers::terminal("person".into()),
+                }),
                 inputs: serde_json::from_value(inputs)?,
                 env: self.env.clone(),
                 cwd: self.directory.path().to_path_buf(),

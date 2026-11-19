@@ -3,6 +3,7 @@
 //! running with nothing live and events waiting, a wake claimed and run.
 //! Every step commits at the record's version it read.
 
+use runx_contracts::Actor;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -841,7 +842,10 @@ impl Loops {
         let result = match waiting {
             Waiting::Until(_) | Waiting::Turn => self.orchestrator.resume(&ResumeRequest {
                 run_id: run.to_owned(),
-                answers: runx_contracts::ResumeDocument::default(),
+                answers: runx_runtime::Answers {
+                    document: runx_contracts::ResumeDocument::default(),
+                    by: runx_contracts::Answerers::runx(),
+                },
                 receipt_dir: None,
                 env: self.env.clone(),
                 cwd: self.cwd.clone(),
@@ -1025,7 +1029,7 @@ impl Loops {
     pub fn start(
         &self,
         name: &LoopName,
-        by: &str,
+        by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
         let Some(crate::Written {
@@ -1061,7 +1065,7 @@ impl Loops {
             });
         }
         record.push(RecordEvent::Started {
-            by: by.to_owned(),
+            by: by.clone(),
             revision,
             at: stamp(now),
         });
@@ -1074,7 +1078,7 @@ impl Loops {
     pub fn stop(
         &self,
         name: &LoopName,
-        by: &str,
+        by: &Actor,
         why: &str,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
@@ -1089,7 +1093,7 @@ impl Loops {
             name,
             &state,
             &[RecordEvent::Stopped {
-                by: by.to_owned(),
+                by: by.clone(),
                 why: why.to_owned(),
                 at: stamp(now),
             }],
@@ -1099,28 +1103,28 @@ impl Loops {
     }
 
     /// The person's "run now": one wake, whether the loop runs or not.
-    pub fn run_now(&self, name: &LoopName, by: &str) -> Result<(), LoopError> {
+    pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<(), LoopError> {
         self.require(name)?;
         let identity = fresh("manual")?;
         self.put(
             name,
             &InboxEvent::Manual {
                 identity,
-                by: by.to_owned(),
+                by: by.clone(),
             },
         )
         .map(|_| ())
     }
 
     /// A message from the person, which wakes the loop.
-    pub fn message(&self, name: &LoopName, by: &str, text: &str) -> Result<(), LoopError> {
+    pub fn message(&self, name: &LoopName, by: &Actor, text: &str) -> Result<(), LoopError> {
         self.require(name)?;
         let identity = fresh("message")?;
         self.put(
             name,
             &InboxEvent::Message {
                 identity,
-                by: by.to_owned(),
+                by: by.clone(),
                 text: text.to_owned(),
             },
         )
@@ -1138,7 +1142,7 @@ impl Loops {
     pub fn retry(
         &self,
         name: &LoopName,
-        by: &str,
+        by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
         let state = self.read(name)?;
@@ -1151,7 +1155,7 @@ impl Loops {
             name,
             &state,
             &[RecordEvent::Resumed {
-                by: by.to_owned(),
+                by: by.clone(),
                 at: stamp(now),
             }],
             None,
@@ -1164,7 +1168,7 @@ impl Loops {
     pub fn skip(
         &self,
         name: &LoopName,
-        by: &str,
+        by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
         let state = self.read(name)?;
@@ -1185,11 +1189,11 @@ impl Loops {
             &[
                 RecordEvent::Skipped {
                     through,
-                    by: by.to_owned(),
+                    by: by.clone(),
                     at: stamp(now),
                 },
                 RecordEvent::Resumed {
-                    by: by.to_owned(),
+                    by: by.clone(),
                     at: stamp(now),
                 },
             ],
@@ -1214,7 +1218,7 @@ impl Loops {
         name: &LoopName,
         method: &str,
         given: Map<String, Value>,
-        by: &str,
+        by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<RunResult, LoopError> {
         // Every check is made on the record the start commits at: one that
@@ -1238,7 +1242,7 @@ impl Loops {
         name: &LoopName,
         method: &str,
         given: &Map<String, Value>,
-        by: &str,
+        by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<Option<RunResult>, LoopError> {
         // One that ended since is settled first, so it isn't taken as open.
@@ -1312,7 +1316,7 @@ impl Loops {
         let ran = RecordEvent::Ran {
             run: run.clone(),
             method: method.to_owned(),
-            by: by.to_owned(),
+            by: by.clone(),
             revision,
             reserved_micro_usd: reserved,
             day,
@@ -1400,6 +1404,11 @@ pub(crate) fn declared_inputs(
 mod tests {
     use super::*;
 
+    /// The person these tests act as, at this machine's terminal.
+    fn kam() -> runx_contracts::Actor {
+        runx_contracts::Actor::person_at_terminal("kam".into())
+    }
+
     #[test]
     fn a_record_that_moves_before_a_wake_claim_does_not_fail_the_loop()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1443,13 +1452,21 @@ mod tests {
         )?;
         let name = LoopName::new("acme")?;
         let now = Utc::now();
-        loops.start(&name, "person:kam", now)?;
-        loops.run_now(&name, "person:kam")?;
+        loops.start(&name, &kam(), now)?;
+        loops.run_now(&name, &kam())?;
         let mut state = loops.read(&name)?;
         let file = state.active_file().ok_or("no active file")??;
         // The person stops it after the wake read the record, before its
         // claim commits. The stale claim starts nothing and changes nothing.
-        let stopped = loops.stop(&name, "person:kam", "wait", now)?;
+        let stopped = loops.stop(&name, &kam(), "wait", now)?;
+        assert_eq!(
+            stopped.status,
+            Status::Stopped {
+                why: "wait".to_owned(),
+                by: kam(),
+            },
+            "the stop records who stopped it"
+        );
         let mut passed = Passed::default();
         loops.wake(&name, &mut state, &file, now, &mut passed)?;
         assert_eq!(passed.woke, None);
@@ -1458,7 +1475,7 @@ mod tests {
         assert_eq!(state.retry_at, None);
         assert_eq!(state.position, 0);
         // Its pending inbox still runs once it starts again.
-        loops.start(&name, "person:kam", now)?;
+        loops.start(&name, &kam(), now)?;
         let next = loops.pass(&name, now)?;
         assert!(next.woke.is_some(), "{next:?}");
         assert_eq!(loops.state(&name)?.position, 1);

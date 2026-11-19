@@ -116,7 +116,7 @@ impl Host for AnsweringHost<'_> {
                 request_id,
                 request_digest,
                 value: response.payload.clone(),
-                human: response.actor == runx_contracts::ResolutionResponseActor::Human,
+                by: response.by.clone(),
                 input_digest,
                 gate,
             });
@@ -1350,9 +1350,7 @@ pub(super) fn when_skipped_steps(
 mod tests {
     use std::collections::BTreeSet;
 
-    use runx_contracts::{
-        ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse, ResolutionResponseActor,
-    };
+    use runx_contracts::{ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse};
 
     use super::AnsweringHost;
     use crate::{Host, RuntimeError};
@@ -1370,7 +1368,7 @@ mod tests {
             _request: ResolutionRequest,
         ) -> Result<Option<ResolutionResponse>, RuntimeError> {
             Ok(Some(ResolutionResponse {
-                actor: ResolutionResponseActor::Agent,
+                by: runx_contracts::Actor::mcp_agent(),
                 payload: JsonValue::Object(runx_contracts::JsonObject::new()),
             }))
         }

@@ -201,7 +201,10 @@ fn resume_under(
 ) -> TestResult<RunResult> {
     Ok(LocalOrchestrator::default().resume(&ResumeRequest {
         run_id: run_id.to_owned(),
-        answers: crate::support::bind_resume(&env, root, run_id, answers)?,
+        answers: runx_runtime::Answers {
+            document: crate::support::bind_resume(&env, root, run_id, answers)?,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(root.join("receipts")),
         env,
         cwd: root.to_path_buf(),
@@ -3666,6 +3669,7 @@ fn a_childs_turn_reads_the_context_a_script_gave_its_call() -> TestResult {
     assert_eq!(waiting, ["prepare/0#work"], "{:?}", started.output);
     let turns = LocalOrchestrator::default().open_turns(&runx_runtime::TurnRequest {
         run_id,
+        by: runx_contracts::Actor::mcp_agent(),
         receipt_dir: Some(temp.path().join("receipts")),
         env: env(temp.path()),
         cwd: temp.path().to_path_buf(),

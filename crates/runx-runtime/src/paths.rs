@@ -117,6 +117,12 @@ impl RunxPaths {
         self.workspace_found
     }
 
+    /// The people this runx home knows (control.md §1).
+    #[must_use]
+    pub fn people(&self) -> PathBuf {
+        self.home.join("people.json")
+    }
+
     /// The workspace ids this runx home minted, keyed by canonical path
     /// (memory.md).
     #[must_use]

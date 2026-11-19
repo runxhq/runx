@@ -200,9 +200,16 @@ pub fn run_native_resume_with_workspace(
             );
         }
     };
+    let by = match crate::person::answerers(workspace) {
+        Ok(by) => by,
+        Err(error) => return write_resume_failure(&error, plan.json, 1),
+    };
     let result = orchestrator.resume(&ResumeRequest {
         run_id: plan.run_id,
-        answers,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by,
+        },
         receipt_dir: plan.receipt_dir.clone(),
         env: workspace.env().clone(),
         cwd: workspace.cwd().to_path_buf(),

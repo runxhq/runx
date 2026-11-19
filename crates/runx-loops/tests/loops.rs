@@ -9,6 +9,11 @@ use chrono::{DateTime, Duration, Utc};
 use runx_loops::{Ending, LoopName, Loops, Status, Waiting};
 use runx_runtime::orchestrator::LocalOrchestrator;
 
+/// The person these tests act as, at this machine's terminal.
+fn kam() -> runx_contracts::Actor {
+    runx_contracts::Actor::person_at_terminal("kam".into())
+}
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A skill whose `tick` counts what woke it in its own `ticks` stream and
@@ -169,13 +174,13 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     let start = at("2026-11-17T00:00:00Z")?;
 
     // Started, nothing has woken it: a pass anchors its clock and runs nothing.
-    loops.start(&acme, "person:kam", start)?;
+    loops.start(&acme, &kam(), start)?;
     let first = loops.pass(&acme, start)?;
     assert_eq!(first.woke, None);
     assert_eq!(first.next, Some(at("2026-11-17T01:00:00Z")?));
 
     // The person's "run now" wakes it once.
-    loops.run_now(&acme, "person:kam")?;
+    loops.run_now(&acme, &kam())?;
     let manual = loops.pass(&acme, start + Duration::seconds(5))?;
     let run = manual
         .woke
@@ -215,8 +220,8 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
 
     // Another loop on the same skill, writing the same key, keeps its own
     // records: it counts from one.
-    loops.start(&beta, "person:kam", start)?;
-    loops.run_now(&beta, "person:kam")?;
+    loops.start(&beta, &kam(), start)?;
+    loops.run_now(&beta, &kam())?;
     let other = loops.pass(&beta, start + Duration::minutes(62))?;
     let run = other.woke.ok_or("beta didn't run")?;
     assert_eq!(result(root, &run)?["count"], 1);
@@ -267,8 +272,8 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     let loops = Loops::open(env(root), root, orchestrator()?)?;
     let asking = LoopName::new("asking")?;
     let start = at("2026-11-17T00:00:00Z")?;
-    loops.start(&asking, "person:kam", start)?;
-    loops.run_now(&asking, "person:kam")?;
+    loops.start(&asking, &kam(), start)?;
+    loops.run_now(&asking, &kam())?;
 
     let passed = loops.pass(&asking, start + Duration::seconds(5))?;
     let run = passed
@@ -292,7 +297,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         &asking,
         "write",
         serde_json::Map::new(),
-        "person:kam",
+        &kam(),
         start + Duration::seconds(10),
     )?;
     let state = loops.state(&asking)?;
@@ -318,10 +323,10 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     let loops = Loops::open(env(root), root, orchestrator()?)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
-    loops.start(&acme, "person:kam", start)?;
+    loops.start(&acme, &kam(), start)?;
     let mut proposed = Vec::new();
     for hours in [1, 2] {
-        loops.run_now(&acme, "person:kam")?;
+        loops.run_now(&acme, &kam())?;
         let passed = loops.pass(&acme, start + Duration::hours(hours))?;
         proposed.push(format!("{}/change", passed.woke.ok_or("no wake")?));
     }
@@ -342,19 +347,19 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     assert_ne!(brief(older)?, accepted);
 
     let now = start + Duration::hours(3);
-    loops.accept(&acme, newer, "person:kam", None, now)?;
+    loops.accept(&acme, newer, &kam(), None, now)?;
     let file = || std::fs::read_to_string(root.join("loops/acme.yaml"));
     assert!(file()?.contains(&accepted), "{}", file()?);
     let state = loops.state(&acme)?;
     assert!(state.outdated(state.proposals.get(older).ok_or("no proposal")?));
 
     let refused = loops
-        .accept(&acme, older, "person:kam", None, now)
+        .accept(&acme, older, &kam(), None, now)
         .err()
         .ok_or("the older proposal was accepted")?;
     assert!(refused.to_string().contains("no longer runs"), "{refused}");
     assert!(file()?.contains(&accepted), "{}", file()?);
-    loops.decline(&acme, older, "person:kam", Some("it's out of date"), now)?;
+    loops.decline(&acme, older, &kam(), Some("it's out of date"), now)?;
     assert!(loops.state(&acme)?.proposals.is_empty());
     Ok(())
 }
@@ -372,8 +377,8 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     let loops = Loops::open(env(root), root, orchestrator()?)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
-    loops.start(&acme, "person:kam", start)?;
-    loops.run_now(&acme, "person:kam")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
     let failed = loops.pass(&acme, start)?;
     assert!(failed.woke.is_some(), "{failed:?}");
     assert!(
@@ -389,7 +394,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     // Not before its retry time.
     assert_eq!(loops.pass(&acme, start + Duration::seconds(30))?.woke, None);
     // The person's "run now" since is their act, and wakes it at once.
-    loops.run_now(&acme, "person:kam")?;
+    loops.run_now(&acme, &kam())?;
     assert!(
         loops
             .pass(&acme, start + Duration::seconds(40))?
@@ -415,7 +420,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Fail.\ninputs: {label: acme}\npolicy: {retry: [1m, 5m]}\n",
     )?;
-    loops.retry(&acme, "person:kam", start + Duration::hours(1))?;
+    loops.retry(&acme, &kam(), start + Duration::hours(1))?;
     let again = loops.pass(&acme, start + Duration::hours(2))?;
     assert!(
         matches!(again.settled.as_slice(), [(_, Ending::Answered { .. })]),
@@ -441,7 +446,7 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
     let loops = Loops::open(env(root), root, orchestrator()?)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
-    loops.start(&acme, "person:kam", start)?;
+    loops.start(&acme, &kam(), start)?;
     let first = loops.state(&acme)?.active;
     write_loop(root, "acme", b)?;
     loops.pass(&acme, start)?;
@@ -451,7 +456,7 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
     assert_eq!(loops.state(&acme)?.active, first, "back to A, A runs again");
 
     write_loop(root, "acme", "calls: [not a skill\n")?;
-    loops.run_now(&acme, "person:kam")?;
+    loops.run_now(&acme, &kam())?;
     let invalid = loops.pass(&acme, start + Duration::minutes(1))?;
     assert_eq!(
         invalid.woke, None,
@@ -576,7 +581,7 @@ fn a_feed_s_events_go_into_the_inbox_once_and_wake_the_loop_with_them() -> TestR
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{feed: example/mail/outbox}]\n",
     )?;
     let refused = loops
-        .start(&acme, "person:kam", Utc::now())
+        .start(&acme, &kam(), Utc::now())
         .err()
         .map(|error| error.to_string());
     assert!(
@@ -590,7 +595,7 @@ fn a_feed_s_events_go_into_the_inbox_once_and_wake_the_loop_with_them() -> TestR
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{feed: example/mail/inbox}]\n",
     )?;
-    loops.start(&acme, "person:kam", Utc::now())?;
+    loops.start(&acme, &kam(), Utc::now())?;
     let feeds = loops.feeds(&acme)?;
     assert_eq!(feeds.len(), 1);
     let wait = std::time::Duration::from_secs(50);
@@ -682,7 +687,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{feed: example/mail/inbox}]\n",
     )?;
-    loops.start(&acme, "person:kam", Utc::now())?;
+    loops.start(&acme, &kam(), Utc::now())?;
     let feeds = loops.feeds(&acme)?;
     let wait = std::time::Duration::from_secs(50);
     let refused = loops
@@ -727,7 +732,7 @@ fn a_webhook_knows_each_delivery_by_its_sender_s_header() -> TestResult {
     let loops = Loops::open(env(root), root, orchestrator()?)?;
     let acme = LoopName::new("acme")?;
     loops.rotate_token(&acme, None, &runx_loops::digest(b"token"))?;
-    loops.start(&acme, "person:kam", Utc::now())?;
+    loops.start(&acme, &kam(), Utc::now())?;
     let delivered = |id: &str| vec![("X-Delivery-Id".to_owned(), id.to_owned())];
     assert!(loops.take_webhook(&acme, "inbound", &delivered("d1"), br#"{"n": 1}"#)?);
     assert!(
@@ -792,7 +797,7 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
     );
     // Not started, it takes nothing.
     assert_eq!(loops.webhook_of(&first)?, None);
-    loops.start(&acme, "person:kam", Utc::now())?;
+    loops.start(&acme, &kam(), Utc::now())?;
     let (name, webhook) = loops
         .webhook_of(&first)?
         .ok_or("its token routes nowhere")?;
@@ -824,7 +829,7 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
         "the old token routes nowhere"
     );
     assert!(loops.webhook_of(&second)?.is_some());
-    loops.stop(&acme, "person:kam", "done", Utc::now())?;
+    loops.stop(&acme, &kam(), "done", Utc::now())?;
     assert_eq!(
         loops.webhook_of(&second)?,
         None,

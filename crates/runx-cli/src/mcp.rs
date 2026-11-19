@@ -201,6 +201,7 @@ fn server_options(
             .map_err(|error| error.to_string())?
             .open_turns(&TurnRequest {
                 run_id: run_id.clone(),
+                by: runx_contracts::Actor::mcp_agent(),
                 receipt_dir: plan.receipt_dir.clone(),
                 env: workspace.env().clone(),
                 cwd: workspace.cwd().to_path_buf(),

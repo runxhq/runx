@@ -120,7 +120,7 @@ pub(crate) fn deliver_answers(
     run_id: &str,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-    answers: &runx_contracts::ResumeDocument,
+    answers: &crate::execution::orchestrator::Answers,
 ) -> Result<RunResult, SkillRunError> {
     let workspace =
         WorkspaceEnv::new(env.clone(), cwd.to_path_buf()).map_err(RuntimeError::from)?;
@@ -129,7 +129,10 @@ pub(crate) fn deliver_answers(
     let run_id = crate::execution::run_record::validate_run_id(run_id)?;
     let log = crate::execution::run_record::RunLog::open(store, run_id)?;
     let waiting = log.waiting()?;
-    let mut delivered = resolution_answers::ResolutionAnswers::from_document(answers.clone())?;
+    let mut delivered = resolution_answers::ResolutionAnswers::from_document(
+        answers.document.clone(),
+        &answers.by,
+    )?;
     // A resend of answers the run took already takes nothing twice: one
     // that brings nothing else is accepted with nothing delivered.
     if delivered.names_unwaited(&waiting) {
@@ -416,7 +419,7 @@ pub(crate) struct Continuation<'a> {
     pub(crate) receipt_dir: Option<&'a Path>,
     pub(crate) env: &'a BTreeMap<String, String>,
     pub(crate) cwd: &'a Path,
-    pub(crate) answers: Option<&'a runx_contracts::ResumeDocument>,
+    pub(crate) answers: Option<&'a crate::execution::orchestrator::Answers>,
     pub(crate) drive: crate::execution::orchestrator::DrivePolicy,
     /// Digests a caller pins; each must be the one the run started under.
     pub(crate) package_digest: Option<&'a str>,
@@ -432,18 +435,18 @@ pub(crate) struct Continuation<'a> {
 pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, SkillRunError> {
     use crate::execution::run_record::{Origin, Replayed, RunLog, validate_run_id};
 
-    let close = match continuation.answers {
-        Some(document)
-            if !document.answers.is_empty()
-                || !document.approvals.is_empty()
-                || document.standing_approvals.is_some() =>
-        {
-            return Err(invalid("a close comes alone, without answers or approvals"));
-        }
-        Some(runx_contracts::ResumeDocument {
-            close: Some(close), ..
-        }) => *close,
-        _ => return Err(invalid("a close names its outcome")),
+    let Some(answers) = continuation.answers else {
+        return Err(invalid("a close names its outcome"));
+    };
+    let document = &answers.document;
+    if !document.answers.is_empty()
+        || !document.approvals.is_empty()
+        || document.standing_approvals.is_some()
+    {
+        return Err(invalid("a close comes alone, without answers or approvals"));
+    }
+    let Some(close) = document.close else {
+        return Err(invalid("a close names its outcome"));
     };
     let run_id = validate_run_id(continuation.run_id)?;
     let workspace = WorkspaceEnv::new(continuation.env.clone(), continuation.cwd.to_path_buf())
@@ -515,7 +518,10 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     )?;
     // A closed run's result is nothing: it stopped before it produced one.
     let result = JsonValue::Object(JsonObject::new());
-    log.record_sealed(&receipt, Some(&result), None, None, None)?;
+    // A close is the channel's person's when it carries one, as an approval
+    // would be, and its agent's otherwise.
+    let closed_by = answers.by.person.as_ref().unwrap_or(&answers.by.agent);
+    log.record_closed(&receipt, &result, closed_by)?;
     let request = SkillRunRequest {
         current_context: Vec::new(),
         historical_context: Vec::new(),
@@ -645,7 +651,10 @@ fn bind_sealed_run(
     let Some(answers) = continuation.answers else {
         return Err(invalid(format!("run {run_id} is not paused")));
     };
-    let mut brought = resolution_answers::ResolutionAnswers::from_document(answers.clone())?;
+    let mut brought = resolution_answers::ResolutionAnswers::from_document(
+        answers.document.clone(),
+        &answers.by,
+    )?;
     if brought.names_unwaited(&[]) {
         brought.pass_over_applied(&[], &log.applied()?);
     }

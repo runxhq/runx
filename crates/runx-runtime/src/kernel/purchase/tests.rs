@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use runx_contracts::{
     ExecutionEvent, InstanceAuthority, JsonObject, PURCHASE_BALANCE_CHOICE, PaidSkillOfferTerms,
-    Placement, PurchaseMethod, ResolutionRequest, ResolutionResponse, ResolutionResponseActor,
+    Placement, PurchaseMethod, ResolutionRequest, ResolutionResponse,
 };
 use serde_json::{Value, json};
 
@@ -266,10 +266,10 @@ impl Buyer {
         }
     }
 
-    fn answering(actor: ResolutionResponseActor, payload: Value) -> Self {
+    fn answering(by: runx_contracts::Actor, payload: Value) -> Self {
         Self {
             answer: Some(ResolutionResponse {
-                actor,
+                by,
                 payload: serde_json::from_value(payload).unwrap(),
             }),
             asked: Vec::new(),
@@ -439,7 +439,7 @@ impl Project {
 
     fn approve(&self) -> Buyer {
         Buyer::answering(
-            ResolutionResponseActor::Human,
+            runx_contracts::Actor::person_at_terminal("person".into()),
             json!({"approved": true, "choice": self.choice(&quote(NETWORK, 5), 0)}),
         )
     }
@@ -567,7 +567,10 @@ fn a_declined_or_unchosen_purchase_buys_and_reserves_nothing() {
     ] {
         let project = Project::new();
         let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
-        let mut buyer = Buyer::answering(ResolutionResponseActor::Human, answer.clone());
+        let mut buyer = Buyer::answering(
+            runx_contracts::Actor::person_at_terminal("person".into()),
+            answer.clone(),
+        );
         let Ok(Bought::Refused { code, .. }) = project.buy(&runx, &mut buyer, Some(1_000_000))
         else {
             panic!("{answer} buys nothing");
@@ -583,7 +586,7 @@ fn an_agent_never_decides_a_purchase() {
     let project = Project::new();
     let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
     let mut agent = Buyer::answering(
-        ResolutionResponseActor::Agent,
+        runx_contracts::Actor::mcp_agent(),
         json!({"approved": true, "choice": project.choice(&quote(NETWORK, 5), 0)}),
     );
     let Ok(Bought::Refused { code, .. }) = project.buy(&runx, &mut agent, None) else {
@@ -829,7 +832,7 @@ fn a_purchase_paid_from_the_balance_names_the_balance_and_counts_against_the_lim
     let runx =
         Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]).with_balance(80_000);
     let mut buyer = Buyer::answering(
-        ResolutionResponseActor::Human,
+        runx_contracts::Actor::person_at_terminal("person".into()),
         json!({"approved": true, "choice": PURCHASE_BALANCE_CHOICE}),
     );
     let Ok(Bought::Fulfilled { .. }) = project.buy(&runx, &mut buyer, Some(1_000_000)) else {
@@ -1026,7 +1029,7 @@ fn multiple_options_for_one_grant_have_distinct_choices_and_recovery_keeps_the_s
     assert_ne!(purchase.methods[0].choice(), purchase.methods[1].choice());
     assert_eq!(purchase.methods[1].choice(), selected);
     let mut buyer = Buyer::answering(
-        ResolutionResponseActor::Human,
+        runx_contracts::Actor::person_at_terminal("person".into()),
         json!({"approved": true, "choice": selected}),
     );
     assert!(matches!(

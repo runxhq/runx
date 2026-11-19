@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use runx_contracts::{
-    ExecutionEvent, JsonObject, JsonValue, Receipt, ResolutionRequest, ResolutionResponse,
-    ResolutionResponseActor, RunOutcome,
+    Actor, ActorProof, ExecutionEvent, JsonObject, JsonValue, Receipt, ResolutionRequest,
+    ResolutionResponse, RunOutcome,
 };
 use runx_parser::{SkillMethodDefinition, SkillMethodManifest};
 use thiserror::Error;
@@ -926,7 +926,7 @@ impl Host for FixtureHost<'_> {
                     .approvals
                     .get(id.as_str())
                     .map(|approved| ResolutionResponse {
-                        actor: ResolutionResponseActor::Human,
+                        by: case_person(),
                         payload: JsonValue::Bool(*approved),
                     });
                 if response.is_none() {
@@ -949,7 +949,7 @@ impl Host for FixtureHost<'_> {
                     .remove(address)
                     .or_else(|| answers.get(id).cloned())
                     .map(|answer| ResolutionResponse {
-                        actor: ResolutionResponseActor::Agent,
+                        by: case_agent(),
                         payload: answer,
                     });
                 if response.is_none() {
@@ -1096,6 +1096,23 @@ fn resolve_fixture_path(
         }
     }
     Ok(())
+}
+
+/// The person a case's host stands in for, deciding what the case scripts.
+fn case_person() -> Actor {
+    Actor::Person {
+        id: "case".into(),
+        client: "test".into(),
+        proof: ActorProof::None,
+    }
+}
+
+/// The agent a case's host stands in for, giving the turns the case scripts.
+fn case_agent() -> Actor {
+    Actor::Agent {
+        client: "test".into(),
+        proof: ActorProof::None,
+    }
 }
 
 #[cfg(test)]

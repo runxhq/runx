@@ -17,8 +17,9 @@ pub struct ApprovalDecisionPacket {
     pub gate_type: Option<String>,
     pub idempotency_key: String,
     pub status: ApprovalDecisionStatus,
+    /// Who decided, once someone has.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub actor: Option<ApprovalDecisionActor>,
+    pub by: Option<crate::Actor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -30,11 +31,4 @@ pub enum ApprovalDecisionStatus {
     /// A person said no.
     Declined,
     Pending,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq, RunxSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalDecisionActor {
-    Human,
-    Agent,
 }

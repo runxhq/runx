@@ -16,7 +16,7 @@ pub(super) fn resolve_step_approval(
         .request_approval(host, request_id, gate)
         .map_err(|source| match source {
             ApprovalError::Runtime(error @ RuntimeError::ContinuationRejected { .. }) => error,
-            source @ (ApprovalError::HumanApprovalRequired { .. }
+            source @ (ApprovalError::PersonRequired { .. }
             | ApprovalError::NonBooleanPayload { .. }) => RuntimeError::ContinuationRejected {
                 reason: source.to_string(),
             },

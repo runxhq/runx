@@ -1977,7 +1977,10 @@ fn a_managed_run_paused_inside_a_child_turn_goes_on_once_the_human_answers()
     )?;
     let sealed = LocalOrchestrator::default().resume(&runx_runtime::ResumeRequest {
         run_id,
-        answers,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(receipts),
         env,
         cwd: temp.path().to_path_buf(),

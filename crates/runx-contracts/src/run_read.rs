@@ -3,7 +3,7 @@
 //! from this read alone, without a checkpoint reader or an output stream.
 use serde::{Deserialize, Serialize};
 
-use crate::host_protocol::{CallTarget, LoadedPackage, ResolutionRequest, ResolutionResponseActor};
+use crate::host_protocol::{CallTarget, LoadedPackage, ResolutionRequest};
 use crate::receipt::RunOutcome;
 use crate::schema::{NonEmptyString, RunxSchema};
 use crate::{Artifact, JsonObject};
@@ -230,11 +230,16 @@ pub enum RunEventFact {
     Sealed {
         outcome: RunOutcome,
         receipt_id: NonEmptyString,
+        /// Who closed it, for a run its host closed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closed_by: Option<crate::Actor>,
     },
     /// The person replaced the run's standing approvals for every later
     /// step.
     Standing {
         approvals: Vec<crate::StandingApproval>,
+        /// The person who gave them.
+        by: crate::Actor,
     },
     /// A resume admitted a person's decision on the request at `address`,
     /// before it took the run further; the run's next driver to reach the
@@ -244,7 +249,8 @@ pub enum RunEventFact {
         request_digest: NonEmptyString,
         /// `sha256:` over the answer's value.
         answer_digest: NonEmptyString,
-        actor: ResolutionResponseActor,
+        /// Who decided, as the channel the decision came on knows them.
+        by: crate::Actor,
     },
 }
 

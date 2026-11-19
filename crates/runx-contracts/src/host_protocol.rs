@@ -1270,16 +1270,10 @@ impl TurnReadPage {
 #[serde(deny_unknown_fields)]
 #[runx_schema(id = "runx.resolution_response.v1")]
 pub struct ResolutionResponse {
-    pub actor: ResolutionResponseActor,
+    /// Who answered, as the channel the answer came on knows them.
+    pub by: crate::Actor,
     /// Shallow response payload.
     pub payload: JsonValue,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ResolutionResponseActor {
-    Human,
-    Agent,
 }
 
 #[cfg(test)]

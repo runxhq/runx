@@ -202,6 +202,7 @@ impl Project {
     fn open(&self, run_id: &str) -> TestResult<TurnSession> {
         Ok(self.orchestrator()?.open_turns(&TurnRequest {
             run_id: run_id.to_owned(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(self.root.join("receipts")),
             env: self.env()?,
             cwd: self.root.clone(),
@@ -212,7 +213,10 @@ impl Project {
         let env = self.env()?;
         Ok(self.orchestrator()?.resume(&ResumeRequest {
             run_id: run_id.to_owned(),
-            answers: crate::support::bind_resume(&env, &self.root, run_id, answers)?,
+            answers: runx_runtime::Answers {
+                document: crate::support::bind_resume(&env, &self.root, run_id, answers)?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(self.root.join("receipts")),
             env,
             cwd: self.root.clone(),

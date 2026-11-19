@@ -261,9 +261,9 @@ use `turn_complete` to return the repair. The caller proves it from there.
   its host-attested packet is the only approval input a credentialed provider
   tool may accept. If a provider API requires its own approval reference, derive
   the claim- or resource-bound value inside that tool after verifying
-  `approved: true`, `actor: human`, the exact gate id, and the action-specific
-  gate type. An agent-authored `answers` value must fail before provider
-  execution.
+  `approved: true`, `by` naming a person (`kind: person`), the exact gate id,
+  and the action-specific gate type. An agent-authored `answers` value must
+  fail before provider execution.
 - An `ask` step is a human gate. Agent provenance is rejected by the runtime;
   use an `agent` step for model judgment and keep its result distinct from
   human authority.

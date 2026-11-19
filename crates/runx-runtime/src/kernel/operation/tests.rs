@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use runx_contracts::{
     AuthorityBounds, AuthorityVerb, ExecutionEvent, JsonObject, JsonValue, Reference,
-    ReferenceType, ResolutionRequest, ResolutionResponse, ResolutionResponseActor,
+    ReferenceType, ResolutionRequest, ResolutionResponse,
 };
 use runx_parser::WorkflowStep;
 
@@ -370,12 +370,12 @@ impl crate::http::RuntimeHttpTransport for Provider {
 }
 
 struct Approver {
-    actor: Option<ResolutionResponseActor>,
+    actor: Option<runx_contracts::Actor>,
     requests: Vec<ResolutionRequest>,
 }
 
 impl Approver {
-    fn new(actor: Option<ResolutionResponseActor>) -> Self {
+    fn new(actor: Option<runx_contracts::Actor>) -> Self {
         Self {
             actor,
             requests: Vec::new(),
@@ -393,8 +393,8 @@ impl Host for Approver {
         request: ResolutionRequest,
     ) -> Result<Option<ResolutionResponse>, RuntimeError> {
         self.requests.push(request);
-        Ok(self.actor.clone().map(|actor| ResolutionResponse {
-            actor,
+        Ok(self.actor.clone().map(|by| ResolutionResponse {
+            by,
             payload: JsonValue::Bool(true),
         }))
     }
@@ -654,7 +654,7 @@ impl Fixture {
         &self,
         step: &str,
         inputs: &JsonObject,
-        actor: Option<ResolutionResponseActor>,
+        actor: Option<runx_contracts::Actor>,
     ) -> Result<(EffectAdmission, OperationOutcome), String> {
         self.run_dispatched(step, inputs, actor)
             .map(|(admission, outcome, _)| (admission, outcome))
@@ -665,7 +665,7 @@ impl Fixture {
         &self,
         step: &str,
         inputs: &JsonObject,
-        actor: Option<ResolutionResponseActor>,
+        actor: Option<runx_contracts::Actor>,
     ) -> Result<(EffectAdmission, OperationOutcome, Option<Dispatched>), String> {
         self.run_under(step, inputs, actor, None)
     }
@@ -675,7 +675,7 @@ impl Fixture {
         &self,
         step: &str,
         inputs: &JsonObject,
-        actor: Option<ResolutionResponseActor>,
+        actor: Option<runx_contracts::Actor>,
         run_authority: Option<&crate::RunAuthority>,
     ) -> Result<(EffectAdmission, OperationOutcome, Option<Dispatched>), String> {
         let admission = self
@@ -875,7 +875,11 @@ fn assert_projected_acknowledgement_recovers(oauth: bool) {
     })).unwrap();
     fixture.provider.answer(Answer::TimeOut);
     fixture
-        .run("update", &inputs, Some(ResolutionResponseActor::Human))
+        .run(
+            "update",
+            &inputs,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("readback is not available yet");
     let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(
         &fixture.env,
@@ -912,7 +916,11 @@ fn assert_projected_acknowledgement_recovers(oauth: bool) {
     fixture.effect = OperationEffect::with_http_transport(fixture.provider.clone());
     fixture.provider.answer(Answer::Succeed);
     let (_, outcome) = fixture
-        .run("update", &inputs, Some(ResolutionResponseActor::Human))
+        .run(
+            "update",
+            &inputs,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("the original write reads back");
     assert_eq!(packet(&outcome)["finality"].as_str(), Some("confirmed"));
     let calls = sent(&fixture);
@@ -967,7 +975,7 @@ fn an_approved_post_binds_its_intent_term_and_readback() {
         .run_dispatched(
             "post",
             &post("deploy done"),
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
         )
         .expect("runs");
     let context = admission.context::<OperationAdmission>().unwrap();
@@ -1035,9 +1043,13 @@ fn the_floor_cannot_be_skipped_by_omitting_approval_text() {
 fn an_agent_cannot_stand_in_for_a_person() {
     let fixture = Fixture::new(&["channel.post"]);
     let error = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Agent))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::mcp_agent()),
+        )
         .expect_err("refused");
-    assert!(error.contains("host-attested human"), "{error}");
+    assert!(error.contains("only a person decides"), "{error}");
     assert_eq!(fixture.provider.calls(), 0);
 }
 
@@ -1753,7 +1765,7 @@ fn an_unpriced_metered_read_asks_once_and_never_invents_a_dollar_price() {
             .run(
                 "advisories",
                 &advisories("ADV-1"),
-                Some(ResolutionResponseActor::Agent)
+                Some(runx_contracts::Actor::mcp_agent())
             )
             .is_err()
     );
@@ -1762,7 +1774,7 @@ fn an_unpriced_metered_read_asks_once_and_never_invents_a_dollar_price() {
         .run(
             "advisories",
             &advisories("ADV-1"),
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
         )
         .unwrap();
     assert_eq!(
@@ -2040,7 +2052,11 @@ fn a_readback_naming_another_provider_settles_failed_and_names_it() {
     let fixture = Fixture::new(&["channel.post"]);
     fixture.provider.answer(Answer::WrongProvider);
     let error = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("contradicted");
     assert!(
         error.contains(r#"provider is "fixture/forge" where "fixture/chat" was expected"#),
@@ -2050,7 +2066,11 @@ fn a_readback_naming_another_provider_settles_failed_and_names_it() {
     // Settled: nothing is held for a retry, so the next attempt starts fresh.
     fixture.provider.answer(Answer::Succeed);
     fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("starts fresh");
     assert_eq!(fixture.provider.calls(), 2);
 }
@@ -2060,12 +2080,20 @@ fn an_unknown_outcome_is_held_and_never_resent_blind() {
     let fixture = Fixture::new(&["channel.post"]);
     fixture.provider.answer(Answer::TimeOut);
     let error = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("unknown");
     assert!(error.contains("unknown"), "{error}");
     fixture.provider.answer(Answer::Succeed);
     let error = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("held");
     assert!(error.contains("cannot be resent safely"), "{error}");
     assert_eq!(fixture.provider.calls(), 1);
@@ -2076,12 +2104,20 @@ fn a_definite_rejection_settles_and_the_next_attempt_starts_fresh() {
     let fixture = Fixture::new(&["channel.post"]);
     fixture.provider.answer(Answer::Reject);
     let error = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("rejected");
     assert!(error.contains("refused"), "{error}");
     fixture.provider.answer(Answer::Succeed);
     fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("retries");
     assert_eq!(fixture.provider.calls(), 2);
 }
@@ -2107,7 +2143,11 @@ fn finalize(admission: &EffectAdmission, receipt_id: &str) {
 fn a_finalized_act_is_already_done_under_its_key_and_sends_nothing() {
     let fixture = Fixture::new(&["channel.post"]);
     let (admission, outcome) = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("posts");
     let plan = serde_json::to_value(&packet(&outcome)["plan_digest"]).unwrap();
     assert_eq!(packet(&outcome).get("already_done"), None);
@@ -2210,7 +2250,7 @@ fn a_priced_finalized_write_reports_no_new_charge_and_preserves_the_budget() {
         .run_under(
             "post",
             &post("hi"),
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
             Some(&authority),
         )
         .expect("posts once");
@@ -2243,7 +2283,7 @@ fn a_priced_finalized_write_reports_no_new_charge_and_preserves_the_budget() {
         .run_under(
             "post",
             &next,
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
             Some(&authority),
         )
         .expect("the remaining 5000 pays for one new act");
@@ -2269,18 +2309,30 @@ fn a_persons_retry_of_an_unknown_write_sends_it_again_under_its_key() {
     let mut fixture = Fixture::new(&["channel.post"]);
     fixture.provider.answer(Answer::TimeOut);
     fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("unknown");
     fixture.provider.answer(Answer::Succeed);
     fixture.reconciliation = Some(crate::effects::Reconciliation::Evidence);
     let waits = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("nothing settles it");
     assert!(waits.contains("waits on its retry"), "{waits}");
     assert_eq!(fixture.provider.calls(), 1);
     fixture.reconciliation = Some(crate::effects::Reconciliation::Retried);
     let (_, outcome) = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("sent again");
     let calls = serde_json::to_value(fixture.provider.calls.lock().unwrap().clone()).unwrap();
     assert_eq!(calls.as_array().map(Vec::len), Some(2));
@@ -2304,14 +2356,18 @@ fn the_same_request_key_reaches_the_provider_under_one_key_from_any_workspace() 
     };
     let first = Fixture::new(&["channel.post"]);
     first
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("posts");
     let second = Fixture::new(&["channel.post"]);
     second
         .run(
             "post",
             &post("a revised hi"),
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
         )
         .expect("posts");
     assert!(sent_key(&first).is_string());
@@ -2323,7 +2379,11 @@ fn the_same_request_key_reaches_the_provider_under_one_key_from_any_workspace() 
         JsonValue::String("post-2".to_owned()),
     );
     other
-        .run("post", &keyed, Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &keyed,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("posts");
     assert_ne!(sent_key(&first), sent_key(&other));
 }
@@ -2338,7 +2398,11 @@ fn another_intents_unsettled_attempt_holds_the_call_until_a_person_says_it_didnt
     let mut fixture = Fixture::new(&["channel.post"]);
     fixture.provider.answer(Answer::TimeOut);
     fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("unknown");
     fixture.provider.answer(Answer::Succeed);
     for reconciliation in [None, Some(crate::effects::Reconciliation::Evidence)] {
@@ -2347,7 +2411,7 @@ fn another_intents_unsettled_attempt_holds_the_call_until_a_person_says_it_didnt
             .run(
                 "post",
                 &post("a revised hi"),
-                Some(ResolutionResponseActor::Human),
+                Some(runx_contracts::Actor::person_at_terminal("person".into())),
             )
             .expect_err("held");
         assert!(held.contains("waits on its retry"), "{held}");
@@ -2358,7 +2422,7 @@ fn another_intents_unsettled_attempt_holds_the_call_until_a_person_says_it_didnt
         .run(
             "post",
             &post("a revised hi"),
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
         )
         .expect("sent once the person says the first didn't take effect");
     assert_eq!(fixture.provider.calls(), 2);
@@ -2373,7 +2437,11 @@ fn another_intents_unsettled_attempt_holds_the_call_until_a_person_says_it_didnt
 fn another_intents_attempt_that_read_back_holds_the_call_until_it_finalizes() {
     let mut fixture = Fixture::new(&["channel.post"]);
     let (admission, outcome) = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("posts");
     let sent = fixture.provider.calls();
     fixture.reconciliation = Some(crate::effects::Reconciliation::Retried);
@@ -2381,7 +2449,7 @@ fn another_intents_attempt_that_read_back_holds_the_call_until_it_finalizes() {
         .run(
             "post",
             &post("a revised hi"),
-            Some(ResolutionResponseActor::Human),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
         )
         .expect_err("held by what read back");
     assert!(held.contains("waits on its retry"), "{held}");
@@ -2568,7 +2636,11 @@ fn a_hosted_declared_write_sends_each_request_through_connect_and_reads_it_back(
     }))
     .unwrap();
     let (admission, outcome) = fixture
-        .run("update", &inputs, Some(ResolutionResponseActor::Human))
+        .run(
+            "update",
+            &inputs,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("runs");
     let context = admission.context::<OperationAdmission>().unwrap();
     assert_eq!(
@@ -2722,7 +2794,11 @@ fn a_webhook_write_is_acknowledged_once_behind_its_credential_and_exact_approval
     );
     assert_eq!(fixture.provider.calls(), 0);
     let (admission, outcome) = fixture
-        .run("deliver", &inputs, Some(ResolutionResponseActor::Human))
+        .run(
+            "deliver",
+            &inputs,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("runs");
     let acknowledged = packet(&outcome);
     assert_eq!(
@@ -2773,7 +2849,11 @@ fn a_webhook_write_is_acknowledged_once_behind_its_credential_and_exact_approval
     }))
     .unwrap();
     let (_, outcome) = fixture
-        .run("deliver", &other, Some(ResolutionResponseActor::Human))
+        .run(
+            "deliver",
+            &other,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("runs");
     let second = packet(&outcome)["operation_id"]
         .as_str()
@@ -3040,12 +3120,20 @@ fn a_changed_act_is_held_by_the_unsettled_attempt_of_another() {
     fixture.provider.answer(Answer::TimeOut);
     let closing = acted("hi", serde_json::json!({"purpose": "Close the thread"}));
     fixture
-        .run("post", &closing, Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &closing,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("unknown");
     fixture.provider.answer(Answer::Succeed);
     let declining = acted("hi", serde_json::json!({"purpose": "Decline the thread"}));
     let error = fixture
-        .run("post", &declining, Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &declining,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("held");
     assert!(error.contains("carries another intent"), "{error}");
     assert_eq!(fixture.provider.calls(), 1);
@@ -3076,7 +3164,11 @@ fn an_act_outside_its_shape_is_refused_before_anything_is_sent() {
 fn a_call_carries_the_effect_its_operation_declares_and_admissions_authority() {
     let fixture = Fixture::new(&["channel.post"]);
     let (admission, outcome) = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect("runs");
     assert_eq!(
         outcome.effects.len(),
@@ -3109,7 +3201,11 @@ fn an_effect_the_connector_does_not_declare_holds_the_call() {
     let fixture = Fixture::new(&["channel.post"]);
     fixture.provider.answer(Answer::OffPattern);
     let error = fixture
-        .run("post", &post("hi"), Some(ResolutionResponseActor::Human))
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
         .expect_err("held");
     assert!(
         error.contains("is not a thread fixture/chat declares"),
@@ -3914,7 +4010,7 @@ impl Fixture {
         step: &str,
         run_authority: Option<&crate::RunAuthority>,
         held_by_effects: bool,
-        actor: Option<ResolutionResponseActor>,
+        actor: Option<runx_contracts::Actor>,
     ) -> (Vec<runx_contracts::ApprovalGate>, bool) {
         let inputs: JsonObject = serde_json::from_value(serde_json::json!({
             "idempotency_key": "job-1-call",
@@ -3980,7 +4076,12 @@ fn a_held_write_that_may_consume_credits_waits_once_on_a_gate_naming_both_reason
     );
 
     // One approval answers each reason the gate carries.
-    let (gates, ready) = fixture.gated("spend", None, true, Some(ResolutionResponseActor::Human));
+    let (gates, ready) = fixture.gated(
+        "spend",
+        None,
+        true,
+        Some(runx_contracts::Actor::person_at_terminal("person".into())),
+    );
     assert!(ready);
     assert_eq!(gates.len(), 1, "{gates:?}");
 }
@@ -4060,7 +4161,7 @@ fn a_use_bound_on_another_instance_leaves_one_gate_naming_both_reasons() {
         "spend",
         Some(&authority),
         true,
-        Some(ResolutionResponseActor::Human),
+        Some(runx_contracts::Actor::person_at_terminal("person".into())),
     );
     assert!(ready);
     assert_eq!(gates.len(), 1, "{gates:?}");
@@ -4198,7 +4299,7 @@ fn a_claim_is_made_after_approval_and_a_moved_record_refuses_the_write_unsent() 
     let (stale, asked) = prepared(
         "claimed_post",
         &claimed("post-1", 0)?,
-        Some(ResolutionResponseActor::Human),
+        Some(runx_contracts::Actor::person_at_terminal("person".into())),
     )?;
     assert_eq!(asked, 1, "the post waited on its gate");
     append(0, "moved-1")?;
@@ -4236,7 +4337,7 @@ fn a_claim_is_made_after_approval_and_a_moved_record_refuses_the_write_unsent() 
     let (current, _) = prepared(
         "claimed_post",
         &claimed("post-2", 1)?,
-        Some(ResolutionResponseActor::Human),
+        Some(runx_contracts::Actor::person_at_terminal("person".into())),
     )?;
     execute_step("claimed_post", &current)?;
     let sent = || -> Result<usize, String> {
@@ -4256,7 +4357,7 @@ fn a_claim_is_made_after_approval_and_a_moved_record_refuses_the_write_unsent() 
     let (elsewhere, _) = prepared(
         "claimed_post",
         &claimed("post-2", 1)?,
-        Some(ResolutionResponseActor::Human),
+        Some(runx_contracts::Actor::person_at_terminal("person".into())),
     )?;
     let refused = execute_step("claimed_post", &elsewhere);
     assert!(

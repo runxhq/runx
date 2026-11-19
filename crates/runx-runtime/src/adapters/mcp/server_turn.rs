@@ -182,6 +182,7 @@ fn session(
             )
             .open_turns(&crate::execution::orchestrator::TurnRequest {
                 run_id: run_id.to_owned(),
+                by: runx_contracts::Actor::mcp_agent(),
                 receipt_dir: execution.receipt_dir.clone(),
                 env: execution.env.clone(),
                 cwd: workspace.cwd().to_path_buf(),

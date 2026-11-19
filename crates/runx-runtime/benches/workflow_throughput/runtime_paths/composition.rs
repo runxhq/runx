@@ -11,7 +11,6 @@ use std::sync::atomic::Ordering;
 
 use runx_contracts::{
     ExecutionEvent, JsonNumber, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse,
-    ResolutionResponseActor,
 };
 use runx_runtime::adapters::javascript::JavaScriptAdapter;
 use runx_runtime::host::DetachedHost;
@@ -260,7 +259,7 @@ impl CompositionHost {
 
 fn approved() -> ResolutionResponse {
     ResolutionResponse {
-        actor: ResolutionResponseActor::Human,
+        by: runx_contracts::Actor::person_at_terminal("person".into()),
         payload: JsonValue::Bool(true),
     }
 }

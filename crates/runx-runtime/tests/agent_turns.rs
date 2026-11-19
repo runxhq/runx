@@ -237,6 +237,7 @@ impl Paused {
     fn open(&self) -> TestResult<TurnSession> {
         Ok(LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: self.run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(self.receipts.clone()),
             env: env(&self.root),
             cwd: self.root.clone(),
@@ -250,12 +251,15 @@ impl Paused {
     fn resume_with(&self, answers: serde_json::Value, drive: DrivePolicy) -> TestResult<RunResult> {
         Ok(LocalOrchestrator::default().resume(&ResumeRequest {
             run_id: self.run_id.clone(),
-            answers: crate::support::bind_resume(
-                &env(&self.root),
-                &self.root,
-                &self.run_id,
-                answers,
-            )?,
+            answers: runx_runtime::Answers {
+                document: crate::support::bind_resume(
+                    &env(&self.root),
+                    &self.root,
+                    &self.run_id,
+                    answers,
+                )?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(self.receipts.clone()),
             env: env(&self.root),
             cwd: self.root.clone(),
@@ -397,6 +401,7 @@ fn a_bundled_skill_loads_by_its_name_wherever_it_is_materialized() -> TestResult
         run_id: text(object(&started.output)?, "run_id")
             .ok_or("missing run_id")?
             .to_owned(),
+        by: runx_contracts::Actor::mcp_agent(),
         receipt_dir: Some(receipts),
         env,
         cwd: root.clone(),
@@ -1033,7 +1038,10 @@ fn a_resume_pinned_to_another_package_is_refused() -> TestResult {
     let error = LocalOrchestrator::default()
         .resume(&ResumeRequest {
             run_id: paused.run_id.clone(),
-            answers: runx_contracts::ResumeDocument::default(),
+            answers: runx_runtime::Answers {
+                document: runx_contracts::ResumeDocument::default(),
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(paused.receipts.clone()),
             env: env(temp.path()),
             cwd: temp.path().to_path_buf(),
@@ -1331,6 +1339,7 @@ fn opened(root: &Path, started: &RunResult) -> TestResult<TurnSession> {
         run_id: text(object(&started.output)?, "run_id")
             .ok_or("missing run_id")?
             .to_owned(),
+        by: runx_contracts::Actor::mcp_agent(),
         receipt_dir: Some(root.join("receipts")),
         env: env(root),
         cwd: root.to_path_buf(),
@@ -1931,7 +1940,10 @@ fn resume_document(
 ) -> TestResult<RunResult> {
     Ok(LocalOrchestrator::default().resume(&ResumeRequest {
         run_id: run_id.to_owned(),
-        answers: document,
+        answers: runx_runtime::Answers {
+            document,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(root.join("receipts")),
         env: env(root),
         cwd: root.to_path_buf(),
@@ -2218,7 +2230,7 @@ fn a_standing_approval_admits_what_it_covers_and_the_record_names_it() -> TestRe
     let read = runx_runtime::run_record::read_run(&env(root), root, &run_id, None)?;
     assert!(read.events.iter().any(|record| matches!(
         &record.event,
-        RunEventFact::Standing { approvals } if approvals.iter().any(|entry| entry.local)
+        RunEventFact::Standing { approvals, .. } if approvals.iter().any(|entry| entry.local)
     )));
     Ok(())
 }
@@ -3221,6 +3233,7 @@ methods:
     let open = || -> TestResult<TurnSession> {
         Ok(LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(receipts.clone()),
             env: budget_env.clone(),
             cwd: root.to_path_buf(),
@@ -3259,12 +3272,15 @@ methods:
         .collect::<serde_json::Map<_, _>>();
     LocalOrchestrator::default().resume(&ResumeRequest {
         run_id: run_id.clone(),
-        answers: crate::support::bind_resume(
-            &budget_env,
-            root,
-            &run_id,
-            serde_json::json!({ "approvals": approvals }),
-        )?,
+        answers: runx_runtime::Answers {
+            document: crate::support::bind_resume(
+                &budget_env,
+                root,
+                &run_id,
+                serde_json::json!({ "approvals": approvals }),
+            )?,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(receipts.clone()),
         env: budget_env.clone(),
         cwd: root.to_path_buf(),

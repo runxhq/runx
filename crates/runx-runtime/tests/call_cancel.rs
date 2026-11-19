@@ -175,6 +175,7 @@ fn open_under(
         .to_owned();
     let session = orchestrator(root)?.open_turns(&TurnRequest {
         run_id: run_id.clone(),
+        by: runx_contracts::Actor::mcp_agent(),
         receipt_dir: Some(root.join("receipts")),
         env: env(root),
         cwd: root.to_path_buf(),
@@ -1090,7 +1091,10 @@ fn a_leads_approval_goes_ahead_with_a_siblings_call_still_running() -> TestResul
     )?;
     let delivered = orchestrator(root)?.resume(&runx_runtime::ResumeRequest {
         run_id: run_id.clone(),
-        answers,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(root.join("receipts")),
         env: env(root),
         cwd: root.to_path_buf(),

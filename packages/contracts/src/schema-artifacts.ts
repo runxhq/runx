@@ -117,9 +117,6 @@ export const runxSchemaArtifacts = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
-      "actor": {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ApprovalDecisionActor"
-      },
       "approved": {
         "anyOf": [
           {
@@ -129,6 +126,10 @@ export const runxSchemaArtifacts = {
             "type": "null"
           }
         ]
+      },
+      "by": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+        "description": "Who decided, once someone has."
       },
       "gate_id": {
         "type": "string"
@@ -1351,6 +1352,105 @@ export const runxSchemaArtifacts = {
         "title": "ActForm",
         "type": "string"
       },
+      "Actor": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "A person, whose decisions runx asks for: their id in the runx home, the client they came through, and what proves it was them.",
+            "properties": {
+              "client": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "person",
+                "type": "string"
+              },
+              "proof": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ActorProof"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "client",
+              "proof"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A host's agent, which answers turns and never decides for a person. runx knows it only by the client it came through.",
+            "properties": {
+              "client": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "agent",
+                "type": "string"
+              },
+              "proof": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ActorProof"
+              }
+            },
+            "required": [
+              "kind",
+              "client",
+              "proof"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A run: what it proposed, or a command its authority grants.",
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "run",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "runx itself: its own driver's answer to a turn, its clock, a retry it runs.",
+            "properties": {
+              "kind": {
+                "const": "runx",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Who did something.",
+        "title": "Actor"
+      },
+      "ActorProof": {
+        "description": "What proves an actor came through its client.",
+        "enum": [
+          "none",
+          "local_user"
+        ],
+        "title": "ActorProof",
+        "type": "string"
+      },
       "AdmissionCheck": {
         "description": "The checks admission runs, in order; each refuses before the next.",
         "enum": [
@@ -1493,14 +1593,6 @@ export const runxSchemaArtifacts = {
         ],
         "title": "AmountBinding",
         "type": "object"
-      },
-      "ApprovalDecisionActor": {
-        "enum": [
-          "human",
-          "agent"
-        ],
-        "title": "ApprovalDecisionActor",
-        "type": "string"
       },
       "ApprovalDecisionStatus": {
         "enum": [
@@ -8190,14 +8282,6 @@ export const runxSchemaArtifacts = {
         "title": "RequiredLease",
         "type": "object"
       },
-      "ResolutionResponseActor": {
-        "enum": [
-          "human",
-          "agent"
-        ],
-        "title": "ResolutionResponseActor",
-        "type": "string"
-      },
       "ReuseDecision": {
         "anyOf": [
           {
@@ -8843,6 +8927,10 @@ export const runxSchemaArtifacts = {
           {
             "additionalProperties": false,
             "properties": {
+              "closed_by": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+                "description": "Who closed it, for a run its host closed."
+              },
               "kind": {
                 "const": "sealed",
                 "type": "string"
@@ -8872,6 +8960,10 @@ export const runxSchemaArtifacts = {
                 },
                 "type": "array"
               },
+              "by": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+                "description": "The person who gave them."
+              },
               "kind": {
                 "const": "standing",
                 "type": "string"
@@ -8879,7 +8971,8 @@ export const runxSchemaArtifacts = {
             },
             "required": [
               "kind",
-              "approvals"
+              "approvals",
+              "by"
             ],
             "type": "object"
           },
@@ -8887,9 +8980,6 @@ export const runxSchemaArtifacts = {
             "additionalProperties": false,
             "description": "A resume admitted a person's decision on the request at `address`, before it took the run further; the run's next driver to reach the request uses it.",
             "properties": {
-              "actor": {
-                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ResolutionResponseActor"
-              },
               "address": {
                 "minLength": 1,
                 "type": "string"
@@ -8898,6 +8988,10 @@ export const runxSchemaArtifacts = {
                 "description": "`sha256:` over the answer's value.",
                 "minLength": 1,
                 "type": "string"
+              },
+              "by": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+                "description": "Who decided, as the channel the decision came on knows them."
               },
               "kind": {
                 "const": "answered",
@@ -8913,7 +9007,7 @@ export const runxSchemaArtifacts = {
               "address",
               "request_digest",
               "answer_digest",
-              "actor"
+              "by"
             ],
             "type": "object"
           }
@@ -13883,15 +13977,16 @@ export const runxSchemaArtifacts = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
-      "actor": {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ResolutionResponseActor"
+      "by": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+        "description": "Who answered, as the channel the answer came on knows them."
       },
       "payload": {
         "description": "Shallow response payload."
       }
     },
     "required": [
-      "actor",
+      "by",
       "payload"
     ],
     "title": "ResolutionResponse",

@@ -780,12 +780,22 @@ pub(super) fn approval_gate_corpus() -> Vec<(&'static str, Value)> {
 }
 
 pub(super) fn resolution_response_corpus() -> Vec<(&'static str, Value)> {
-    let valid = json!({ "actor": "human", "payload": { "answer": "yes" } });
+    let person =
+        json!({ "kind": "person", "id": "person_1", "client": "terminal", "proof": "local_user" });
+    let valid = json!({ "by": person, "payload": { "answer": "yes" } });
     vec![
-        ("valid human", valid.clone()),
+        ("valid person", valid.clone()),
         (
             "valid agent",
-            set_field(valid.clone(), "actor", json!("agent")),
+            set_field(
+                valid.clone(),
+                "by",
+                json!({ "kind": "agent", "client": "mcp", "proof": "none" }),
+            ),
+        ),
+        (
+            "valid runx",
+            set_field(valid.clone(), "by", json!({ "kind": "runx" })),
         ),
         (
             "payload as string accepted",
@@ -795,11 +805,27 @@ pub(super) fn resolution_response_corpus() -> Vec<(&'static str, Value)> {
             "payload as null accepted",
             set_field(valid.clone(), "payload", json!(null)),
         ),
-        ("missing actor", drop_field(valid.clone(), "actor")),
+        ("missing by", drop_field(valid.clone(), "by")),
         ("missing payload", drop_field(valid.clone(), "payload")),
         (
-            "unknown actor",
-            set_field(valid.clone(), "actor", json!("robot")),
+            "unknown kind",
+            set_field(valid.clone(), "by", json!({ "kind": "robot" })),
+        ),
+        (
+            "a person without a client",
+            set_field(
+                valid.clone(),
+                "by",
+                json!({ "kind": "person", "id": "person_1", "proof": "local_user" }),
+            ),
+        ),
+        (
+            "unknown proof",
+            set_field(
+                valid.clone(),
+                "by",
+                json!({ "kind": "agent", "client": "mcp", "proof": "trust_me" }),
+            ),
         ),
         (
             "additional property",

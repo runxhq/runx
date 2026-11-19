@@ -224,6 +224,7 @@ fn a_child_that_fails_after_its_work_seals_and_its_parent_keeps_every_receipt() 
             RunEventFact::Sealed {
                 outcome: RunOutcome::Failed,
                 receipt_id,
+                ..
             } if record.stream.as_str() == "nested-failure/invoke" => Some(receipt_id.to_string()),
             _ => None,
         })

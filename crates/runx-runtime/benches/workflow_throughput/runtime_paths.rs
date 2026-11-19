@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use criterion::{BatchSize, Criterion};
 use runx_contracts::{
     ExecutionEvent, JsonNumber, JsonObject, JsonValue, ProofKind, ResolutionRequest,
-    ResolutionResponse, ResolutionResponseActor, RunOutcome,
+    ResolutionResponse, RunOutcome,
 };
 use runx_parser::{
     PROFILE_FILE, WorkerTool, Workflow, parse_method_manifest_yaml, validate_method_manifest,
@@ -807,7 +807,7 @@ impl Host for ProviderBenchmarkHost {
         _request: ResolutionRequest,
     ) -> Result<Option<ResolutionResponse>, runx_runtime::RuntimeError> {
         Ok(Some(ResolutionResponse {
-            actor: ResolutionResponseActor::Human,
+            by: runx_contracts::Actor::person_at_terminal("person".into()),
             payload: JsonValue::Bool(true),
         }))
     }

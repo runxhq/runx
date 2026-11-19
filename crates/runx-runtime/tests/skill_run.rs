@@ -1249,7 +1249,10 @@ fn native_workflow_skill_run_pauses_and_resumes_agent_task()
         skill_path: skill_dir.clone(),
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.to_owned()),
-        answers: Some(malformed_answers),
+        answers: Some(runx_runtime::Answers {
+            document: malformed_answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: inputs.clone(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1288,7 +1291,10 @@ fn native_workflow_skill_run_pauses_and_resumes_agent_task()
         skill_path: skill_dir.clone(),
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.to_owned()),
-        answers: Some(no_answers),
+        answers: Some(runx_runtime::Answers {
+            document: no_answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: inputs.clone(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1316,7 +1322,10 @@ fn native_workflow_skill_run_pauses_and_resumes_agent_task()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id.to_owned()),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs,
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1386,7 +1395,10 @@ fn native_workflow_transition_gate_allows_declared_agent_output()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id.to_owned()),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1446,7 +1458,10 @@ methods:
         skill_path: skill_dir.clone(),
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some("run_continuation".to_owned()),
-        answers,
+        answers: answers.map(|document| runx_runtime::Answers {
+            document,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs,
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1511,7 +1526,10 @@ fn native_workflow_guard_rejects_skill_claim_as_fact() -> Result<(), Box<dyn std
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.to_owned()),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1594,7 +1612,10 @@ fn native_workflow_skill_run_pauses_and_resumes_nested_agent_skill()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id.to_owned()),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs,
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -1898,6 +1919,7 @@ fn an_agent_can_exclude_caller_context_and_keep_its_explicit_context()
         let turn = output["requests"][0]["id"].as_str().ok_or("missing turn")?;
         let session = LocalOrchestrator::default().open_turns(&runx_runtime::TurnRequest {
             run_id: run_id.to_owned(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: request.receipt_dir,
             env: request.env,
             cwd: request.cwd,
@@ -2065,6 +2087,7 @@ fn a_child_turn_of_the_hosts_package_is_given_its_shareable_context_and_none_kep
                 let session =
                     LocalOrchestrator::default().open_turns(&runx_runtime::TurnRequest {
                         run_id: run_id.to_owned(),
+                        by: runx_contracts::Actor::mcp_agent(),
                         receipt_dir: request.receipt_dir.clone(),
                         env: request.env.clone(),
                         cwd: request.cwd.clone(),
@@ -2830,7 +2853,10 @@ fn native_workflow_skill_run_resolves_agent_task_tool_output_context()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env,
         cwd: temp.path().to_path_buf(),
@@ -2915,7 +2941,10 @@ fn native_workflow_skill_resume_preserves_initial_inputs_for_later_tool_steps()
         skill_path: skill_dir.clone(),
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.clone()),
-        answers: Some(answers.clone()),
+        answers: Some(runx_runtime::Answers {
+            document: answers.clone(),
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::from([(
             "evidence_root".to_owned(),
             JsonValue::String("/evidence/other".to_owned()),
@@ -2938,7 +2967,10 @@ fn native_workflow_skill_resume_preserves_initial_inputs_for_later_tool_steps()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env,
         cwd: temp.path().to_path_buf(),
@@ -3017,7 +3049,10 @@ fn native_workflow_skill_run_refuses_agent_output_envelope_claim()
         skill_path: skill_dir.clone(),
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.clone()),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: env.clone(),
         cwd: temp.path().to_path_buf(),
@@ -3266,7 +3301,10 @@ fn native_workflow_skill_resume_applies_approval_before_completing_step()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -3317,12 +3355,15 @@ fn native_workflow_skill_resume_approves_only_what_the_run_waits_on()
     // A person approves only what the run waits on: an approval of any other
     // request, such as one the resume would ask next, is refused.
     let mut resume = start;
-    resume.answers = Some(serde_json::from_value(serde_json::json!({
-        "approvals": {
-            request.address.as_str(): { "request_digest": request.request_digest.as_str(), "approved": true },
-            "a-later-step": { "request_digest": "sha256:not-shown", "approved": true }
-        }
-    }))?);
+    resume.answers = Some(runx_runtime::Answers {
+        document: serde_json::from_value(serde_json::json!({
+            "approvals": {
+                request.address.as_str(): { "request_digest": request.request_digest.as_str(), "approved": true },
+                "a-later-step": { "request_digest": "sha256:not-shown", "approved": true }
+            }
+        }))?,
+        by: runx_contracts::Answerers::terminal("person".into()),
+    });
     let rejected = run_skill(resume.clone())
         .err()
         .ok_or("an approval of a request not shown was accepted")?;
@@ -3332,11 +3373,14 @@ fn native_workflow_skill_resume_approves_only_what_the_run_waits_on()
             .contains("a-later-step names no request"),
         "{rejected}"
     );
-    resume.answers = Some(serde_json::from_value(serde_json::json!({
-        "approvals": {
-            request.address.as_str(): { "request_digest": request.request_digest.as_str(), "approved": true }
-        }
-    }))?);
+    resume.answers = Some(runx_runtime::Answers {
+        document: serde_json::from_value(serde_json::json!({
+            "approvals": {
+                request.address.as_str(): { "request_digest": request.request_digest.as_str(), "approved": true }
+            }
+        }))?,
+        by: runx_contracts::Answerers::terminal("person".into()),
+    });
     let resumed = run_skill(resume)?;
     assert_eq!(resumed.status, runx_runtime::RunStatus::Sealed);
     assert!(resumed.succeeded());
@@ -3381,7 +3425,10 @@ fn native_workflow_skill_resume_rejects_agent_answer_for_approval()
         skill_path: skill_dir,
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.clone()),
-        answers: Some(answers),
+        answers: Some(runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -4024,7 +4071,10 @@ fn native_skill_run_accepts_named_start_and_requires_identity_for_answers()
         skill_path: skill_dir.clone(),
         receipt_dir: None,
         run_id: None,
-        answers: Some(runx_contracts::ResumeDocument::default()),
+        answers: Some(runx_runtime::Answers {
+            document: runx_contracts::ResumeDocument::default(),
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -4047,7 +4097,10 @@ fn native_skill_run_accepts_named_start_and_requires_identity_for_answers()
         skill_path: skill_dir,
         receipt_dir: None,
         run_id: Some("missing".to_owned()),
-        answers: Some(runx_contracts::ResumeDocument::default()),
+        answers: Some(runx_runtime::Answers {
+            document: runx_contracts::ResumeDocument::default(),
+            by: runx_contracts::Answerers::terminal("person".into()),
+        }),
         inputs: BTreeMap::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
@@ -4079,12 +4132,10 @@ fn complete_agent_fixture(
     assert_eq!(pending["status"], "needs_agent");
     let run_id = request.run_id.clone().ok_or("fixture runs pin their id")?;
     assert_eq!(pending["run_id"].as_str(), Some(run_id.as_str()));
-    request.answers = Some(crate::support::bind_resume(
-        &request.env,
-        &request.cwd,
-        &run_id,
-        answers,
-    )?);
+    request.answers = Some(runx_runtime::Answers {
+        document: crate::support::bind_resume(&request.env, &request.cwd, &run_id, answers)?,
+        by: runx_contracts::Answerers::terminal("person".into()),
+    });
     LocalOrchestrator::default()
         .run_skill_with_binding(&request, None, None, None)
         .map_err(Into::into)
@@ -5067,12 +5118,15 @@ fn native_workflow_when_skips_unselected_branch() -> Result<(), Box<dyn std::err
             skill_path: skill_dir.clone(),
             receipt_dir: Some(receipt_dir.clone()),
             run_id: Some(run_id.to_owned()),
-            answers: Some(crate::support::bind_resume(
-                &BTreeMap::new(),
-                temp.path(),
-                run_id,
-                answers,
-            )?),
+            answers: Some(runx_runtime::Answers {
+                document: crate::support::bind_resume(
+                    &BTreeMap::new(),
+                    temp.path(),
+                    run_id,
+                    answers,
+                )?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            }),
             inputs: BTreeMap::new(),
             env: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
@@ -5655,7 +5709,10 @@ fn resume_approving(
     let answers = serde_json::from_value(serde_json::json!({"approvals": approvals}))?;
     Ok(LocalOrchestrator::default().resume(&ResumeRequest {
         run_id: run_id.to_owned(),
-        answers,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(root.join("receipts")),
         env: BTreeMap::new(),
         cwd: root.to_path_buf(),
@@ -5825,7 +5882,10 @@ impl Gate {
             skill_path: self.parent.clone(),
             receipt_dir: Some(self.temp.path().join("receipts")),
             run_id: Some(run_id.to_owned()),
-            answers,
+            answers: answers.map(|document| runx_runtime::Answers {
+                document,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            }),
             inputs: BTreeMap::new(),
             env: self.env.clone(),
             cwd: self.temp.path().to_path_buf(),
@@ -5849,7 +5909,10 @@ impl Gate {
     fn resume(&self, run_id: &str) -> Result<RunResult, Box<dyn std::error::Error>> {
         Ok(LocalOrchestrator::default().resume(&ResumeRequest {
             run_id: run_id.to_owned(),
-            answers: self.approved(run_id)?,
+            answers: runx_runtime::Answers {
+                document: self.approved(run_id)?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(self.temp.path().join("receipts")),
             env: with_test_signing_env(self.request(run_id, None)).env,
             cwd: self.temp.path().to_path_buf(),

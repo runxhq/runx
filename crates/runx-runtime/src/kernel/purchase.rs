@@ -26,8 +26,7 @@ use runx_contracts::{
     PurchaseMethod, PurchaseOutcomeGate, PurchasePaymentChallenge, PurchasePaymentOption,
     PurchasePaymentOptionBinding, PurchasePaymentState, PurchaseQuote, PurchaseRead,
     PurchaseRequest, QUOTE_PURCHASE_RESULT_SCHEMA, QuotePurchaseResult,
-    RUNX_BALANCE_SETTLEMENT_FAMILY, Reference, ResolutionRequest, ResolutionResponseActor,
-    sha256_prefixed,
+    RUNX_BALANCE_SETTLEMENT_FAMILY, Reference, ResolutionRequest, sha256_prefixed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -387,7 +386,7 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
             child: None,
         });
     };
-    if response.actor != ResolutionResponseActor::Human {
+    if !response.by.is_person() {
         return Ok(refused(
             "purchase_not_decided",
             "a purchase is decided by a person, never by an agent",

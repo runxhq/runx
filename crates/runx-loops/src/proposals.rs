@@ -4,6 +4,7 @@
 //! writes the loop's file.
 
 use chrono::{DateTime, Utc};
+use runx_contracts::Actor;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -217,7 +218,7 @@ pub(crate) fn checked(
             None,
         ));
         events.push(RecordEvent::Stopped {
-            by: format!("run {run}"),
+            by: Actor::run(run),
             why: done.why,
             at: stamp(now),
         });
@@ -321,7 +322,7 @@ impl Loops {
         &self,
         name: &LoopName,
         id: &str,
-        by: &str,
+        by: &Actor,
         authority: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
@@ -420,7 +421,7 @@ impl Loops {
         let mut record = vec![RecordEvent::Answered {
             id: id.to_owned(),
             accepted: true,
-            by: by.to_owned(),
+            by: by.clone(),
             words: None,
             writes: Some(writes),
             at: stamp(now),
@@ -485,7 +486,7 @@ impl Loops {
         &self,
         name: &LoopName,
         id: &str,
-        by: &str,
+        by: &Actor,
         words: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
@@ -501,7 +502,7 @@ impl Loops {
             &[RecordEvent::Answered {
                 id: id.to_owned(),
                 accepted: false,
-                by: by.to_owned(),
+                by: by.clone(),
                 words: words.map(str::to_owned),
                 writes: None,
                 at: stamp(now),

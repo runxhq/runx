@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use runx_contracts::{
-    ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse, ResolutionResponseActor,
-};
+use runx_contracts::{ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse};
 
 use crate::RuntimeError;
 use crate::execution::engine::turn::Turn;
@@ -144,8 +142,9 @@ impl Host for DetachedHost {
         if let ResolutionRequest::Turn { id, .. } = &request
             && let Some(answer) = self.given.remove(id.as_str())
         {
+            // Only runx's own drive gives this host's turns their answers.
             return Ok(Some(ResolutionResponse {
-                actor: ResolutionResponseActor::Agent,
+                by: runx_contracts::Actor::Runx,
                 payload: answer,
             }));
         }

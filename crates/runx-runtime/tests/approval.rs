@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 
 use runx_contracts::{
     ApprovalGate, ExecutionEvent, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse,
-    ResolutionResponseActor,
 };
 use runx_runtime::{
     ApprovalError, Host, LocalApprovalGateResolver, RuntimeError, request_approval,
@@ -13,14 +12,17 @@ use runx_runtime::{
 #[test]
 fn approval_response_approved() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = RecordingHost::with_responses([Some(response(
-        ResolutionResponseActor::Human,
+        runx_contracts::Actor::person_at_terminal("person".into()),
         JsonValue::Bool(true),
     ))]);
 
     let resolution = request_approval(&mut host, "req_approval", gate())?;
 
     assert_eq!(resolution.approved(), Some(true));
-    assert_eq!(resolution.actor(), Some(&ResolutionResponseActor::Human));
+    assert_eq!(
+        resolution.by(),
+        Some(&runx_contracts::Actor::person_at_terminal("person".into()))
+    );
     assert_eq!(resolution.reason(), None);
     assert_eq!(host.requests.len(), 1);
     assert_approval_request(host.requests.first(), "req_approval")?;
@@ -31,14 +33,17 @@ fn approval_response_approved() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn approval_response_denied() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = RecordingHost::with_responses([Some(response(
-        ResolutionResponseActor::Human,
+        runx_contracts::Actor::person_at_terminal("person".into()),
         JsonValue::Bool(false),
     ))]);
 
     let resolution = request_approval(&mut host, "req_approval", gate())?;
 
     assert_eq!(resolution.approved(), Some(false));
-    assert_eq!(resolution.actor(), Some(&ResolutionResponseActor::Human));
+    assert_eq!(
+        resolution.by(),
+        Some(&runx_contracts::Actor::person_at_terminal("person".into()))
+    );
     assert_eq!(resolution.reason(), None);
     assert_resolution_events(&host.events, Some(false))?;
     Ok(())
@@ -51,7 +56,7 @@ fn approval_response_pending_without_host_resolution() -> Result<(), Box<dyn std
     let resolution = request_approval(&mut host, "req_approval", gate())?;
 
     assert_eq!(resolution.approved(), None);
-    assert_eq!(resolution.actor(), None);
+    assert_eq!(resolution.by(), None);
     assert_eq!(host.requests.len(), 1);
     assert_resolution_events(&host.events, None)?;
     Ok(())
@@ -60,18 +65,18 @@ fn approval_response_pending_without_host_resolution() -> Result<(), Box<dyn std
 #[test]
 fn approval_rejects_string_boolean_payload() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = RecordingHost::with_responses([Some(response(
-        ResolutionResponseActor::Human,
+        runx_contracts::Actor::person_at_terminal("person".into()),
         JsonValue::String("true".to_owned()),
     ))]);
 
     let result = request_approval(&mut host, "req_approval", gate());
 
     match result {
-        Err(ApprovalError::NonBooleanPayload {
-            actor,
-            payload_type,
-        }) => {
-            assert_eq!(actor, ResolutionResponseActor::Human);
+        Err(ApprovalError::NonBooleanPayload { by, payload_type }) => {
+            assert_eq!(
+                by,
+                runx_contracts::Actor::person_at_terminal("person".into())
+            );
             assert_eq!(payload_type, "string");
         }
         Ok(other) => {
@@ -90,14 +95,14 @@ fn approval_rejects_string_boolean_payload() -> Result<(), Box<dyn std::error::E
 
 #[test]
 fn approval_rejects_agent_actor() -> Result<(), Box<dyn std::error::Error>> {
-    let parsed: ResolutionResponse = serde_json::from_str(r#"{"actor":"agent","payload":true}"#)?;
+    let parsed: ResolutionResponse = serde_json::from_str(
+        r#"{"by":{"kind":"agent","client":"mcp","proof":"none"},"payload":true}"#,
+    )?;
     let mut host = RecordingHost::with_responses([Some(parsed)]);
 
     assert!(matches!(
         request_approval(&mut host, "req_approval", gate()),
-        Err(ApprovalError::HumanApprovalRequired {
-            actor: ResolutionResponseActor::Agent
-        })
+        Err(ApprovalError::PersonRequired { by }) if by == runx_contracts::Actor::mcp_agent()
     ));
     Ok(())
 }
@@ -105,15 +110,13 @@ fn approval_rejects_agent_actor() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn approval_rejects_agent_reasoned_decision() -> Result<(), Box<dyn std::error::Error>> {
     let parsed: ResolutionResponse = serde_json::from_str(
-        r#"{"actor":"agent","payload":{"approved":true,"reason":"verdict 5/5 met the rubric"}}"#,
+        r#"{"by":{"kind":"agent","client":"mcp","proof":"none"},"payload":{"approved":true,"reason":"verdict 5/5 met the rubric"}}"#,
     )?;
     let mut host = RecordingHost::with_responses([Some(parsed)]);
 
     assert!(matches!(
         request_approval(&mut host, "req_approval", gate()),
-        Err(ApprovalError::HumanApprovalRequired {
-            actor: ResolutionResponseActor::Agent
-        })
+        Err(ApprovalError::PersonRequired { by }) if by == runx_contracts::Actor::mcp_agent()
     ));
     assert_resolution_events(&host.events, None)?;
     Ok(())
@@ -123,18 +126,18 @@ fn approval_rejects_agent_reasoned_decision() -> Result<(), Box<dyn std::error::
 fn approval_object_payload_without_bool_approved_rejected_fail_closed()
 -> Result<(), Box<dyn std::error::Error>> {
     let parsed: ResolutionResponse = serde_json::from_str(
-        r#"{"actor":"human","payload":{"approved":"true","reason":"stringly bool"}}"#,
+        r#"{"by":{"kind":"person","id":"person","client":"terminal","proof":"local_user"},"payload":{"approved":"true","reason":"stringly bool"}}"#,
     )?;
     let mut host = RecordingHost::with_responses([Some(parsed)]);
 
     let result = request_approval(&mut host, "req_approval", gate());
 
     match result {
-        Err(ApprovalError::NonBooleanPayload {
-            actor,
-            payload_type,
-        }) => {
-            assert_eq!(actor, ResolutionResponseActor::Human);
+        Err(ApprovalError::NonBooleanPayload { by, payload_type }) => {
+            assert_eq!(
+                by,
+                runx_contracts::Actor::person_at_terminal("person".into())
+            );
             assert_eq!(payload_type, "object");
         }
         other => {
@@ -153,11 +156,11 @@ fn approval_dedupes_resolved_gate_by_canonical_idempotency_key()
     let mut resolver = LocalApprovalGateResolver::new();
     let mut host = RecordingHost::with_responses([
         Some(response(
-            ResolutionResponseActor::Human,
+            runx_contracts::Actor::person_at_terminal("person".into()),
             JsonValue::Bool(true),
         )),
         Some(response(
-            ResolutionResponseActor::Human,
+            runx_contracts::Actor::person_at_terminal("person".into()),
             JsonValue::Bool(false),
         )),
     ]);
@@ -260,8 +263,8 @@ fn summary() -> JsonObject {
     .into()
 }
 
-fn response(actor: ResolutionResponseActor, payload: JsonValue) -> ResolutionResponse {
-    ResolutionResponse { actor, payload }
+fn response(by: runx_contracts::Actor, payload: JsonValue) -> ResolutionResponse {
+    ResolutionResponse { by, payload }
 }
 
 fn assert_approval_request(

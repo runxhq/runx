@@ -113,6 +113,8 @@ pub(crate) const RETRY_DECLINED: &str = "retry_declined";
 #[serde(deny_unknown_fields)]
 struct StandingEvent {
     approvals: Vec<StandingApproval>,
+    /// The person who gave them.
+    by: runx_contracts::Actor,
 }
 
 /// What a top-level run is bound to. A pinned run id is a submission
@@ -541,7 +543,8 @@ struct AnswerEvent {
     request_digest: String,
     /// Blob: the answer.
     value: String,
-    human: bool,
+    /// Who gave it, as the channel it came on knows them.
+    by: runx_contracts::Actor,
     /// The turn's `input_digest`, when the answer is an agent turn's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input_digest: Option<String>,
@@ -563,7 +566,8 @@ struct AnsweredEvent {
     request_digest: String,
     /// Blob: the answer.
     value: String,
-    human: bool,
+    /// The person who decided, as the channel it came on knows them.
+    by: runx_contracts::Actor,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -585,6 +589,9 @@ struct SealedEvent {
     refusal: Option<JsonObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     declined: Option<String>,
+    /// Who closed it, for a run its host closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed_by: Option<runx_contracts::Actor>,
 }
 
 /// The caller's context, stored as one blob.
@@ -601,7 +608,7 @@ pub(crate) struct Answer {
     pub request_id: String,
     pub request_digest: String,
     pub value: JsonValue,
-    pub human: bool,
+    pub by: runx_contracts::Actor,
     /// An agent turn's `input_digest`: what the turn asked, beside the
     /// address and run its request names.
     pub input_digest: Option<String>,
@@ -811,7 +818,7 @@ impl RunRecord {
                 request_id: answer.request_id.clone(),
                 request_digest: answer.request_digest.clone(),
                 value: store.blob_json(&answer.value)?,
-                human: answer.human,
+                by: answer.by.clone(),
                 input_digest: answer.input_digest.clone(),
                 gate: answer.gate.clone(),
             });
@@ -840,7 +847,7 @@ fn answer_event(answer: &Answer, value: &Blob) -> AnswerEvent {
         request_id: answer.request_id.clone(),
         request_digest: answer.request_digest.clone(),
         value: value.digest().to_owned(),
-        human: answer.human,
+        by: answer.by.clone(),
         input_digest: answer.input_digest.clone(),
         gate: answer.gate.clone(),
     }
@@ -1786,7 +1793,7 @@ impl RunLog {
                 request_id: answer.request_id.clone(),
                 request_digest: answer.request_digest.clone(),
                 value: value.digest().to_owned(),
-                human: answer.human,
+                by: answer.by.clone(),
             })),
             vec![value],
             Durability::Ordered,
@@ -1798,10 +1805,12 @@ impl RunLog {
     pub(crate) fn record_standing(
         &self,
         approvals: &[StandingApproval],
+        by: &runx_contracts::Actor,
     ) -> Result<(), RunRecordError> {
         self.append(
             RunEvent::Standing(Box::new(StandingEvent {
                 approvals: approvals.to_vec(),
+                by: by.clone(),
             })),
             Vec::new(),
             Durability::Ordered,
@@ -2039,6 +2048,28 @@ impl RunLog {
         refusal: Option<&JsonObject>,
         declined: Option<&str>,
     ) -> Result<(), RunRecordError> {
+        self.seal(receipt, terminal_result, stop, refusal, declined, None)
+    }
+
+    /// Seal a run its host closed, with who closed it.
+    pub(crate) fn record_closed(
+        &self,
+        receipt: &Receipt,
+        result: &JsonValue,
+        by: &runx_contracts::Actor,
+    ) -> Result<(), RunRecordError> {
+        self.seal(receipt, Some(result), None, None, None, Some(by))
+    }
+
+    fn seal(
+        &self,
+        receipt: &Receipt,
+        terminal_result: Option<&JsonValue>,
+        stop: Option<&crate::Failure>,
+        refusal: Option<&JsonObject>,
+        declined: Option<&str>,
+        closed_by: Option<&runx_contracts::Actor>,
+    ) -> Result<(), RunRecordError> {
         let receipt_blob = Blob::json(receipt)?;
         let terminal_result = terminal_result.map(Blob::json).transpose()?;
         let event = SealedEvent {
@@ -2051,6 +2082,7 @@ impl RunLog {
             stop: stop.cloned(),
             refusal: refusal.cloned(),
             declined: declined.map(str::to_owned),
+            closed_by: closed_by.cloned(),
         };
         let receipts = self.indexed(receipt, &receipt_blob, &[], &[]);
         let mut blobs = vec![receipt_blob];
@@ -2651,7 +2683,7 @@ impl RunRecord {
                     request_id: answered.request_id,
                     request_digest: answered.request_digest,
                     value: store.blob_json(&answered.value)?,
-                    human: answered.human,
+                    by: answered.by,
                     input_digest: None,
                     gate: None,
                 };

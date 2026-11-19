@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use runx_contracts::Actor;
+
 use crate::file::{LoopName, digest};
 
 /// The host the loop layer's streams are kept under.
@@ -50,11 +52,11 @@ pub enum InboxEvent {
         why: Option<String>,
     },
     /// The person's "run now".
-    Manual { identity: String, by: String },
+    Manual { identity: String, by: Actor },
     /// A message from the person.
     Message {
         identity: String,
-        by: String,
+        by: Actor,
         text: String,
     },
     /// An event from a connector's feed (E4).
@@ -244,19 +246,19 @@ pub enum RecordEvent {
     /// The loop started, on `revision`; a start also accepts a pending
     /// revision and resumes a paused loop.
     Started {
-        by: String,
+        by: Actor,
         revision: String,
         at: String,
     },
     Stopped {
-        by: String,
+        by: Actor,
         why: String,
         at: String,
     },
     /// The person resumed a paused loop on its revision: a retry of its
     /// batch, or after a skip. A pending revision still waits for a start.
     Resumed {
-        by: String,
+        by: Actor,
         at: String,
     },
     /// The loop paused itself, saying why.
@@ -283,7 +285,7 @@ pub enum RecordEvent {
     Ran {
         run: String,
         method: String,
-        by: String,
+        by: Actor,
         revision: String,
         reserved_micro_usd: u64,
         day: String,
@@ -322,7 +324,7 @@ pub enum RecordEvent {
     Answered {
         id: String,
         accepted: bool,
-        by: String,
+        by: Actor,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
         /// The file an accepted proposal writes, kept with the answer so
@@ -351,7 +353,7 @@ pub enum RecordEvent {
     /// The person moved the loop past a failed batch, to `through`.
     Skipped {
         through: u64,
-        by: String,
+        by: Actor,
         at: String,
     },
     /// A proposed wake's time came: its clock event is in the inbox.

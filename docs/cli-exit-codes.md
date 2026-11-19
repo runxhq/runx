@@ -72,9 +72,11 @@ runx resume <run-id> answers.json
 Use the pending run's `answers_template`, whose entries are already bound to
 each request's `request_digest`. Put agent or task responses in each
 `answers` entry's `value`, and explicit human decisions under `approvals`. Only the latter
-carries host-attested human approval provenance and can resolve an approval
-gate. An agent response under `answers` is rejected at that boundary. The host
-must authenticate the human decision; an agent must never author an
+can resolve an approval gate, and runx records it as the person's: at a
+terminal, the person the runx home knows, with the proof `local_user`. A
+channel that can't carry a person, such as `runx mcp`, has its `approvals`
+refused, and an agent response under `answers` is rejected at that boundary.
+The host must authenticate the human decision; an agent must never author an
 `approvals` entry.
 
 For required input, pass the missing `--input` value or the corresponding

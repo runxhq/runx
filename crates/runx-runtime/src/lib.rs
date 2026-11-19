@@ -108,6 +108,7 @@ pub mod probe_fixtures {
         crate::work_counts::stream_reads(measure)
     }
 }
+pub mod people;
 pub mod workspace_ids;
 
 pub use execution::engine;
@@ -192,7 +193,7 @@ pub use list::{
 };
 pub use observations::Observations;
 pub use orchestrator::{
-    DrivePolicy, LocalOrchestrator, OrchestratorError, PackageTestRequest, ResumeRequest,
+    Answers, DrivePolicy, LocalOrchestrator, OrchestratorError, PackageTestRequest, ResumeRequest,
     RunResult, RunStatus, SkillRunRequest, TestRunRequest, TurnRequest,
 };
 pub use paths::{
@@ -263,3 +264,25 @@ pub const RUNX_VERSION: &str = "0.12.0";
 pub use services::{persist_json_artifact, read_json_artifact};
 
 pub use execution::skill_context::load_context_skills;
+
+/// A new id the runx home mints: `<prefix>_` and 32 hex digits from the
+/// system's random source.
+///
+/// # Errors
+///
+/// Returns `Err` when the system's random source can't be read.
+pub(crate) fn mint_id(prefix: &str) -> Result<String, ()> {
+    use ring::rand::SecureRandom;
+
+    let mut bytes = [0_u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| ())?;
+    Ok(format!(
+        "{prefix}_{}",
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
+}

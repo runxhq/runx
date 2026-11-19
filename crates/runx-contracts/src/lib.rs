@@ -5,6 +5,7 @@
 extern crate self as runx_contracts;
 
 pub mod act;
+pub mod actor;
 pub mod admission;
 pub mod agent_context;
 pub mod artifact;
@@ -59,6 +60,7 @@ pub mod x402;
 
 pub use act::call::{CALL_ACT_TARGET_MAX, CALL_ACT_TEXT_MAX, CallAct};
 pub use act::{ActForm, Criterion, CriterionBinding, CriterionStatus, Intent};
+pub use actor::{Actor, ActorProof, Answerers};
 pub use admission::{
     AdmissionCheck, AdmissionReason, CheckOutcome, OperationAmount, OperationIntent, Readiness,
 };
@@ -110,11 +112,11 @@ pub use host_protocol::{
     ExecutionEvent, LoadedMethod, LoadedMethodInput, LoadedPackage, LoadedPackageView,
     PURCHASE_BALANCE_CHOICE, ProjectBinding, PurchaseMethod, PurchasePaymentOption, PurchaseQuote,
     PurchaseRequest, Question, QuestionOption, RESERVED_ANSWER_FIELDS, ResolutionRequest,
-    ResolutionResponse, ResolutionResponseActor, RetryResend, SkillAllowance, SkillManual,
-    TURN_READ_PAGE_CHARS, TurnAllowance, TurnArtifactView, TurnCallOutcome, TurnCallResult,
-    TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnFile, TurnInvocation, TurnLoad,
-    TurnLoadView, TurnLocator, TurnProfiles, TurnReadPage, TurnRequirement, TurnStatus, TurnTool,
-    TurnUsage, TurnUsageCall, TurnView, TurnViewEnvelope, check_answer,
+    ResolutionResponse, RetryResend, SkillAllowance, SkillManual, TURN_READ_PAGE_CHARS,
+    TurnAllowance, TurnArtifactView, TurnCallOutcome, TurnCallResult, TurnCallView,
+    TurnCallViewOutcome, TurnContextLine, TurnFile, TurnInvocation, TurnLoad, TurnLoadView,
+    TurnLocator, TurnProfiles, TurnReadPage, TurnRequirement, TurnStatus, TurnTool, TurnUsage,
+    TurnUsageCall, TurnView, TurnViewEnvelope, check_answer,
 };
 pub use json::{JsonNumber, JsonObject, JsonValue, MAX_PORTABLE_INTEGER, json_string_field};
 pub use list::{
@@ -124,28 +126,27 @@ pub use list::{
 pub use native_packets::{
     ATTESTATION_MAX_ACTION_BYTES, ATTESTATION_MAX_CLAIM_BYTES, ATTESTATION_MAX_EVIDENCE,
     ATTESTATION_MAX_LOCATOR_BYTES, ATTESTATION_MAX_PRINCIPAL_BYTES, ATTESTATION_MAX_PROVES_BYTES,
-    ApprovalDecisionActor, ApprovalDecisionPacket, ApprovalDecisionStatus, Attestation,
-    AttestationDecision, AttestationEvidence, AttestationGap, AttestationProofBoundary,
-    AttestationSchema, CLI_HELP_MAX_ARGS, COMMAND_MAX_ENV, COMMAND_MAX_ERRORS,
-    COMMAND_MAX_TIMEOUT_MS, COMMAND_MIN_TIMEOUT_MS, COMMAND_OUTPUT_MAX_BYTES, CatalogHit,
-    CatalogMethod, CatalogPackageKind, CatalogSource, CliHelp, CliHelpFlag, CommandDecision,
-    CommandError, CommandExecution, CommandExecutionSchema, CommandOutputMode, CommandPlan,
-    CommandPlanSchema, ConnectorInspection, DataComparison, DataDigest, DataValidation,
-    DataValidationIssue, DataValueValidation, ExternalLedgerNotRequested, FS_BUNDLE_MAX_BYTES,
-    FS_BUNDLE_MAX_FILES, FS_LIST_MAX_ENTRIES, FS_SEARCH_MAX_CONTEXT_LINES, FS_SEARCH_MAX_MATCHES,
-    FileAppliedDelete, FileAppliedWrite, FileApplyBundle, FileBoundDelete, FileBundleWrite,
-    FileDeleteStatus, FileEdit, FileEntryKind, FileInverseBundle, FileList, FileListEntry,
-    FileRead, FileReadBundle, FileSearch, FileSearchMatch, FileWrite, GIT_LOG_MAX_COMMITS,
-    GitBlobDigest, GitBranch, GitCommit, GitDiff, GitLog, GitPatch, GitShow, GitStatus,
-    InspectedOperation, MatchedReceipt, MissingFile, PROCESS_ENV_NAME_PATTERN, PolicyLint,
-    PolicyLintEngine, PolicyLintStatus, ProcessEnvName, ProcessExit, ProcessExitReason,
-    ProcessKind, ProcessList, ProcessOutput, ProcessOutputChunk, ProcessState, ProcessStream,
-    ProviderNotCalled, RECEIPT_TOOL_MAX_RECEIPTS, RUN_LIST_MAX_RUNS, ReceiptProof,
-    ReceiptProofDecision, ReceiptProofSchema, ReceiptProofStore, ReceiptProofVerification,
-    ReceiptQuery, ReceiptQuerySchema, ReceiptQuerySource, ReceiptQueryVerification, ReceiptRead,
-    ReceiptReadSchema, ReceiptReadStatus, RegistryInspection, RegistrySearchPacket, RunContext,
-    RunList, RunListEntry, RunListSchema, RuntimeSealPending, RunxProcess, TerminalSize,
-    UnreadableRun,
+    ApprovalDecisionPacket, ApprovalDecisionStatus, Attestation, AttestationDecision,
+    AttestationEvidence, AttestationGap, AttestationProofBoundary, AttestationSchema,
+    CLI_HELP_MAX_ARGS, COMMAND_MAX_ENV, COMMAND_MAX_ERRORS, COMMAND_MAX_TIMEOUT_MS,
+    COMMAND_MIN_TIMEOUT_MS, COMMAND_OUTPUT_MAX_BYTES, CatalogHit, CatalogMethod,
+    CatalogPackageKind, CatalogSource, CliHelp, CliHelpFlag, CommandDecision, CommandError,
+    CommandExecution, CommandExecutionSchema, CommandOutputMode, CommandPlan, CommandPlanSchema,
+    ConnectorInspection, DataComparison, DataDigest, DataValidation, DataValidationIssue,
+    DataValueValidation, ExternalLedgerNotRequested, FS_BUNDLE_MAX_BYTES, FS_BUNDLE_MAX_FILES,
+    FS_LIST_MAX_ENTRIES, FS_SEARCH_MAX_CONTEXT_LINES, FS_SEARCH_MAX_MATCHES, FileAppliedDelete,
+    FileAppliedWrite, FileApplyBundle, FileBoundDelete, FileBundleWrite, FileDeleteStatus,
+    FileEdit, FileEntryKind, FileInverseBundle, FileList, FileListEntry, FileRead, FileReadBundle,
+    FileSearch, FileSearchMatch, FileWrite, GIT_LOG_MAX_COMMITS, GitBlobDigest, GitBranch,
+    GitCommit, GitDiff, GitLog, GitPatch, GitShow, GitStatus, InspectedOperation, MatchedReceipt,
+    MissingFile, PROCESS_ENV_NAME_PATTERN, PolicyLint, PolicyLintEngine, PolicyLintStatus,
+    ProcessEnvName, ProcessExit, ProcessExitReason, ProcessKind, ProcessList, ProcessOutput,
+    ProcessOutputChunk, ProcessState, ProcessStream, ProviderNotCalled, RECEIPT_TOOL_MAX_RECEIPTS,
+    RUN_LIST_MAX_RUNS, ReceiptProof, ReceiptProofDecision, ReceiptProofSchema, ReceiptProofStore,
+    ReceiptProofVerification, ReceiptQuery, ReceiptQuerySchema, ReceiptQuerySource,
+    ReceiptQueryVerification, ReceiptRead, ReceiptReadSchema, ReceiptReadStatus,
+    RegistryInspection, RegistrySearchPacket, RunContext, RunList, RunListEntry, RunListSchema,
+    RuntimeSealPending, RunxProcess, TerminalSize, UnreadableRun,
 };
 pub use native_packets::{
     StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend, StoreConflictStatus,

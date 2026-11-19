@@ -50,6 +50,8 @@ pub struct TurnSession {
     /// depth, so its host can cancel it alone.
     stops: Arc<CallStops>,
     shared: SessionShared,
+    /// The agent that works the run's turns, as its channel knows it.
+    by: runx_contracts::Actor,
 }
 
 /// What every pass of a session draws from: the run's one receipt tally,
@@ -73,9 +75,10 @@ impl std::fmt::Debug for TurnSession {
 impl TurnSession {
     /// Hold `run`'s open turns. The run must wait on one, and be one the host
     /// it is attached to drives.
-    pub(crate) fn open(run: BoundRun) -> Result<Self, SkillRunError> {
+    pub(crate) fn open(run: BoundRun, by: runx_contracts::Actor) -> Result<Self, SkillRunError> {
         let session = Self {
             run,
+            by,
             driver: Mutex::new(()),
             in_flight: Mutex::new(BTreeSet::new()),
             settled: Condvar::new(),
@@ -263,6 +266,7 @@ impl TurnSession {
         let _driver = self.lock(&self.driver);
         let mut host = RunHost::acting(TurnAct {
             turn: turn.to_owned(),
+            by: self.by.clone(),
             action: TurnAction::Settle,
         })
         .in_session(Arc::clone(&self.stops), &self.shared, self.in_flight_now());
@@ -283,6 +287,7 @@ impl TurnSession {
         in_flight.remove(executing);
         let mut host = RunHost::acting(TurnAct {
             turn: turn.to_owned(),
+            by: self.by.clone(),
             action: TurnAction::Continue { answer, apart },
         })
         .in_session(Arc::clone(&self.stops), &self.shared, in_flight);
@@ -320,6 +325,7 @@ impl TurnSession {
     ) -> Result<crate::execution::engine::turn::ExecutedCall, SkillRunError> {
         let mut host = RunHost::acting(TurnAct {
             turn: turn.to_owned(),
+            by: self.by.clone(),
             action: TurnAction::Execute(Box::new(admitted)),
         })
         .in_session(Arc::clone(&self.stops), &self.shared, self.in_flight_now());
@@ -344,6 +350,7 @@ impl TurnSession {
     ) -> Result<(TurnActed, RunResult), SkillRunError> {
         let mut host = RunHost::acting(TurnAct {
             turn: turn.to_owned(),
+            by: self.by.clone(),
             action,
         })
         .in_session(Arc::clone(&self.stops), &self.shared, self.in_flight_now());
@@ -435,9 +442,12 @@ mod tests {
             .digest;
         Ok(LocalOrchestrator::default().resume(&ResumeRequest {
             run_id: run_id.to_owned(),
-            answers: serde_json::from_value(serde_json::json!({
-                lane: { address: { "request_digest": digest, "value": value } }
-            }))?,
+            answers: crate::execution::orchestrator::Answers {
+                document: serde_json::from_value(serde_json::json!({
+                    lane: { address: { "request_digest": digest, "value": value } }
+                }))?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -454,11 +464,14 @@ mod tests {
         let (run_id, log) = paused_with_unsettled_call(root)?;
         LocalOrchestrator::default().resume(&ResumeRequest {
             run_id,
-            answers: ResumeDocument {
-                close: Some(RunClose {
-                    outcome: CloseOutcome::Superseded,
-                }),
-                ..ResumeDocument::default()
+            answers: crate::execution::orchestrator::Answers {
+                document: ResumeDocument {
+                    close: Some(RunClose {
+                        outcome: CloseOutcome::Superseded,
+                    }),
+                    ..ResumeDocument::default()
+                },
+                by: runx_contracts::Answerers::terminal("person".into()),
             },
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
@@ -495,7 +508,10 @@ mod tests {
             LocalOrchestrator::default()
                 .resume(&ResumeRequest {
                     run_id: run_id.clone(),
-                    answers: serde_json::from_value(document)?,
+                    answers: crate::execution::orchestrator::Answers {
+                        document: serde_json::from_value(document)?,
+                        by: runx_contracts::Answerers::terminal("person".into()),
+                    },
                     receipt_dir: Some(root.join("receipts")),
                     env: env(root),
                     cwd: root.to_path_buf(),
@@ -536,6 +552,7 @@ mod tests {
         let (run_id, log) = paused_with_unsettled_call(root)?;
         let session = LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id,
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -658,6 +675,7 @@ mod tests {
 
         let session = LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -798,6 +816,7 @@ mod tests {
             .to_owned();
         let session = LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -822,15 +841,15 @@ mod tests {
             request_id: ask.id.clone(),
             request_digest: ask.digest.clone(),
             value: serde_json::from_value(serde_json::json!({"approved": true}))?,
-            human: true,
+            by: runx_contracts::Actor::person_at_terminal("person".into()),
             input_digest: None,
             gate: None,
         })?;
         let read = crate::execution::run_record::read_run(&env(root), root, &run_id, None)?;
         assert!(read.events.iter().any(|record| matches!(
             &record.event,
-            runx_contracts::RunEventFact::Answered { address, actor: runx_contracts::ResolutionResponseActor::Human, .. }
-                if address.as_str() == "answer/0"
+            runx_contracts::RunEventFact::Answered { address, by, .. }
+                if by.is_person() && address.as_str() == "answer/0"
         )));
         assert_eq!(read.run.state, runx_contracts::RunState::Paused);
 
@@ -839,7 +858,10 @@ mod tests {
             LocalOrchestrator::default()
                 .resume(&ResumeRequest {
                     run_id: run_id.clone(),
-                    answers: serde_json::from_value(document)?,
+                    answers: crate::execution::orchestrator::Answers {
+                        document: serde_json::from_value(document)?,
+                        by: runx_contracts::Answerers::terminal("person".into()),
+                    },
                     receipt_dir: Some(root.join("receipts")),
                     env: env(root),
                     cwd: root.to_path_buf(),
@@ -853,6 +875,7 @@ mod tests {
         assert!(log.admitted()?.is_empty(), "the call used the answer");
         let session = LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -870,6 +893,7 @@ mod tests {
         }))?;
         let session = LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -945,6 +969,7 @@ mod tests {
             .to_owned();
         let session = LocalOrchestrator::default().open_turns(&TurnRequest {
             run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),
@@ -1044,6 +1069,7 @@ mod tests {
         Ok(Arc::new(LocalOrchestrator::default().open_turns(
             &TurnRequest {
                 run_id: run_id.to_owned(),
+                by: runx_contracts::Actor::mcp_agent(),
                 receipt_dir: Some(root.join("receipts")),
                 env: env(root),
                 cwd: root.to_path_buf(),
@@ -1154,9 +1180,12 @@ mod tests {
             .digest;
         LocalOrchestrator::default().resume(&ResumeRequest {
             run_id: run_id.clone(),
-            answers: serde_json::from_value(serde_json::json!({
-                "approvals": {"answer/0/tool": {"request_digest": digest, "approved": true}}
-            }))?,
+            answers: crate::execution::orchestrator::Answers {
+                document: serde_json::from_value(serde_json::json!({
+                    "approvals": {"answer/0/tool": {"request_digest": digest, "approved": true}}
+                }))?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
             receipt_dir: Some(root.join("receipts")),
             env: env(root),
             cwd: root.to_path_buf(),

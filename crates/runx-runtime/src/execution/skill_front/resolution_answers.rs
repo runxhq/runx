@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use runx_contracts::{
-    JsonObject, JsonValue, PurchaseMethod, ResolutionRequest, ResumeDocument, StandingApproval,
+    Actor, Answerers, JsonObject, JsonValue, PurchaseMethod, ResolutionRequest, ResumeDocument,
+    StandingApproval,
 };
 
 use super::{SkillRunError, invalid};
@@ -16,24 +17,48 @@ use crate::execution::run_record::{Answer, PendingRequest};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ResolutionAnswers {
     entries: BTreeMap<String, Entry>,
-    /// The person's new standing approvals, when this host brings them.
-    standing: Option<Vec<StandingApproval>>,
+    /// The person's new standing approvals, when this host brings them,
+    /// and the person who gave them.
+    standing: Option<(Vec<StandingApproval>, Actor)>,
 }
 
 #[derive(Clone, Debug)]
 struct Entry {
     digest: String,
     value: JsonValue,
-    human: bool,
+    /// Who gave it: the channel's person under approvals, its agent under
+    /// answers.
+    by: Actor,
     /// Brought by this host and not yet in the run's record.
     brought: bool,
 }
 
+impl Entry {
+    /// Whether it's a person's decision, not an agent's answer.
+    fn decided(&self) -> bool {
+        self.by.is_person()
+    }
+}
+
 impl ResolutionAnswers {
-    pub(super) fn from_document(document: ResumeDocument) -> Result<Self, SkillRunError> {
+    /// `document`'s entries, each by whom `by` says its lane comes from:
+    /// a decision under approvals from the channel's person, refused when
+    /// the channel carries none, and an answer from its agent.
+    pub(super) fn from_document(
+        document: ResumeDocument,
+        by: &Answerers,
+    ) -> Result<Self, SkillRunError> {
         for approval in document.standing_approvals.iter().flatten() {
             approval.check().map_err(invalid)?;
         }
+        let person = || {
+            by.person.clone().ok_or_else(|| {
+                invalid(format!(
+                    "{} can't carry a person's decision: the person answers at their terminal, with `runx resume`",
+                    by.agent
+                ))
+            })
+        };
         let mut entries = document
             .answers
             .into_iter()
@@ -41,7 +66,7 @@ impl ResolutionAnswers {
                 let entry = Entry {
                     digest: answer.request_digest.into_string(),
                     value: answer.value,
-                    human: false,
+                    by: by.agent.clone(),
                     brought: true,
                 };
                 (address, entry)
@@ -75,7 +100,7 @@ impl ResolutionAnswers {
             let entry = Entry {
                 digest: approval.request_digest.into_string(),
                 value,
-                human: true,
+                by: person()?,
                 brought: true,
             };
             if entries.insert(address.clone(), entry).is_some() {
@@ -84,10 +109,11 @@ impl ResolutionAnswers {
                 )));
             }
         }
-        Ok(Self {
-            entries,
-            standing: document.standing_approvals,
-        })
+        let standing = match document.standing_approvals {
+            Some(approvals) => Some((approvals, person()?)),
+            None => None,
+        };
+        Ok(Self { entries, standing })
     }
 
     /// Keep only the entries that answer a request the run waits on now, by
@@ -122,7 +148,7 @@ impl ResolutionAnswers {
                     answer.request_id == *address
                         && answer.request_digest == entry.digest
                         && answer.value == entry.value
-                        && answer.human == entry.human
+                        && answer.by.is_person() == entry.decided()
                 })
         });
     }
@@ -145,30 +171,34 @@ impl ResolutionAnswers {
             .map(|entry| &entry.value)
     }
 
-    pub(super) fn is_human_approval(&self, address: &str) -> bool {
-        self.entries.get(address).is_some_and(|entry| entry.human)
+    /// Who gave the entry at `address`.
+    pub(super) fn by(&self, address: &str) -> Option<&Actor> {
+        self.entries.get(address).map(|entry| &entry.by)
     }
 
     /// Whether this host brings agent work, not only a person's decisions.
     pub(super) fn answers_agents(&self) -> bool {
         self.entries
             .values()
-            .any(|entry| entry.brought && !entry.human)
+            .any(|entry| entry.brought && !entry.decided())
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.standing.is_none()
     }
 
-    /// The person's new standing approvals this host brings.
-    pub(super) fn standing(&self) -> Option<&[StandingApproval]> {
-        self.standing.as_deref()
+    /// The person's new standing approvals this host brings, and who gave
+    /// them.
+    pub(super) fn standing(&self) -> Option<(&[StandingApproval], &Actor)> {
+        self.standing
+            .as_ref()
+            .map(|(approvals, by)| (approvals.as_slice(), by))
     }
 
-    /// Approve the request at `address` for the person, as a standing
-    /// approval they just granted covers it; a decision this host brings for
-    /// it stands instead.
-    pub(super) fn grant(&mut self, address: &str, digest: &str) {
+    /// Approve the request at `address` for `by`, as a standing approval
+    /// they just granted covers it; a decision this host brings for it
+    /// stands instead.
+    pub(super) fn grant(&mut self, address: &str, digest: &str, by: &Actor) {
         self.entries
             .entry(address.to_owned())
             .or_insert_with(|| Entry {
@@ -180,7 +210,7 @@ impl ResolutionAnswers {
                         JsonValue::String("a standing approval covers it".to_owned()),
                     ),
                 ])),
-                human: true,
+                by: by.clone(),
                 brought: true,
             });
     }
@@ -233,7 +263,7 @@ impl ResolutionAnswers {
                 Some(entry)
                     if entry.digest == answer.request_digest
                         && entry.value == answer.value
-                        && entry.human == answer.human =>
+                        && entry.decided() == answer.by.is_person() =>
                 {
                     entry.brought = false;
                 }
@@ -245,7 +275,7 @@ impl ResolutionAnswers {
                         Entry {
                             digest: answer.request_digest,
                             value: answer.value,
-                            human: answer.human,
+                            by: answer.by,
                             brought: false,
                         },
                     );
@@ -261,12 +291,12 @@ impl ResolutionAnswers {
     pub(super) fn brought(&self) -> Vec<Answer> {
         self.entries
             .iter()
-            .filter(|(_, entry)| entry.brought && entry.human)
+            .filter(|(_, entry)| entry.brought && entry.decided())
             .map(|(address, entry)| Answer {
                 request_id: address.clone(),
                 request_digest: entry.digest.clone(),
                 value: entry.value.clone(),
-                human: entry.human,
+                by: entry.by.clone(),
                 input_digest: None,
                 gate: None,
             })
@@ -289,18 +319,20 @@ fn check_lane(
         ResolutionRequest::Approval { .. }
         | ResolutionRequest::Retry { .. }
         | ResolutionRequest::Purchase { .. }
-            if !entry.human =>
+            if !entry.decided() =>
         {
             Err(invalid(format!(
-                "{address} is a person's to answer: only an entry under approvals carries a host-attested human decision"
+                "{address} is a person's to answer, under approvals, and this came from {}",
+                entry.by
             )))
         }
-        ResolutionRequest::Turn { .. } if entry.human => Err(invalid(format!(
+        ResolutionRequest::Turn { .. } if entry.decided() => Err(invalid(format!(
             "{address} is an agent's to answer, under answers"
         ))),
         // Questions are the person's, answered against them.
-        ResolutionRequest::Input { .. } if !entry.human => Err(invalid(format!(
-            "{address} is a person's to answer: only an entry under approvals carries a host-attested human decision"
+        ResolutionRequest::Input { .. } if !entry.decided() => Err(invalid(format!(
+            "{address} is a person's to answer, under approvals, and this came from {}",
+            entry.by
         ))),
         ResolutionRequest::Input { questions, .. } => {
             runx_contracts::check_answer(questions, &entry.value)
@@ -378,7 +410,11 @@ mod tests {
     fn answers(value: serde_json::Value) -> Result<ResolutionAnswers, String> {
         let document: ResumeDocument =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
-        ResolutionAnswers::from_document(document).map_err(|error| error.to_string())
+        ResolutionAnswers::from_document(
+            document,
+            &runx_contracts::Answerers::terminal("person".into()),
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn waiting(address: &str, digest: &str, request: ResolutionRequest) -> PendingRequest {
@@ -420,6 +456,38 @@ mod tests {
         }
     }
 
+    /// Who an entry is from is the channel's to say, never the document's:
+    /// an agent's answer from its agent, a decision from its person, and a
+    /// decision on a channel that carries no person refused.
+    #[test]
+    fn each_lane_is_whom_the_channel_says_and_a_decision_needs_a_person() -> Result<(), String> {
+        let document = |value: serde_json::Value| -> Result<ResumeDocument, String> {
+            serde_json::from_value(value).map_err(|error| error.to_string())
+        };
+        let turn = document(serde_json::json!({
+            "answers": {"draft": {"request_digest": "sha256:a", "value": "done"}}
+        }))?;
+        let on_mcp = ResolutionAnswers::from_document(turn, &runx_contracts::Answerers::mcp())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            on_mcp.by("draft"),
+            Some(&runx_contracts::Actor::mcp_agent())
+        );
+
+        let decision = document(serde_json::json!({
+            "approvals": {"send.approval": {"request_digest": "sha256:b", "approved": true}}
+        }))?;
+        let refused = ResolutionAnswers::from_document(decision, &runx_contracts::Answerers::mcp())
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            refused.contains("can't carry a person's decision"),
+            "{refused}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn an_entry_answers_only_the_request_it_is_bound_to() -> Result<(), String> {
         let bound = answers(serde_json::json!({
@@ -428,8 +496,16 @@ mod tests {
         }))?;
         assert!(bound.get("draft", "sha256:a").is_some());
         assert!(bound.get("draft", "sha256:changed").is_none());
-        assert!(bound.is_human_approval("send.approval"));
-        assert!(!bound.is_human_approval("draft"));
+        assert!(
+            bound
+                .by("send.approval")
+                .is_some_and(runx_contracts::Actor::is_person)
+        );
+        assert!(
+            !bound
+                .by("draft")
+                .is_some_and(runx_contracts::Actor::is_person)
+        );
         assert!(bound.answers_agents());
         Ok(())
     }
@@ -630,7 +706,7 @@ mod tests {
             value: runx_contracts::JsonValue::Object(
                 [("approved".to_owned(), runx_contracts::JsonValue::Bool(true))].into(),
             ),
-            human: true,
+            by: runx_contracts::Actor::person_at_terminal("person".into()),
             input_digest: None,
             gate: None,
         };

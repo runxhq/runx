@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use runx_contracts::{
     ExecutionEvent, JsonValue, ReferenceType, ResolutionRequest, ResolutionResponse,
-    ResolutionResponseActor,
 };
 use runx_runtime::adapters::process_tool::ProcessToolAdapter;
 use runx_runtime::{Host, Runtime, RuntimeError};
@@ -235,7 +234,7 @@ impl Host for ApprovalHost {
         _request: ResolutionRequest,
     ) -> Result<Option<ResolutionResponse>, RuntimeError> {
         Ok(Some(ResolutionResponse {
-            actor: ResolutionResponseActor::Human,
+            by: runx_contracts::Actor::person_at_terminal("person".into()),
             payload: JsonValue::Bool(self.approved),
         }))
     }

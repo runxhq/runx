@@ -120,7 +120,10 @@ fn answer(
     )?;
     let sealed = orchestrator(root)?.resume(&runx_runtime::ResumeRequest {
         run_id,
-        answers,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(root.join("receipts")),
         env: env(root),
         cwd: root.to_path_buf(),
@@ -678,7 +681,10 @@ fn decide_change(
     )
     .resume(&runx_runtime::ResumeRequest {
         run_id,
-        answers,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
         receipt_dir: Some(root.join("receipts")),
         env: environment,
         cwd: root.to_path_buf(),

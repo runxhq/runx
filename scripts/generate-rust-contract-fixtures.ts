@@ -241,7 +241,7 @@ function buildHostProtocolFixtures(): readonly ContractFixture[] {
     hostFixture("resolution-approval-request", "resolution_request", approvalResolutionRequest()),
     hostFixture("resolution-turn-request", "resolution_request", turnResolutionRequest()),
     hostFixture("resolution-response", "resolution_response", {
-      actor: "human",
+      by: { kind: "person", id: "person_1", client: "terminal", proof: "local_user" },
       payload: {
         answer: "Proceed",
       },

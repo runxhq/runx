@@ -17,8 +17,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
     ArtifactLabels, CallRead, CallReadEntry, CallReadSchema, CallTarget, JsonObject, JsonValue,
-    LoadedPackage, ResolutionRequest, ResolutionResponseActor, RunCallOutcome, RunEventFact,
-    RunEventRecord, RunHold, RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
+    LoadedPackage, ResolutionRequest, RunCallOutcome, RunEventFact, RunEventRecord, RunHold,
+    RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -669,20 +669,18 @@ fn project(
         RunEvent::Sealed(sealed) => RunEventFact::Sealed {
             outcome: sealed.outcome,
             receipt_id: sealed.receipt_id.into(),
+            closed_by: sealed.closed_by,
         },
         RunEvent::Standing(standing) => RunEventFact::Standing {
             approvals: standing.approvals,
+            by: standing.by,
         },
         RunEvent::Consumed(_) => return Ok(None),
         RunEvent::Answered(answered) => RunEventFact::Answered {
             address: answered.request_id.into(),
             request_digest: answered.request_digest.into(),
             answer_digest: answered.value.into(),
-            actor: if answered.human {
-                ResolutionResponseActor::Human
-            } else {
-                ResolutionResponseActor::Agent
-            },
+            by: answered.by,
         },
     };
     Ok(Some(RunEventRecord {

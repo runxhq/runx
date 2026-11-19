@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::{
-    ApprovalGate, ExecutionEvent, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse,
-    ResolutionResponseActor, sha256_prefixed,
+    Actor, ApprovalGate, ExecutionEvent, JsonObject, JsonValue, ResolutionRequest,
+    ResolutionResponse, sha256_prefixed,
 };
 use thiserror::Error;
 
@@ -13,14 +13,14 @@ pub enum ApprovalError {
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
     #[error(
-        "approval response payload from {actor:?} must be a boolean or {{approved: bool, reason?: string}}, got {payload_type}"
+        "approval response payload from {by} must be a boolean or {{approved: bool, reason?: string}}, got {payload_type}"
     )]
     NonBooleanPayload {
-        actor: ResolutionResponseActor,
+        by: Actor,
         payload_type: &'static str,
     },
-    #[error("approval response must come from a host-attested human, got {actor:?}")]
-    HumanApprovalRequired { actor: ResolutionResponseActor },
+    #[error("only a person decides an approval, and this came from {by}")]
+    PersonRequired { by: Actor },
     #[error("approval gate serialization failed while {context}: {source}")]
     Json {
         context: String,
@@ -32,13 +32,13 @@ pub enum ApprovalError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalResolution {
     Approved {
-        actor: ResolutionResponseActor,
+        by: Actor,
         idempotency_key: String,
         reason: Option<String>,
     },
     /// A person said no.
     Declined {
-        actor: ResolutionResponseActor,
+        by: Actor,
         idempotency_key: String,
         reason: Option<String>,
     },
@@ -58,9 +58,10 @@ impl ApprovalResolution {
     }
 
     #[must_use]
-    pub fn actor(&self) -> Option<&ResolutionResponseActor> {
+    /// Who decided it.
+    pub fn by(&self) -> Option<&Actor> {
         match self {
-            Self::Approved { actor, .. } | Self::Declined { actor, .. } => Some(actor),
+            Self::Approved { by, .. } | Self::Declined { by, .. } => Some(by),
             Self::Pending { .. } => None,
         }
     }
@@ -205,7 +206,7 @@ pub(crate) fn carry_payload(
 
 #[derive(Clone, Debug)]
 struct CachedApproval {
-    actor: ResolutionResponseActor,
+    by: Actor,
     approved: bool,
     reason: Option<String>,
 }
@@ -213,22 +214,22 @@ struct CachedApproval {
 impl CachedApproval {
     // The single choke point for an approval decision. The boolean stays the
     // decision: a bare `true`/`false` or
-    // `{ "approved": bool, "reason"?: string }` from the host-attested human
-    // lane is accepted. Agent provenance and every other shape (including an
-    // object whose `approved` is not strictly a boolean) fail closed.
+    // `{ "approved": bool, "reason"?: string }` from a person is accepted.
+    // Anyone else, and every other shape (including an object whose
+    // `approved` is not strictly a boolean), fails closed.
     fn from_response(response: ResolutionResponse) -> Result<Self, ApprovalError> {
         let payload_type = payload_type(&response.payload);
-        let actor = response.actor;
-        if actor != ResolutionResponseActor::Human {
-            return Err(ApprovalError::HumanApprovalRequired { actor });
+        let by = response.by;
+        if !by.is_person() {
+            return Err(ApprovalError::PersonRequired { by });
         }
         let reject = || ApprovalError::NonBooleanPayload {
-            actor: actor.clone(),
+            by: by.clone(),
             payload_type,
         };
         match response.payload {
             JsonValue::Bool(approved) => Ok(Self {
-                actor,
+                by,
                 approved,
                 reason: None,
             }),
@@ -244,7 +245,7 @@ impl CachedApproval {
                     Some(_) => return Err(reject()),
                 };
                 Ok(Self {
-                    actor,
+                    by,
                     approved: *approved,
                     reason,
                 })
@@ -256,13 +257,13 @@ impl CachedApproval {
     fn resolution(&self, idempotency_key: String) -> ApprovalResolution {
         if self.approved {
             ApprovalResolution::Approved {
-                actor: self.actor.clone(),
+                by: self.by.clone(),
                 idempotency_key,
                 reason: self.reason.clone(),
             }
         } else {
             ApprovalResolution::Declined {
-                actor: self.actor.clone(),
+                by: self.by.clone(),
                 idempotency_key,
                 reason: self.reason.clone(),
             }
@@ -284,10 +285,7 @@ fn resolved_event(
     approval: &CachedApproval,
 ) -> ExecutionEvent {
     let mut data = event_data(id, gate, idempotency_key);
-    data.insert(
-        "actor".to_owned(),
-        JsonValue::String(actor_name(&approval.actor)),
-    );
+    data.insert("by".to_owned(), actor_value(&approval.by));
     data.insert("approved".to_owned(), JsonValue::Bool(approval.approved));
     if let Some(reason) = &approval.reason {
         data.insert("reason".to_owned(), JsonValue::String(reason.clone()));
@@ -320,11 +318,9 @@ fn event_data(id: &str, gate: &ApprovalGate, idempotency_key: &str) -> JsonObjec
     data
 }
 
-fn actor_name(actor: &ResolutionResponseActor) -> String {
-    match actor {
-        ResolutionResponseActor::Human => "human".to_owned(),
-        ResolutionResponseActor::Agent => "agent".to_owned(),
-    }
+/// An actor as an event's data holds it.
+pub(crate) fn actor_value(by: &Actor) -> JsonValue {
+    JsonValue::from_serialize(by).unwrap_or(JsonValue::Null)
 }
 
 fn payload_type(payload: &JsonValue) -> &'static str {

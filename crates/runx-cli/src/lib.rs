@@ -19,6 +19,7 @@ pub mod login;
 pub mod loops;
 pub mod mcp;
 pub mod notarize;
+mod person;
 pub mod process;
 pub mod registry;
 pub mod resume;
