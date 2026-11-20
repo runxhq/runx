@@ -991,10 +991,16 @@ where
         let Some(known) = at(recorded, call.position) else {
             continue;
         };
+        // What a call asks of reuse is part of the call: the record's ask,
+        // not how it was answered, is what the script must ask again.
+        let asked = |reuse: Option<&runx_contracts::RunCallReuse>| {
+            reuse.map(|reuse| (reuse.max_age_seconds, reuse.model.clone()))
+        };
         let same = match ledger_call(ledger, &call.target) {
             Ok(Some((target, input, context))) => {
                 known.target == target
                     && digest(&known.input, &known.context)? == digest(&input, &context)?
+                    && asked(known.reuse.as_ref()) == asked(reuse(&call.target).as_ref())
             }
             Ok(None) | Err(_) => false,
         };
