@@ -315,7 +315,7 @@ is given only what its `calls` names, so a step that should only interpret
 supplied inputs names no calls.
 `ask_human` takes `{reason}`, a yes or no, or `{questions}`: one to three, each
 `{id, prompt, options?: [{label, detail?}], free_text?, required?}` with at most
-four options, the recommended first; a question without options takes text.
+eight options, the recommended first; a question without options takes text.
 `script` takes `{source, inputs?}`: one ECMAScript module, which imports
 nothing, whose default export, `export default async function (ctx, inputs)`,
 runs and returns the call's result, an object; one that throws or returns

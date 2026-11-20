@@ -2361,10 +2361,14 @@ where
 /// The gate type of an ask that puts questions to the person.
 pub(super) const QUESTIONS_GATE: &str = "questions";
 
+/// The most options a question offers: what a person reads at a glance, a
+/// week's days among it.
+pub(super) const MOST_OPTIONS: usize = 8;
+
 /// The questions an ask carries, as the agent states them: one to three,
 /// each `{id, prompt, options?: [{label, detail?}], free_text?, required?}`
-/// with at most four options, the recommended first, and free text where it
-/// offers none.
+/// with at most [`MOST_OPTIONS`] options, the recommended first, and free
+/// text where it offers none.
 pub(super) fn ask_questions(value: &JsonValue) -> Result<Vec<runx_contracts::Question>, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -2398,11 +2402,11 @@ pub(super) fn ask_questions(value: &JsonValue) -> Result<Vec<runx_contracts::Que
             let prompt =
                 runx_contracts::schema::NonEmptyString::new(question.prompt.trim().to_owned())
                     .ok_or_else(|| format!("question {id} has a prompt"))?;
-            if question.options.len() > 4 {
+            if question.options.len() > MOST_OPTIONS {
                 // The refusal says the way on: a model that splits its
                 // choices across questions asks the person to answer twice.
                 return Err(format!(
-                    "question {id} offers at most four options: keep it one question, offer the four likeliest and set free_text so any other answer is the person's own words, or offer none and let them write it"
+                    "question {id} offers at most {MOST_OPTIONS} options: keep it one question, offer the likeliest and set free_text so any other answer is the person's own words, or offer none and let them write it"
                 ));
             }
             let mut labels = std::collections::BTreeSet::new();
@@ -2788,12 +2792,15 @@ methods:
 mod asks {
     use runx_contracts::JsonValue;
 
-    /// A question takes at most four options, and its refusal says how to
-    /// ask what has more: one question, with the person's own words open.
+    /// A question takes a week's days and no more than eight options, and
+    /// its refusal says how to ask what has more: one question, with the
+    /// person's own words open.
     #[test]
-    fn a_question_past_four_options_is_refused_with_the_way_to_ask_it()
+    fn a_question_past_its_most_options_is_refused_with_the_way_to_ask_it()
     -> Result<(), Box<dyn std::error::Error>> {
-        let days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+        let days = [
+            "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Any", "None",
+        ];
         let asked = |options: &[&str], free_text: bool| -> Result<JsonValue, serde_json::Error> {
             serde_json::from_value(serde_json::json!([{
                 "id": "day",
@@ -2806,11 +2813,11 @@ mod asks {
             .err()
             .ok_or("five options were taken")?;
         assert!(
-            refused.contains("at most four options") && refused.contains("free_text"),
+            refused.contains("at most 8 options") && refused.contains("free_text"),
             "{refused}"
         );
-        let taken = super::ask_questions(&asked(&days[..4], true)?)?;
-        assert_eq!(taken[0].options.len(), 4);
+        let taken = super::ask_questions(&asked(&days[..7], true)?)?;
+        assert_eq!(taken[0].options.len(), 7);
         assert!(taken[0].free_text);
         Ok(())
     }

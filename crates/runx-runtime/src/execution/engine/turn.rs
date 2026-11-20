@@ -3527,7 +3527,7 @@ where
         if allowance.asks {
             tools.push(offered(
                 "ask_human",
-                "Ask the human: a yes or no on your reason, or one to three questions, each with up to four options (the recommended first) and free text where it allows. The call stays pending until they answer."
+                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows. The call stays pending until they answer."
                     .to_owned(),
                 ask_schema()?,
                 CallTarget::Ask,
@@ -4005,7 +4005,7 @@ fn ask_schema() -> Result<JsonObject, RuntimeError> {
                         "prompt": text,
                         "options": {
                             "type": "array",
-                            "maxItems": 4,
+                            "maxItems": super::step_handlers::MOST_OPTIONS,
                             "items": {
                                 "type": "object",
                                 "additionalProperties": false,
