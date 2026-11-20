@@ -32,19 +32,24 @@ pub(crate) struct ClaimId {
     pub version: u64,
 }
 
-/// What an effect under a claim is: the act the claim was made for.
+/// What an effect under a claim is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Role {
+    /// The act the claim was made for.
     Act,
+    /// The append to its package's own store a write makes before its act,
+    /// recording the decision it carries out (`operation/claim.rs`).
+    Append,
 }
 
 impl Role {
-    const ALL: [Self; 1] = [Self::Act];
+    const ALL: [Self; 2] = [Self::Act, Self::Append];
 
     fn name(self) -> &'static str {
         match self {
             Self::Act => "act",
+            Self::Append => "append",
         }
     }
 }

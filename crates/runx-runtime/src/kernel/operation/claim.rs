@@ -109,8 +109,10 @@ impl OperationEffect {
                 step: &step,
                 inputs: &step.inputs,
                 held_by_effects: false,
-                // The append is its own effect, not the act the run claimed.
-                claim: None,
+                // The append is its own effect under the run's claim.
+                claim: request
+                    .claim
+                    .map(|(claim, _)| (claim, crate::kernel::link::Role::Append)),
                 ..request
             })?
             .ok_or_else(|| state("the claim's append is an operation"))?;

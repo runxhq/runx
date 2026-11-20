@@ -222,9 +222,10 @@ pub struct EffectStepRequest<'a> {
     pub clock: &'a crate::RunClock,
     /// How a claimed step whose run stopped is taken further, when it is.
     pub(crate) reconciliation: Option<Reconciliation>,
-    /// The run's claim the step reaches the world under: its act's attempt
-    /// is linked to it, and recovery reads that link first.
-    pub(crate) claim: Option<&'a crate::kernel::link::ClaimId>,
+    /// The run's claim the step reaches the world under, and the role this
+    /// effect has under it: its attempt is linked to it, and recovery reads
+    /// that link first.
+    pub(crate) claim: Option<(&'a crate::kernel::link::ClaimId, crate::kernel::link::Role)>,
     /// The person's approval of this call as they revised it, when it's the
     /// revised call admitted again.
     pub(crate) revision: Option<&'a Revision>,

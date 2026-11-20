@@ -600,7 +600,10 @@ impl Fixture {
                 chain,
                 clock: &crate::RunClock::System,
                 reconciliation: self.reconciliation,
-                claim: self.claim.as_ref(),
+                claim: self
+                    .claim
+                    .as_ref()
+                    .map(|claim| (claim, crate::kernel::link::Role::Act)),
                 revision: None,
             })
             .map(|admission| admission.expect("an operation step is owned by the effect"))
@@ -4383,6 +4386,68 @@ fn a_read_fingerprints_the_credential_it_presented() {
 /// (the loop contract's E7), after its approval and before anything is sent:
 /// a record that moved while the person decided refuses the post unsent, and
 /// one that stands takes the claim as its next event and the post goes.
+/// A write made under a run's claim links both of its effects there, each
+/// under its own role: the append recording its decision and the act.
+#[test]
+fn a_writes_own_append_and_its_act_are_each_linked_to_the_runs_claim() -> Result<(), String> {
+    use crate::kernel::link::{ClaimId, Role, entries};
+    let mut fixture = Fixture::new(&["channel.post", "channel.post.read"]);
+    let claim = ClaimId {
+        stream: "run-1".to_owned(),
+        version: 3,
+    };
+    fixture.claim = Some(claim.clone());
+    let chain = [crate::identity::ChainLink {
+        package: runx_contracts::PackagePattern::new("project:deals").ok_or("a package")?,
+        owner: "project:deals".to_owned(),
+        root: fixture.root.path().to_path_buf(),
+        digest: format!("sha256:{}", "0".repeat(64)),
+    }];
+    let inputs: JsonObject = serde_json::from_value(serde_json::json!({
+        "inputs": {"channel_locator": "chat://T123/C456", "text": "deal moved on"},
+        "idempotency_key": "post-1",
+        "claim": {"stream": "deals", "key": "d1", "expected_version": 0, "type": "deal.sending", "data": {"by": "post-1"}},
+    }))
+    .map_err(|error| error.to_string())?;
+    let admission = fixture
+        .admit_from("claimed_post", &inputs, None, false, &chain)
+        .map_err(|error| error.to_string())?;
+    let mut host = Approver::new(Some(runx_contracts::Actor::person_at_terminal(
+        "person".into(),
+    )));
+    let EffectPreparationOutcome::Ready(admission) = fixture
+        .prepare("claimed_post", admission, &mut host)
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("the post still waits".to_owned());
+    };
+    let context = admission
+        .context::<OperationAdmission>()
+        .ok_or("an operation admission")?;
+    execute(
+        context,
+        "claimed_post",
+        &fixture.env,
+        fixture.root.path(),
+        &NoTools,
+        &mut None,
+    )
+    .map_err(|error| format!("{error:?}"))?;
+    let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(
+        &fixture.env,
+        fixture.root.path(),
+    ))
+    .map_err(|error| error.to_string())?;
+    let act = entries(&store, &claim, Role::Act).map_err(|error| error.to_string())?;
+    let append = entries(&store, &claim, Role::Append).map_err(|error| error.to_string())?;
+    assert_eq!((act.len(), append.len()), (1, 1), "{act:?} {append:?}");
+    assert_ne!(
+        act[0].custody, append[0].custody,
+        "each is its own act in custody"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_claim_is_made_after_approval_and_a_moved_record_refuses_the_write_unsent() -> Result<(), String>
 {

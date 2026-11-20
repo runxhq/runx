@@ -217,9 +217,9 @@ pub(crate) struct Attempt<'a> {
     pub admitted_at: u64,
     /// The stream version the attempt's sequence opened from.
     pub sequence: u64,
-    /// The run's claim the attempt is made under, which its link names in
-    /// the attempt's own batch.
-    pub claim: Option<&'a ClaimId>,
+    /// The run's claim the attempt is made under, and its role there, which
+    /// its link names in the attempt's own batch.
+    pub claim: Option<(&'a ClaimId, Role)>,
     /// What it goes with that recovery reads back as recorded.
     pub pinned: Pinned,
 }
@@ -513,11 +513,11 @@ impl EffectCustody {
         {
             batch.push(append);
         }
-        if let Some(claim) = attempt.claim {
+        if let Some((claim, role)) = attempt.claim {
             batch.push(super::link::attempted(
                 &self.store,
                 claim,
-                Role::Act,
+                role,
                 &Entry {
                     custody: self.key.clone(),
                     attempted: attempt.admitted_at + 1,
@@ -700,19 +700,19 @@ impl EffectCustody {
         Ok(followed)
     }
 
-    /// Link `claim` to the attempt `pending`, made under another claim: a
-    /// claim that takes an attempt already in custody further binds itself
-    /// to it before anything moves.
+    /// Link `claim`'s `role` to the attempt `pending`, made under another
+    /// claim: a claim that takes an attempt already in custody further binds
+    /// itself to it before anything moves.
     pub(crate) fn join(
         &self,
-        claim: &ClaimId,
+        (claim, role): (&ClaimId, Role),
         pending: &Pending,
         sequence: u64,
     ) -> Result<(), CustodyError> {
         let append = super::link::attempted(
             &self.store,
             claim,
-            Role::Act,
+            role,
             &Entry {
                 custody: self.key.clone(),
                 attempted: pending.attempted,

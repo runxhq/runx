@@ -81,9 +81,9 @@ pub(crate) struct Evaluation<'a> {
     pub clock: &'a crate::RunClock,
     /// How a claimed call whose run stopped is taken further, when it is.
     pub reconciliation: Option<crate::effects::Reconciliation>,
-    /// The run's claim the call is made under, whose link recovery reads
-    /// before anything else.
-    pub claim: Option<&'a crate::kernel::link::ClaimId>,
+    /// The run's claim the call is made under, and its role there, whose
+    /// link recovery reads before anything else.
+    pub claim: Option<(&'a ClaimId, Role)>,
 }
 
 /// Whether an admitted call runs now or waits on an approval. A call that
@@ -805,14 +805,14 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             }
             // A claim that takes an attempt it didn't make further is
             // linked to it before anything moves.
-            if let (Some(claim), Some(pending)) = (evaluation.claim, &stands.pending) {
-                let named = super::link::entries(custody.store(), claim, Role::Act)
+            if let (Some((claim, role)), Some(pending)) = (evaluation.claim, &stands.pending) {
+                let named = super::link::entries(custody.store(), claim, role)
                     .map_err(|error| state(&error))?
                     .iter()
                     .any(|entry| entry.attempted == pending.attempted);
                 if !named {
                     custody
-                        .join(claim, pending, stands.sequence)
+                        .join((claim, role), pending, stands.sequence)
                         .map_err(|error| state(&error))?;
                 }
             }
@@ -1048,13 +1048,13 @@ const UNTAKEN: &str = "untaken";
 /// claim with no link yet made no attempt this build can read.
 fn linked(
     custody: &EffectCustody,
-    claim: &ClaimId,
+    (claim, role): (&ClaimId, Role),
     intent_digest: &str,
     reconciliation: Option<crate::effects::Reconciliation>,
 ) -> Result<(), AdmitError> {
     let state = |error: &dyn std::fmt::Display| AdmitError::State(error.to_string());
     let entries =
-        super::link::entries(custody.store(), claim, Role::Act).map_err(|error| state(&error))?;
+        super::link::entries(custody.store(), claim, role).map_err(|error| state(&error))?;
     let Some(entry) = entries.last() else {
         return Ok(());
     };

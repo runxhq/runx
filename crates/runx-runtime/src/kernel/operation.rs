@@ -493,8 +493,9 @@ pub(crate) struct OperationAdmission {
     caller: Option<crate::identity::ChainLink>,
     /// How a claimed call whose run stopped is taken further, when it is.
     reconciliation: Option<crate::effects::Reconciliation>,
-    /// The run's claim the call is made under: its attempt is linked to it.
-    run_claim: Option<crate::kernel::link::ClaimId>,
+    /// The run's claim the call is made under, and its role there: its
+    /// attempt is linked to it.
+    run_claim: Option<(crate::kernel::link::ClaimId, crate::kernel::link::Role)>,
     /// The record the write claims before it acts, when it claims one: an
     /// admitted store append of its own, which settles with the write.
     claim: Option<Box<OperationAdmission>>,
@@ -962,7 +963,7 @@ impl RuntimeEffect for OperationEffect {
             attempt: None,
             caller: request.chain.last().cloned(),
             reconciliation: request.reconciliation,
-            run_claim: request.claim.cloned(),
+            run_claim: request.claim.map(|(claim, role)| (claim.clone(), role)),
             claim,
             step_inputs: request.inputs.clone(),
             revision: request.revision.cloned(),
@@ -1609,7 +1610,10 @@ pub(crate) fn execute(
                 implementation_digest: implementation_digest.as_deref(),
                 admitted_at: admitted.custody_head,
                 sequence: admitted.custody_sequence,
-                claim: context.run_claim.as_ref(),
+                claim: context
+                    .run_claim
+                    .as_ref()
+                    .map(|(claim, role)| (claim, *role)),
                 pinned: Pinned {
                     use_key: admitted.use_key.clone(),
                     spend: admitted.spend.as_ref().map(|spending| Reserved {

@@ -124,7 +124,13 @@ impl RunLog {
     /// under any runx that keeps its store's version (run-across-upgrades
     /// §1), until stored runs prove an act in flight across builds too.
     pub(crate) fn in_flight(&self) -> Result<bool, RunRecordError> {
-        Ok(read::claims(&self.0.store, crate::kernel::store::tree_of(&self.0.run_id))?.unknown > 0)
+        Ok(read::claims(
+            &self.0.store,
+            crate::kernel::store::tree_of(&self.0.run_id),
+            read::Leaving::Anything,
+        )?
+        .unknown
+            > 0)
     }
 }
 

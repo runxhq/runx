@@ -23,8 +23,8 @@ use runx_contracts::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AnswerEvent, CallOutcomeEvent, HoldEvent, RunEvent, RunRecordError, call_input_digest, driven,
-    standing, standing_event, validate_run_id, waiting_requests,
+    AnswerEvent, CallOutcomeEvent, HoldEvent, RunEvent, RunRecordError, SuspendedEvent,
+    call_input_digest, driven, standing, standing_event, validate_run_id, waiting_requests,
 };
 use crate::execution::engine::StepOutcome;
 use crate::kernel::store::{KernelStore, Recorded};
@@ -353,12 +353,28 @@ pub fn changes(
             run_id: run_id.to_owned(),
         });
     }
-    claims(&store, run_id)
+    claims(&store, run_id, Leaving::World)
+}
+
+/// Which claims a count of what a run left takes in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leaving {
+    /// What it left in the workspace or at a provider: a host's judgment of
+    /// what the run did to the world.
+    World,
+    /// That and its package's own store state: whether any act of its is in
+    /// flight, which a claim's own append can be too.
+    Anything,
 }
 
 /// What the tree of run `run_id` changed, by its claims and how each
 /// settled.
-pub(super) fn claims(store: &KernelStore, run_id: &str) -> Result<RunChanges, RunRecordError> {
+pub(super) fn claims(
+    store: &KernelStore,
+    run_id: &str,
+    leaving: Leaving,
+) -> Result<RunChanges, RunRecordError> {
+    let counts = |own_state: bool| !own_state || leaving == Leaving::Anything;
     // Each claim where it was made, its stream, step and attempt, and a
     // call's index: true once it settled done, false while it may have run.
     // A claim that settled as nothing done is dropped.
@@ -390,13 +406,19 @@ pub(super) fn claims(store: &KernelStore, run_id: &str) -> Result<RunChanges, Ru
             let key = event.key;
             match event.recorded.event {
                 RunEvent::Suspended(suspended) => {
-                    let at = (key, suspended.step_id, suspended.attempt, None);
-                    match suspended.hold {
+                    let SuspendedEvent {
+                        step_id,
+                        attempt,
+                        hold,
+                        ..
+                    } = *suspended;
+                    let at = (key, step_id, attempt, None);
+                    match hold {
                         HoldEvent::Claimed {
                             effect: true,
-                            own_state: false,
+                            own_state,
                             ..
-                        } => {
+                        } if counts(own_state) => {
                             claims.insert(at, false);
                         }
                         // The step went to its approval gate: what it claimed
@@ -426,9 +448,9 @@ pub(super) fn claims(store: &KernelStore, run_id: &str) -> Result<RunChanges, Ru
                     match &call.outcome {
                         CallOutcomeEvent::Claimed {
                             effect: true,
-                            own_state: false,
+                            own_state,
                             ..
-                        } => {
+                        } if counts(*own_state) => {
                             claims.insert(at, false);
                         }
                         CallOutcomeEvent::Completed {
