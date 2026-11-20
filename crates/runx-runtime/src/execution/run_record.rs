@@ -56,6 +56,7 @@ pub(crate) mod inbox;
 mod read;
 mod view;
 
+pub use crate::execution::skill_front::answered;
 pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};

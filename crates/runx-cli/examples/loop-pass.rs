@@ -46,7 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Waiting::Person) => Some("person"),
         Some(Waiting::Until(_)) => Some("time"),
         Some(Waiting::Reconciling) => Some("reconciliation"),
-        Some(Waiting::Orphaned | Waiting::Driving | Waiting::Turn) => Some("working"),
+        Some(Waiting::Orphaned | Waiting::Driving | Waiting::Turn | Waiting::Answered) => {
+            Some("working")
+        }
         None => None,
     };
     serde_json::to_writer(

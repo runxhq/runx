@@ -91,6 +91,10 @@ once its inputs are what the method takes.
   It notes that it's running about once a minute, so after sleep, a stop or a
   crash it knows from when it wasn't, and a clock's wake that came due in
   between carries that time (`away`, from and until) as why it's late.
+  An answer the person gave while no driver took it, because runx stopped or
+  replaced itself first, is driven on when it runs again: a loop's run by
+  its pass, any other run as runx starts. `off` and an upgrade wait for a run
+  being driven on, as they wait for a pass.
 
 `runx loops` lists every loop, what waits on the person, and what's next.
 

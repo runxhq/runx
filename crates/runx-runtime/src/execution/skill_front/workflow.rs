@@ -505,22 +505,8 @@ impl BoundRun {
             .inbox
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (read_to, documents) = crate::execution::run_record::inbox::delivered_after(
-            log.store(),
-            log.run_id(),
-            *through,
-        )
-        .map_err(crate::execution::run_record::RunRecordError::from)
-        .map_err(RuntimeError::from)?;
+        let (read_to, answers) = super::waiting_answers(log, *through, waiting)?;
         *through = read_to;
-        let mut answers = ResolutionAnswers::default();
-        for delivery in documents {
-            let mut delivered = ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
-            delivered.retain_waiting(waiting);
-            if delivered.check_waiting(log.run_id(), waiting).is_ok() {
-                answers.absorb(delivered);
-            }
-        }
         Ok(answers)
     }
 

@@ -230,6 +230,45 @@ fn unready_model(loops: &Loops, outages: Vec<(String, String, String)>) -> Vec<U
     }]
 }
 
+/// Every paused run of the workspace that no loop drives, whose person
+/// answered while nothing took the answer: a host that restarted or
+/// replaced itself before its driver did. The host drives these on; the
+/// loops' own runs their passes drive.
+///
+/// # Errors
+///
+/// Returns why a loop's record, a run's record or its inbox couldn't be read.
+pub fn answered_runs(loops: &Loops) -> Result<Vec<String>, LoopError> {
+    let runtime = |error: String| LoopError::Runtime(error);
+    let mut owned = std::collections::BTreeSet::new();
+    for name in loops.names()? {
+        let state = loops.state(&name)?;
+        owned.extend(state.live.map(|live| live.run));
+        owned.extend(state.people.into_values().map(|person| person.run));
+    }
+    let listing = list_runs(
+        &loops.env,
+        &loops.cwd,
+        &RunFilter {
+            state: Some("paused".to_owned()),
+            limit: Some(PAUSED_RUNS),
+            ..RunFilter::default()
+        },
+    )
+    .map_err(|error| runtime(error.to_string()))?;
+    let mut answered = Vec::new();
+    for entry in listing.runs {
+        let run = entry.run_id.to_string();
+        if !owned.contains(&run)
+            && runx_runtime::run_record::answered(&loops.env, &loops.cwd, &run)
+                .map_err(|error| runtime(error.to_string()))?
+        {
+            answered.push(run);
+        }
+    }
+    Ok(answered)
+}
+
 /// Every run of the workspace paused on the person, each with its requests
 /// in full, when it began waiting on each, what the model said asking, and
 /// the calls before it.

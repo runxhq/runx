@@ -123,6 +123,12 @@ pub fn isolate_project(command: &mut Command) {
     command.env("RUNX_PROJECT_DIR", test_project_dir());
 }
 
+/// The project directory this test's isolated commands keep their store
+/// in, for a test that reads or writes it directly.
+pub fn project_dir() -> PathBuf {
+    test_project_dir()
+}
+
 /// Where runx adds the skills this test's isolated commands fetch: its
 /// project directory's added skills (core-shape §6.5).
 pub fn added_skills() -> PathBuf {

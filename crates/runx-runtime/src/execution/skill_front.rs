@@ -155,6 +155,56 @@ pub(crate) fn deliver_answers(
     Ok(RunResult::accepted(run_id))
 }
 
+/// What run `log`'s inbox delivered after version `after` that answers what
+/// it waits on now, `waiting`, and the version read through. A driver
+/// applies these between its actions; a delivery that answers nothing the
+/// run waits on any more is passed over.
+pub(super) fn waiting_answers(
+    log: &crate::execution::run_record::RunLog,
+    after: u64,
+    waiting: &[crate::execution::run_record::PendingRequest],
+) -> Result<(u64, resolution_answers::ResolutionAnswers), SkillRunError> {
+    let (read_to, documents) =
+        crate::execution::run_record::inbox::delivered_after(log.store(), log.run_id(), after)
+            .map_err(crate::execution::run_record::RunRecordError::from)?;
+    let mut answers = resolution_answers::ResolutionAnswers::default();
+    for delivery in documents {
+        let mut delivered =
+            resolution_answers::ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
+        delivered.retain_waiting(waiting);
+        if delivered.check_waiting(log.run_id(), waiting).is_ok() {
+            answers.absorb(delivered);
+        }
+    }
+    Ok((read_to, answers))
+}
+
+/// Whether a person's answer waits in run `run_id`'s inbox for a driver: it
+/// answers what the run waits on now, and nothing has applied it yet. A host
+/// that restarted, or replaced itself, before its driver took an answer finds
+/// the run this way and drives it on.
+///
+/// # Errors
+///
+/// Returns why the run's record or its inbox couldn't be read.
+pub fn answered(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    run_id: &str,
+) -> Result<bool, SkillRunError> {
+    let workspace =
+        WorkspaceEnv::new(env.clone(), cwd.to_path_buf()).map_err(RuntimeError::from)?;
+    let store = crate::kernel::store::KernelStore::for_project(workspace.paths())
+        .map_err(crate::execution::run_record::RunRecordError::from)?;
+    let run_id = crate::execution::run_record::validate_run_id(run_id)?;
+    let log = crate::execution::run_record::RunLog::open(store, run_id)?;
+    let waiting = log.waiting()?;
+    if waiting.is_empty() {
+        return Ok(false);
+    }
+    Ok(!waiting_answers(&log, 0, &waiting)?.1.is_empty())
+}
+
 /// Per-run choices and explicitly shared native host services. Every entry
 /// point retains the same admission, continuation, and receipt semantics.
 /// Omitted services use the normal local runtime defaults.

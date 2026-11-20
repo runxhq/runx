@@ -36,6 +36,9 @@ pub enum Waiting {
     Turn,
     /// An effect whose end is unknown, until custody settles it.
     Reconciling,
+    /// The person answered: their answer waits in the run's inbox for a
+    /// driver, which the pass is when nobody else drives it.
+    Answered,
     /// Its driver is working it.
     Driving,
     /// No driver, and it never suspended: its process died mid-run.
@@ -550,7 +553,7 @@ impl Loops {
         if let Judged::Open(waiting) = &judged {
             let drive_on = match waiting {
                 Waiting::Until(at) => *at <= now,
-                Waiting::Turn | Waiting::Orphaned => true,
+                Waiting::Turn | Waiting::Answered | Waiting::Orphaned => true,
                 _ => false,
             };
             if drive_on {
@@ -662,7 +665,7 @@ impl Loops {
             if let Judged::Open(waiting) = &judged {
                 let drive_on = match waiting {
                     Waiting::Until(at) => *at <= now,
-                    Waiting::Turn | Waiting::Orphaned => true,
+                    Waiting::Turn | Waiting::Answered | Waiting::Orphaned => true,
                     _ => false,
                 };
                 if drive_on {
@@ -731,6 +734,16 @@ impl Loops {
             } else {
                 Waiting::Orphaned
             })),
+            // A driver holds it: whatever it waits on, it's being worked.
+            RunState::Paused if read.run.driven => Ok(Judged::Open(Waiting::Driving)),
+            // The person answered and nothing took it: a host that restarted
+            // or replaced itself before its driver did leaves it so.
+            RunState::Paused
+                if runx_runtime::run_record::answered(&self.env, &self.cwd, run)
+                    .map_err(|error| LoopError::Runtime(error.to_string()))? =>
+            {
+                Ok(Judged::Open(Waiting::Answered))
+            }
             RunState::Paused => {
                 let mut waiting = None;
                 for waited in &read.waiting {
@@ -859,19 +872,21 @@ impl Loops {
     /// that turn.
     fn drive_on(&self, run: &str, bound: &Bound, waiting: &Waiting) -> Result<(), LoopError> {
         let result = match waiting {
-            Waiting::Until(_) | Waiting::Turn => self.orchestrator.resume(&ResumeRequest {
-                run_id: run.to_owned(),
-                answers: runx_runtime::Answers {
-                    document: runx_contracts::ResumeDocument::default(),
-                    by: runx_contracts::Answerers::runx(),
-                },
-                receipt_dir: None,
-                env: self.env.clone(),
-                cwd: self.cwd.clone(),
-                drive: DrivePolicy::unattended(),
-                package_digest: None,
-                closure_digest: None,
-            }),
+            Waiting::Until(_) | Waiting::Turn | Waiting::Answered => {
+                self.orchestrator.resume(&ResumeRequest {
+                    run_id: run.to_owned(),
+                    answers: runx_runtime::Answers {
+                        document: runx_contracts::ResumeDocument::default(),
+                        by: runx_contracts::Answerers::runx(),
+                    },
+                    receipt_dir: None,
+                    env: self.env.clone(),
+                    cwd: self.cwd.clone(),
+                    drive: DrivePolicy::unattended(),
+                    package_digest: None,
+                    closure_digest: None,
+                })
+            }
             _ => self.orchestrator.run_skill_with_binding(
                 &self.continuation(bound, run)?,
                 Some(&bound.method),

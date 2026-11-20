@@ -271,8 +271,9 @@ pub(crate) fn waits_on(loops: &Loops, run: &str) -> Result<(WaitsOn, Option<Stri
         Some(Waiting::Reconciling) => (WaitsOn::Reconciliation, None),
         Some(Waiting::Turn) => (WaitsOn::Turn, None),
         Some(Waiting::Orphaned) => (WaitsOn::Orphaned, None),
-        // Driving it, or its run ended and no pass has settled it yet.
-        Some(Waiting::Driving) | None => (WaitsOn::Nothing, None),
+        // Driving it, answered and about to be driven, or its run ended
+        // and no pass has settled it yet.
+        Some(Waiting::Driving | Waiting::Answered) | None => (WaitsOn::Nothing, None),
     })
 }
 

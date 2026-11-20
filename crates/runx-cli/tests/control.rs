@@ -190,6 +190,105 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
     served
 }
 
+/// A person's answer reached a run's inbox while no runx drove it on, as
+/// when the always-on stopped before its driver took the answer. The run is
+/// no loop's, so no pass finds it: runx, on again, drives it on.
+#[test]
+fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
+    let root = temp_root("runx-answered");
+    fs::create_dir_all(&root)?;
+    // A started loop, so runx serves the workspace.
+    write_asking_loop(&root)?;
+    let started = runx(&root, &["start", "asking"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let ran = runx(&root, &["skill", "./skills/asker#write", "--json"]).output()?;
+    let ran: Value = serde_json::from_slice(&ran.stdout)?;
+    assert_eq!(ran["status"], "needs_approval", "{ran}");
+    let run = ran["run_id"].as_str().ok_or("a run")?.to_owned();
+
+    // The person approves, into the run's inbox alone.
+    let env = std::collections::BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            root.join("home").display().to_string(),
+        ),
+        ("RUNX_CWD".to_owned(), root.display().to_string()),
+        (
+            "RUNX_PROJECT_DIR".to_owned(),
+            crate::support::project_dir().display().to_string(),
+        ),
+    ]);
+    let read = runx_runtime::run_record::read_run(&env, &root, &run, None)?;
+    let asked = &read.waiting[0];
+    runx_runtime::orchestrator::LocalOrchestrator::with_effects(
+        runx_runtime::RuntimeEffectRegistry::local()?,
+    )
+    .deliver(&runx_runtime::orchestrator::ResumeRequest {
+        run_id: run.clone(),
+        answers: runx_runtime::orchestrator::Answers {
+            document: runx_contracts::ResumeDocument {
+                approvals: std::collections::BTreeMap::from([(
+                    asked.address.to_string(),
+                    runx_contracts::BoundApproval {
+                        request_digest: asked.request_digest.clone(),
+                        approved: Some(true),
+                        reason: Some("write it".into()),
+                        choice: None,
+                        revise: None,
+                        value: None,
+                    },
+                )]),
+                ..Default::default()
+            },
+            by: runx_contracts::Answerers {
+                person: Some(runx_contracts::Actor::person_at_terminal("kam".into())),
+                agent: runx_contracts::Actor::agent_at_terminal(),
+            },
+        },
+        receipt_dir: None,
+        env: env.clone(),
+        cwd: root.clone(),
+        drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    assert!(!root.join("told.txt").exists());
+
+    let on = runx(&root, &["on", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let driven = (|| -> TestResult {
+        let dir = root.join("home/always-on");
+        let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
+        let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
+        let mut client = PortClient::connect(port.parse()?, &token)?;
+        let changed = client.watch()?;
+        client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
+        while runx_runtime::run_record::read_run(&env, &root, &run, None)?
+            .run
+            .state
+            != runx_runtime::RunState::Sealed
+        {
+            changed
+                .recv()
+                .map_err(|_| "the server stopped telling what changed")?;
+        }
+        Ok(())
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    driven?;
+    assert_eq!(fs::read_to_string(root.join("told.txt"))?, "told");
+    Ok(())
+}
+
 fn exercise(root: &Path, observed: &str) -> TestResult {
     let dir = root.join("home/always-on");
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();

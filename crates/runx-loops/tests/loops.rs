@@ -528,6 +528,9 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     assert_eq!(waiting.wakes[1].woken_by.name.as_deref(), Some("write"));
 
     // The person approves the wake's write: it waited, and they said so.
+    // Their answer goes to the run's inbox alone, as the app's does, and the
+    // driver that would take it never comes, as when the always-on stops
+    // first: the next pass finds it answered and drives it on.
     let read = runx_runtime::run_record::read_run(&env(root), root, &run, None)?;
     let asked = &read.waiting[0];
     let approval = runx_contracts::BoundApproval {
@@ -538,7 +541,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         revise: None,
         value: None,
     };
-    orchestrator()?.resume(&runx_runtime::orchestrator::ResumeRequest {
+    orchestrator()?.deliver(&runx_runtime::orchestrator::ResumeRequest {
         run_id: run.clone(),
         answers: runx_runtime::orchestrator::Answers {
             document: runx_contracts::ResumeDocument {
@@ -557,6 +560,18 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         package_digest: None,
         closure_digest: None,
     })?;
+    assert_eq!(
+        loop_view(&loops, "work", &asking, &off(), start + Duration::seconds(20))?
+            .summary
+            .live
+            .map(|live| live.waits_on),
+        Some(WaitsOn::Nothing),
+        "answered, it no longer waits on the person"
+    );
+    assert!(
+        runx_loops::answered_runs(&loops)?.is_empty(),
+        "a loop's own run is its pass's to drive"
+    );
     loops.pass(&asking, start + Duration::seconds(20))?;
     let answered = lane(&loops)?;
     let wake = &answered.wakes[0];

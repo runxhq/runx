@@ -31,7 +31,7 @@ use chrono::{DateTime, Utc};
 use fs2::FileExt;
 use runx_loops::{Feed, LoopName, Trouble};
 use runx_runtime::link::LinkStanding;
-use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
+use runx_runtime::{ResumeRequest, WorkspaceEnv, WorkspaceLocation};
 use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
@@ -406,6 +406,9 @@ struct Bell {
     /// Loops a feed put events in the inbox of: each is passed.
     due: BTreeSet<Key>,
     off: bool,
+    /// Answered runs being driven on, each on its own thread: `off` and an
+    /// upgrade wait for them as they do for a pass.
+    driving: usize,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
     troubles: BTreeMap<TroubleKey, Trouble>,
@@ -643,6 +646,7 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         Condvar::new(),
     ));
     let port = serve_port(workspace, listener, &bell, &dir)?;
+    drive_what_was_answered(workspace, &bell);
     // The link: the relay's connection, held while runx is on, and a session
     // of the port's control server for each linked client's.
     let link = {
@@ -727,19 +731,20 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         }
         if off(&bell) {
             let deadline = std::time::Instant::now() + OFF_GRACE;
-            while in_pass(&served) && std::time::Instant::now() < deadline {
+            while (in_pass(&served) || driving(&bell)) && std::time::Instant::now() < deadline {
                 std::thread::sleep(StdDuration::from_millis(100));
                 take_ended(&mut served);
             }
-            if in_pass(&served) {
-                log("off: a wake still running is left for recovery");
+            if in_pass(&served) || driving(&bell) {
+                log("off: a run still being driven is left for recovery");
             }
             break;
         }
-        // A new runx binary takes over once no pass is in hand, so no wake
-        // runs on a half-upgraded runx; waiting runs are records it drives on.
+        // A new runx binary takes over once no pass and no answered run is
+        // in hand, so nothing runs on a half-upgraded runx; waiting runs are
+        // records it drives on.
         let upgrading = binary.changed();
-        if upgrading && !in_pass(&served) {
+        if upgrading && !in_pass(&served) && !driving(&bell) {
             let _ = std::fs::remove_file(dir.join("state.json"));
             log("a new runx binary is in place: starting it");
             // The model runx serves stops, and the new runx starts it.
@@ -1088,6 +1093,90 @@ fn pass_loop(
     }
 }
 
+/// An answered run being driven on, counted in the bell until it's done.
+struct Driving(Ringer);
+
+impl Driving {
+    fn start(bell: &Ringer) -> Self {
+        if let Ok(mut state) = bell.0.lock() {
+            state.driving += 1;
+        }
+        Self(Arc::clone(bell))
+    }
+}
+
+impl Drop for Driving {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.0.lock() {
+            state.driving = state.driving.saturating_sub(1);
+        }
+        self.0.1.notify_all();
+    }
+}
+
+/// Whether an answered run is being driven on now.
+fn driving(bell: &Ringer) -> bool {
+    bell.0.lock().is_ok_and(|state| state.driving > 0)
+}
+
+/// Drive run `resume` names on, now that its person answered, on a thread of
+/// its own: a run that can't go on is the host's trouble until one does.
+fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest) {
+    let bell = Arc::clone(bell);
+    let held = Driving::start(&bell);
+    std::thread::spawn(move || {
+        let _held = held;
+        let run = resume.run_id.clone();
+        let driven = crate::runtime::local_orchestrator(workspace.env())
+            .map_err(|error| error.to_string())
+            .and_then(|orchestrator| {
+                orchestrator
+                    .resume(&resume)
+                    .map_err(|error| error.to_string())
+            });
+        run_troubled(
+            &bell,
+            workspace.cwd(),
+            &run,
+            driven
+                .err()
+                .map(|why| format!("run {run} can't go on: {why}")),
+        );
+        ring(&workspace);
+    });
+}
+
+/// Drive on every run of `home`'s served workspaces whose person answered
+/// while nothing took the answer, which no loop drives: the runx before this
+/// one stopped, or replaced itself, before its driver did. A loop's own runs
+/// its pass drives.
+fn drive_what_was_answered(home: &WorkspaceEnv, bell: &Ringer) {
+    for workspace in served(home) {
+        let answered = crate::loops::open(&workspace)
+            .and_then(|loops| runx_loops::answered_runs(&loops).map_err(|error| error.to_string()));
+        match answered {
+            Ok(runs) => {
+                for run in runs {
+                    log(&format!("{run} was answered: driving it on"));
+                    match crate::commands::drive_on(&workspace, &run) {
+                        Ok(resume) => drive_answered(bell, workspace.clone(), resume),
+                        Err(why) => run_troubled(
+                            bell,
+                            workspace.cwd(),
+                            &run,
+                            Some(format!("run {run} can't go on: {why}")),
+                        ),
+                    }
+                }
+            }
+            Err(why) => log(&format!(
+                "finding what was answered in {}: {why}",
+                workspace.cwd().display()
+            )),
+        }
+    }
+}
+
 /// The most a request to the always-on runx may carry.
 const BODY_MOST: usize = 1 << 20;
 
@@ -1106,28 +1195,7 @@ fn serve_port(
         let Some(resume) = executed.drive else {
             return;
         };
-        let (workspace, bell) = (workspace.clone(), Arc::clone(&drives));
-        std::thread::spawn(move || {
-            let run = resume.run_id.clone();
-            let driven = crate::runtime::local_orchestrator(workspace.env())
-                .map_err(|error| error.to_string())
-                .and_then(|orchestrator| {
-                    orchestrator
-                        .resume(&resume)
-                        .map_err(|error| error.to_string())
-                });
-            // An answered run that can't go on is the host's trouble
-            // until one does.
-            run_troubled(
-                &bell,
-                workspace.cwd(),
-                &run,
-                driven
-                    .err()
-                    .map(|why| format!("run {run} can't go on: {why}")),
-            );
-            ring(&workspace);
-        });
+        drive_answered(&drives, workspace.clone(), resume);
     });
     let control = runx_runtime::adapters::mcp::Control::new(
         crate::control::catalog(),

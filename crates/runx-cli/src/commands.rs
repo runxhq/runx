@@ -477,20 +477,51 @@ fn answer(
 ) -> Result<ResumeRequest, String> {
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
-    let request = |document: ResumeDocument, by: Answerers| ResumeRequest {
+    orchestrator
+        .deliver(&ResumeRequest {
+            run_id: run.to_owned(),
+            answers: runx_runtime::Answers {
+                document: answers.clone(),
+                by: by.clone(),
+            },
+            receipt_dir: None,
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+            drive: DrivePolicy::HostDriven,
+            package_digest: None,
+            closure_digest: None,
+        })
+        .map_err(|error| error.to_string())?;
+    drive_on(workspace, run)
+}
+
+/// The resume that takes run `run` on once its person answered, bringing
+/// nothing itself, so it applies what the run's inbox holds: driven by runx,
+/// as nobody's watching, when runx drives the run's turns; when its host
+/// does, as far as runx goes before that host's next turn.
+///
+/// # Errors
+///
+/// Returns why the run's record couldn't be read.
+pub(crate) fn drive_on(workspace: &WorkspaceEnv, run: &str) -> Result<ResumeRequest, String> {
+    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
+        .map_err(|error| error.to_string())?;
+    Ok(ResumeRequest {
         run_id: run.to_owned(),
-        answers: runx_runtime::Answers { document, by },
+        answers: runx_runtime::Answers {
+            document: ResumeDocument::default(),
+            by: Answerers::runx(),
+        },
         receipt_dir: None,
         env: workspace.env().clone(),
         cwd: workspace.cwd().to_path_buf(),
-        drive: DrivePolicy::unattended(),
+        drive: match read.run.driver {
+            runx_contracts::RunDriver::Managed => DrivePolicy::unattended(),
+            runx_contracts::RunDriver::Attached => DrivePolicy::HostDriven,
+        },
         package_digest: None,
         closure_digest: None,
-    };
-    orchestrator
-        .deliver(&request(answers.clone(), by.clone()))
-        .map_err(|error| error.to_string())?;
-    Ok(request(ResumeDocument::default(), Answerers::runx()))
+    })
 }
 
 /// Install registry skill `skill` in `workspace`, and what runx says of it.
