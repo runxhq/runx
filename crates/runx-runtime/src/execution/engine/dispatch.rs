@@ -40,6 +40,15 @@ pub(super) fn run_step_with_loaded_skill_index<A>(
 where
     A: SkillAdapter,
 {
+    if let Some(binding) = request.step.output_bindings.first() {
+        return Err(RuntimeError::step_failed(
+            request.step.id.clone(),
+            format!(
+                "output schema {} was not supplied",
+                binding.source.reference()
+            ),
+        ));
+    }
     let inputs = materialize_step_invocation_inputs_with_index(request.step, prior_run_index)?;
     // A skill step's act is its child run's; an operation step's is already
     // one of its call's fields.
@@ -65,6 +74,12 @@ where
             .runtime
             .local_artifacts
             .labels_of(&runx_contracts::JsonValue::Object(inputs.clone())),
+        &request
+            .runtime
+            .local_artifacts
+            .labels_of(&runx_contracts::JsonValue::Object(
+                request.step.outputs.clone().unwrap_or_default(),
+            )),
         &bound_step_labels(request.step, prior_run_index),
     ]);
     run_step_with_loaded_skill_inputs(

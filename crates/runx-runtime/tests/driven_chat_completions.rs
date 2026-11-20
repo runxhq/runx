@@ -92,7 +92,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
         serve_responses(
             listener,
             [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"fixture_read","arguments":"{\"value\":\"proof\"}"},"extra_content":{"google":{"thought_signature":"sig-1"}}}]}}],"usage":{"prompt_tokens":900,"completion_tokens":30,"total_tokens":930}}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"content":"Inspecting the fixture.","reasoning_content":"opaque-continuation","tool_calls":[{"id":"call-1","type":"function","function":{"name":"fixture_read","arguments":"{ \"value\": \"proof\" }"},"extra_content":{"google":{"thought_signature":"sig-1"}}}]}}],"usage":{"prompt_tokens":900,"completion_tokens":30,"total_tokens":930}}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"final-1","type":"function","function":{"name":"runx_final_result","arguments":"{\"status\":\"done\"}"}}]}}],"usage":{"prompt_tokens":960,"completion_tokens":12,"total_tokens":972}}),
             ],
         )
@@ -173,6 +173,18 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
         json!({"type":"function","function":{"name":"runx_final_result"}})
     );
     assert_eq!(requests[1]["messages"][2]["tool_calls"][0]["id"], "call-1");
+    assert_eq!(
+        requests[1]["messages"][2]["content"],
+        "Inspecting the fixture."
+    );
+    assert_eq!(
+        requests[1]["messages"][2]["reasoning_content"],
+        "opaque-continuation"
+    );
+    assert_eq!(
+        requests[1]["messages"][2]["tool_calls"][0]["function"]["arguments"],
+        "{ \"value\": \"proof\" }"
+    );
     // Gemini refuses a replayed call without the signature it returned.
     assert_eq!(
         requests[1]["messages"][2]["tool_calls"][0]["extra_content"],
@@ -684,7 +696,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         None,
         None,
     )?;
-    finish_server(server)?;
+    let received = finish_server(server)?;
     let output = serde_json::to_value(&result.output)?;
     assert_eq!(output["status"], "sealed", "{output}");
     let run_id = output["run_id"].as_str().ok_or("the run has an id")?;
@@ -695,6 +707,40 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         None,
     )?)?;
     let events = read["events"].as_array().ok_or("the read has events")?;
+    // Each model call's record keeps the exact request it sent, on this
+    // machine alone; the skill's own read of the run leaves it out.
+    let calls: Vec<_> = events
+        .iter()
+        .map(|record| &record["event"])
+        .filter(|event| event["kind"] == "model_call")
+        .collect();
+    assert_eq!(calls.len(), received.len());
+    let skill_read = output["result"]["run_read"]["events"]
+        .as_array()
+        .ok_or("the skill read its run")?;
+    let skill_calls: Vec<_> = skill_read
+        .iter()
+        .map(|record| &record["event"])
+        .filter(|event| event["kind"] == "model_call")
+        .collect();
+    assert_eq!(skill_calls.len(), calls.len());
+    assert!(
+        skill_calls.iter().all(
+            |event| event["call"].get("request").is_none() && event["call"]["sent"].is_object()
+        )
+    );
+    for (record, sent) in calls.into_iter().zip(received) {
+        assert_eq!(record["step_id"], "work");
+        let artifact = &record["call"]["request"];
+        assert_eq!(artifact["labels"]["sharing"], "local_only");
+        let path = artifact["path"].as_str().ok_or("request stored locally")?;
+        let bytes = fs::read(path)?;
+        assert_eq!(
+            artifact["digest"],
+            runx_contracts::Digest::of(&bytes).as_str()
+        );
+        assert_eq!(serde_json::from_slice::<Value>(&bytes)?, sent);
+    }
     let load = events
         .iter()
         .map(|record| &record["event"])
@@ -929,13 +975,27 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
             "size_bytes": 48,
         },
     }))?;
+    let mut shared = memory.clone();
+    shared.labels.sharing = runx_contracts::ContextSharing::ConfiguredModel;
+    shared.origin.artifact_id = "memory:2".to_owned().into();
+    shared.data.insert(
+        "quote".to_owned(),
+        runx_contracts::JsonValue::String("The pilot is internal.".to_owned()),
+    );
+    let mut large = memory.clone();
+    large.origin.artifact_id = "memory:3".to_owned().into();
+    large.origin.size_bytes = 4096;
+    large.data.insert(
+        "quote".to_owned(),
+        runx_contracts::JsonValue::String(format!("{} The complete plan.", "x".repeat(4096))),
+    );
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
     let server = std::thread::spawn(move || {
         serve_responses(
             listener,
             [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"current:0\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"current:2\"}"}}]}}]}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
             ],
         )
@@ -957,7 +1017,7 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     crate::support::insert_test_signing_env(&mut env);
     let result = LocalOrchestrator::default().run_skill_with_binding(
         &SkillRunRequest {
-            current_context: vec![memory],
+            current_context: vec![memory, shared, large],
             historical_context: Vec::new(),
             run_authority: None,
             act: None,
@@ -977,6 +1037,18 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     let output = serde_json::to_value(&result.output)?;
     assert_eq!(output["status"], "sealed", "{output}");
     let requests = finish_server(server)?;
+    let read_tool = requests[0]["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool["function"]["name"] == "turn_read")
+        })
+        .ok_or("the large local-only memory can be read")?;
+    assert_eq!(
+        read_tool["function"]["parameters"]["properties"]["locator"]["enum"],
+        json!(["current:2"])
+    );
     let sent = serde_json::to_string(&requests)?;
     assert!(!sent.contains("Ambient memory runx never reads."), "{sent}");
     let prompt = requests[0]["messages"]
@@ -991,9 +1063,11 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
         "the memory is a line of the act's index: {prompt}"
     );
     assert!(
-        !prompt.contains("third of November"),
-        "and its data is read, never pasted: {prompt}"
+        prompt.contains("third of November") && prompt.contains("local_only"),
+        "small private memory is inline and keeps its sharing label: {prompt}"
     );
+    assert!(prompt.contains("The pilot is internal."), "{prompt}");
+    assert!(!prompt.contains("The complete plan."), "{prompt}");
     let read = requests[1]["messages"]
         .as_array()
         .and_then(|messages| {
@@ -1005,7 +1079,7 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     assert!(
         read["content"]
             .as_str()
-            .is_some_and(|content| content.contains("third of November")),
+            .is_some_and(|content| content.contains("The complete plan.")),
         "{read}"
     );
     Ok(())
@@ -1049,16 +1123,15 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
                 &json!({"locator": "current:0", "offset": offset}),
             )
         }))
-        .chain([tool_call(
+        .chain([runx_runtime::scripted_model::complete(
             "done",
-            "turn_complete",
             &json!({"status": "done"}),
         )])
         .collect::<Vec<_>>()
         .into_iter();
     let model = ScriptedModel::serve(move |_| {
         responses.next().unwrap_or_else(|| {
-            tool_call("extra", "turn_complete", &json!({"status": "unexpected"}))
+            runx_runtime::scripted_model::complete("extra", &json!({"status": "unexpected"}))
         })
     })?;
     let mut env = BTreeMap::from([(
@@ -1197,7 +1270,10 @@ fn a_managed_turn_pages_large_call_results_without_losing_them()
                             "turn_read",
                             &json!({"locator": "call:0", "offset": offset}),
                         ),
-                        None => tool_call("done", "turn_complete", &json!({"status": "done"})),
+                        None => runx_runtime::scripted_model::complete(
+                            "done",
+                            &json!({"status": "done"}),
+                        ),
                     }
                 }
             }
@@ -1381,7 +1457,9 @@ fn a_driven_turn_at_a_loopback_endpoint_reads_a_local_only_artifact()
                         json!({"ref": reference, "encoding": "utf8"}),
                     )
                 }
-                _ => tool_call("call-final", "turn_complete", json!({"status": "done"})),
+                _ => {
+                    runx_runtime::scripted_model::complete("call-final", &json!({"status": "done"}))
+                }
             };
             requests.push(request);
             runx_runtime::scripted_model::write_chat_response(&mut stream, &response)?;
@@ -1529,7 +1607,7 @@ fn what_a_loopback_turn_stores_of_a_local_only_page_is_local_only_and_refused_to
                     "artifact_store",
                     json!({"value": {"notes": "kept on this machine"}, "labels": {"sharing": "configured_model"}}),
                 ),
-                tool_call("call-final", "turn_complete", json!({"status": "done"})),
+                runx_runtime::scripted_model::complete("call-final", &json!({"status": "done"})),
             ],
         )
     });
@@ -1819,6 +1897,100 @@ fn a_child_whose_driven_turn_fails_stops_its_parent_for_the_same_reason()
     Ok(())
 }
 
+#[test]
+fn a_turn_completes_from_a_bound_script_result_after_checking_its_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    use runx_runtime::scripted_model::{ScriptedModel, drive_env, tool_call};
+
+    let temp = tempdir()?;
+    let root = temp.path();
+    crate::support::write_test_skill_package(
+        &root.join("proof"),
+        "---\nname: proof\ndescription: Return admitted data.\n---\n# Proof\n\n## Agent task: proof\n\nReturn the original text.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  proof:\n    inputs: {record: {type: object}}\n    steps:\n      - id: proof\n        agent: proof\n        inputs: $input\n        calls: {tools: [data.digest]}\n        outputs: {text: {type: string}}\n",
+    )?;
+    let mut round = 0;
+    let model = ScriptedModel::serve(move |request| {
+        round += 1;
+        match round {
+            1 => tool_call(
+                "invalid",
+                "script",
+                &json!({
+                    "from": {"value": "$input.record.text"},
+                    "source": "export default async function (ctx, {value}) { return {text: [value]}; }",
+                }),
+            ),
+            2 => tool_call(
+                "complete-invalid",
+                "turn_forward",
+                &json!({"from": "call:0"}),
+            ),
+            // turn_forward is offered only with calls whose results already
+            // meet the answer's schema, so with none it isn't offered at all.
+            3 => {
+                assert!(
+                    request
+                        .to_string()
+                        .contains("This turn offers no tool named"),
+                    "{}",
+                    request["messages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| m["role"] == "tool")
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+                tool_call(
+                    "valid",
+                    "script",
+                    &json!({
+                        "from": {"value": "$input.record.text"},
+                        "source": "export default async function (ctx, {value}) { return {text: value}; }",
+                    }),
+                )
+            }
+            _ => tool_call("complete-valid", "turn_forward", &json!({"from": "call:1"})),
+        }
+    })?;
+    let original = "exact \\d+ and \"quotes\"\nsecond line";
+    let mut env: BTreeMap<_, _> = drive_env(model.endpoint(), "fixture-model")
+        .into_iter()
+        .collect();
+    env.insert(
+        "RUNX_HOME".to_owned(),
+        root.join("home").display().to_string(),
+    );
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: root.join("proof"),
+            receipt_dir: Some(root.join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: serde_json::from_value(json!({"record": {"text": original}}))?,
+            env,
+            cwd: root.to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(result.output)?;
+    assert_eq!(output["outcome"], "completed", "{output}");
+    assert_eq!(output["result"]["text"], original);
+    let requests = model.finish()?;
+    assert_eq!(requests.len(), 4);
+    Ok(())
+}
+
 /// A turn's script call is read whole with what its turn had seen before it
 /// in its labels: the script's source is its maker's, written from every
 /// result its turn was returned, so a local_only one keeps the read local.
@@ -1853,7 +2025,7 @@ fn a_script_calls_read_keeps_the_labels_of_what_its_turn_saw_before_it()
         ),
         call("call-read", "call_read", json!({"call": "work/1"})),
         call("call-read-inner", "call_read", json!({"call": "work/1/0"})),
-        call("call-final", "turn_complete", json!({"status": "done"})),
+        runx_runtime::scripted_model::complete("call-final", &json!({"status": "done"})),
     ];
     let server = std::thread::spawn(move || serve_responses(listener, responses));
     let mut env = BTreeMap::from([
@@ -2320,9 +2492,8 @@ fn a_driven_run_works_the_turns_its_script_opens_at_once_in_one_drive()
                 .ok_or_else(|| io::Error::other("the act names no item"))?;
             runx_runtime::scripted_model::write_chat_response(
                 &mut stream,
-                &runx_runtime::scripted_model::tool_call(
+                &runx_runtime::scripted_model::complete(
                     "call-final",
-                    "turn_complete",
                     &json!({"verdict": format!("judged {item}")}),
                 ),
             )?;

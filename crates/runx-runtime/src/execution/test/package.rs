@@ -1,7 +1,7 @@
 //! A package's tests: each `tests/<name>.yaml`, run as a case through the
 //! one test engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -132,10 +132,28 @@ pub(crate) fn run_package_test_with_effects(
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<PackageTestReport, SkillRunError> {
+    run_package_cases_with_effects(skill_path, receipt_dir, processes, env, effects, None)
+        .map(|(report, _)| report)
+}
+
+pub(crate) fn run_package_cases_with_effects(
+    skill_path: &Path,
+    receipt_dir: Option<&Path>,
+    processes: TestProcesses,
+    env: &BTreeMap<String, String>,
+    effects: &RuntimeEffectRegistry,
+    selected: Option<&BTreeSet<PathBuf>>,
+) -> Result<(PackageTestReport, BTreeSet<String>), SkillRunError> {
     let (loaded, test) = prepare_package_tests(skill_path, receipt_dir, env)?;
     let mut report = PackageTestReport::not_declared();
     let cases = test_paths(&loaded.directory)?
         .into_iter()
+        .filter(|path| {
+            selected.is_none_or(|selected| {
+                path.strip_prefix(&loaded.directory)
+                    .is_ok_and(|relative| selected.contains(relative))
+            })
+        })
         .map(|path| {
             load_test_case(&path).map_err(|error| {
                 let name = path
@@ -145,9 +163,9 @@ pub(crate) fn run_package_test_with_effects(
             })
         })
         .collect();
-    replay_cases(cases, &test, processes, effects, &mut report)?;
+    let mismatches = replay_cases(cases, &test, processes, effects, &mut report)?;
     finalize_report(&mut report);
-    Ok(report)
+    Ok((report, mismatches))
 }
 
 /// Run one of a package's tests, `<package>/tests/<name>.yaml`, as a run of
@@ -226,9 +244,10 @@ fn replay_cases(
     processes: TestProcesses,
     effects: &RuntimeEffectRegistry,
     report: &mut PackageTestReport,
-) -> Result<(), SkillRunError> {
+) -> Result<BTreeSet<String>, SkillRunError> {
+    let mut mismatches = BTreeSet::new();
     if cases.is_empty() {
-        return Ok(());
+        return Ok(mismatches);
     }
     let mut base_options = TestOptions::new(test.env.clone())?;
     base_options.effects = effects.clone();
@@ -287,10 +306,16 @@ fn replay_cases(
                 }
                 report.record(name, "passed", Vec::new());
             }
-            Err(error) => report.record(name, "failed", vec![error.to_string()]),
+            Err(error) => {
+                if matches!(&error, TestReplayError::ExpectationFailed(failure) if failure.assertion_mismatch)
+                {
+                    mismatches.insert(name.clone());
+                }
+                report.record(name, "failed", vec![error.to_string()]);
+            }
         }
     }
-    Ok(())
+    Ok(mismatches)
 }
 
 /// A case runs below the skill front so it can expose step receipts and

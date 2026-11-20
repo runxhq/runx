@@ -6147,7 +6147,7 @@
     },
     "ModelCall": {
       "additionalProperties": false,
-      "description": "One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. The request isn't kept: the replies before it and the results of the calls they made are what it sent.",
+      "description": "One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. Its exact request is kept on this machine alone, so what the model read can be checked byte for byte.",
       "properties": {
         "cost_is_most": {
           "const": true,
@@ -6174,6 +6174,10 @@
         "reasoning": {
           "description": "The reasoning the provider returned with the reply, when it returns any.",
           "type": "string"
+        },
+        "request": {
+          "$ref": "https://schemas.runx.ai/runx/artifact/v1.json",
+          "description": "The exact request it sent, an artifact labelled `local_only`. The operator's history reads it; a skill's `run.read` leaves it out."
         },
         "round": {
           "description": "The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round.",
@@ -9056,6 +9060,66 @@
       "title": "ReceiptEnforcement",
       "type": "object"
     },
+    "ReceiptExpectation": {
+      "additionalProperties": false,
+      "properties": {
+        "act_ids": {
+          "description": "Each list is asserted when present, an empty one included: `[]` asserts there is none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "body_digest": {
+          "type": "string"
+        },
+        "child_receipt_count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "child_receipt_uris": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "decision_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunOutcome"
+        },
+        "reason": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SealReason"
+        },
+        "receipt_digest": {
+          "type": "string"
+        },
+        "receipt_id": {
+          "type": "string"
+        },
+        "schema": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReceiptSchema"
+        },
+        "state": {
+          "type": "string"
+        },
+        "subject_uri": {
+          "type": "string"
+        },
+        "verification_uris": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "ReceiptExpectation",
+      "type": "object"
+    },
     "ReceiptIssuer": {
       "additionalProperties": false,
       "properties": {
@@ -9965,6 +10029,11 @@
           "additionalProperties": false,
           "description": "A run read by `runx history` is live by its origin: fixture providers exist only in a `runx test` evaluation, which begins with its own event no run read reads, and whose turns are answered by the test's scripted host. So a started run records no `providers`, and none should be added: every run it starts is live.",
           "properties": {
+            "description": {
+              "description": "What the admitted method says it does, when declared.",
+              "minLength": 1,
+              "type": "string"
+            },
             "implementation": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunImplementation",
               "description": "What started it: the source-tree digest each of its binaries reports."
@@ -11542,6 +11611,28 @@
       "title": "SkillChangeDraftSchema",
       "type": "string"
     },
+    "SkillFileEdit": {
+      "additionalProperties": false,
+      "description": "Edits to one existing package file, bound to its inspected base.",
+      "properties": {
+        "edits": {
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TextEdit"
+          },
+          "type": "array"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "edits"
+      ],
+      "title": "SkillFileEdit",
+      "type": "object"
+    },
     "SkillFileWrite": {
       "additionalProperties": false,
       "description": "One file a change writes whole: its path from the workspace root, inside the target package, as the authoring context lists it.",
@@ -11770,6 +11861,49 @@
         "executable_lines"
       ],
       "title": "SkillPackageMetrics",
+      "type": "object"
+    },
+    "SkillRegression": {
+      "additionalProperties": false,
+      "description": "A new case for the supplied reproduction. runx takes its method and inputs from the reproduction and renders its file in tests/.",
+      "properties": {
+        "at": {
+          "description": "JSON pointer in the method's public result.",
+          "type": "string"
+        },
+        "exact": {
+          "description": "The value expected at that pointer after the repair."
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "at",
+        "exact"
+      ],
+      "title": "SkillRegression",
+      "type": "object"
+    },
+    "SkillTestWrite": {
+      "additionalProperties": false,
+      "description": "A native test as structured data. runx validates and renders its YAML.",
+      "properties": {
+        "case": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestFixture"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "case"
+      ],
+      "title": "SkillTestWrite",
       "type": "object"
     },
     "SkillValidationCheck": {
@@ -12744,6 +12878,567 @@
       "title": "TestBasis",
       "type": "object"
     },
+    "TestExpectation": {
+      "additionalProperties": false,
+      "properties": {
+        "http_request_counts": {
+          "description": "Exact requests answered by each HTTP exchange, in declaration order.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "output": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestJsonExpectation"
+        },
+        "receipt": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReceiptExpectation"
+        },
+        "status": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestExpectedStatus"
+        },
+        "step_outputs": {
+          "additionalProperties": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestJsonExpectation"
+          },
+          "type": "object"
+        },
+        "steps": {
+          "description": "The steps that ran, in order, asserted when present.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "TestExpectation",
+      "type": "object"
+    },
+    "TestExpectedStatus": {
+      "enum": [
+        "sealed",
+        "failure",
+        "needs_agent",
+        "needs_approval",
+        "policy_denied",
+        "declined",
+        "escalated"
+      ],
+      "title": "TestExpectedStatus",
+      "type": "string"
+    },
+    "TestFixture": {
+      "additionalProperties": false,
+      "description": "One test: the method it runs, in this package or a fixture package, what answers it, what it reaches, and what it expects.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "expect": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestExpectation"
+        },
+        "host": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestHost"
+        },
+        "inputs": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "method": {
+          "description": "The method it runs; the package's default when absent.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "package": {
+          "description": "A fixture package under `fixtures/` it runs instead of this one, by its package-relative directory.",
+          "type": "string"
+        },
+        "providers": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProviders"
+        },
+        "setup": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestSetup"
+        },
+        "workspace": {
+          "description": "A directory of its staged `fixtures/` it runs in as its workspace root, as `fixtures/<directory>`: a workspace laid out as a project's, its paths read from there as a run's are from the person's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "expect"
+      ],
+      "title": "TestFixture",
+      "type": "object"
+    },
+    "TestHost": {
+      "additionalProperties": false,
+      "description": "What answers the run: the act it is invoked with, the agent turns it answers or works, and the approvals it decides.",
+      "properties": {
+        "act": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CallAct",
+          "description": "The act the run is invoked with, which its steps read as `$run.act`."
+        },
+        "answers": {
+          "additionalProperties": {},
+          "description": "Agent turn outputs, by request id.",
+          "minProperties": 1,
+          "type": "object"
+        },
+        "approvals": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Approval decisions, by the address of the request each decides: an operation step's id or an ask's gate at the root, `<child>#<id>` below.",
+          "minProperties": 1,
+          "type": "object"
+        },
+        "turns": {
+          "additionalProperties": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestTurnCalls"
+          },
+          "description": "Agent turns the host works call by call, by request id. A turn is answered or worked, not both.",
+          "minProperties": 1,
+          "type": "object"
+        }
+      },
+      "title": "TestHost",
+      "type": "object"
+    },
+    "TestHttpExchangeFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestHttpRequestFixture"
+        },
+        "response": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestHttpResponseFixture"
+        }
+      },
+      "required": [
+        "request",
+        "response"
+      ],
+      "title": "TestHttpExchangeFixture",
+      "type": "object"
+    },
+    "TestHttpRequestBodyFixture": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "json": {}
+          },
+          "required": [
+            "json"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Exact body identity for a request-sensitive test exchange. `none` is an absent body; `{ json: ... }` is one structural JSON value, including null; `{ text: ... }` is an exact UTF-8 wire body, including a form or XML.",
+      "title": "TestHttpRequestBodyFixture"
+    },
+    "TestHttpRequestFixture": {
+      "additionalProperties": false,
+      "description": "One exact HTTP request admitted only by deterministic test execution. Matching the method, URL, and JSON body lets a fixture distinguish multiple MCP operations that share one endpoint without weakening live transport.",
+      "properties": {
+        "body": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestHttpRequestBodyFixture"
+        },
+        "method": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "url",
+        "body"
+      ],
+      "title": "TestHttpRequestFixture",
+      "type": "object"
+    },
+    "TestHttpResponseFixture": {
+      "additionalProperties": false,
+      "description": "One exact HTTP response available only while the native test executes. Production skill inputs and environment never carry this contract.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        "status": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "body"
+      ],
+      "title": "TestHttpResponseFixture",
+      "type": "object"
+    },
+    "TestJsonExpectation": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "description": "Optional JSON pointer to the value. Omit to compare the whole result.",
+              "type": "string"
+            },
+            "exact": {}
+          },
+          "required": [
+            "exact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The fields `subset` names have those values, and nothing is at each JSON pointer `absent` names. A `null` in `subset` is a value the field has, so a field that must not be there at all is named in `absent`.",
+          "properties": {
+            "absent": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "subset": {
+              "additionalProperties": {},
+              "type": "object"
+            }
+          },
+          "required": [
+            "subset"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a value must be: `{exact: <value>, at?: <pointer>}`, or `{subset: <object>, absent?: [<pointer>, ...]}`. Anything else is refused saying which shape it takes, with the keys it was given.",
+      "title": "TestJsonExpectation"
+    },
+    "TestMcpCallFixture": {
+      "additionalProperties": false,
+      "description": "One tool call the test answers in place of an MCP server: the exact tool, arguments and session headers a call renders, and the result the server gives (`content`, `structuredContent`, `isError`).",
+      "properties": {
+        "arguments": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "result"
+      ],
+      "title": "TestMcpCallFixture",
+      "type": "object"
+    },
+    "TestProcessCallFixture": {
+      "additionalProperties": false,
+      "description": "One exact connector process-tool call answered by the native test. This fixture substitutes a result; it never starts the tool's host process.",
+      "properties": {
+        "arguments": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "result": {},
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "result"
+      ],
+      "title": "TestProcessCallFixture",
+      "type": "object"
+    },
+    "TestProviderAccess": {
+      "enum": [
+        "read",
+        "mutate"
+      ],
+      "title": "TestProviderAccess",
+      "type": "string"
+    },
+    "TestProviderGrantFixture": {
+      "additionalProperties": false,
+      "description": "One hosted-provider grant exposed only to deterministic test execution. This is authority-shaped test evidence, not a production credential or a public method input.",
+      "properties": {
+        "grant_id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "grant_id",
+        "provider",
+        "scopes"
+      ],
+      "title": "TestProviderGrantFixture",
+      "type": "object"
+    },
+    "TestProviderLeaseFixture": {
+      "additionalProperties": false,
+      "description": "One lease Connect holds for the test's principal: the seller's connector, the `kind: lease` credential, and the leased resource's target.",
+      "properties": {
+        "connector": {
+          "type": "string"
+        },
+        "credential": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "connector",
+        "credential",
+        "target"
+      ],
+      "title": "TestProviderLeaseFixture",
+      "type": "object"
+    },
+    "TestProviderOperationFixture": {
+      "additionalProperties": false,
+      "description": "One exact provider operation and readback result admitted by the test. The runtime still performs its normal admission, approval, custody, finality, and receipt transitions.",
+      "properties": {
+        "access": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProviderAccess"
+        },
+        "input": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestJsonExpectation",
+          "description": "What the run must send the operation, matched `exact` or as a `subset` of its input. A call that sends anything else is refused, as one no operation matches is."
+        },
+        "operation": {
+          "type": "string"
+        },
+        "result": {},
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "target",
+        "access",
+        "result"
+      ],
+      "title": "TestProviderOperationFixture",
+      "type": "object"
+    },
+    "TestProviderResponsesFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "grant": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProviderGrantFixture",
+          "description": "The grant the case's hosted instance is confirmed with. A case that acts only on what purchases hold names none."
+        },
+        "leases": {
+          "description": "What Connect already holds for the principal: it presents a lease only to an operation on that resource, and refuses one the principal does not hold.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProviderLeaseFixture"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "operations": {
+          "description": "The provider operations Connect answers. A case whose operations are refused before any request leaves declares none.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProviderOperationFixture"
+          },
+          "type": "array"
+        },
+        "principal_id": {
+          "type": "string"
+        },
+        "purchase_id": {
+          "description": "The purchase Connect holds for the case's run, which a declared request sends as `{\"$runx\": \"purchase\"}`. Without one such a request fails closed, as it does for a run no purchase is bound to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "principal_id"
+      ],
+      "title": "TestProviderResponsesFixture",
+      "type": "object"
+    },
+    "TestProviders": {
+      "additionalProperties": false,
+      "description": "What the run reaches, exactly, with anything else refused, never sent.",
+      "properties": {
+        "hosted": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProviderResponsesFixture",
+          "description": "The hosted provider the run's operations reach."
+        },
+        "http": {
+          "description": "The exact HTTP exchanges the run may make.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestHttpExchangeFixture"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "mcp": {
+          "description": "The MCP tool calls the run may make.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestMcpCallFixture"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "processes": {
+          "description": "Exact local connector process-tool results. Unmatched calls fail closed; they never fall through to a real process.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestProcessCallFixture"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "title": "TestProviders",
+      "type": "object"
+    },
+    "TestSetup": {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "additionalProperties": {},
+          "description": "The run's authority, as a host states it (authority.md), which the test gives its run. A test that states none runs with none, so a `private` call, which always needs a term, can only be refused.",
+          "type": "object"
+        },
+        "credentials": {
+          "description": "Connectors whose credential the case stores from its environment and selects, the way `runx connector use --credential` would: the one declared credential whose variable the case sets. Named as `sessions` names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "description": "Parameters pinned when the fixture confirms a session or credential instance.",
+          "type": "object"
+        },
+        "receipts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "description": "Connectors whose local session the case confirms and selects before it runs, the way `runx connector use <connector> --session` would. Each is named as the skill's `connectors:` block keys it: a connector id, or a qualified `<publisher>/<id>` ref.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "TestSetup",
+      "type": "object"
+    },
+    "TestTurnCall": {
+      "additionalProperties": false,
+      "description": "One call a scripted turn makes.",
+      "properties": {
+        "expect": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestJsonExpectation",
+          "description": "What the call must return: its result, matched exactly or as a subset."
+        },
+        "input": {
+          "additionalProperties": {},
+          "minProperties": 1,
+          "type": "object"
+        },
+        "tool": {
+          "description": "The tool the turn offers for the call, by the name its status lists.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "TestTurnCall",
+      "type": "object"
+    },
+    "TestTurnCalls": {
+      "additionalProperties": false,
+      "description": "An agent turn the host works: the calls it makes in order, then the output it ends the turn with.",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TestTurnCall"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "output": {
+          "additionalProperties": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "output"
+      ],
+      "title": "TestTurnCalls",
+      "type": "object"
+    },
     "TestedBy": {
       "description": "Who ran a version's tests.",
       "enum": [
@@ -12752,6 +13447,67 @@
       ],
       "title": "TestedBy",
       "type": "string"
+    },
+    "TextEdit": {
+      "anyOf": [
+        {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TextReplacement"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "line_count": {
+              "description": "Lines to replace; zero inserts before start_line.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "new": {
+              "description": "Replacement text, including its intended line endings.",
+              "type": "string"
+            },
+            "start_line": {
+              "description": "The first original line, counting from 1.",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "start_line",
+            "line_count",
+            "new"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One file edit. Exact replacements run in order; line ranges address the original, base-bound file. A list uses one form, never both.",
+      "title": "TextEdit"
+    },
+    "TextReplacement": {
+      "additionalProperties": false,
+      "description": "A literal replacement. runx copies the bytes on either side unchanged.",
+      "properties": {
+        "line": {
+          "description": "Search just this line, counting from 1 after earlier replacements.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "new": {
+          "type": "string"
+        },
+        "old": {
+          "type": "string"
+        },
+        "replace_all": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "old",
+        "new"
+      ],
+      "title": "TextReplacement",
+      "type": "object"
     },
     "Through": {
       "additionalProperties": false,
@@ -12898,6 +13654,10 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "script": {
+          "description": "`Some(false)` when the step withholds `script`, the JavaScript a turn that may call anything is otherwise offered to compose its calls.",
+          "type": "boolean"
         },
         "skills": {
           "description": "Child skills by ref, and the catalog rules a load is admitted under.",
@@ -13526,7 +14286,7 @@
     },
     "TurnViewEnvelope": {
       "additionalProperties": false,
-      "description": "An act's envelope as its turn's agent reads it: its brief. It holds the act's job and what it was given, and none of what runx keeps for itself: no digest, no run id, no path on disk, no governance text. Each context entry is a line of an index, its data read by `turn_read`; the act's instructions and inputs stay whole, as the act itself, and each input also reads by its ref. The answer is offered as one schema it can read cold.",
+      "description": "An act's envelope as its turn's agent reads it: its brief. It holds the act's job and what it was given, with provenance for its bound inputs. It omits execution internals such as the run's own id. Each context entry is a line of an index, its data read by `turn_read`; the act's instructions and inputs stay whole, as the act itself, and each input also reads by its ref. The answer is offered as one schema it can read cold.",
       "properties": {
         "act": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CallAct"
@@ -13555,14 +14315,15 @@
           "minLength": 1,
           "type": "string"
         },
-        "output": {
-          "additionalProperties": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/OutputField"
-          },
-          "type": "object"
-        },
         "output_schema": {
           "description": "The answer as one self-contained schema."
+        },
+        "provenance": {
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ProvenanceEntry"
+          },
+          "minItems": 1,
+          "type": "array"
         },
         "skill": {
           "description": "The skill whose step the turn is.",

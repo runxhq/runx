@@ -28,14 +28,25 @@ host:
             - {claim: Reviews take two weeks., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
         review_checklist: []
         context_binding: {applied: []}
+    revise#author:
+      content_draft:
+        decision: needs_more_evidence
+        draft: null
+        review_checklist: [The sender has not confirmed a discount.]
+        context_binding: {applied: []}
 expect:
   status: sealed
-  steps: [admit, recall-plan, author, finalize]
+  steps: [admit, recall-plan, author, finalize, review-draft, revise, verify-revision]
   step_outputs:
     finalize:
       subset:
         content_draft_packet:
           decision: needs_more_evidence
           draft: {title: "", body: "", claims: []}
+          validation: {status: fail}
+    verify-revision:
+      subset:
+        content_draft_packet:
+          decision: needs_more_evidence
           validation: {status: fail}
   receipt: {schema: runx.receipt.v1}

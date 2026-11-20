@@ -43,6 +43,11 @@ pub(crate) fn bind_skill_change(
     mode: SkillAuthoringMode,
     draft: SkillChangeDraft,
 ) -> Result<SkillChangeBundle, RuntimeError> {
+    if !draft.edits.is_empty() || !draft.tests.is_empty() || draft.regression.is_some() {
+        return Err(invalid_skill_change(
+            "materialize the draft before binding its files",
+        ));
+    }
     validate_digest("base_digest", context.base_digest.as_str())?;
     validate_mode_decision(mode, draft.decision)?;
     if mode != SkillAuthoringMode::Design {

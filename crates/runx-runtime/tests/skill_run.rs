@@ -5262,7 +5262,7 @@ fn a_publish_refuses_a_closure_record_its_registry_did_not_sign()
 /// into the candidate's own project before its cases run, as a publish binds
 /// its closure.
 #[test]
-fn a_candidates_test_reads_its_registry_children_from_the_operators_registry()
+fn a_candidates_test_reads_its_registry_children_without_running_host_processes()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let registry = registry_child()?;
@@ -5281,7 +5281,7 @@ fn a_candidates_test_reads_its_registry_children_from_the_operators_registry()
     crate::support::write_test_skill_package(
         &validator,
         "---\nname: validator\ndescription: Validates the candidate.\n---\n# Validator\n",
-        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: skills/candidate\n          allow_execute_test: true\n",
+        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: skills/candidate\n",
     )?;
     let mut env = registry_env(&registry, temp.path())?;
     env.extend(path_env());
@@ -5305,7 +5305,7 @@ fn a_candidates_test_reads_its_registry_children_from_the_operators_registry()
     let output = serde_json::to_value(&result.output)?;
     let validation = &output["result"]["skill_validation"];
     assert_eq!(validation["verdict"], "tested", "{output}");
-    assert_eq!(validation["test"]["status"], "passed", "{output}");
+    assert_eq!(validation["test"]["status"], "inconclusive", "{output}");
     // Read by its record, never acquired, and nothing added to the operator's
     // project.
     assert!(
@@ -5330,9 +5330,9 @@ fn a_candidates_test_reads_its_registry_children_from_the_operators_registry()
 
 /// A candidate's cases each come out on their own: one passes, one fails with
 /// its own error, and one that reaches a process is refused there, inconclusive
-/// and never run, until the caller allows processes, while the others run.
+/// and never run, while the other cases still reach their own verdicts.
 #[test]
-fn a_candidates_cases_come_out_one_by_one_and_a_process_runs_only_where_allowed()
+fn a_candidates_cases_come_out_one_by_one_and_cannot_start_a_process()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let candidate = temp.path().join("skills/candidate");
@@ -5363,9 +5363,9 @@ fn a_candidates_cases_come_out_one_by_one_and_a_process_runs_only_where_allowed(
     crate::support::write_test_skill_package(
         &validator,
         "---\nname: validator\ndescription: Validates the candidate.\n---\n# Validator\n",
-        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    inputs: {allow: {type: boolean}}\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: skills/candidate\n          allow_execute_test: $input.allow\n",
+        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    inputs: {allow: {type: boolean, optional: true}}\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: skills/candidate\n          allow_execute_test: $input.allow\n",
     )?;
-    let validate = |allow: bool| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let validate = |allow: Option<bool>| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let result = run_skill(SkillRunRequest {
             current_context: Vec::new(),
             historical_context: Vec::new(),
@@ -5375,13 +5375,15 @@ fn a_candidates_cases_come_out_one_by_one_and_a_process_runs_only_where_allowed(
             receipt_dir: Some(temp.path().join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([("allow".to_owned(), JsonValue::Bool(allow))]),
+            inputs: allow
+                .map(|value| BTreeMap::from([("allow".to_owned(), JsonValue::Bool(value))]))
+                .unwrap_or_default(),
             env: path_env(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
         })?;
         let output = serde_json::to_value(&result.output)?;
-        Ok(output["result"]["skill_validation"].clone())
+        Ok(output)
     };
     let statuses = |validation: &serde_json::Value| {
         validation["test"]["cases"].as_array().map(|cases| {
@@ -5392,11 +5394,12 @@ fn a_candidates_cases_come_out_one_by_one_and_a_process_runs_only_where_allowed(
         })
     };
 
-    let refused = validate(false)?;
+    let result = validate(None)?;
+    let refused = &result["result"]["skill_validation"];
     assert_eq!(refused["verdict"], "tested", "{refused}");
     assert_eq!(refused["test"]["status"], "failed", "{refused}");
     assert_eq!(
-        statuses(&refused),
+        statuses(refused),
         Some(vec![
             ("digests-another-value".into(), "failed".into()),
             ("digests".into(), "passed".into()),
@@ -5411,11 +5414,11 @@ fn a_candidates_cases_come_out_one_by_one_and_a_process_runs_only_where_allowed(
         "{refused}"
     );
 
-    let allowed = validate(true)?;
-    assert_eq!(
-        statuses(&allowed).map(|cases| cases[2].clone()),
-        Some(("runs-the-command".into(), "passed".into())),
-        "{allowed}"
+    let blocked = validate(Some(true))?;
+    assert_eq!(blocked["outcome"], "failed", "{blocked}");
+    assert!(
+        blocked.to_string().contains("allow_execute_test"),
+        "{blocked}"
     );
     Ok(())
 }
@@ -5442,7 +5445,7 @@ fn a_change_is_validated_where_its_package_lies() -> Result<(), Box<dyn std::err
     crate::support::write_test_skill_package(
         &validator,
         "---\nname: validator\ndescription: Validates a change to the caller.\n---\n# Validator\n",
-        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    inputs: {change: {type: object}, candidate_files: {type: array, optional: true}}\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: skills/caller\n          change: $input.change\n          candidate_files: $input.candidate_files\n          allow_execute_test: false\n",
+        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    inputs: {change: {type: object}, candidate_files: {type: array, optional: true}}\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: skills/caller\n          change: $input.change\n          candidate_files: $input.candidate_files\n",
     )?;
     let validate =
         |inputs: serde_json::Value| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -5513,7 +5516,7 @@ fn a_registry_reference_validates_the_released_copy_without_adding_it_to_the_wor
     crate::support::write_test_skill_package(
         &validator,
         "---\nname: validator\ndescription: Validates the candidate.\n---\n# Validator\n",
-        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: acme/candidate@1.0.0\n          allow_execute_test: false\n",
+        "minimum_runx: 0.12.0\nmethods:\n  validate:\n    result_from: [validate]\n    steps:\n      - id: validate\n        tool: runx.skill.validate\n        inputs:\n          skill_path: acme/candidate@1.0.0\n",
     )?;
     let mut env = env;
     env.extend(path_env());

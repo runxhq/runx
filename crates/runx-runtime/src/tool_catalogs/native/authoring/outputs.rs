@@ -35,6 +35,14 @@ impl CapabilityOutput for BindOutput {}
 
 #[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ProveOutput {
+    pub(super) proof: runx_contracts::JsonObject,
+}
+
+impl CapabilityOutput for ProveOutput {}
+
+#[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ApplyOutput {
     pub(super) apply_result: SkillApplyResult,
 }

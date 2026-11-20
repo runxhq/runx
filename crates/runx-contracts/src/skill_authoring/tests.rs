@@ -33,6 +33,40 @@ fn skill_authoring_generated_objects_are_recursively_closed() {
     assert_closed_objects(&SkillChangeBundle::json_schema());
 }
 
+#[test]
+fn an_authored_test_exposes_the_native_case_shape() -> Result<(), Box<dyn std::error::Error>> {
+    let schema = SkillChangeDraft::json_schema();
+    let case = schema
+        .pointer("/properties/tests/items/properties/case")
+        .ok_or("the native case schema")?;
+    assert_eq!(case["properties"]["inputs"]["type"], "object");
+    assert_eq!(case["properties"]["expect"]["type"], "object");
+    assert!(case["properties"]["expect"]["properties"]["output"]["anyOf"].is_array());
+    let mut draft = json!({
+        "schema": "runx.skill.change_draft.v1", "decision": "write",
+        "summary": "Repair the recorded behavior.", "writes": [], "deletes": [],
+        "tests": [{"path": "skills/demo/tests/recorded.yaml", "case": {
+            "name": "recorded", "method": "digest", "inputs": {"value": "original"},
+            "expect": {"status": "sealed", "output": {"subset": {"value": "original"}}}
+        }}]
+    });
+    assert!(serde_json::from_value::<SkillChangeDraft>(draft.clone()).is_ok());
+    let output = crate::parse_output_contract(&crate::JsonObject::from([(
+        "change_draft".to_owned(),
+        crate::JsonValue::from_serialize(&schema)?,
+    )]))?;
+    let answer = crate::JsonValue::from_serialize(&json!({"change_draft":draft.clone()}))?;
+    crate::validate_output_value(Some(&output), &answer)?;
+    draft["tests"][0]["case"]["inputs"] = json!("{value: original}");
+    assert!(serde_json::from_value::<SkillChangeDraft>(draft.clone()).is_err());
+    draft["tests"][0]["case"]["inputs"] = json!({"value": "original"});
+    draft["tests"][0]["case"]["expect"] = json!("sealed");
+    assert!(serde_json::from_value::<SkillChangeDraft>(draft.clone()).is_err());
+    draft["tests"][0]["case"]["expect"] = json!({"output":{"subset":"{value: original}"}});
+    assert!(serde_json::from_value::<SkillChangeDraft>(draft).is_err());
+    Ok(())
+}
+
 fn digest(character: char) -> String {
     format!("sha256:{}", character.to_string().repeat(64))
 }
@@ -40,7 +74,9 @@ fn digest(character: char) -> String {
 fn assert_closed_objects(value: &Value) {
     match value {
         Value::Object(object) => {
-            if object.get("type") == Some(&Value::String("object".to_owned())) {
+            if object.get("type") == Some(&Value::String("object".to_owned()))
+                && object.contains_key("properties")
+            {
                 assert_eq!(
                     object.get("additionalProperties"),
                     Some(&Value::Bool(false)),

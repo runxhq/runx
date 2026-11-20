@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use runx_contracts::schema::{SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, SCHEMA_MAP_KEYWORDS};
 use serde_json::Value as JsonValue;
 
 type JsonObject = serde_json::Map<String, JsonValue>;
@@ -26,31 +27,6 @@ const ANNOTATIONS: &[&str] = &[
     "deprecated",
     "readOnly",
     "writeOnly",
-];
-
-/// The schema keywords whose value is a map of schemas.
-const SCHEMA_MAPS: &[&str] = &[
-    "properties",
-    "patternProperties",
-    "$defs",
-    "definitions",
-    "dependentSchemas",
-];
-/// The schema keywords whose value is a list of schemas.
-const SCHEMA_LISTS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
-/// The schema keywords whose value is one schema.
-const SCHEMA_ONE: &[&str] = &[
-    "items",
-    "additionalProperties",
-    "unevaluatedProperties",
-    "unevaluatedItems",
-    "not",
-    "if",
-    "then",
-    "else",
-    "contains",
-    "propertyNames",
-    "additionalItems",
 ];
 
 /// The answer as its model is offered it, from `full`, its whole contract.
@@ -239,17 +215,17 @@ impl<'a> Resolver<'a> {
 
     fn resolve_keyword(&mut self, keyword: &str, value: &JsonValue, base: &Base) -> JsonValue {
         match value {
-            JsonValue::Object(map) if SCHEMA_MAPS.contains(&keyword) => JsonValue::Object(
+            JsonValue::Object(map) if SCHEMA_MAP_KEYWORDS.contains(&keyword) => JsonValue::Object(
                 map.iter()
                     .map(|(name, schema)| (name.clone(), self.resolve(schema, base)))
                     .collect(),
             ),
-            JsonValue::Array(list) if SCHEMA_LISTS.contains(&keyword) => JsonValue::Array(
+            JsonValue::Array(list) if SCHEMA_LIST_KEYWORDS.contains(&keyword) => JsonValue::Array(
                 list.iter()
                     .map(|schema| self.resolve(schema, base))
                     .collect(),
             ),
-            JsonValue::Object(_) if SCHEMA_ONE.contains(&keyword) => self.resolve(value, base),
+            JsonValue::Object(_) if SCHEMA_KEYWORDS.contains(&keyword) => self.resolve(value, base),
             other => other.clone(),
         }
     }
@@ -347,17 +323,19 @@ fn clean(schema: &JsonValue) -> JsonValue {
             })
             .map(|(keyword, value)| {
                 let value = match value {
-                    JsonValue::Object(map) if SCHEMA_MAPS.contains(&keyword.as_str()) => {
+                    JsonValue::Object(map) if SCHEMA_MAP_KEYWORDS.contains(&keyword.as_str()) => {
                         JsonValue::Object(
                             map.iter()
                                 .map(|(name, schema)| (name.clone(), clean(schema)))
                                 .collect(),
                         )
                     }
-                    JsonValue::Array(list) if SCHEMA_LISTS.contains(&keyword.as_str()) => {
+                    JsonValue::Array(list) if SCHEMA_LIST_KEYWORDS.contains(&keyword.as_str()) => {
                         JsonValue::Array(list.iter().map(clean).collect())
                     }
-                    JsonValue::Object(_) if SCHEMA_ONE.contains(&keyword.as_str()) => clean(value),
+                    JsonValue::Object(_) if SCHEMA_KEYWORDS.contains(&keyword.as_str()) => {
+                        clean(value)
+                    }
                     other => other.clone(),
                 };
                 (keyword.clone(), value)

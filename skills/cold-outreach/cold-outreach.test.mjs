@@ -76,11 +76,30 @@ test("a draft recalls standing rules and recipient facts only at the levels the 
     path: "index",
     levels,
     focus: "operator@example.org",
+    standing_only: false,
   });
+  // A caller that admits its own evidence of the recipient recalls rules alone.
+  assert.equal(admitContact({ ...inputs(), memory: levels, recipient_memory: false }).memory_recall.standing_only, true);
   assert.deepEqual(admitContact(inputs()).memory_recall, { path: "none" });
   const held = { ...inputs(), memory: levels };
   held.contact_policy = { ...held.contact_policy, suppressed: true };
   assert.deepEqual(admitContact(held).memory_recall, { path: "none" });
+});
+
+test("a withheld draft stays held when its recorded reasons exceed the review packet bounds", () => {
+  const { contact_brief } = admitContact(inputs());
+  const review_checklist = ["The supplied evidence does not establish a timely need.", "📝".repeat(1002)];
+  const findings = Array.from({ length: 32 }, (_, index) => ({ message: `Missing source ${index + 1}` }));
+  const { outreach_review } = finalizeReview({
+    contact_brief, content_draft_packet: { decision: "needs_more_evidence", review_checklist, validation: { status: "fail", findings } },
+  });
+  assert.equal(outreach_review.decision, "hold");
+  assert.equal(outreach_review.draft, null);
+  assert.equal(outreach_review.blockers.length, 32);
+  assert.equal(outreach_review.blockers[0], `the draft was withheld: ${review_checklist[0]}`);
+  assert.equal(Array.from(outreach_review.blockers[1]).length, 1000);
+  assert.equal(outreach_review.blockers[2], findings[0].message);
+  assert.equal(outreach_review.blockers.at(-1), "Further reasons are in the draft record.");
 });
 
 test("a follow-up holds past the limit or after a reply, opt-out, complaint or bounce, and never repeats", () => {

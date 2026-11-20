@@ -6,6 +6,9 @@ use thiserror::Error;
 
 pub const PROTOCOL_VERSION: u16 = 4;
 
+/// The host's absolute path to the matching worker executable.
+pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
+
 /// Authority-free helpers exposed by every matching supervised worker.
 /// Profiles declare the helpers they need so unsupported runtimes reject them
 /// during workflow admission, before any step executes.
@@ -209,6 +212,8 @@ pub enum ScriptCallOutcome {
         value: serde_json::Value,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         references: Vec<ScriptReference>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<ScriptCallReceipt>,
     },
     /// The call didn't succeed: the script's promise rejects with
     /// `{ reason, code, message }`.
@@ -219,6 +224,15 @@ pub enum ScriptCallOutcome {
     },
     /// What `ctx.now()` read at this position.
     Now { millis: i64 },
+}
+
+/// A pin to the exact completed call in the workspace's run record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptCallReceipt {
+    pub run_id: String,
+    pub call: String,
+    pub receipt_id: String,
 }
 
 /// A field of a call's result past the kernel's inline bound, which reaches
@@ -302,6 +316,9 @@ pub enum ScriptCallTarget {
         /// which the kernel checks and a person approving it is shown.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         act: Option<serde_json::Value>,
+        /// A recorded skill decision that this operation acts on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<ScriptCallReceipt>,
     },
     /// `ctx.now()`, and what it read.
     Now { millis: i64 },

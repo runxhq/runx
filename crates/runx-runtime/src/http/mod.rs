@@ -745,6 +745,8 @@ impl StdError for EmptyDnsResolutionError {}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeHttpError {
+    #[error("the native run could not record its model request")]
+    ModelRequestRecord,
     #[error("invalid runtime HTTP url: {0}")]
     InvalidUrl(#[from] url::ParseError),
     #[error("runtime HTTP transport failed: {message}")]

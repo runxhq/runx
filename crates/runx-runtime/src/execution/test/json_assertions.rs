@@ -9,12 +9,30 @@ pub(crate) fn assert_json_expectation(
     field: &str,
 ) -> Result<(), TestReplayError> {
     match expectation {
-        TestJsonExpectation::Exact { exact } if exact != actual => {
-            Err(json_mismatch(format!("{field}.exact"), exact, actual))
+        TestJsonExpectation::Exact { exact, at } => {
+            let (path, found) = match at {
+                Some(pointer) => (
+                    format!("{field}.exact at {pointer}"),
+                    at_pointer(actual, pointer),
+                ),
+                None => (format!("{field}.exact"), Some(actual)),
+            };
+            match found {
+                Some(found) if exact == found => Ok(()),
+                Some(found) => Err(json_mismatch(path, exact, found)),
+                None => Err(TestReplayError::Mismatch {
+                    field: path,
+                    expected: json_value_text(exact),
+                    actual: "<missing>".to_owned(),
+                }),
+            }
         }
-        TestJsonExpectation::Exact { .. } => Ok(()),
         TestJsonExpectation::Subset { subset, absent } => {
-            assert_json_subset(subset, actual, &format!("{field}.subset"))?;
+            assert_json_subset(
+                &JsonValue::Object(subset.clone()),
+                actual,
+                &format!("{field}.subset"),
+            )?;
             for pointer in absent {
                 if let Some(found) = at_pointer(actual, pointer) {
                     return Err(TestReplayError::Mismatch {
@@ -119,11 +137,36 @@ mod tests {
     fn exact_null_is_an_assertion_not_an_absent_mode() {
         let expected = TestJsonExpectation::Exact {
             exact: JsonValue::Null,
+            at: None,
         };
         assert!(assert_json_expectation(&expected, &JsonValue::Null, "expect.output").is_ok());
         assert!(
             assert_json_expectation(&expected, &JsonValue::Bool(false), "expect.output").is_err()
         );
+    }
+
+    #[test]
+    fn an_exact_value_at_a_pointer_distinguishes_missing_and_null() -> Result<(), serde_json::Error>
+    {
+        let expected = TestJsonExpectation::Exact {
+            exact: JsonValue::Null,
+            at: Some("/items/0/a~1b".to_owned()),
+        };
+        let actual =
+            |item: serde_json::Value| serde_json::from_value(serde_json::json!({"items": [item]}));
+        assert!(
+            assert_json_expectation(
+                &expected,
+                &actual(serde_json::json!({"a/b": null}))?,
+                "expect.output"
+            )
+            .is_ok()
+        );
+        assert!(
+            assert_json_expectation(&expected, &actual(serde_json::json!({}))?, "expect.output")
+                .is_err()
+        );
+        Ok(())
     }
 
     /// A pointer in `absent` passes when nothing is there, and fails on any

@@ -6,16 +6,30 @@ mod handlers;
 mod inputs;
 mod outputs;
 
-use handlers::{apply_skill, bind_skill, inspect_skill, validate_skill};
+use handlers::{apply_skill, bind_skill, inspect_skill, prove_skill, validate_skill};
 use inputs::{
-    APPLY_FIELDS, ApplyInput, BIND_FIELDS, BindInput, INSPECT_FIELDS, InspectInput,
-    VALIDATE_FIELDS, ValidateInput,
+    APPLY_FIELDS, ApplyInput, BIND_FIELDS, BindInput, INSPECT_FIELDS, InspectInput, PROVE_FIELDS,
+    ProveInput, VALIDATE_FIELDS, ValidateInput,
 };
-use outputs::{ApplyOutput, AuthoringInspectOutput, BindOutput, ValidateOutput};
+use outputs::{ApplyOutput, AuthoringInspectOutput, BindOutput, ProveOutput, ValidateOutput};
 
 const VALIDATE_TOOL: &str = "runx.skill.validate";
 const BIND_TOOL: &str = "runx.skill.bind";
 const APPLY_TOOL: &str = "runx.skill.apply";
+const PROVE_TOOL: &str = "runx.skill.prove";
+
+static PROVE: TypedNativeCapability<ProveInput, ProveOutput> = TypedNativeCapability::new(
+    CapabilityDefinition {
+        id: PROVE_TOOL,
+        source: "runx-runtime/authoring",
+        summary: "Prove a bound repair using new cases on the original package and the full suite on its candidate.",
+        effect: CapabilityEffect::Read,
+        approval: CapabilityApproval::None,
+        artifacts: CapabilityArtifacts::None,
+        fields: PROVE_FIELDS,
+    },
+    prove_skill,
+);
 
 static INSPECT: TypedNativeCapability<InspectInput, AuthoringInspectOutput> =
     TypedNativeCapability::new(
@@ -86,4 +100,5 @@ static APPLY: TypedNativeCapability<ApplyInput, ApplyOutput> = TypedNativeCapabi
 )
 .describing(handlers::apply_skill_effect);
 
-pub(super) const CAPABILITIES: &[&dyn NativeCapability] = &[&INSPECT, &BIND, &VALIDATE, &APPLY];
+pub(super) const CAPABILITIES: &[&dyn NativeCapability] =
+    &[&INSPECT, &BIND, &VALIDATE, &PROVE, &APPLY];

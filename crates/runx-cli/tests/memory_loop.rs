@@ -95,8 +95,10 @@ fn prompt(request: &Value) -> TestResult<Value> {
         .find(|message| message["role"] == "user")
         .and_then(|message| message["content"].as_str())
         .ok_or("no prompt")?;
-    let marker = "Run context (JSON). Each context entry is a line of an index; turn_read reads its data by its locator:\n";
+    // The run context follows its heading, whatever the heading says of it.
+    let marker = "Run context (JSON)";
     let (_, context) = text.split_once(marker).ok_or("no run context")?;
+    let (_, context) = context.split_once(":\n").ok_or("no run context")?;
     Ok(serde_json::Deserializer::from_str(context)
         .into_iter::<Value>()
         .next()
@@ -358,6 +360,10 @@ fn assert_page_delivered(requests: &[Value]) -> TestResult {
             assert_eq!(entry["labels"]["trust"], "untrusted_evidence");
             assert_eq!(entry["labels"]["purpose"], "observation");
             labelled = true;
+            // A small entry comes whole in the prompt, beside its labels.
+            if entry["data"]["content"] == PAGE {
+                delivered = true;
+            }
         }
         for message in request["messages"]
             .as_array()

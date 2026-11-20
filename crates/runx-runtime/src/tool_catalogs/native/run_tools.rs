@@ -4,14 +4,15 @@
 
 use runx_contracts::schema::BoundedVec;
 use runx_contracts::{
-    JsonNumber, JsonObject, JsonValue, RUN_LIST_MAX_RUNS, RunList, RunListSchema, RunRead,
+    JsonNumber, JsonObject, JsonValue, RUN_LIST_MAX_RUNS, RunEventFact, RunList, RunListSchema,
+    RunRead,
 };
 use serde::{Deserialize, Serialize};
 
 use super::NativeInvocation;
 use super::capability::{NativeCapability, TypedNativeCapability};
 use crate::RuntimeError;
-use crate::execution::run_record::{RunFilter, list_runs, read_call, read_run};
+use crate::execution::run_record::{RunFilter, list_runs, read_call_pinned, read_run};
 use crate::{
     CapabilityApproval, CapabilityArtifacts, CapabilityDefinition, CapabilityEffect,
     CapabilityField, CapabilityInput, CapabilityOutput,
@@ -158,6 +159,8 @@ struct CallReadInput {
     run_id: Option<String>,
     call: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<u32>,
 }
 
@@ -167,6 +170,10 @@ const CALL_FIELDS: &[CapabilityField] = &[
     field(
         "run_id",
         "A run of this workspace; without it, the run the call is made in, from its root.",
+    ),
+    field(
+        "receipt_id",
+        "Read the completed attempt sealed by this exact call receipt.",
     ),
     field(
         "call",
@@ -225,13 +232,14 @@ fn call(
                     .next(ADDRESS_NEXT),
             ))
         })?;
-    let (read, labels) = read_call(
+    let (read, labels) = read_call_pinned(
         invocation.env,
         invocation.skill_directory,
         run_id,
         step_id,
         index,
         invocation.inputs.after.unwrap_or(0),
+        invocation.inputs.receipt_id.as_deref(),
     )
     .map_err(|error| match error {
         crate::execution::run_record::RunRecordError::UnknownCall { .. } => RuntimeError::Failed(
@@ -271,13 +279,21 @@ fn read(invocation: &NativeInvocation<'_, RunReadInput>) -> Result<RunReadOutput
             ));
         }
     };
-    let run_read = read_run(
+    let mut run_read = read_run(
         invocation.env,
         invocation.skill_directory,
         run_id,
         invocation.inputs.after.as_deref(),
     )
     .map_err(|error| failed(error.to_string()))?;
+    // A skill reads what each model call cost and how it ended. Its exact
+    // request is local_only, so it belongs to the operator's history and
+    // never shapes what this result may share.
+    for record in &mut run_read.events {
+        if let RunEventFact::ModelCall { call, .. } = &mut record.event {
+            call.request = None;
+        }
+    }
     Ok(RunReadOutput { run_read })
 }
 

@@ -2,9 +2,12 @@
  * Whether the draft recalls from memory first: the levels it was given, and
  * what it's about as the index's focus. Nothing is recalled without levels.
  */
-export function recallPlan({ memory, focus }) {
+export function recallPlan({ memory, focus, replying_to }) {
   if (!Array.isArray(memory) || memory.length === 0) return { memory_recall: { path: "none" } };
-  return { memory_recall: { path: "index", levels: memory, ...(typeof focus === "string" && focus.trim() ? { focus: focus.trim() } : {}) } };
+  const scope = typeof replying_to === "string" && replying_to.trim()
+    ? { standing_only: true }
+    : typeof focus === "string" && focus.trim() ? { focus: focus.trim() } : {};
+  return { memory_recall: { path: "index", inputs: { levels: memory, ...scope } } };
 }
 
 export function selectEvidence({ evidence_pack, facts }) {
@@ -447,6 +450,21 @@ export function inventedNumbers(context, draft, quoted = []) {
   return [...new Set(stated.filter((quantity) => !held(quantity)).map((quantity) => quantity.said))];
 }
 
+/** Only a submitted draft that failed verification can be revised. */
+export function draftFeedback({ candidate, verified }) {
+  const result = object(verified?.data ?? verified);
+  if (candidate?.decision !== "ready" || result.validation?.status !== "fail") return { revise: false, findings: [] };
+  const findings = [...new Set([
+    ...strings(result.review_checklist),
+    ...(result.validation.findings ?? []).map((finding) => finding.message),
+  ])];
+  return { revise: findings.length > 0, findings };
+}
+
+export function draftResult({ verified }) {
+  return { content_draft_packet: verified.data ?? verified };
+}
+
 export function reviewContextUse({ evidence_context, content_draft, quoted }) {
   const context = object(evidence_context);
   const candidate = object(content_draft);
@@ -489,10 +507,15 @@ export function reviewContextUse({ evidence_context, content_draft, quoted }) {
   // A withheld draft reaches verification whole: a writer that withheld
   // wrote no draft, so it's an empty one, and nothing it binds.
   const draft = object(candidate.draft);
+  const reviewed = {
+    review_checklist: [],
+    context_binding: { applied: [] },
+    ...candidate,
+  };
   return {
     reviewed_draft: blockers.length
       ? {
-          ...candidate,
+          ...reviewed,
           decision: "needs_more_evidence",
           draft: {
             title: text(draft.title),
@@ -501,7 +524,7 @@ export function reviewContextUse({ evidence_context, content_draft, quoted }) {
           },
           context_binding: { ...object(candidate.context_binding), applied: bindings },
         }
-      : candidate,
+      : reviewed,
     review_context: { ...context, context_requirements: requirements, blockers: [...new Set(blockers)] },
   };
 }

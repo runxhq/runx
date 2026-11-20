@@ -1,0 +1,17 @@
+name: extract-selects-exact-quotes
+method: quote
+inputs:
+  content: "Hi Sam. We release weekly on GitHub Actions. Write to ana@example.com."
+  source_id: message-1
+  objective: Select the statement about the company's release process.
+  labels: [company]
+host:
+  answers:
+    select:
+      selected: [{id: 2, label: company}]
+expect:
+  status: sealed
+  step_outputs:
+    resolve:
+      subset:
+        quotes: [{label: company, text: "We release weekly on GitHub Actions."}]

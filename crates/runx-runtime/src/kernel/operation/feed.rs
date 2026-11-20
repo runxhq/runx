@@ -121,6 +121,7 @@ pub(crate) fn read(
             "inputs".to_owned(),
             JsonValue::Object(inputs(feed, &connector.manifest, read)),
         )]),
+        output_bindings: Vec::new(),
         bindings: Vec::new(),
         act: None,
         context_skills: Vec::new(),

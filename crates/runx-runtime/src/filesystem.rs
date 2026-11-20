@@ -11,6 +11,9 @@ mod admission;
 mod apply;
 mod effect;
 mod journal;
+mod text;
+
+pub(crate) use text::edit_text;
 
 pub(crate) use effect::text_bundle_effect;
 pub(crate) use journal::{AppliedChange, Journal, applied_changes, recover};

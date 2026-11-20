@@ -324,6 +324,42 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
 /// A line saying whether runx is on, and when it is, how the local model it
 /// keeps up stands; then whether it comes on at login.
 pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
+    status_with(workspace, &troubles(workspace))
+}
+
+/// `runx status`: the line, with each feed failure a loop's record holds
+/// beside what the host reports, so one stays said while the host is off.
+fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
+    let mut issues = troubles(workspace);
+    if workspace.paths().project().is_dir() {
+        let loops = crate::loops::open(workspace)?;
+        let root = workspace.paths().workspace();
+        for name in loops.names().map_err(|error| error.to_string())? {
+            let state = loops.state(&name).map_err(|error| error.to_string())?;
+            for (feed, failure) in state.feeds_failing {
+                let recorded = Trouble {
+                    workspace: root.to_path_buf(),
+                    loop_name: Some(name.to_string()),
+                    feed: Some(feed),
+                    run: None,
+                    why: failure.why,
+                    since: failure.since,
+                };
+                match issues.iter_mut().find(|issue| {
+                    issue.workspace == recorded.workspace
+                        && issue.loop_name == recorded.loop_name
+                        && issue.feed == recorded.feed
+                }) {
+                    Some(held) => *held = recorded,
+                    None => issues.push(recorded),
+                }
+            }
+        }
+    }
+    Ok(status_with(workspace, &issues) + "\n")
+}
+
+fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
     let dir = dir(workspace);
     let on = match read_serving(&dir).filter(|_| running(&dir)) {
         Some(serving) => {
@@ -343,7 +379,7 @@ pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
         None => "runx is off: `runx on` runs your loops while this machine is awake".to_owned(),
     };
     let binary = std::env::current_exe().unwrap_or_default();
-    let troubles = troubles(workspace)
+    let troubles = troubles
         .iter()
         .map(|trouble| format!("\n  {}", trouble_line(trouble)))
         .collect::<String>();
@@ -368,7 +404,7 @@ pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> Exi
             at_login,
         } => start(workspace, at_login),
         AlwaysOnPlan::Off => stop(workspace),
-        AlwaysOnPlan::Status => Ok(status_line(workspace) + "\n"),
+        AlwaysOnPlan::Status => status(workspace),
     };
     match result {
         Ok(said) => crate::cli_io::write_stdout_code(&said, 0),

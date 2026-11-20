@@ -709,6 +709,151 @@ fn a_turn_lists_its_tools_with_their_contracts() -> TestResult {
     Ok(())
 }
 
+/// The supplied schema is both the turn's schema and its continuation wall,
+/// including local references, and remains the same after reopening the run.
+#[test]
+fn a_supplied_output_schema_survives_restart_and_checks_the_answer() -> TestResult {
+    let temp = tempdir()?;
+    let skill = write_turn_skill(temp.path())?;
+    std::fs::write(
+        skill.join("run.yaml"),
+        r##"minimum_runx: 0.12.0
+methods:
+  answer:
+    inputs:
+      question: {type: string}
+      schema:
+        type: object
+        default:
+          type: object
+          optional: true
+          packet: not.a.runtime.packet
+          additionalProperties: false
+          required: [values]
+          $defs:
+            item: {type: integer, minimum: 0}
+          properties:
+            values: {type: array, items: {$ref: "#/$defs/item"}}
+    steps:
+      - id: answer
+        agent: answer
+        inputs: {question: $input.question}
+        outputs:
+          answer: $input.schema
+"##,
+    )?;
+    let paused = Paused::start(temp.path(), skill, TURN)?;
+    let schema = {
+        let session = paused.open()?;
+        let status = session.status(TURN)?;
+        assert_eq!(
+            status.invocation.envelope.inputs.get("question"),
+            Some(&JsonValue::String("what digests?".to_owned()))
+        );
+        let schema = status
+            .invocation
+            .envelope
+            .output_schema
+            .ok_or("the turn has a schema")?;
+        let value: JsonValue =
+            serde_json::from_value(serde_json::json!({"answer":{"values":[1,2]}}))?;
+        runx_contracts::validate_output_schema_value(&schema, &value)?;
+        schema
+    };
+    let session = paused.open()?;
+    assert_eq!(
+        session.status(TURN)?.invocation.envelope.output_schema,
+        Some(schema)
+    );
+    for wrong in [
+        serde_json::json!({"answer":"{\"values\":[1]}"}),
+        serde_json::json!({"answer":{"values":["one"]}}),
+        serde_json::json!({"answer":{"values":[-1]}}),
+        serde_json::json!({}),
+    ] {
+        assert!(session.complete(TURN, input(wrong)?).is_err());
+    }
+    let completed =
+        session.complete(TURN, input(serde_json::json!({"answer":{"values":[1,2]}}))?)?;
+    assert_eq!(
+        text(object(&completed.output)?, "outcome"),
+        Some("completed")
+    );
+    Ok(())
+}
+
+/// A step's output schema from an input the method neither requires nor
+/// defaults is refused when the skill loads, before any step, even one
+/// that would never run (contracts/authoring-additions.md §2).
+#[test]
+fn an_output_schema_from_an_optional_input_is_refused_when_the_skill_loads() -> TestResult {
+    let temp = tempdir()?;
+    let skill = write_turn_skill(temp.path())?;
+    std::fs::write(
+        skill.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  answer:
+    inputs:
+      question: {type: string}
+      schema: {type: object, optional: true}
+    result_from: [digest]
+    steps:
+      - id: answer
+        when: {value: $input.question, equals: never}
+        agent: answer
+        outputs:
+          answer: $input.schema
+      - id: digest
+        tool: data.digest
+        inputs: {value: $input.question}
+"#,
+    )?;
+    let reason = match begin(temp.path(), skill, DrivePolicy::HostDriven) {
+        Ok(result) => serde_json::to_string(&result.output)?,
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        reason.contains("takes its schema from $input.schema, so the method must require schema or give it a default"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_supplied_schema_cannot_expose_local_only_values() -> TestResult {
+    let temp = tempdir()?;
+    let skill = write_turn_skill(temp.path())?;
+    std::fs::write(
+        skill.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  answer:
+    inputs:
+      question: {type: string}
+      schema:
+        type: object
+        default:
+          const:
+            schema: runx.artifact.v1
+            labels: {sharing: local_only}
+            private_value: hidden-allowed-value
+    steps:
+      - id: answer
+        agent: answer
+        outputs:
+          answer: $input.schema
+"#,
+    )?;
+    let reason = match begin(temp.path(), skill, DrivePolicy::HostDriven) {
+        Ok(result) => serde_json::to_string(&result.output)?,
+        Err(error) => error.to_string(),
+    };
+    assert!(reason.contains("local_only"), "{reason}");
+    assert!(!reason.contains("hidden-allowed-value"), "{reason}");
+    Ok(())
+}
+
 #[test]
 fn a_turn_the_run_has_left_cannot_be_worked() -> TestResult {
     let temp = tempdir()?;

@@ -366,7 +366,7 @@ fn enum_body(
     let untagged = serde_untagged(&input.attrs);
     let internal_tag = serde_tag(&input.attrs)?;
     // A container-level `#[serde(deny_unknown_fields)]` closes every variant's
-    // object under internal tagging (serde rejects unknown fields per variant).
+    // object under internal or untagged representations.
     let container_deny = serde_deny_unknown_fields(&input.attrs);
 
     // The simple, fast path: an all-unit enum is a closed string enum, one
@@ -402,7 +402,7 @@ fn enum_body(
             None => apply_rename_all(&variant.ident.to_string(), rename_all.as_deref()),
         };
         let schema = if untagged {
-            untagged_variant_schema(variant, rename_all_fields.as_deref(), mode)?
+            untagged_variant_schema(variant, rename_all_fields.as_deref(), container_deny, mode)?
         } else if let Some(tag) = &internal_tag {
             internally_tagged_variant_schema(
                 variant,
@@ -437,6 +437,7 @@ fn enum_body(
 fn untagged_variant_schema(
     variant: &syn::Variant,
     rename_all_fields: Option<&str>,
+    container_deny: bool,
     mode: Mode,
 ) -> syn::Result<proc_macro2::TokenStream> {
     match &variant.fields {
@@ -448,7 +449,7 @@ fn untagged_variant_schema(
         Fields::Named(_) => {
             let (properties, flattened) =
                 struct_field_properties(&variant.fields, rename_all_fields, false, mode)?;
-            let deny_unknown = serde_deny_unknown_fields(&variant.attrs);
+            let deny_unknown = container_deny || serde_deny_unknown_fields(&variant.attrs);
             let none = quote! { ::core::option::Option::None };
             Ok(object_body(&properties, &flattened, deny_unknown, &none))
         }

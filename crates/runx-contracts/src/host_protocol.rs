@@ -407,8 +407,8 @@ pub struct TurnUsageCall {
 /// One call runx's own driver made to a model while it drove a turn, as it
 /// ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its
 /// output cap, or a call that failed. A host that works a turn itself states
-/// the turn's usage instead. The request isn't kept: the replies before it
-/// and the results of the calls they made are what it sent.
+/// the turn's usage instead. Its exact request is kept on this machine
+/// alone, so what the model read can be checked byte for byte.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelCall {
@@ -450,6 +450,10 @@ pub struct ModelCall {
     /// runx kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<ModelCallSent>,
+    /// The exact request it sent, an artifact labelled `local_only`. The
+    /// operator's history reads it; a skill's `run.read` leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Box<crate::Artifact>>,
 }
 
 /// What a call to the model sent, in bytes, by part, as runx assembled it:
@@ -610,12 +614,20 @@ pub struct TurnAllowance {
     /// Whether the turn may ask the human.
     #[serde(default, skip_serializing_if = "crate::schema::is_default")]
     pub asks: bool,
+    /// `Some(false)` when the step withholds `script`, the JavaScript a turn
+    /// that may call anything is otherwise offered to compose its calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<bool>,
 }
 
 impl TurnAllowance {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.operations.is_empty() && self.tools.is_empty() && self.skills.is_empty() && !self.asks
+        self.operations.is_empty()
+            && self.tools.is_empty()
+            && self.skills.is_empty()
+            && !self.asks
+            && self.script.is_none()
     }
 
     /// The child skills the allowance names.
@@ -1185,8 +1197,8 @@ impl From<&TurnInvocation> for TurnView {
 }
 
 /// An act's envelope as its turn's agent reads it: its brief. It holds the
-/// act's job and what it was given, and none of what runx keeps for itself:
-/// no digest, no run id, no path on disk, no governance text. Each context
+/// act's job and what it was given, with provenance for its bound inputs.
+/// It omits execution internals such as the run's own id. Each context
 /// entry is a line of an index, its data read by `turn_read`; the act's
 /// instructions and inputs stay whole, as the act itself, and each input
 /// also reads by its ref. The answer is offered as one schema it can read
@@ -1203,6 +1215,8 @@ pub struct TurnViewEnvelope {
     pub act: Option<crate::CallAct>,
     pub instructions: NonEmptyString,
     pub inputs: JsonObject,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provenance: Vec<crate::ProvenanceEntry>,
     pub current_context: Vec<TurnContextLine>,
     pub historical_context: Vec<TurnContextLine>,
     /// The project's files a turn reads with its job: its conventions, its
@@ -1211,8 +1225,6 @@ pub struct TurnViewEnvelope {
     pub context: Option<TurnProfiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_profile: Option<TurnFile>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<BTreeMap<String, crate::OutputField>>,
     /// The answer as one self-contained schema.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonValue>,
@@ -1266,6 +1278,7 @@ impl From<&AgentContextEnvelope> for TurnViewEnvelope {
             act: envelope.act.clone(),
             instructions: envelope.instructions.clone(),
             inputs: envelope.inputs.clone(),
+            provenance: envelope.provenance.clone(),
             current_context: lines(&envelope.current_context, TurnLocator::Current),
             historical_context: lines(&envelope.historical_context, TurnLocator::Historical),
             context: envelope.context.as_ref().map(|profiles| TurnProfiles {
@@ -1274,7 +1287,6 @@ impl From<&AgentContextEnvelope> for TurnViewEnvelope {
                 instructions: profiles.instructions.iter().map(TurnFile::from).collect(),
             }),
             voice_profile: envelope.voice_profile.as_ref().map(TurnFile::from),
-            output: envelope.output.clone(),
             output_schema: envelope.output_schema.clone(),
         }
     }
@@ -1318,6 +1330,16 @@ pub enum TurnLocator {
     Historical(usize),
     Input(String),
     Call(u32),
+}
+
+/// A turn's output, supplied directly or taken from one of its completed
+/// calls. `from` is a call locator in this turn, never an arbitrary artifact
+/// or another run. The same output contract checks either value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum TurnOutput {
+    Value { output: JsonObject },
+    Call { from: NonEmptyString },
 }
 
 impl TurnLocator {

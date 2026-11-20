@@ -111,7 +111,7 @@ methods:
     loop: {
       changed: true,
       wake: { at, why: "check again" },
-      notice: { text: `${label} counted ${version}` },
+      notices: [{ text: `${label} counted ${version}` }],
       ...(propose ? { change: { brief: `Count ${label}'s ticks, ${version} so far.`, why: `it has counted ${version}` } } : {}),
     },
     count: version,

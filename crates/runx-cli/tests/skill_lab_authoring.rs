@@ -83,13 +83,17 @@ fn skill_lab_waits_for_agent_then_applies_one_validated_package() -> TestResult 
     Ok(())
 }
 
-/// Its caller proves a draft by the case it adds, so a draft that writes and
-/// adds no case is refused by its answer's own contract, as a driven turn's
-/// model is told when it answers.
+/// Draft returns the proposed bytes to its caller without binding or writing them.
 #[test]
-fn a_draft_that_writes_adds_the_case_its_caller_proves_it_by() -> TestResult {
+fn a_draft_returns_its_changes_without_applying_them() -> TestResult {
     let repo = crate::support::repo_root()?;
     let root = crate::support::isolated_target_temp_root("skill-lab-draft")?;
+    let target = root.join("digest-note");
+    for (path, contents) in digest_note_files() {
+        let path = target.join(path);
+        fs::create_dir_all(path.parent().ok_or("fixture file parent")?)?;
+        fs::write(path, contents)?;
+    }
     let receipts = root.join("receipts");
     let pending = command(&repo, &root)
         .args([
@@ -109,17 +113,48 @@ fn a_draft_that_writes_adds_the_case_its_caller_proves_it_by() -> TestResult {
     let read = command(&repo, &root)
         .args(["history", run_id, "--json"])
         .output()?;
-    let answer = serde_json::json!({ "answers": { "author": { "repair": {
+    let history = assert_json(&read, 0)?;
+    let address = history["waiting"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|request| request["address"].as_str())
+        .find(|address| address.ends_with("#select"))
+        .ok_or("source selection must wait for an answer")?;
+    let selection = serde_json::json!({ "answers": { (address): {
+        "selection": {"basis": "The manifest records the method.", "methods": [], "paths": ["digest-note/run.yaml"]},
+    } } });
+    let answers = root.join("answers.json");
+    fs::write(
+        &answers,
+        crate::support::bind_resume(&history, selection)?.to_string(),
+    )?;
+    let selected = command(&repo, &root)
+        .arg("resume")
+        .arg(run_id)
+        .arg(&answers)
+        .arg("--receipt-dir")
+        .arg(&receipts)
+        .output()?;
+    assert_exit(&selected, 2)?;
+    let read = command(&repo, &root)
+        .args(["history", run_id, "--json"])
+        .output()?;
+    let draft = serde_json::json!({
         "decision": "write",
         "summary": "Read the current price list.",
         "edits": [],
         "writes": [{ "path": "digest-note/run.yaml", "contents": "minimum_runx: 0.12.0\n" }],
         "deletes": [],
-    } } } });
-    let answers = root.join("answers.json");
+        "regression": null,
+    });
     fs::write(
         &answers,
-        crate::support::bind_resume(&assert_json(&read, 0)?, answer)?.to_string(),
+        crate::support::bind_resume(
+            &assert_json(&read, 0)?,
+            serde_json::json!({ "answers": { "author": &draft } }),
+        )?
+        .to_string(),
     )?;
     let resumed = command(&repo, &root)
         .arg("resume")
@@ -127,19 +162,18 @@ fn a_draft_that_writes_adds_the_case_its_caller_proves_it_by() -> TestResult {
         .arg(&answers)
         .arg("--receipt-dir")
         .arg(&receipts)
-        .arg("--json")
+        .args(["--json", "--diagnostics"])
         .output()?;
-    // The answer is refused, and the run still waits on its author.
-    let failed = assert_json(&resumed, 1)?;
-    assert_eq!(failed["status"], "failure", "{failed}");
-    assert!(
-        failed["error"]["message"].as_str().is_some_and(
-            |message| message.contains("repair/writes")
-                // in the contract's own words
-                && message.contains("adds the case its caller proves it by")
-        ),
-        "{failed}"
-    );
+    let completed = assert_json(&resumed, 0)?;
+    assert_eq!(completed["outcome"], "completed");
+    let change = &completed["result"]["change_draft"];
+    assert_eq!(change["schema"], "runx.skill.change_draft.v1");
+    for field in ["decision", "summary", "edits", "writes", "deletes"] {
+        assert_eq!(change[field], draft[field]);
+    }
+    for (path, contents) in digest_note_files() {
+        assert_eq!(fs::read_to_string(target.join(path))?, contents);
+    }
     fs::remove_dir_all(root)?;
     Ok(())
 }

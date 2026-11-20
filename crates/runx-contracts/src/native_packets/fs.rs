@@ -19,6 +19,35 @@ pub const FS_SEARCH_MAX_MATCHES: usize = 1_000;
 /// The most lines of context `fs.search` returns on each side of a match.
 pub const FS_SEARCH_MAX_CONTEXT_LINES: usize = 3;
 
+/// A literal replacement. runx copies the bytes on either side unchanged.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextReplacement {
+    /// Search just this line, counting from 1 after earlier replacements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<NonZeroU64>,
+    pub old: String,
+    pub new: String,
+    #[serde(default, skip_serializing_if = "schema::is_default")]
+    pub replace_all: bool,
+}
+
+/// One file edit. Exact replacements run in order; line ranges address the
+/// original, base-bound file. A list uses one form, never both.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields, untagged)]
+pub enum TextEdit {
+    Replace(TextReplacement),
+    Lines {
+        /// The first original line, counting from 1.
+        start_line: NonZeroU64,
+        /// Lines to replace; zero inserts before start_line.
+        line_count: u64,
+        /// Replacement text, including its intended line endings.
+        new: String,
+    },
+}
+
 /// What `fs.read` returns: the lines read from one file, with the whole
 /// file's size, line count and digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

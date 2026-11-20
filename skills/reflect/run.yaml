@@ -28,8 +28,8 @@ methods:
         script: { module: reflect.mjs, export: judge }
         inputs: { survey: $steps.survey }
         calls:
-          skills: [.#diagnose, .#challenge]
-          tools: [run.read]
+          skills: [.#diagnose, .#diagnose-decision, .#challenge, .#challenge-record]
+          tools: [run.read, call.read, artifact.store, artifact.open, artifact.read]
         max_calls: 200
         effects: none
         outputs:
@@ -43,12 +43,12 @@ methods:
         inputs: { survey: $steps.survey, findings: $steps.judge.findings }
         calls:
           skills: [runx/skill-lab#draft]
-          tools: [data.digest, fs.list, runx.skill.validate, runx.skill.apply]
+          tools: [data.digest, fs.list, runx.skill.bind, runx.skill.prove, runx.skill.apply]
           operations: [store/key.inspect, store/events.append]
         max_calls: 200
         effects: ask
         outputs:
-          proposals: { type: array, items: { type: object }, description: "Each fix with its case and the cases it changes or removes, its proof that a new case fails on the old revision and all cases pass on the fix, and whether it was applied, declined with the person's reason, or dropped and why." }
+          proposals: { type: array, items: { type: object }, description: "Each fix with its new cases, its proof that a new case fails on the old revision and all cases pass on the fix, and whether it was applied, declined with the person's reason, or dropped and why." }
       - id: promote
         # Each standing rule the repository doesn't hold, its exact words into
         # AGENTS.md under its Rules heading with its date and handle, the
@@ -92,7 +92,54 @@ methods:
         max_calls: 200
         outputs:
           kept: { type: object, description: "closed, each rule AGENTS.md holds, closed at memory's gate with its reason naming the commit that holds it, or declined with the person's reason; edited, each rule whose handle AGENTS.md holds under other words, its memory left active, with what the person said and what the file says; and the mark." }
-          loop: { type: object, description: "runx/loop.result.v1, for a loop that reflects: whether the window changed anything, and a notice of what it read, proved, applied, promoted and kept." }
+          loop: { type: object, description: "runx/loop.result.v1, for a loop that reflects: whether the window changed anything, and notices of what it read, proved, applied, promoted and kept." }
+  repair:
+    description: Investigate a recorded decline and prove a repair before asking to apply it.
+    inputs:
+      run_id: {type: string, description: "The run that records the declined operation."}
+      evidence: {type: string, description: "The event address of the decline."}
+      decision:
+        type: object
+        optional: true
+        description: "For an older record without a decision link, the operator's exact call receipt."
+        additionalProperties: false
+        required: [run_id, call, receipt_id]
+        properties:
+          run_id: {type: string}
+          call: {type: string}
+          receipt_id: {type: string}
+    result_from: [judge, propose]
+    steps:
+      - id: survey
+        script: {module: reflect.mjs, export: focus}
+        inputs: $input
+        calls: {tools: [run.read]}
+        max_calls: 64
+        effects: none
+        outputs:
+          resistance: {type: array, items: {type: object}}
+          sampled: {type: array, items: {type: object}}
+      - id: judge
+        script: { module: reflect.mjs, export: judge }
+        inputs: { survey: $steps.survey }
+        calls:
+          skills: [.#diagnose, .#diagnose-decision, .#challenge, .#challenge-record]
+          tools: [run.read, call.read, artifact.open, artifact.read]
+        max_calls: 200
+        effects: none
+        outputs:
+          findings: { type: array, items: { type: object }, description: "Each check's finding with its evidence, or why it was dropped." }
+      - id: propose
+        script: { module: reflect.mjs, export: propose }
+        inputs: { survey: $steps.survey, findings: $steps.judge.findings }
+        calls:
+          skills: [runx/skill-lab#draft]
+          tools: [data.digest, fs.list, runx.skill.bind, runx.skill.prove, runx.skill.apply]
+          operations: [store/key.inspect, store/events.append]
+        max_calls: 200
+        effects: ask
+        outputs:
+          proposals: { type: array, items: { type: object }, description: "Each fix with its new cases, its proof that a new case fails on the old revision and all cases pass on the fix, and whether it was applied, declined with the person's reason, or dropped and why." }
   survey:
     description: Read the mark, the record since it, the workspace's standing memory and its revision, and lay out the checks before anything is judged. No model.
     inputs:
@@ -113,7 +160,7 @@ methods:
           subject: { type: object, description: "The window judged, { ref, revision }: its revision the digest of the window's runs and the workspace's HEAD." }
           head: { type: string, description: The workspace's HEAD commit the checks are bound to. }
           resistance: { type: array, items: { type: object }, description: "Every refused, declined and failed call, failed step, declined ask with its reason, unmet verdict, and run that sealed other than completed, each with its evidence." }
-          sampled: { type: array, items: { type: object }, description: "The latest success of each skill whose manual the repository holds at HEAD, with its purpose, the manual's description, for the purpose-only reader." }
+          sampled: { type: array, items: { type: object }, description: "Each owned skill's latest successful run and the invoked method's recorded purpose when declared." }
           unheld: { type: array, items: { type: object }, description: "Each standing said:workspace entry AGENTS.md doesn't hold at HEAD, by its words or its handle." }
           held: { type: array, items: { type: object }, description: "Each standing said:workspace entry AGENTS.md holds at HEAD as promotion writes it, its words, date and handle, which keep closes." }
           edited: { type: array, items: { type: object }, description: "Each standing said:workspace entry whose handle AGENTS.md holds at HEAD under other words, with the line that holds it: its memory stays active." }
@@ -125,6 +172,8 @@ methods:
     inputs:
       resistance: { type: object, description: "One item survey found: its kind, run, step, reason and evidence." }
       record: { type: object, description: "The event that holds the resistance's cited receipt or address." }
+      invocation: { type: object, optional: true, description: "The operation's exact input and the state it claimed, when the native call record provides them." }
+      decision: { type: object, optional: true, description: "The earlier skill call that supplied the decision, with its exact inputs, result, and receipt." }
     steps:
       - id: diagnose
         agent: diagnose
@@ -133,26 +182,92 @@ methods:
         outputs:
           finding:
             type: object
-            required: [summary, cause, evidence]
+            required: [summary, cause, evidence, action]
             properties:
+              action: { enum: [repair, observe], description: "Investigate a specific wrong decision for a possible repair, or retain an observation." }
               summary: { type: string, description: "What went wrong, in one sentence." }
               cause: { type: string, description: "Why, from the evidence." }
               evidence: { type: array, items: { type: string }, description: "The receipts and event addresses it rests on." }
-  challenge:
-    description: Given only a skill's purpose and one of its successful runs, say whether the run did what the purpose asks. Judge from the purpose and the run alone; cite the receipts or event addresses that show it.
+  diagnose-decision:
+    description: Compare a recorded decision with its method's public contract and name the expected result.
     inputs:
-      purpose: { type: string, description: The skill's purpose, its manual's description. }
-      run: { type: object, description: "The run as its record holds it: its skill, method and events." }
+      feedback: {type: string}
+      evidence: {type: string}
+      decision: {type: object}
+      target_dir: {type: string}
+    result_from: [diagnose]
+    steps:
+      - id: inspect
+        tool: runx.skill.inspect
+        inputs: {target_dir: $input.target_dir}
+        outputs:
+          authoring_brief: {type: object}
+      - id: contract
+        tool: {module: reflect.mjs, export: decisionContract}
+        inputs: {brief: $steps.inspect.authoring_brief, method: $input.decision.method}
+        outputs:
+          contract: {type: object}
+      - id: diagnose
+        agent: diagnose-decision
+        context: {inherit: false}
+        inputs: {feedback: $input.feedback, evidence: $input.evidence, decision: $input.decision, contract: $steps.contract.contract}
+        outputs:
+          action: {enum: [repair, observe]}
+          summary: {type: string, maxLength: 600}
+          requirement: {type: string, maxLength: 600}
+          at: {type: [string, "null"], pattern: "^/", description: JSON pointer, for example /report/status.}
+          expected: {type: [string, number, boolean, "null"]}
+  challenge:
+    description: Judge a successful run against the method's stated purpose, citing its recorded events or receipts.
+    inputs:
+      purpose: { type: string, description: The purpose the invoked method declares. }
+      run: { type: object, description: "The method's run with its result, selected evidence and complete record page references when needed." }
+    result_from: [challenge]
     steps:
       - id: challenge
         agent: challenge
         requires: [fresh_context]
+        context: {inherit: false}
         inputs: $input
+        calls: {script: false}
         outputs:
           finding:
             type: object
             required: [met, summary, evidence]
             properties:
-              met: { type: boolean, description: Whether the run did what the purpose asks. }
+              met: {type: [boolean, "null"]}
+              summary: {type: string}
+              evidence: {type: array, items: {type: string}}
+  challenge-record:
+    description: Resolve a specific question left open by the sampled run's evidence, using its complete records.
+    inputs:
+      purpose: {type: string}
+      run: {type: object}
+      gap: {type: string}
+    result_from: [challenge]
+    steps:
+      - id: evidence
+        script: {module: reflect.mjs, export: challengeEvidence}
+        inputs: {run: $input.run}
+        calls:
+          tools: [artifact.open]
+        max_calls: 200
+        effects: none
+        outputs:
+          run: {type: object}
+      - id: challenge
+        agent: challenge
+        requires: [fresh_context]
+        context: {inherit: false}
+        inputs: {purpose: $input.purpose, run: $steps.evidence.run, gap: $input.gap}
+        calls:
+          tools: [artifact.read]
+          script: false
+        outputs:
+          finding:
+            type: object
+            required: [met, summary, evidence]
+            properties:
+              met: { type: [boolean, "null"], description: "Whether the run met its purpose, or null if the evidence cannot decide." }
               summary: { type: string, description: "What it did, against what the purpose asks." }
               evidence: { type: array, items: { type: string }, description: "The receipts and event addresses that show it." }

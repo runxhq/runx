@@ -17,8 +17,9 @@ pub(crate) use receipt_query::{ReceiptQueryInput, query_receipts};
 pub(crate) use receipt_read::read_receipt_claim;
 pub(crate) use receipts::{ReceiptReadContext, ReceiptServices};
 pub(crate) use skill_packages::{
-    apply_skill_change, bind_skill_change, inspect_skill_workspace, skill_change_effect,
-    validate_registry_package, validate_skill_change, validate_skill_package,
+    apply_skill_change, bind_skill_change, inspect_skill_workspace, materialize_skill_draft,
+    prove_skill_change, skill_change_effect, validate_registry_package, validate_skill_change,
+    validate_skill_draft, validate_skill_package,
 };
 pub use verified_receipts::VerifiedReceiptStore;
 pub(crate) use workspace_files::{

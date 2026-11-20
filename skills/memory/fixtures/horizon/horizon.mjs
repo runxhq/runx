@@ -12,6 +12,9 @@ const ROUTINES = [ROUTINE, `${ROUTINE}#draft`];
 const SEARCH = "../..#search";
 
 export async function sweep(ctx, { subject, memory, phase, case_id, repeats, focus }) {
+  // The validation, its test report included, reaches the script by
+  // reference, as skill-review's does.
+  subject = await ctx.read(subject);
   const judged = { ref: memory, revision: subject.inspect.package_digest };
   const horizon = await readJson(ctx, `${memory}/evals/horizon.json`);
   const cases = [];

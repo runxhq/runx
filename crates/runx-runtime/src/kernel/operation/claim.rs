@@ -76,6 +76,7 @@ pub(super) fn claim_step(
                 JsonValue::String(format!("claim:{act}@{}", claim.expected_version)),
             ),
         ]),
+        output_bindings: Vec::new(),
         bindings: Vec::new(),
         act: None,
         context_skills: Vec::new(),

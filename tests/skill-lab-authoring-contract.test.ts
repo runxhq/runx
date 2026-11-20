@@ -17,6 +17,33 @@ const canonicalPackets = [
 ] as const;
 
 describe("Skill Lab authoring ownership", () => {
+  it("retains source and contracts for a root package as for a nested one", async () => {
+    const { sources } = await import("../skills/skill-lab/repair.mjs");
+    const contents = "minimum_runx: 0.12.0\nmethods: {}\n";
+    for (const target_dir of [".", "skills/demo"]) {
+      const path = target_dir === "." ? "run.yaml" : `${target_dir}/run.yaml`;
+      const methods = [{name: "digest", input_schema: {type: "object"}, output_schema: {type: "object"}}];
+      const examples = [{path: "tests/digest.yaml", case: {name: "digest", method: "digest"}}];
+      const brief = {target_dir, target_files: [{path, bytes: Buffer.byteLength(contents)}], target: {methods}, examples};
+      const { source } = await sources({
+        read: async (value: unknown) => value,
+        skill: async (skill: string) => {
+          expect(skill).toBe(".#select-repair-source");
+          return {selection: {basis: "The digest method is the source.", methods: ["digest"], paths: [path]}};
+        },
+        tool: async (tool: string, input: {paths: string[]}) => {
+          expect(tool).toBe("fs.read_bundle");
+          expect(input.paths).toEqual([path]);
+          return {file_read_bundle: {files: [{path, contents, truncated: false}]}};
+        },
+      }, {brief});
+      expect(source.files).toEqual([{path, lines: "1: minimum_runx: 0.12.0\n2: methods: {}\n"}]);
+      expect(source.methods).toEqual(methods);
+      expect(source.examples).toEqual(examples);
+      expect(source.paths).toEqual([path]);
+    }
+  });
+
   it("publishes every Rust-owned closed contract as one core packet", async () => {
     for (const [schemaFile, packetId] of canonicalPackets) {
       const canonical = await json(path.join(root, "schemas", schemaFile));
@@ -33,7 +60,7 @@ describe("Skill Lab authoring ownership", () => {
     expect(() => validateSkillChangeDraftContract(draft)).toThrow(/writes/);
   });
 
-  it("authors in one turn, then binds and checks natively", async () => {
+  it("reads selected source before authoring and binds and checks natively", async () => {
     const profile = validateMethodManifestYaml({
       skill: "skill-lab",
       yaml: await readFile(path.join(root, "skills/skill-lab/run.yaml"), "utf8"),
@@ -44,13 +71,17 @@ describe("Skill Lab authoring ownership", () => {
     const authorSteps = (repair.steps as Array<Record<string, any>>)
       .filter((candidate) => candidate.agent)
       .map((candidate) => candidate.id);
-    expect(authorSteps).toEqual(["author"]);
-    expect(step(repair, "author").inputs.source).toBe("$steps.source");
+    expect(authorSteps).toEqual(["author", "recorded-author"]);
+    expect(step(repair, "source").calls.skills).toEqual([".#select-repair-source"]);
+    expect(step(repair, "author").inputs.source).toBe("$steps.source.source");
+    expect(step(methods.improve, "bind").inputs.reproduction).toBe("$steps.draft.reproduction");
     expect(step(repair, "author").inputs.failure.reproduction).toBe("$input.test_output");
-    expect(step(repair, "bind").tool).toBe("runx.skill.bind");
-    expect(step(repair, "bind").inputs.change_draft).toBe("$steps.draft.change_draft");
+    expect(step(methods.improve, "bind").tool).toBe("runx.skill.bind");
+    expect(step(methods.improve, "bind").inputs.change_draft).toBe("$steps.draft.change_draft");
     expect(step(repair, "draft").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
-    expect(stepIds(methods.improve)).toEqual(["draft", "apply"]);
+    expect(step(repair, "author").calls).toBeUndefined();
+    expect(stepIds(repair)).toEqual(["inspect", "source", "author", "draft", "recorded-author", "recorded-draft"]);
+    expect(stepIds(methods.improve)).toEqual(["draft", "bind", "apply"]);
     for (const methodName of ["build", "test"]) {
       expect(stepIds(methods[methodName])).toEqual(["inspect", "author", "bind", "apply"]);
     }
@@ -74,7 +105,7 @@ describe("Skill Lab authoring ownership", () => {
       if (Object.keys(answers).length === 0) continue;
       // One turn authors: it decides and writes, and never states a digest.
       expect(Object.keys(answers)).toEqual(["author"]);
-      const draft = answers["author"].repair ?? answers["author"].change_draft;
+      const draft = answers["author"].change_draft ?? answers["author"];
       expect(draft).toHaveProperty("decision");
       expect(draft).not.toHaveProperty("base_digest");
     }
@@ -94,10 +125,9 @@ describe("Skill Lab authoring ownership", () => {
     ]) {
       expect(manual).toContain(meaning);
     }
-    const repair = manual.split("## Agent task: skill-lab-repair")[1]
+    const repair = manual.split("## Agent task: skill-lab-repair ")[1]
       ?.split("## Agent task: skill-lab-author")[0];
     expect(repair).toContain("source.methods");
-    expect(repair).toContain("expect.output.subset");
     expect(repair).not.toContain("cold-operator trial");
   });
 });

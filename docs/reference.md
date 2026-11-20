@@ -133,6 +133,11 @@ completed or waits on the person's trust, and an agent step's event names the
 model its turn stated and what the turn used, the same whether it answered or
 failed: its model calls and tokens and, where its driver counts them, its
 rounds and each call the model made, with the rule an answer it refused broke.
+For each native Drive model request, a `model_request` event gives the step
+and attempt, HTTP status when available, and elapsed milliseconds measured
+on a monotonic clock. The local history command includes a `request` artifact
+with the exact JSON body. `run.read` gives a skill request timing and status.
+Transport headers and credentials are outside the artifact.
 A run's trace, which `--diagnostics` prints, shows each step with that same
 record. A refusal or failure is said once, by what decided it: `{reason}
 ({decided_by}, at {at}). Next: {next}`, where `at` is the address from the
@@ -145,7 +150,8 @@ ended, the turn that made it, and, for a script call, each call its script
 made, a page at a time, written as a `runx.call_read.v1` artifact labelled
 with everything it holds, its turn's earlier results among them, and read in
 pages with `artifact.open` and `artifact.read`; a read whose script made more
-names `next`, passed back as `after`. The read's
+names `next`, passed back as `after`. Supply a call's `receipt_id` to read the
+exact completed attempt. The read's
 `cursor`, passed back as `--after`, returns only what followed. A sealed run is
 terminal; inspect its receipt with `runx verify <receipt-id>`. To execute
 the work again, invoke the original `runx skill` command and retain both
@@ -284,6 +290,14 @@ path on disk or governance text. A field of the answer that can hold one value
 only is runx's to state, so it isn't offered, and runx states it before it
 checks the answer. When runx drives a turn with `--drive`, it is the turn's
 host, and its model reads the same brief, the project's instructions included.
+
+A step may take an output's schema from an admitted method input, for example
+`outputs: {value: $input.schema}`. runx resolves the whole schema before the
+step executes and uses it for the turn and its answer checks. The input must
+contain a self-contained JSON Schema; a missing or invalid schema fails before
+the turn opens. Schema annotations cannot change whether the output is required
+or declare a runx packet. A reference may also occupy a schema position, such as an item of `anyOf`.
+Strings in descriptions, enums and `const` remain literal data.
 Each project file is named from the workspace root, as its tools name files
 (`../AGENTS.md` for a directory above it), and a file two names reach, such
 as a `CLAUDE.md` linked to its `AGENTS.md`, is read once. The project's files
@@ -320,12 +334,18 @@ eight options, the recommended first; a question without options takes text.
 nothing, whose default export, `export default async function (ctx, inputs)`,
 runs and returns the call's result, an object; one that throws or returns
 anything else fails the call. It's offered wherever a turn offers a tool, an
-operation or a skill, and it reaches nothing the turn doesn't. A script makes
+operation or a skill, and it reaches nothing the turn doesn't.
+Set `calls.script: false` on an agent step to offer its declared calls directly
+without the JavaScript composition tool. A script makes
 its calls by their real names, as a package's script does:
 `ctx.tool("data.digest", input)`, `ctx.operation("<connector>/<operation>",
 input)` and `ctx.skill("<skill>#<method>", input)`, and the `script` tool
 lists each of the turn's calls by its real name beside the name the turn
-offers it under. `ctx.now()` reads the time, and `ctx.context` is the run's
+offers it under. A script can call a skill or operation with
+`{ receipt: true }` to get `{ output, receipt }`. It can keep a skill receipt and pass it as the
+`decision` option of an operation that acts on the result. The operation's
+call record keeps the link, and `call.read` resolves it.
+`ctx.now()` reads the time, and `ctx.context` is the run's
 context as its host gave it, `{current, historical}`, each a list of context
 entries, given again on every pass. Its source and inputs are
 recorded before it runs, and its calls nest under it: each is recorded at the
@@ -336,7 +356,10 @@ matches each by its position, so a crash or a wait never makes it twice. The
 script call waits on what its calls wait on, settles with what the script
 returns, and seals one receipt, whatever it ends as, naming each call it made
 that completed. `turn_status` lists the turn's own calls, and a run's history
-every call. A script calls a skill by its name, never by a path, so a script
+every call. To bind a script's inputs from its turn, replace `inputs` with
+`from: "$input"` for the full input or `from: {item: "$input.thread.item"}`
+for a selection. The paths resolve against the admitted turn inputs.
+A script calls a skill by its name, never by a path, so a script
 kept elsewhere calls the same skill; a skill the allowance names by a path is
 the turn's to call itself. `fs.inverse` names a call by its `call_id` to undo
 every change made under it, in the order the run's journal holds them: its
@@ -447,7 +470,9 @@ goes instead. An attempt that read back what it did took effect, so it holds
 the call until its own recovery settles it, and the act is then done. A bounded retry (one with `retry_after_seconds`) is
 runx's own: the next resume after its delay runs it. A call that needs approval stays pending until `runx resume`
 answers it under `approvals`, by the address the paused run lists.
-`turn_complete` ends a turn with its output once none of its calls is pending,
+`turn_complete` ends a turn with `{"output": {...}}` or takes the whole result of
+a completed call in the same turn with `{"from": "call:0"}`. Both forms check the
+same output contract. The turn ends once none of its calls is pending,
 and the run continues; an act that cannot be done ends with
 `{"failure": {"reason": ...}}` instead, which fails its step with that reason,
 and a skill call whose child act failed settles failed with it. A run whose host authority sets `max_fanout` or
@@ -570,6 +595,11 @@ server is such a provider, speaking `chat_completions`. A provider's refusal
 reaches the receipt as its status and its own error message, never its raw
 body or the key.
 
+runx offers a driven turn's declared result fields as the arguments to
+`turn_complete`. Once a call has a completed result, `turn_forward` can
+submit it by its locator under `from`. runx checks either answer against the
+same output contract.
+
 A driven turn holds up against its model as the operator sets it, each setting
 read from `RUNX_AGENT_<KEY>` over `runx config set`:
 - `agent.retries` (default 4, at most 20): how many more times a request the
@@ -583,7 +613,7 @@ read from `RUNX_AGENT_<KEY>` over `runx config set`:
   time limit, which a slow local model may need raised;
 - `agent.rounds` (default 4): the rounds a driven turn has, which
   `--drive-rounds` sets for one run. The final round is reserved for
-  `turn_complete`. A turn that offers only `turn_complete` requests its
+  completion. A turn that offers only `turn_complete` requests its
   result from the first round;
 - `agent.thinking` (`on` or `off`, default `on`): `off` asks a
   chat-completions model whose chat template takes it, such as Qwen and other
@@ -825,8 +855,16 @@ one file at a revision, and patches between revisions or against the working
 tree, all bounded.
 
 `fs.edit` replaces exact text in one file, `{path, edits: [{old, new,
-replace_all?}]}` applied in order: each `old` occurs once, or at least once with
-`replace_all`, or the call is refused with why. Every change is bound to what it
+replace_all?, line?}]}` applied in order: each `old` occurs once, or at least once with
+`replace_all`, or the call is refused with why. A replacement's `line` limits
+it to one line in the file as it stands when that replacement runs and
+requires the read's digest. The tool also accepts line ranges,
+`{path, expected_digest, edits: [{start_line, line_count, new}]}`. Lines count
+from 1 in the original file; zero `line_count` inserts before that line. Ranges
+must not overlap, and `new` includes its intended line endings. A list uses
+exact replacements or ranges, never both. Range edits require the read's
+`content_digest` as `expected_digest`, so stale coordinates cannot write.
+Every change is bound to what it
 was written against: `fs.write` and each `fs.apply_bundle` write take the
 `expected_digest` a read returned (`content_digest`) for the file they replace,
 or `create: true` for a file that must not exist, and a delete is `{path,
@@ -1038,6 +1076,14 @@ template and exact `runx resume` command, and leaves the target untouched. Add
 `--drive` only when this run should use the configured in-process model
 loop. To cold-start without installing runx first, invoke the same command
 through `npx @runxhq/cli`.
+
+Reflection uses `skill-lab#draft` to get the proposed change without writing
+the package. runx can bind a new regression to the exact inputs of a recorded
+invocation in the same workspace, without carrying over its authority or
+effects. For effectful behavior, the draft supplies a controlled native test
+case. Reflection asks for approval when a new case fails an assertion on the
+inspected base and the candidate passes the full package suite. The approval
+binds the exact candidate files.
 
 Community skills should be authored and published as standalone packages
 through this lane. The main `runx` repo is the lane for runx-maintained skills
@@ -1537,8 +1583,11 @@ inside can be a subset. An empty array asserts there are no items. An explicit
 null requires the field to exist with that value. A field that must not be
 there at all is named beside the subset in `absent`, by JSON pointer:
 `absent: [/lead_qualification/contact_eligibility]`.
-Choose exactly one comparison, `exact` or `subset`; `exact: null` is a valid
-expectation of a null result.
+Choose exactly one comparison, `exact` or `subset`. An exact comparison
+checks the whole result, or one field when it includes `at`, a JSON pointer.
+For example, `{at: "/delivery/status", exact: "awaiting_approval"}` checks
+that field. An exact null requires the selected value to exist and be null.
+The root of `subset` is an object. A string containing JSON is still a string.
 
 ```yaml
 expect:

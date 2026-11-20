@@ -299,19 +299,20 @@ methods:
       date: {}
       valid_until: {}
       sources: {}
+      subject: { type: string, minLength: 1, maxLength: 512, optional: true, description: "The identifier of what this observation is about, independent of where its evidence came from." }
       supersedes: { type: string, pattern: "^memory:observed:[^#]+#[^#]+@[0-9]+$", maxLength: 512, optional: true, description: "The observation this one replaces, at its current version. Without it, this is a new observation." }
     result_from: [handle]
     steps:
       - id: entry
         tool: { module: memory.mjs, export: newEntry }
-        inputs: { kind: observed, level: $input.level, project: $input.project, brand: $input.brand, workspace_id: $run.workspace_id, text: $input.text, date: $input.date, sources: $input.sources, supersedes: $input.supersedes }
+        inputs: { kind: observed, level: $input.level, project: $input.project, brand: $input.brand, workspace_id: $run.workspace_id, text: $input.text, date: $input.date, sources: $input.sources, subject: $input.subject, supersedes: $input.supersedes }
         outputs:
           stream: { type: string }
           key: { type: string }
           version: { type: integer }
       - id: change
         script: { module: memory.mjs, export: observationChange }
-        inputs: { entry: $steps.entry, data: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources }, valid_until: $input.valid_until }
+        inputs: { entry: $steps.entry, data: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources, subject: $input.subject }, valid_until: $input.valid_until }
         calls:
           operations: [private/key.inspect]
         max_calls: 1
@@ -327,7 +328,7 @@ methods:
           key: $steps.entry.key
           expected_version: $steps.change.expected_version
           type: memory.observed
-          data: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources }
+          data: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources, subject: $input.subject }
           searchable: [text, summary]
           valid_until: $input.valid_until
         idempotency_key: $steps.change.idempotency_key
@@ -341,13 +342,14 @@ methods:
     inputs:
       levels: {}
       max_characters: { type: integer, minimum: 256, maximum: 32768, default: 4096, optional: true, description: The most characters the index may hold. }
+      standing_only: {type: boolean, optional: true, description: Recall standing operator rules only.}
       focus: { type: string, minLength: 1, maxLength: 512, optional: true, description: "What the turn is about to do. The facts that match it come first, ranked by search, and the rest follow newest first." }
     examples:
       - { levels: [{ level: personal }] }
     steps:
       - id: index
         script: { module: memory.mjs, export: index }
-        inputs: { levels: $input.levels, max_characters: $input.max_characters, focus: $input.focus, workspace_id: $run.workspace_id }
+        inputs: { levels: $input.levels, max_characters: $input.max_characters, focus: $input.focus, standing_only: $input.standing_only, workspace_id: $run.workspace_id }
         calls:
           operations: [private/keys.list, private/keys.search]
           tools: [data.digest]

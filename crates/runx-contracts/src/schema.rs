@@ -20,6 +20,31 @@ use serde_json::{Map, Value, json};
 
 pub use runx_contracts_derive::RunxSchema;
 
+/// JSON Schema keywords whose values contain named schemas.
+pub const SCHEMA_MAP_KEYWORDS: &[&str] = &[
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+];
+/// JSON Schema keywords whose values contain lists of schemas.
+pub const SCHEMA_LIST_KEYWORDS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
+/// JSON Schema keywords whose value is a schema.
+pub const SCHEMA_KEYWORDS: &[&str] = &[
+    "items",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contains",
+    "propertyNames",
+    "additionalItems",
+];
+
 /// Deserialize a list whose items never repeat, refusing one listed twice.
 /// Wire as `#[serde(deserialize_with = "crate::schema::deserialize_unique_items")]`
 /// beside `#[runx_schema(unique_items)]`, so the schema says `uniqueItems`.

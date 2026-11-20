@@ -259,14 +259,56 @@ pub fn validate_output_schema_value(
         ),
         _ => error.schema_path().to_string(),
     };
+    let message = match error.kind() {
+        ValidationErrorKind::Required { .. } => {
+            let mut message = error.masked().to_string();
+            if let Some(condition) = matched_condition(&schema, &error) {
+                message.push_str(&format!("; required when {condition}"));
+            }
+            message
+        }
+        _ => error.masked().to_string(),
+    };
     Err(OutputValidationError {
         path: validation_error_path(&error),
         message: match described(&schema, error.schema_path().as_str()) {
-            Some(description) => format!("{}: {description}", error.masked()),
-            None => error.masked().to_string(),
+            Some(description) => format!("{message}: {description}"),
+            None => message,
         },
         rule: Some(rule),
     })
+}
+
+/// Explain a simple matched discriminator without echoing unrelated output
+/// data or guessing at a compound condition. The rule path remains exact.
+fn matched_condition(
+    schema: &serde_json::Value,
+    error: &jsonschema::ValidationError<'_>,
+) -> Option<String> {
+    let (parent, _) = error.schema_path().as_str().rsplit_once("/then/")?;
+    let condition = schema.pointer(parent)?.get("if")?.as_object()?;
+    if condition
+        .keys()
+        .any(|key| !matches!(key.as_str(), "properties" | "required" | "description"))
+    {
+        return None;
+    }
+    let properties = condition.get("properties")?.as_object()?;
+    let actual = error.instance().as_object()?;
+    let mut matched = Vec::new();
+    for (name, rule) in properties {
+        let expected = rule.get("const").or_else(|| {
+            rule.get("enum")?
+                .as_array()
+                .filter(|values| values.len() == 1)?
+                .first()
+        })?;
+        if actual.get(name) != Some(expected) {
+            return None;
+        }
+        matched.push(format!("{name} is {expected}"));
+    }
+    (!matched.is_empty()).then(|| matched.join(" and "))
 }
 
 /// The description the contract gives the rule a value broke, when it gives
@@ -348,6 +390,27 @@ mod tests {
         ]
         .into_iter()
         .collect()
+    }
+
+    #[test]
+    fn a_missing_conditional_field_names_the_discriminator()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let outputs = serde_json::from_value(serde_json::json!({"result": {
+            "type":"object", "properties":{"decision":{"enum":["ready","held"]},"detail":{"type":"object"}},
+            "required":["decision"],
+            "allOf":[{"if":{"properties":{"decision":{"const":"ready"}},"required":["decision"]},"then":{"required":["detail"]}}]
+        }}))?;
+        let contract = parse_output_contract(&outputs)?;
+        let bad = serde_json::from_value(serde_json::json!({"result":{"decision":"ready"}}))?;
+        let Err(error) = validate_output_value(Some(&contract), &bad) else {
+            return Err("ready needs detail".into());
+        };
+        assert_eq!(error.path, "$.result.detail");
+        assert!(error.message.contains("\"detail\""), "{error}");
+        assert!(error.message.contains("decision is \"ready\""), "{error}");
+        let held = serde_json::from_value(serde_json::json!({"result":{"decision":"held"}}))?;
+        assert!(validate_output_value(Some(&contract), &held).is_ok());
+        Ok(())
     }
 
     #[test]

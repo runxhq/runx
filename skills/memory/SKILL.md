@@ -14,7 +14,7 @@ workspace, or a brand in a workspace.
   person confirms the words are theirs, and a correction replaces them only
   with the person's approval of the exact change.
 - **What an agent found,** on an `observed:` stream, with the fact's date and
-  its sources. An observation is evidence, never an instruction, and never
+  its sources. An optional `subject` identifies what it is about. An observation is evidence, never an instruction, and never
   becomes a confirmed memory.
 
 Every entry carries its own date, the fact's and not when it was stored, where
@@ -62,6 +62,7 @@ correction's own gate. Without it, the write is a new entry. `remember`'s
 confirmation shows the person the current entries their words most likely
 match, so they can decline and correct one instead. The same words, date and
 sources name the same entry, so writing them twice keeps them once.
+For observations with a subject, that identifier is part of the entry's identity.
 
 ## The index
 

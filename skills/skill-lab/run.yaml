@@ -213,6 +213,10 @@ methods:
         type: string
         description: Sanitized receipt or failure summary.
         optional: true
+      evidence:
+        type: object
+        description: Exact source observations and any rejected candidate with its native validation results.
+        optional: true
       test_output:
         type: string
         description: Sanitized test output or assertion failure.
@@ -237,19 +241,27 @@ methods:
           project_context: $input.project_context
           receipt_id: $input.receipt_id
           receipt_summary: $input.receipt_summary
+          evidence: $input.evidence
           test_output: $input.test_output
           failure_packet: $input.failure_packet
+      - id: bind
+        tool: runx.skill.bind
+        inputs:
+          authoring_context: $steps.draft.authoring_context
+          mode: improve
+          change_draft: $steps.draft.change_draft
+          reproduction: $steps.draft.reproduction
       - id: apply
         tool: runx.skill.apply
         inputs:
           target_dir: $input.target_dir
           mode: improve
-          change_bundle: $steps.draft.change_bundle
+          change_bundle: $steps.bind.change_bundle
         outputs:
           apply_result: {type: object, packet: runx.skill.apply_result.v1}
 
   draft:
-    description: Turn one receipt or test failure into a bounded change to a package, bound to the package it was authored against, and stop before anything is written. A caller such as reflection proves the change first and applies it itself.
+    description: Author one bounded change and return it with the inspected package base. The caller binds, proves and applies the change.
     inputs:
       objective:
         type: string
@@ -269,6 +281,10 @@ methods:
         type: string
         description: Sanitized receipt or failure summary.
         optional: true
+      evidence:
+        type: object
+        description: Exact source observations and any rejected candidate with its native validation results.
+        optional: true
       test_output:
         type: string
         description: Sanitized test output or assertion failure.
@@ -281,7 +297,11 @@ methods:
         target_dir: skills/github
         project_context: Preserve the existing contract version and provider boundary.
         test_output: The agent could not construct the nested resources selector from inspection.
-    result_from: [draft, bind]
+    result_from: [inspect, source, draft, recorded-draft]
+    outputs:
+      change_draft: {type: object, packet: runx.skill.change_draft.v1}
+      authoring_context: {packet: runx.skill_lab.authoring_context.v1}
+      reproduction: {type: [object, "null"]}
     steps:
       - id: inspect
         tool: runx.skill.inspect
@@ -293,61 +313,73 @@ methods:
           authoring_brief: {type: object}
       - id: source
         script: {module: repair.mjs, export: sources}
-        inputs: {brief: $steps.inspect.authoring_brief, observation: $input.receipt_summary}
-        calls: {tools: [fs.read_bundle]}
-        max_calls: 4
+        inputs:
+          brief: $steps.inspect.authoring_brief
+          evidence: $input.evidence
+          objective: $input.objective
+          cause: $input.test_output
+        calls: {tools: [fs.read_bundle], skills: [.#select-repair-source]}
+        max_calls: 8
         effects: none
         outputs:
-          files: {type: array, items: {type: object}}
-          paths: {type: array, items: {type: string}}
-          methods: {type: array, items: {type: object}}
-          inspection_error: {type: [string, "null"]}
+          source: {type: object}
+          reproduction: {type: [object, "null"]}
+          evidence: {type: object}
+          recorded_evidence: {type: [object, "null"]}
+          bound: {type: boolean}
       - id: author
         agent: skill-lab-repair
-        context: {inherit: false}
-        calls:
-          tools: [fs.read_bundle, fs.search, artifact.open, artifact.read]
-        # Its caller proves a draft by the case it adds, so one that writes
-        # adds a case.
+        when: {value: $steps.source.bound, equals: false}
+        # The caller owns its proof policy; reflection requires a new
+        # failing-before, passing-after case before it applies a repair.
         outputs:
-          repair:
-            type: object
-            additionalProperties: false
-            required: [decision, summary, edits, writes, deletes]
-            properties:
-              decision: {enum: [write, no_change, no_skill, needs_core]}
-              summary: {type: string, minLength: 1}
-              edits:
-                type: array
-                maxItems: 16
-                items:
-                  type: object
-                  additionalProperties: false
-                  required: [path, line, old, new]
-                  properties:
-                    path: {type: string, minLength: 1}
-                    line: {type: integer, minimum: 1}
-                    old: {type: string, minLength: 1, description: "The smallest exact substring to replace on this line. Leave unchanged source out of the edit."}
-                    new: {type: string, description: "Replacement for old only. Unchanged text is kept by runx."}
-              writes:
-                type: array
-                items:
-                  type: object
-                  additionalProperties: false
-                  required: [path, contents]
-                  properties:
-                    path: {type: string, minLength: 1}
-                    contents: {type: string}
-              deletes: {type: array, items: {type: string, minLength: 1}}
-            if: {properties: {decision: {const: write}}, required: [decision]}
-            then:
+          decision:
+            enum: [write, no_change, needs_core]
+            description: Use write for a change to the skill's existing files. Use no_change if evidence is insufficient. Use needs_core only when the repair requires a capability runx itself lacks.
+          summary: {type: string, minLength: 1, maxLength: 4000}
+          edits:
+            optional: true
+            type: array
+            maxItems: 32
+            items:
+              type: object
+              additionalProperties: false
+              required: [path, start_line, end_line, new]
               properties:
-                writes:
-                  description: "A draft that writes adds the case its caller proves it by: at least one case that fails on the package as it stands and passes with the change. A companion case may pass on both."
-                  contains:
-                    type: object
-                    properties: {path: {type: string, pattern: "/tests/[^/]+\\.ya?ml$"}}
-                    required: [path]
+                path: {type: string, minLength: 1}
+                start_line: {type: integer, minimum: 1, description: First numbered line in the source snapshot.}
+                end_line: {type: integer, minimum: 0, description: Last original line to replace, inclusive. For one line, repeat start_line.}
+                new: {type: string, description: Replacement code for just these lines.}
+          writes:
+            optional: true
+            type: [array, "null"]
+            items:
+              type: object
+              additionalProperties: false
+              required: [path, contents]
+              properties:
+                path: {type: string, minLength: 1}
+                contents: {type: string}
+          deletes: {optional: true, type: [array, "null"], items: {type: string}}
+          tests:
+            optional: true
+            type: [array, "null"]
+            items:
+              type: object
+              additionalProperties: false
+              required: [path, case]
+              properties:
+                path: {type: string, minLength: 1}
+                case: {type: object}
+          regression:
+            type: [object, "null"]
+            description: When writing against source.recorded_method, a new case with the method's expected public result. Use null when no recorded regression is needed.
+            additionalProperties: false
+            required: [name, at, exact]
+            properties:
+              name: {type: string, minLength: 1}
+              at: {type: string, minLength: 1}
+              exact: {}
         inputs:
           objective: $input.objective
           project_context: $input.project_context
@@ -356,22 +388,60 @@ methods:
             observed: $input.receipt_summary
             reproduction: $input.test_output
             diagnosis: $input.failure_packet
-          source: $steps.source
+            evidence: $steps.source.evidence
+          source: $steps.source.source
           target_dir: $input.target_dir
       - id: draft
-        script: {module: repair.mjs, export: draft}
-        inputs: {change: $steps.author.repair, source: $steps.source}
-        calls: {tools: [fs.read_bundle]}
-        max_calls: 6
-        effects: none
+        tool: {module: repair.mjs, export: finalizeRepair}
+        when: {value: $steps.source.bound, equals: false}
+        inputs: {answer: $steps.author}
         outputs:
           change_draft: {type: object, packet: runx.skill.change_draft.v1}
-      - id: bind
-        tool: runx.skill.bind
+      - id: recorded-author
+        agent: skill-lab-recorded-repair
+        when: {value: $steps.source.bound, equals: true}
+        context: {inherit: false}
         inputs:
-          authoring_context: $steps.inspect.authoring_context
-          mode: improve
-          change_draft: $steps.draft.change_draft
+          files: $steps.source.source.files
+          cases: $steps.source.source.examples
+          expectation: $steps.source.recorded_evidence.expectation
+          source_location: $steps.source.recorded_evidence.source_location
+          correction: $steps.source.recorded_evidence.correction
+        outputs:
+          decision: {enum: [write, no_change]}
+          summary: {type: string, minLength: 1, maxLength: 320}
+          path: {type: [string, "null"], description: Path in files, or null for no_change.}
+          line: {type: [integer, "null"], minimum: 1, description: Original line number of the assignment, or null for no_change.}
+          replacement: {type: [string, "null"], maxLength: 400, description: The single replacement line, or null for no_change.}
+      - id: recorded-draft
+        tool: {module: repair.mjs, export: finalizeRecordedRepair}
+        when: {value: $steps.source.bound, equals: true}
+        inputs: {answer: $steps.recorded-author, source: $steps.source.source, reproduction: $steps.source.reproduction, evidence: $steps.source.recorded_evidence}
+        outputs:
+          change_draft: {type: object, packet: runx.skill.change_draft.v1}
+
+  select-repair-source:
+    description: Select source relevant to a recorded repair.
+    inputs:
+      objective: {type: string}
+      cause: {type: string, optional: true}
+      feedback: {type: string, optional: true, description: "The person's exact reason for declining the proposed action."}
+      invocation: {type: object, optional: true}
+      methods: {type: array}
+      paths: {type: array}
+    steps:
+      - id: select
+        agent: skill-lab-repair-source
+        inputs: $input
+        outputs:
+          selection:
+            type: object
+            additionalProperties: false
+            required: [basis, methods, paths]
+            properties:
+              basis: {type: string, description: "One sentence about which method makes the decision and which only acts on it."}
+              methods: {type: array, maxItems: 2, uniqueItems: true, items: {type: string}, description: "Exact likely source methods, most likely first."}
+              paths: {type: array, maxItems: 4, items: {type: string}, description: "Exact additional source or case paths needed to verify its behavior."}
 
   test:
     description: Add tests and the fixtures they read to a package that stands, and replay them against the candidate before writing.

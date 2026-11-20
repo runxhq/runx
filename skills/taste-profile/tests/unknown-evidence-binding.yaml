@@ -8,22 +8,14 @@ inputs:
 host:
   answers:
     synthesize:
-      taste_profile_draft:
-        decision: ready
-        subject: runx maintainer
-        applicability: {surfaces: [], audience: "", expires_when: []}
-        taste_profile:
-          principles:
-            - rule: "Invented preference."
-              source_ids: [source:unknown]
-              confidence: inferred
-          likes: []
-          dislikes: []
-          decision_rules: []
-          examples_to_emulate: []
-          examples_to_avoid: []
-        redactions: []
-        stop_conditions: []
+      decision: ready
+      preferences:
+        - kind: principles
+          rule: "Invented preference."
+          source_ids: [source:unknown]
+          confidence: inferred
+      redactions: []
+      stop_conditions: []
 expect:
   status: sealed
   steps: [index, digest, synthesize, finalize]

@@ -61,6 +61,7 @@ pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{RunChanges, changes, read_call, read_run};
+pub(crate) use read::{not_decided_by, read_call_pinned, reproduction};
 pub use view::run_view;
 
 /// A run this runx can't go on with: an earlier runx started it, and a run
@@ -202,6 +203,9 @@ pub(crate) struct Started {
     /// The path the skill was loaded from, for `runx resume`.
     pub skill_path: String,
     pub method: String,
+    /// The invoked method's description from the admitted package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub package_digest: String,
     pub closure_digest: String,
     /// Blob: the run's inputs.
@@ -1630,6 +1634,7 @@ impl RunLog {
             skill: started.skill.to_owned(),
             skill_path: started.skill_path.to_owned(),
             method: started.method.to_owned(),
+            description: started.description.map(str::to_owned),
             package_digest: started.package_digest.to_owned(),
             closure_digest: started.closure_digest.to_owned(),
             inputs: inputs.digest().to_owned(),
@@ -2475,6 +2480,7 @@ pub(crate) struct StartRequest<'a> {
     pub skill: &'a str,
     pub skill_path: &'a str,
     pub method: &'a str,
+    pub description: Option<&'a str>,
     pub package_digest: &'a str,
     pub closure_digest: &'a str,
     pub inputs: &'a JsonObject,

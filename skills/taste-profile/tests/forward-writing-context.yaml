@@ -3,37 +3,32 @@ package: fixtures/forward-writing-context
 host:
   answers:
     synthesize:
-      taste_profile_draft:
-        decision: ready
-        subject: runx maintainer
-        applicability:
-          surfaces:
-            - public product writing
-          audience: advanced software builders
-          expires_when:
-            - The evidence set changes materially.
-        taste_profile:
-          principles:
-            - rule: "Make the workflow visible before promotional language."
-              source_ids: [source:1]
-              confidence: inferred
-          likes:
-            - rule: "Dense operational surfaces with visible proof."
-              source_ids: [source:1]
-              confidence: observed
-          dislikes:
-            - rule: "Decorative marketing cards that hide the workflow."
-              source_ids: [source:2]
-              confidence: observed
-          decision_rules:
-            - rule: "Choose operational clarity over decorative flourish."
-              source_ids: [source:1, source:2]
-              confidence: inferred
-          examples_to_emulate: []
-          examples_to_avoid: []
-        redactions: []
-        stop_conditions:
-          - Do not apply this packet outside the declared surface.
+      decision: ready
+      surfaces:
+        - public product writing
+      audience: advanced software builders
+      expires_when:
+        - The evidence set changes materially.
+      preferences:
+        - kind: principles
+          rule: "Make the workflow visible before promotional language."
+          source_ids: [source:1]
+          confidence: inferred
+        - kind: likes
+          rule: "Dense operational surfaces with visible proof."
+          source_ids: [source:1]
+          confidence: observed
+        - kind: dislikes
+          rule: "Decorative marketing cards that hide the workflow."
+          source_ids: [source:2]
+          confidence: observed
+        - kind: decision_rules
+          rule: "Choose operational clarity over decorative flourish."
+          source_ids: [source:1, source:2]
+          confidence: inferred
+      redactions: []
+      stop_conditions:
+        - Do not apply this packet outside the declared surface.
     author:
       content_draft:
         decision: ready

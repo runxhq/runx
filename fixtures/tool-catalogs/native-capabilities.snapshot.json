@@ -1,6 +1,6 @@
 {
   "schema": "runx.native_capability_snapshot.v1",
-  "capability_count": 53,
+  "capability_count": 54,
   "capabilities": [
     {
       "id": "artifact.admit",
@@ -584,6 +584,14 @@
         "output": "authoring_context",
         "packet": "runx.skill_lab.authoring_context.v1"
       },
+      "execution_boundary": "native_capability"
+    },
+    {
+      "id": "runx.skill.prove",
+      "source": "runx-runtime/authoring",
+      "effect": "read",
+      "approval": "none",
+      "artifacts": null,
       "execution_boundary": "native_capability"
     },
     {

@@ -72,6 +72,9 @@ fn draft(decision: SkillChangeDecision, writes: &[(&str, &str)]) -> SkillChangeD
         summary: "Apply the bounded demo package change.".into(),
         writes: files(writes),
         deletes: Vec::new(),
+        edits: Vec::new(),
+        regression: None,
+        tests: Vec::new(),
     }
 }
 

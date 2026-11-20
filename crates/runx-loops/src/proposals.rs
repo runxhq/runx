@@ -21,8 +21,9 @@ struct LoopResult {
     changed: bool,
     #[serde(default)]
     wake: Option<Wake>,
+    /// What the person is told, each on its own, with its own action.
     #[serde(default)]
-    notice: Option<Notice>,
+    notices: Vec<Notice>,
     #[serde(default)]
     done: Option<Why>,
     #[serde(default)]
@@ -167,13 +168,14 @@ pub(crate) fn checked(
             refused,
         ));
     }
-    if let Some(notice) = parsed.notice {
+    for (index, notice) in parsed.notices.into_iter().enumerate() {
+        let kind = format!("notice/{index}");
         let refused = match &notice.action {
             Some(action) => check_action(loops, file, action).err(),
             None => None,
         };
         events.push(proposed(
-            "notice",
+            &kind,
             Proposal::Notice {
                 text: notice.text,
                 action: notice.action,

@@ -1,6 +1,6 @@
 use runx_contracts::{
     JsonObject, JsonValue, SkillAuthoringContext, SkillAuthoringMode, SkillChangeBundle,
-    SkillChangeDraft,
+    SkillChangeDraft, SkillFileChanges,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,12 +29,29 @@ impl CapabilityInput for ApplyInput {
     }
 }
 
+/// A caller selects original run inputs by their sealed receipt, or supplies
+/// an explicit standalone reproduction. No result or authority is replayed.
+#[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Reproduction {
+    Recorded {
+        run_id: String,
+        receipt_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
+    },
+    Supplied(runx_contracts::SkillReproduction),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BindInput {
     pub(super) authoring_context: SkillAuthoringContext,
     pub(super) mode: SkillAuthoringMode,
     pub(super) change_draft: SkillChangeDraft,
+    /// Exact method inputs furnished by the caller for an authored regression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reproduction: Option<Reproduction>,
     /// For a package kept from a turn's script call: the call as
     /// `call.read` gave it, whose source the package's module is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,21 +62,37 @@ impl CapabilityInput for BindInput {}
 
 #[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ProveInput {
+    pub(super) target_dir: String,
+    pub(super) change_bundle: SkillChangeBundle,
+}
+
+impl CapabilityInput for ProveInput {}
+
+pub(super) const PROVE_FIELDS: &[CapabilityField] = &[
+    field("target_dir", "The bound package path in the workspace."),
+    field(
+        "change_bundle",
+        "The bound candidate. Replay its new cases on the original package, then all cases on the candidate.",
+    ),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ValidateInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) skill_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) candidate_files: Option<Vec<JsonValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) change: Option<JsonValue>,
-    pub(super) allow_execute_test: bool,
+    pub(super) change: Option<SkillFileChanges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) change_draft: Option<SkillChangeDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reproduction: Option<runx_contracts::SkillReproduction>,
 }
 
-impl CapabilityInput for ValidateInput {
-    fn defaults() -> JsonObject {
-        JsonObject::from([("allow_execute_test".to_owned(), JsonValue::Bool(false))])
-    }
-}
+impl CapabilityInput for ValidateInput {}
 
 pub(super) const INSPECT_FIELDS: &[CapabilityField] = &[field(
     "target_dir",
@@ -89,11 +122,15 @@ pub(super) const BIND_FIELDS: &[CapabilityField] = &[
     ),
     field(
         "change_draft",
-        "The author's decision, summary, writes and deletes.",
+        "The author's decision, summary, exact edits, structured tests, new files and deletions. Native code materializes the files against the inspected base.",
     ),
     field(
         "script_call",
         "For a package kept from a turn's script call, the call as call.read gave it: runx writes its source as the package's script.mjs, byte for byte, and refuses a draft that writes that file otherwise.",
+    ),
+    field(
+        "reproduction",
+        "A sealed run_id and receipt_id of this package, optionally with the address of a same-package call and its receipt, or a method with exact supplied inputs.",
     ),
 ];
 
@@ -108,11 +145,15 @@ pub(super) const VALIDATE_FIELDS: &[CapabilityField] = &[
     ),
     field(
         "change",
-        "A change to the package at skill_path, {writes: [{path, contents}], deletes: [path]}, each path from the package's root: the package is validated as it would stand with it, beside where it lies, so the skills it calls resolve as they do for it. Validate a new case alone to see it fail on the package as it stands, then the whole change to see it pass.",
+        "A change to the package at skill_path: edits [{path, edits: [{start_line, line_count, new}]}], tests [{path, case}], writes [{path, contents}] and deletes [path]. Each path is from the package's root. Native code materializes the same changes as bind, validates the structured cases and replays the package beside where it lies. Validate a new case alone to see it fail, then the whole change to see it pass.",
     ),
     field(
-        "allow_execute_test",
-        "Let a case run a trusted host process. Without it, a case that reaches one is refused there, reported inconclusive and never run, and the package's other cases run.",
+        "change_draft",
+        "The same draft accepted by runx.skill.bind, with its workspace-relative paths. Validate it without translating paths or serializing tests. Requires skill_path and excludes change and candidate_files.",
+    ),
+    field(
+        "reproduction",
+        "Caller-supplied method and exact inputs for the change_draft's regression.",
     ),
 ];
 

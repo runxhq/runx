@@ -328,6 +328,7 @@ test("a draft recalls from memory only when it's given levels, focused on what i
   assert.deepEqual(recallPlan({}), { memory_recall: { path: "none" } });
   assert.deepEqual(recallPlan({ memory: [], focus: "their question" }), { memory_recall: { path: "none" } });
   const levels = [{ level: "brand", brand: "acme" }];
-  assert.deepEqual(recallPlan({ memory: levels, focus: " their question " }), { memory_recall: { path: "index", levels, focus: "their question" } });
-  assert.deepEqual(recallPlan({ memory: levels }), { memory_recall: { path: "index", levels } });
+  assert.deepEqual(recallPlan({ memory: levels, focus: " their question " }), { memory_recall: { path: "index", inputs: { levels, focus: "their question" } } });
+  assert.deepEqual(recallPlan({ memory: levels }), { memory_recall: { path: "index", inputs: { levels } } });
+  assert.deepEqual(recallPlan({ memory: levels, replying_to: "Their reply" }), { memory_recall: { path: "index", inputs: { levels, standing_only: true } } });
 });

@@ -22,14 +22,15 @@ inputs:
 host:
   answers:
     extract:
-      value:
-        invoice_id: INV-104
-        total_usd: 125
-        customer: Northstar
-      citations:
-      - pointer: /invoice_id
-        quote: INV-999
-      missing_fields: []
+      extraction:
+        value:
+          invoice_id: INV-104
+          total_usd: 125
+          customer: Northstar
+        citations:
+        - pointer: /invoice_id
+          quote: INV-999
+        missing_fields: []
 expect:
   status: sealed
   step_outputs:

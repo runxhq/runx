@@ -37,6 +37,7 @@ fn resolved(position: u32, value: serde_json::Value) -> ScriptSettlement {
         outcome: ScriptCallOutcome::Resolved {
             value,
             references: Vec::new(),
+            receipt: None,
         },
     }
 }
@@ -282,6 +283,7 @@ fn a_call_that_did_not_succeed_rejects_with_its_reason_code_and_message() -> Res
             connector: None,
             claim: None,
             act: None,
+            decision: None,
         }
     );
     Ok(())
@@ -514,6 +516,7 @@ fn an_operation_call_names_its_chosen_connector_its_claim_and_its_act() -> Resul
                 json!({"stream": "opportunities", "key": "o1", "expected_version": 3, "type": "sending", "data": {}})
             ),
             act: Some(json!({"purpose": "First email to Priya"})),
+            decision: None,
         }
     );
     Ok(())

@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use runx_contracts::{
-    JsonObject, JsonValue, SkillValidation, SkillValidationSchema, SkillValidationVerdict,
+    JsonObject, JsonValue, SkillChangeDecision, SkillChangeDraft, SkillFileChanges,
+    SkillValidation, SkillValidationSchema, SkillValidationVerdict,
 };
 
 use super::path::{canonical_directory, display_repo_path, invalid_skill_change};
@@ -151,17 +152,31 @@ fn run_candidate_test(
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<PackageTestReport, RuntimeError> {
+    run_candidate_cases(workspace, candidate, processes, env, effects, None)
+        .map(|(report, _)| report)
+}
+
+pub(super) fn run_candidate_cases(
+    workspace: &Path,
+    candidate: &Path,
+    processes: TestProcesses,
+    env: &BTreeMap<String, String>,
+    effects: &RuntimeEffectRegistry,
+    selected: Option<&BTreeSet<PathBuf>>,
+) -> Result<(PackageTestReport, BTreeSet<String>), RuntimeError> {
     let receipt_stage = ValidationReceiptStage::prepare(workspace)?;
     let mut test_env = isolated_test_env(workspace, env, receipt_stage.root());
     crate::services::merge_inferred_tool_roots(&mut test_env, candidate);
     install_candidate_closure(workspace, candidate, &test_env)?;
-    crate::orchestrator::LocalOrchestrator::with_effects_and_environment(effects.clone(), test_env)
-        .run_package_test(&crate::orchestrator::PackageTestRequest {
-            skill_path: candidate.to_path_buf(),
-            receipt_dir: Some(receipt_stage.receipt_dir.clone()),
-            processes,
-        })
-        .map_err(|error| invalid_skill_change(format!("native test failed: {error}")))
+    crate::execution::test::run_package_cases_with_effects(
+        candidate,
+        Some(&receipt_stage.receipt_dir),
+        processes,
+        &test_env,
+        effects,
+        selected,
+    )
+    .map_err(|error| invalid_skill_change(format!("native test failed: {error}")))
 }
 
 /// The registry skills a candidate's closure names arrive as a publish's do:
@@ -200,7 +215,6 @@ pub(crate) fn validate_skill_package(
     workspace: &Path,
     requested_path: &str,
     candidate_files: Option<&[JsonValue]>,
-    allow_execute_test: bool,
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<SkillValidation, RuntimeError> {
@@ -219,7 +233,6 @@ pub(crate) fn validate_skill_package(
         &candidate_path,
         requested_path,
         &resolved_path,
-        allow_execute_test,
         env,
         effects,
     ))
@@ -237,21 +250,77 @@ pub(crate) fn validate_skill_package(
 pub(crate) fn validate_skill_change(
     workspace: &Path,
     requested_path: &str,
-    change: &JsonValue,
-    allow_execute_test: bool,
+    change: &SkillFileChanges,
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<SkillValidation, RuntimeError> {
     let workspace = canonical_directory(workspace, "skill workspace")?;
     let target = resolve_candidate_path(&workspace, requested_path, None)?;
-    let files = changed_files(&target, change)?;
-    let stage = InlineCandidateStage::prepare_beside(&workspace, &target, &files, env)?;
-    Ok(validate_package_at(
+    validate_changed_package(
         &workspace,
+        &target,
+        requested_path,
+        "",
+        change,
+        env,
+        effects,
+    )
+}
+
+/// Replay the author's exact draft, in the same namespace bind accepts.
+pub(crate) fn validate_skill_draft(
+    workspace: &Path,
+    requested_path: &str,
+    draft: &SkillChangeDraft,
+    env: &BTreeMap<String, String>,
+    effects: &RuntimeEffectRegistry,
+    reproduction: Option<&runx_contracts::SkillReproduction>,
+) -> Result<SkillValidation, RuntimeError> {
+    if draft.decision != SkillChangeDecision::Write {
+        return Err(invalid_skill_change(
+            "a candidate draft must state a write decision",
+        ));
+    }
+    let workspace = canonical_directory(workspace, "skill workspace")?;
+    let target = resolve_candidate_path(&workspace, requested_path, None)?;
+    let relative = target
+        .strip_prefix(&workspace)
+        .map_err(|_| invalid_skill_change("a draft targets a workspace-owned package"))?;
+    let prefix = super::path::display_relative(relative);
+    let mut draft = draft.clone();
+    let host = runx_contracts::test_fixture::TestHost::default();
+    super::draft::bind_regression(
+        Some(&prefix),
+        &mut draft,
+        reproduction.map(|inputs| (inputs, &host)),
+    )?;
+    validate_changed_package(
+        &workspace,
+        &target,
+        requested_path,
+        &prefix,
+        &draft.into(),
+        env,
+        effects,
+    )
+}
+
+fn validate_changed_package(
+    workspace: &Path,
+    target: &Path,
+    requested_path: &str,
+    prefix: &str,
+    change: &SkillFileChanges,
+    env: &BTreeMap<String, String>,
+    effects: &RuntimeEffectRegistry,
+) -> Result<SkillValidation, RuntimeError> {
+    let files = changed_files(target, prefix, change)?;
+    let stage = InlineCandidateStage::prepare_beside(workspace, target, &files, env)?;
+    Ok(validate_package_at(
+        workspace,
         &stage.skill_dir,
         requested_path,
-        &display_repo_path(&workspace, &target),
-        allow_execute_test,
+        &display_repo_path(workspace, target),
         env,
         effects,
     ))
@@ -259,11 +328,12 @@ pub(crate) fn validate_skill_change(
 
 /// The files of the package at `target` with `change` made: `{writes:
 /// [{path, contents}], deletes: [path]}`, each path from the package's root.
-fn changed_files(target: &Path, change: &JsonValue) -> Result<Vec<JsonValue>, RuntimeError> {
-    use super::path::{invalid_skill_change as invalid, normalize_package_file, required_string};
-    let change = change
-        .as_object()
-        .ok_or_else(|| invalid("change is {writes, deletes}".to_owned()))?;
+fn changed_files(
+    target: &Path,
+    prefix: &str,
+    change: &SkillFileChanges,
+) -> Result<Vec<JsonValue>, RuntimeError> {
+    use super::path::{invalid_skill_change as invalid, normalize_package_file};
     let mut files = BTreeMap::new();
     for (path, bytes) in crate::skill_package::package_source(target)?.files {
         let contents = String::from_utf8(bytes).map_err(|_| {
@@ -273,35 +343,20 @@ fn changed_files(target: &Path, change: &JsonValue) -> Result<Vec<JsonValue>, Ru
         })?;
         files.insert(path, contents);
     }
-    for write in change
-        .get("writes")
-        .and_then(JsonValue::as_array)
-        .map_or(&[][..], Vec::as_slice)
-    {
-        let path = normalize_package_file(required_string(
-            write
-                .as_object()
-                .ok_or_else(|| invalid("each write is {path, contents}"))?,
-            "path",
-        )?)?;
-        let contents = write
-            .as_object()
-            .and_then(|write| write.get("contents"))
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| invalid(format!("the write of {path} has no contents")))?;
-        files.insert(path, contents.to_owned());
+    let change = super::draft::materialize_changes(prefix, &files, change.clone())?;
+    let relative = |path: &str| {
+        if prefix.is_empty() {
+            normalize_package_file(path.to_owned())
+        } else {
+            super::path::package_file(prefix, path)
+        }
+    };
+    for write in change.writes {
+        let path = relative(write.path.as_str())?;
+        files.insert(path, write.contents);
     }
-    for delete in change
-        .get("deletes")
-        .and_then(JsonValue::as_array)
-        .map_or(&[][..], Vec::as_slice)
-    {
-        let path = normalize_package_file(
-            delete
-                .as_str()
-                .ok_or_else(|| invalid("each delete is a path"))?
-                .to_owned(),
-        )?;
+    for delete in change.deletes {
+        let path = relative(delete.as_str())?;
         if files.remove(&path).is_none() {
             return Err(invalid(format!(
                 "deletes names {path}, which the package doesn't hold"
@@ -331,7 +386,6 @@ fn changed_files(target: &Path, change: &JsonValue) -> Result<Vec<JsonValue>, Ru
 pub(crate) fn validate_registry_package(
     workspace: &Path,
     reference: &str,
-    allow_execute_test: bool,
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<SkillValidation, RuntimeError> {
@@ -364,13 +418,7 @@ pub(crate) fn validate_registry_package(
         resolved.runnable_path.clone()
     };
     Ok(validate_package_at(
-        &workspace,
-        &package,
-        reference,
-        &released,
-        allow_execute_test,
-        env,
-        effects,
+        &workspace, &package, reference, &released, env, effects,
     ))
 }
 
@@ -382,16 +430,11 @@ fn validate_package_at(
     candidate: &Path,
     requested_path: &str,
     resolved_path: &str,
-    allow_execute_test: bool,
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> SkillValidation {
     let inspected = crate::inspect_skill_package(candidate, None, Some(env));
-    let processes = if allow_execute_test {
-        TestProcesses::Run
-    } else {
-        TestProcesses::Refuse
-    };
+    let processes = TestProcesses::Refuse;
     let inspected = inspected.and_then(|inspection| {
         serde_json::to_value(&inspection)
             .and_then(serde_json::from_value)

@@ -6,8 +6,8 @@ use runx_contracts::tools::{
     ToolInspectReport, ToolInspectResult,
 };
 use runx_contracts::{
-    PacketId, RunxListItem, RunxListItemKind, RunxListOutputPacket, RunxListSource, RunxListStatus,
-    SkillCatalogEntry,
+    JsonObject, JsonValue, PacketId, RunxListItem, RunxListItemKind, RunxListOutputPacket,
+    RunxListSource, RunxListStatus, SkillCatalogEntry,
 };
 use runx_parser::OutputArtifacts;
 
@@ -21,6 +21,35 @@ pub(crate) fn artifacts(tool: &str, effects: &RuntimeEffectRegistry) -> Option<O
         return artifact_contract(tool.definition().artifacts);
     }
     artifact_contract(effects.capability(tool)?.definition().artifacts)
+}
+
+/// Native tools without a packet expose the fields their typed result declares.
+pub(crate) fn plain_outputs(tool: &str, effects: &RuntimeEffectRegistry) -> Option<JsonObject> {
+    let contract: &dyn CapabilityContract = match definition(tool) {
+        Some(tool) => tool,
+        None => effects.capability(tool)?,
+    };
+    let schema = contract.output_schema();
+    let fields = schema.get("properties")?.as_object()?;
+    let required = schema.get("required").and_then(serde_json::Value::as_array);
+    Some(
+        fields
+            .keys()
+            .map(|name| {
+                // The native result is already checked by its owning contract.
+                // Projection only needs to know what fields can be addressed.
+                let optional = !required
+                    .is_some_and(|names| names.iter().any(|item| item.as_str() == Some(name)));
+                (
+                    name.clone(),
+                    JsonValue::Object(JsonObject::from([(
+                        "optional".to_owned(),
+                        JsonValue::Bool(optional),
+                    )])),
+                )
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn inspect(

@@ -49,7 +49,7 @@ export function finalizeProfile(inputs) {
   const index = object(inputs.evidence_index);
   const draft = object(inputs.taste_profile_draft);
   const sources = Array.isArray(index.sources) ? index.sources : [];
-  const known = new Set(sources.map((source) => text(source.source_id)));
+  const known = new Map(sources.map((source) => [text(source.source_id), source]));
   const evidenceDigest = text(inputs.evidence_digest);
   const findings = strings(index.blockers).map((message) => ({
     code: "taste_profile.evidence.invalid",
@@ -67,39 +67,38 @@ export function finalizeProfile(inputs) {
     if (text(draft.decision) !== "ready") {
       findings.push({ code: "taste_profile.draft.not_ready", message: "draft decision is not ready" });
     }
-    if (text(draft.subject) !== subject) {
-      findings.push({ code: "taste_profile.subject.changed", message: "draft subject does not match input" });
-    }
-    for (const collection of collections) {
-      for (const binding of object(draft.taste_profile)[collection] ?? []) {
-        const { rule, source_ids: sourceIds, confidence } = object(binding);
-        if (!text(rule) || !Array.isArray(sourceIds) || sourceIds.length === 0 || sourceIds.some((sourceId) => !known.has(sourceId))) {
-          findings.push({ code: "taste_profile.binding.invalid", message: `rule is not bound to admitted evidence: ${text(rule)}` });
-          continue;
-        }
-        if (!["explicit", "observed", "inferred"].includes(confidence)) {
-          findings.push({ code: "taste_profile.confidence.invalid", message: `binding confidence is invalid: ${rule}` });
-          continue;
-        }
-        const previous = bindingMap.get(rule);
-        if (previous && (previous.confidence !== confidence || JSON.stringify([...previous.source_ids].sort()) !== JSON.stringify([...sourceIds].sort()))) {
-          findings.push({ code: "taste_profile.binding.conflict", message: `repeated rule has conflicting evidence or confidence: ${rule}` });
-          continue;
-        }
-        profile[collection].push(rule);
-        if (!previous) bindingMap.set(rule, { rule, source_ids: sourceIds, confidence });
+    for (const preference of draft.preferences ?? []) {
+      const { kind, rule, source_ids: sourceIds, confidence: proposedConfidence } = object(preference);
+      if (!collections.includes(kind) || !text(rule) || !Array.isArray(sourceIds) || sourceIds.length === 0 || sourceIds.some((sourceId) => !known.has(sourceId))) {
+        findings.push({ code: "taste_profile.binding.invalid", message: `preference is invalid or unbound: ${text(rule)}` });
+        continue;
       }
+      if (!["explicit", "observed", "inferred"].includes(proposedConfidence)) {
+        findings.push({ code: "taste_profile.confidence.invalid", message: `binding confidence is invalid: ${rule}` });
+        continue;
+      }
+      const stated = sourceIds.some((sourceId) => {
+        const source = known.get(sourceId);
+        return ["instruction", "correction"].includes(source.kind) && source.content === rule;
+      });
+      const confidence = proposedConfidence === "explicit" && !stated ? "inferred" : proposedConfidence;
+      const previous = bindingMap.get(rule);
+      if (previous && (previous.confidence !== confidence || JSON.stringify([...previous.source_ids].sort()) !== JSON.stringify([...sourceIds].sort()))) {
+        findings.push({ code: "taste_profile.binding.conflict", message: `repeated rule has conflicting evidence or confidence: ${rule}` });
+        continue;
+      }
+      profile[kind].push(rule);
+      if (!previous) bindingMap.set(rule, { rule, source_ids: sourceIds, confidence });
     }
     // A stated instruction is a rule in the words it was stated in, first,
     // whatever the synthesis made of it: a summary of a rule isn't the rule.
     const stated = [];
     for (const source of sources.filter((candidate) => candidate.kind === "instruction")) {
       const rule = text(source.content);
-      if (bindingMap.has(rule)) continue;
       stated.push(rule);
       bindingMap.set(rule, { rule, source_ids: [text(source.source_id)], confidence: "explicit" });
     }
-    profile.decision_rules = [...stated, ...profile.decision_rules];
+    profile.decision_rules = [...new Set([...stated, ...profile.decision_rules])];
     if (bindingMap.size === 0) {
       findings.push({ code: "taste_profile.profile.empty", message: "ready profile has no evidence-bound rules" });
     }
@@ -110,10 +109,10 @@ export function finalizeProfile(inputs) {
     taste_profile_packet: {
       decision: ready ? "ready" : "needs_more_evidence",
       subject,
-      applicability: ready ? object(draft.applicability) : {
-        surfaces: surface ? [surface] : [],
-        audience,
-        expires_when: [],
+      applicability: {
+        surfaces: surface ? [surface] : ready ? strings(draft.surfaces) : [],
+        audience: audience || (ready ? text(draft.audience) : ""),
+        expires_when: ready ? strings(draft.expires_when) : [],
       },
       taste_profile: ready ? profile : {
         principles: [],

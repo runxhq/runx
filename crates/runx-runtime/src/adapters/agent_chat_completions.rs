@@ -6,7 +6,7 @@ use serde_json::{Value as WireValue, json};
 
 use super::agent_loop::{
     AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, UNRECOGNIZED_MODEL_TOOL,
-    provider_failed, provider_response_failed, provider_unavailable, reply_cut, timed_out,
+    model_transport_failed, provider_failed, provider_response_failed, reply_cut,
 };
 use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
@@ -52,23 +52,20 @@ impl<T> ChatCompletionsCaller<T> {
                     messages.push(json!({"role":"system","content":content}))
                 }
                 AgentTurn::User(content) => messages.push(json!({"role":"user","content":content})),
-                AgentTurn::AssistantToolUses(uses) => {
-                    let tool_calls = uses.iter().map(|use_| {
-                        let mut call = json!({
+                AgentTurn::Assistant(reply) => {
+                    let uses = &reply.tool_uses;
+                    let message = reply.replay.clone().unwrap_or_else(|| {
+                        let tool_calls = uses.iter().map(|use_| json!({
                             "id": use_.id,
                             "type": "function",
                             "function": {
                                 "name": wire_tool_name(&use_.name),
                                 "arguments": serde_json::to_string(&use_.input).unwrap_or_else(|_| "null".to_owned()),
                             }
-                        });
-                        if let Some(extra) = &use_.replay {
-                            call["extra_content"] = extra.clone();
-                        }
-                        call
-                    }).collect::<Vec<_>>();
-                    messages
-                        .push(json!({"role":"assistant","content":null,"tool_calls":tool_calls}));
+                        })).collect::<Vec<_>>();
+                        json!({"role":"assistant","content":null,"tool_calls":tool_calls})
+                    });
+                    messages.push(message);
                 }
                 AgentTurn::ToolResults(results) => {
                     for result in results {
@@ -103,9 +100,21 @@ impl<T> ChatCompletionsCaller<T> {
         let response: WireValue = serde_json::from_str(body)
             .map_err(|error| RuntimeError::json("parsing openai-compatible response", error))?;
         let usage = response.get("usage").and_then(|usage| {
+            let input_tokens = usage.get("prompt_tokens")?.as_u64()?;
+            let completion_tokens = usage.get("completion_tokens")?.as_u64()?;
+            // Compatible providers may count reasoning in total_tokens but
+            // outside completion_tokens. Never silently lose that work, or
+            // invent a count when the provider's totals contradict each other.
+            let output_tokens = match usage.get("total_tokens") {
+                None | Some(WireValue::Null) => completion_tokens,
+                Some(total) => total
+                    .as_u64()?
+                    .checked_sub(input_tokens)
+                    .filter(|output| *output >= completion_tokens)?,
+            };
             Some(CallUsage {
-                input_tokens: usage.get("prompt_tokens")?.as_u64()?,
-                output_tokens: usage.get("completion_tokens")?.as_u64()?,
+                input_tokens,
+                output_tokens,
                 cached_input_tokens: usage
                     .pointer("/prompt_tokens_details/cached_tokens")
                     .and_then(WireValue::as_u64)
@@ -125,6 +134,11 @@ impl<T> ChatCompletionsCaller<T> {
             .get("message")
             .and_then(WireValue::as_object)
             .ok_or_else(|| provider_failed("openai-compatible response has no message"))?;
+        let mut replay = message.clone();
+        if replay.get("role").is_some_and(|role| role != "assistant") {
+            return Err(provider_failed("chat completion has a non-assistant role"));
+        }
+        replay.insert("role".to_owned(), json!("assistant"));
         // What the model wrote, and the reasoning a server that separates it
         // returns, as vLLM, llama.cpp and DeepSeek name it.
         let written = |field: &str| {
@@ -135,6 +149,7 @@ impl<T> ChatCompletionsCaller<T> {
                 .map(str::to_owned)
         };
         let said = ModelReply {
+            replay: Some(WireValue::Object(replay)),
             text: written("content"),
             reasoning: written("reasoning_content").or_else(|| written("reasoning")),
             served_by: response
@@ -182,8 +197,6 @@ impl<T> ChatCompletionsCaller<T> {
                     .unwrap_or(UNRECOGNIZED_MODEL_TOOL)
                     .to_owned(),
                 input,
-                // Gemini signs each call and refuses a replay without it.
-                replay: call.get("extra_content").cloned(),
             });
         }
         Ok(ModelReply {
@@ -236,11 +249,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
                 body: Some(body.into()),
             })
             .map_err(|error| {
-                timed_out(&error).unwrap_or_else(|| {
-                    provider_unavailable(format!(
-                        "openai-compatible model endpoint is unavailable: {error}"
-                    ))
-                })
+                model_transport_failed("openai-compatible model endpoint failed", error)
             })?;
         if !(200..300).contains(&response.status) {
             return Err(provider_response_failed(
@@ -249,5 +258,67 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
             ));
         }
         Self::parse_reply(tools, &response.body, ask)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compatible_usage_includes_reasoning_even_when_the_reply_is_cut()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tools = AgentToolNameMap::new(vec![])?;
+        let ask = ModelAsk {
+            output_tokens: 8192,
+            required_tool: None,
+        };
+        let body = |finish: &str, usage: WireValue| {
+            json!({
+            "choices":[{"finish_reason":finish,"message":{"role":"assistant","content":"sample"}}],
+            "usage":usage,
+        }).to_string()
+        };
+        let usage = json!({"prompt_tokens":51657,"completion_tokens":328,"total_tokens":59845});
+        let reply =
+            ChatCompletionsCaller::<()>::parse_reply(&tools, &body("stop", usage.clone()), &ask)?;
+        assert_eq!(
+            reply.usage,
+            Some(CallUsage {
+                input_tokens: 51657,
+                output_tokens: 8188,
+                cached_input_tokens: 0,
+            })
+        );
+        assert!(matches!(
+            ChatCompletionsCaller::<()>::parse_reply(&tools, &body("length", usage), &ask),
+            Err(RuntimeError::ModelReplyCut {
+                output_tokens: Some(8188),
+                ..
+            })
+        ));
+        let reply = ChatCompletionsCaller::<()>::parse_reply(
+            &tools,
+            &body("stop", json!({"prompt_tokens":10,"completion_tokens":4})),
+            &ask,
+        )?;
+        assert_eq!(
+            reply.usage,
+            Some(CallUsage {
+                input_tokens: 10,
+                output_tokens: 4,
+                cached_input_tokens: 0,
+            })
+        );
+        let reply = ChatCompletionsCaller::<()>::parse_reply(
+            &tools,
+            &body(
+                "stop",
+                json!({"prompt_tokens":10,"completion_tokens":4,"total_tokens":12}),
+            ),
+            &ask,
+        )?;
+        assert_eq!(reply.usage, None);
+        Ok(())
     }
 }

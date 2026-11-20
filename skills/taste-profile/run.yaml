@@ -89,172 +89,57 @@ methods:
           equals: ready
         agent: taste-profile-synthesize
         outputs:
-          taste_profile_draft:
-            type: object
-            properties:
-              decision:
-                type: string
-              subject:
-                type: string
-              applicability:
-                type: object
-                additionalProperties: false
-                required: [surfaces, audience, expires_when]
-                properties:
-                  surfaces:
-                    type: array
-                    maxItems: 50
-                    uniqueItems: true
-                    items:
-                      type: string
-                      minLength: 1
-                      maxLength: 500
-                  audience:
-                    type: string
-                    maxLength: 1000
-                  expires_when:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: string
-                      minLength: 1
-                      maxLength: 2000
-              taste_profile:
-                type: object
-                additionalProperties: false
-                required: [principles, likes, dislikes, decision_rules, examples_to_emulate, examples_to_avoid]
-                properties:
-                  principles:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [rule, source_ids, confidence]
-                      properties:
-                        rule: {type: string, minLength: 1, maxLength: 4000}
-                        source_ids:
-                          type: array
-                          minItems: 1
-                          maxItems: 50
-                          uniqueItems: true
-                          items: {type: string, minLength: 1}
-                        confidence: {type: string, enum: [explicit, observed, inferred]}
-                  likes:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [rule, source_ids, confidence]
-                      properties:
-                        rule: {type: string, minLength: 1, maxLength: 4000}
-                        source_ids:
-                          type: array
-                          minItems: 1
-                          maxItems: 50
-                          uniqueItems: true
-                          items: {type: string, minLength: 1}
-                        confidence: {type: string, enum: [explicit, observed, inferred]}
-                  dislikes:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [rule, source_ids, confidence]
-                      properties:
-                        rule: {type: string, minLength: 1, maxLength: 4000}
-                        source_ids:
-                          type: array
-                          minItems: 1
-                          maxItems: 50
-                          uniqueItems: true
-                          items: {type: string, minLength: 1}
-                        confidence: {type: string, enum: [explicit, observed, inferred]}
-                  decision_rules:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [rule, source_ids, confidence]
-                      properties:
-                        rule: {type: string, minLength: 1, maxLength: 4000}
-                        source_ids:
-                          type: array
-                          minItems: 1
-                          maxItems: 50
-                          uniqueItems: true
-                          items: {type: string, minLength: 1}
-                        confidence: {type: string, enum: [explicit, observed, inferred]}
-                  examples_to_emulate:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [rule, source_ids, confidence]
-                      properties:
-                        rule: {type: string, minLength: 1, maxLength: 4000}
-                        source_ids:
-                          type: array
-                          minItems: 1
-                          maxItems: 50
-                          uniqueItems: true
-                          items: {type: string, minLength: 1}
-                        confidence: {type: string, enum: [explicit, observed, inferred]}
-                  examples_to_avoid:
-                    type: array
-                    maxItems: 100
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required: [rule, source_ids, confidence]
-                      properties:
-                        rule: {type: string, minLength: 1, maxLength: 4000}
-                        source_ids:
-                          type: array
-                          minItems: 1
-                          maxItems: 50
-                          uniqueItems: true
-                          items: {type: string, minLength: 1}
-                        confidence: {type: string, enum: [explicit, observed, inferred]}
-              redactions:
-                type: array
-                maxItems: 100
-                items:
-                  type: string
-                  minLength: 1
-                  maxLength: 2000
-              stop_conditions:
-                type: array
-                maxItems: 100
-                items:
-                  type: string
-                  minLength: 1
-                  maxLength: 2000
-            required:
-              - decision
-            if:
+          decision: {type: string, enum: [ready, needs_more_evidence]}
+          preferences:
+            type: array
+            optional: true
+            maxItems: 600
+            items:
+              type: object
+              additionalProperties: false
+              required: [kind, rule, source_ids, confidence]
               properties:
-                decision:
-                  pattern: ^ready
-            then:
-              required:
-                - subject
-                - applicability
-                - taste_profile
-                - redactions
-                - stop_conditions
+                kind:
+                  enum: [principles, likes, dislikes, decision_rules, examples_to_emulate, examples_to_avoid]
+                rule:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+                  description: One short reusable preference. Describe the relevant quality of an example in your own words.
+                source_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  uniqueItems: true
+                  items: {type: string, minLength: 1}
+                confidence: {type: string, enum: [explicit, observed, inferred]}
+          surfaces:
+            type: array
+            maxItems: 50
+            uniqueItems: true
+            items: {type: string, minLength: 1, maxLength: 500}
+            optional: true
+          audience: {type: string, maxLength: 1000, optional: true}
+          expires_when:
+            type: array
+            maxItems: 100
+            items: {type: string, minLength: 1, maxLength: 2000}
+            optional: true
+          redactions:
+            type: array
+            maxItems: 100
+            items: {type: string, minLength: 1, maxLength: 2000}
+            optional: true
+          stop_conditions:
+            type: array
+            maxItems: 100
+            items: {type: string, minLength: 1, maxLength: 2000}
+            optional: true
         inputs:
-          subject: $input.subject
           surface: $input.surface
           audience: $input.audience
           constraints: $input.constraints
-          evidence_index: $steps.index.evidence_index
-          evidence_digest: $steps.digest.digest_result.digest
-          evidence: $input.evidence
+          sources: $steps.index.evidence_index.sources
 
       - id: finalize
         when:
@@ -266,7 +151,7 @@ methods:
           audience: $input.audience
           evidence_index: $steps.index.evidence_index
           evidence_digest: $steps.digest.digest_result.digest
-          taste_profile_draft: $steps.synthesize.taste_profile_draft
+          taste_profile_draft: $steps.synthesize
         tool: {module: taste-profile.mjs, export: finalizeProfile}
         outputs:
           taste_profile_packet: {type: object, packet: runx/taste-profile.context.v1}

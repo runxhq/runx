@@ -30,7 +30,7 @@ const KIND_FIELDS: &[&str] = &["agent", "tool", "operation", "ask", "skill", "sc
 const COMMON_FIELDS: &[&str] = &["id", "when", "guard", "effects", "reach"];
 
 /// What an agent step's `calls` may name.
-const CALLS_FIELDS: &[&str] = &["tools", "operations", "skills", "load", "ask"];
+const CALLS_FIELDS: &[&str] = &["tools", "operations", "skills", "load", "ask", "script"];
 
 /// What a script step's `calls` may name: a script has no `load` and no
 /// `ask`, so a person is asked by a step before or after it.
@@ -147,7 +147,11 @@ pub fn validate_step(
         .transpose()?
         .map(|(values, bindings)| StepAct { values, bindings });
 
-    let outputs = optional_object(raw_step.get("outputs"), &format!("{field}.outputs"))?;
+    let (outputs, output_bindings) = output_schemas(
+        raw_step.get("outputs"),
+        &previous_step_ids,
+        &format!("{field}.outputs"),
+    )?;
     if let Some(outputs) = &outputs {
         runx_contracts::parse_output_contract(outputs)
             .map_err(|error| validation_error(format!("{field}.outputs is invalid: {error}")))?;
@@ -196,6 +200,7 @@ pub fn validate_step(
         kind,
         artifacts,
         outputs,
+        output_bindings,
         inputs,
         bindings,
         act,
@@ -220,6 +225,93 @@ pub fn validate_step(
         effects,
         reach,
     })
+}
+
+/// Bind only schema positions. Annotation strings, enum members and const
+/// values remain literal data even when they spell a workflow reference.
+fn output_schemas(
+    value: Option<&JsonValue>,
+    previous_steps: &BTreeSet<String>,
+    field: &str,
+) -> Result<(Option<JsonObject>, Vec<super::binding::Binding>), ValidationError> {
+    let Some(mut outputs) = optional_object(value, field)? else {
+        return Ok((None, Vec::new()));
+    };
+    let mut bindings = Vec::new();
+    for (name, schema) in &mut outputs {
+        bind_schema_nodes(
+            schema,
+            &mut vec![name.clone()],
+            &mut bindings,
+            previous_steps,
+            field,
+        )?;
+    }
+    Ok((Some(outputs), bindings))
+}
+
+fn bind_schema_nodes(
+    schema: &mut JsonValue,
+    at: &mut Vec<String>,
+    bindings: &mut Vec<super::binding::Binding>,
+    previous_steps: &BTreeSet<String>,
+    field: &str,
+) -> Result<(), ValidationError> {
+    use runx_contracts::schema::{SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, SCHEMA_MAP_KEYWORDS};
+    if matches!(schema, JsonValue::String(_)) {
+        let (_, parsed) = parse_whole(schema, previous_steps, field)?;
+        let [binding] = parsed.as_slice() else {
+            return Err(validation_error(format!(
+                "{field}.{} is a schema or a reference to a method input.",
+                at.join(".")
+            )));
+        };
+        if !matches!(binding.source, Source::Input { .. }) {
+            return Err(validation_error(format!(
+                "{field}.{} reads its schema from a method input, such as $input.schema.",
+                at.join(".")
+            )));
+        }
+        bindings.push(super::binding::Binding {
+            at: at.clone(),
+            source: binding.source.clone(),
+        });
+        *schema = JsonValue::Object(JsonObject::from([(
+            "description".to_owned(),
+            JsonValue::String(format!(
+                "Schema supplied by {}.",
+                binding.source.reference()
+            )),
+        )]));
+        return Ok(());
+    }
+    let JsonValue::Object(object) = schema else {
+        return Ok(());
+    };
+    for (keyword, value) in object {
+        at.push(keyword.clone());
+        if SCHEMA_MAP_KEYWORDS.contains(&keyword.as_str()) {
+            if let JsonValue::Object(schemas) = value {
+                for (name, schema) in schemas {
+                    at.push(name.clone());
+                    bind_schema_nodes(schema, at, bindings, previous_steps, field)?;
+                    at.pop();
+                }
+            }
+        } else if SCHEMA_LIST_KEYWORDS.contains(&keyword.as_str()) {
+            if let JsonValue::Array(schemas) = value {
+                for (index, schema) in schemas.iter_mut().enumerate() {
+                    at.push(index.to_string());
+                    bind_schema_nodes(schema, at, bindings, previous_steps, field)?;
+                    at.pop();
+                }
+            }
+        } else if SCHEMA_KEYWORDS.contains(&keyword.as_str()) {
+            bind_schema_nodes(value, at, bindings, previous_steps, field)?;
+        }
+        at.pop();
+    }
+    Ok(())
 }
 
 fn step_kind_name(raw_step: &JsonObject, field: &str) -> Result<&'static str, ValidationError> {
@@ -638,11 +730,23 @@ fn turn_allowance(value: &JsonValue, field: &str) -> Result<TurnAllowance, Valid
             )));
         }
     };
+    // A turn that may call anything is offered `script`; a step can only
+    // withhold it, so `false` is the one value it takes.
+    let script = match calls.get("script") {
+        None => None,
+        Some(JsonValue::Bool(false)) => Some(false),
+        Some(_) => {
+            return Err(validation_error(format!(
+                "{field}.script takes only false, which withholds script from the turn."
+            )));
+        }
+    };
     Ok(TurnAllowance {
         operations,
         tools,
         skills,
         asks,
+        script,
     })
 }
 

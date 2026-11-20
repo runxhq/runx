@@ -245,6 +245,10 @@ pub struct WorkflowStep {
     /// not have to reparse the raw manifest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs: Option<JsonObject>,
+    /// Output schemas supplied by the method's admitted inputs. Bound once,
+    /// before execution, with the same reference syntax as step inputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_bindings: Vec<Binding>,
     /// The values the step is invoked with, as written: literals, with each
     /// reference left in place for `bindings` to fill. For an operation step
     /// these are the call's fields (`inputs`, `idempotency_key`, ...).

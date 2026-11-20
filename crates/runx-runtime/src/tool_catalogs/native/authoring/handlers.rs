@@ -3,10 +3,35 @@ use std::path::Path;
 use runx_contracts::{JsonValue, SkillAuthoringBrief};
 
 use super::super::{NativeInvocation, invalid_input, resolve_root_for};
-use super::inputs::{ApplyInput, BindInput, InspectInput, ValidateInput};
-use super::outputs::{ApplyOutput, AuthoringInspectOutput, BindOutput, ValidateOutput};
-use super::{APPLY_TOOL, VALIDATE_TOOL};
+use super::inputs::{ApplyInput, BindInput, InspectInput, ProveInput, ValidateInput};
+use super::outputs::{
+    ApplyOutput, AuthoringInspectOutput, BindOutput, ProveOutput, ValidateOutput,
+};
+use super::{APPLY_TOOL, PROVE_TOOL, VALIDATE_TOOL};
 use crate::RuntimeError;
+
+pub(super) fn prove_skill(
+    invocation: &NativeInvocation<'_, ProveInput>,
+) -> Result<ProveOutput, RuntimeError> {
+    let workspace = resolve_root_for(
+        PROVE_TOOL,
+        ".",
+        invocation.env,
+        invocation.skill_directory,
+        invocation.reach,
+    )?;
+    let proof = crate::services::prove_skill_change(
+        &workspace,
+        &invocation.inputs.target_dir,
+        &invocation.inputs.change_bundle,
+        invocation.env,
+        invocation.effects,
+    )?;
+    let proof = serde_json::to_value(proof)
+        .and_then(serde_json::from_value)
+        .map_err(|error| invalid_input(PROVE_TOOL, error.to_string()))?;
+    Ok(ProveOutput { proof })
+}
 
 pub(super) fn inspect_skill(
     invocation: &NativeInvocation<'_, InspectInput>,
@@ -23,10 +48,109 @@ pub(super) fn inspect_skill(
         invocation.inputs.target_dir.as_deref(),
         invocation.effects,
     )?;
+    let mut authoring_brief = SkillAuthoringBrief::from(&authoring_context);
+    complete_authoring_brief(&workspace, &mut authoring_brief)?;
     Ok(AuthoringInspectOutput {
-        authoring_brief: SkillAuthoringBrief::from(&authoring_context),
+        authoring_brief,
         authoring_context,
     })
+}
+
+/// Complete the brief from the same parsed manifest and its native fixtures.
+fn complete_authoring_brief(
+    workspace: &Path,
+    brief: &mut SkillAuthoringBrief,
+) -> Result<(), RuntimeError> {
+    use runx_contracts::{SkillStepModule, SkillTargetBrief};
+    use runx_parser::{StepKind, ToolTarget};
+
+    let Some(target) = brief.target_dir.as_deref().filter(|_| brief.target_exists) else {
+        return Ok(());
+    };
+    let Ok(loaded) = crate::load_validated_skill_package(&workspace.join(target)) else {
+        return Ok(());
+    };
+    let Some(manifest) = loaded.manifest() else {
+        return Ok(());
+    };
+    let within = |path: &str| {
+        if target == "." {
+            path.to_owned()
+        } else {
+            format!("{target}/{path}")
+        }
+    };
+    if let Some(SkillTargetBrief::Ok { methods, .. }) = &mut brief.target {
+        for method in methods {
+            let Some(definition) = manifest.methods.get(&method.name) else {
+                continue;
+            };
+            method
+                .result_from
+                .clone_from(&definition.workflow.result_from);
+            method.steps = definition
+                .workflow
+                .steps
+                .iter()
+                .map(|step| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": step.id,
+                        "target": step.kind,
+                        "inputs": step.inputs,
+                    }))
+                    .map_err(|error| invalid_input("runx.skill.inspect", error.to_string()))
+                })
+                .collect::<Result<_, _>>()?;
+            method.modules = definition
+                .workflow
+                .steps
+                .iter()
+                .filter_map(|step| {
+                    let (path, export) = match &step.kind {
+                        StepKind::Tool(ToolTarget::Worker(tool)) => (&tool.module, &tool.export),
+                        StepKind::Script(script) => (&script.module, &script.export),
+                        _ => return None,
+                    };
+                    Some((
+                        step.id.clone(),
+                        SkillStepModule {
+                            path: within(path),
+                            export: export.clone().unwrap_or_else(|| "default".to_owned()),
+                        },
+                    ))
+                })
+                .collect();
+        }
+    }
+    let default = manifest.default_method().map(|method| method.name.as_str());
+    let mut selected = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (path, test) in &loaded.package.test_fixtures {
+        if test.package.is_some() {
+            continue;
+        }
+        let Some(method) = test.method.as_deref().or(default) else {
+            continue;
+        };
+        let mut case = test.clone();
+        case.method = Some(method.to_owned());
+        let bytes = runx_contracts::canonical_json::to_canonical_bytes(&case)
+            .map_err(|error| invalid_input("runx.skill.inspect", error.to_string()))?
+            .len();
+        let example = runx_contracts::SkillTestWrite {
+            path: within(path).into(),
+            case,
+        };
+        let cases = selected.entry(method.to_owned()).or_default();
+        cases.push((bytes, example));
+        cases.sort_by_key(|(bytes, _)| *bytes);
+        cases.truncate(3);
+    }
+    brief.examples = selected
+        .into_values()
+        .flatten()
+        .map(|(_, example)| example)
+        .collect();
+    Ok(())
 }
 
 pub(super) fn validate_skill(
@@ -41,6 +165,37 @@ pub(super) fn validate_skill(
     )?;
     let candidate_files = invocation.inputs.candidate_files.as_deref();
     let requested_path = requested_skill_path(invocation, candidate_files)?;
+    if let Some(draft) = &invocation.inputs.change_draft {
+        if candidate_files.is_some()
+            || invocation.inputs.change.is_some()
+            || invocation.inputs.skill_path.is_none()
+        {
+            return Err(invalid_input(
+                VALIDATE_TOOL,
+                "a change_draft requires skill_path and excludes change and candidate_files",
+            ));
+        }
+        let (validation_root, resolved_path) = resolve_skill_validation_target(
+            &workspace,
+            invocation.skill_directory,
+            requested_path,
+        )?;
+        let skill_validation = crate::services::validate_skill_draft(
+            &validation_root,
+            &resolved_path,
+            draft,
+            invocation.env,
+            invocation.effects,
+            invocation.inputs.reproduction.as_ref(),
+        )?;
+        return Ok(ValidateOutput { skill_validation });
+    }
+    if invocation.inputs.reproduction.is_some() {
+        return Err(invalid_input(
+            VALIDATE_TOOL,
+            "reproduction requires change_draft",
+        ));
+    }
     if let Some(change) = &invocation.inputs.change {
         if candidate_files.is_some() || invocation.inputs.skill_path.is_none() {
             return Err(invalid_input(
@@ -57,7 +212,6 @@ pub(super) fn validate_skill(
             &validation_root,
             &resolved_path,
             change,
-            invocation.inputs.allow_execute_test,
             invocation.env,
             invocation.effects,
         )?;
@@ -69,7 +223,6 @@ pub(super) fn validate_skill(
         let skill_validation = crate::services::validate_registry_package(
             &workspace,
             requested_path,
-            invocation.inputs.allow_execute_test,
             invocation.env,
             invocation.effects,
         )?;
@@ -84,7 +237,6 @@ pub(super) fn validate_skill(
         &validation_root,
         &resolved_path,
         candidate_files,
-        invocation.inputs.allow_execute_test,
         invocation.env,
         invocation.effects,
     )?;
@@ -141,6 +293,62 @@ pub(super) fn bind_skill(
             &mut draft,
         )?;
     }
+    let workspace = resolve_root_for(
+        BIND_TOOL,
+        ".",
+        invocation.env,
+        invocation.skill_directory,
+        invocation.reach,
+    )?;
+    let reproduction = if draft.regression.is_some()
+        || matches!(
+            invocation.inputs.reproduction,
+            Some(super::inputs::Reproduction::Recorded { .. })
+        ) && draft.decision == runx_contracts::SkillChangeDecision::Write
+    {
+        match &invocation.inputs.reproduction {
+            Some(super::inputs::Reproduction::Supplied(value)) => {
+                Some((value.clone(), Default::default()))
+            }
+            Some(super::inputs::Reproduction::Recorded {
+                run_id,
+                receipt_id,
+                call,
+            }) => {
+                let target = invocation
+                    .inputs
+                    .authoring_context
+                    .target_dir
+                    .as_deref()
+                    .ok_or_else(|| {
+                        invalid_input(
+                            super::BIND_TOOL,
+                            "a recorded regression needs an inspected target",
+                        )
+                    })?;
+                let paths = crate::paths::RunxPaths::resolve(invocation.env, &workspace);
+                Some(
+                    crate::execution::run_record::reproduction(
+                        &paths,
+                        run_id,
+                        receipt_id,
+                        target,
+                        call.as_deref(),
+                    )
+                    .map_err(|error| invalid_input(super::BIND_TOOL, error.to_string()))?,
+                )
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let draft = crate::services::materialize_skill_draft(
+        &workspace,
+        &invocation.inputs.authoring_context,
+        draft,
+        reproduction.as_ref().map(|(inputs, host)| (inputs, host)),
+    )?;
     let bundle = crate::services::bind_skill_change(
         &invocation.inputs.authoring_context,
         invocation.inputs.mode,

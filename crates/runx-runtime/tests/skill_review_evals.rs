@@ -186,8 +186,9 @@ fn a_trigger_run_measures_each_querys_rate_from_what_its_turns_loaded() -> TestR
     let started = Arc::new(Mutex::new(BTreeMap::<&'static str, u32>::new()));
     let seen = Arc::clone(&started);
     let model = ScriptedModel::serve(move |request| {
-        let complete =
-            |summary: &str| tool_call("call-final", "turn_complete", &json!({"summary": summary}));
+        let complete = |summary: &str| {
+            runx_runtime::scripted_model::complete("call-final", &json!({"summary": summary}))
+        };
         if loaded(request) {
             return complete("Loaded it and stopped.");
         }
@@ -412,7 +413,8 @@ fn an_eval_run_grades_each_attempt_and_decides_its_verdict() -> TestResult {
     let supplied = Arc::new(Mutex::new(Vec::new()));
     let saw_supplied = Arc::clone(&supplied);
     let model = ScriptedModel::serve(move |request| {
-        let complete = |answer: Value| tool_call("call-final", "turn_complete", &answer);
+        let complete =
+            |answer: Value| runx_runtime::scripted_model::complete("call-final", &answer);
         let Some(marker) = eval_marker(request) else {
             return complete(json!({"summary": "No eval."}));
         };

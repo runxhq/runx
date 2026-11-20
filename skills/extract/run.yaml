@@ -71,43 +71,51 @@ methods:
       inputs:
         content: $input.content
         source_id: $input.source_id
-        schema: $input.schema
+        source_digest: $steps.source.digest_result.digest
         objective: $input.objective
       outputs:
-        value: {}
-        citations:
-          type: array
-          maxItems: 500
-          items:
-            type: object
-            required:
-            - pointer
-            - quote
-            additionalProperties: false
-            properties:
-              pointer:
+        extraction:
+          type: object
+          additionalProperties: false
+          required: [value, citations, missing_fields]
+          properties:
+            value:
+              anyOf: [$input.schema, {type: "null"}]
+            citations:
+              type: array
+              description: Exact source quotations for non-null scalar values.
+              maxItems: 500
+              items:
+                type: object
+                required:
+                - pointer
+                - quote
+                additionalProperties: false
+                properties:
+                  pointer:
+                    type: string
+                    maxLength: 2000
+                  quote:
+                    type: string
+                    minLength: 1
+                    maxLength: 4000
+            missing_fields:
+              type: array
+              description: JSON Pointers for the requested fields whose values are missing, including fields set to null.
+              maxItems: 100
+              items:
                 type: string
                 maxLength: 2000
-              quote:
-                type: string
-                minLength: 1
-                maxLength: 4000
-        missing_fields:
-          type: array
-          maxItems: 100
-          items:
-            type: string
-            maxLength: 2000
     - id: validate
       tool: data.validate
       inputs:
         schema: $input.schema
         values:
-        - $steps.extract.value
+        - $steps.extract.extraction.value
     - id: output-digest
       tool: data.digest
       inputs:
-        value: $steps.extract.value
+        value: $steps.extract.extraction.value
     - id: finalize
       tool:
         module: extract.mjs
@@ -116,15 +124,75 @@ methods:
         content: $input.content
         source_id: $input.source_id
         source_digest: $steps.source.digest_result.digest
-        value: $steps.extract.value
-        citations: $steps.extract.citations
-        missing_fields: $steps.extract.missing_fields
+        value: $steps.extract.extraction.value
+        citations: $steps.extract.extraction.citations
+        missing_fields: $steps.extract.extraction.missing_fields
         validation: $steps.validate.validation
         output_digest: $steps.output-digest.digest_result.digest
       outputs:
         structured_extraction_result:
           type: object
           packet: runx/extract.result.v1
+  quote:
+    description: Select and label exact passages from admitted text by reference, with a digest of the full source.
+    inputs:
+      content: {type: string, maxLength: 262144, description: Exact admitted plain text.}
+      source_id: {type: string, minLength: 1, maxLength: 2000}
+      objective: {type: string, minLength: 1, maxLength: 5000}
+      labels:
+        type: array
+        minItems: 1
+        maxItems: 20
+        uniqueItems: true
+        items: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+    result_from: [source, resolve, empty]
+    steps:
+    - id: source
+      tool: data.digest
+      inputs: {value: $input.content, encoding: utf8_text}
+    - id: choices
+      tool: {module: extract.mjs, export: quoteChoices}
+      inputs: {content: $input.content}
+      outputs:
+        spans: {type: array}
+        available: {type: boolean}
+    - id: select
+      when: {value: $steps.choices.available, equals: true}
+      agent: extract-quotes
+      context: {inherit: false}
+      calls: {script: false}
+      inputs: {objective: $input.objective, labels: $input.labels, spans: $steps.choices.spans}
+      outputs:
+        selected:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, label]
+            properties:
+              id: {type: integer, minimum: 1}
+              label: {type: string, minLength: 1, maxLength: 64}
+    - id: resolve
+      when: {value: $steps.choices.available, equals: true}
+      tool: {module: extract.mjs, export: resolveQuotes}
+      inputs: {spans: $steps.choices.spans, labels: $input.labels, selected: $steps.select.selected}
+      outputs:
+        quotes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [label, text]
+            properties:
+              label: {type: string}
+              text: {type: string}
+    - id: empty
+      when: {value: $steps.choices.available, equals: false}
+      tool: {module: extract.mjs, export: resolveQuotes}
+      inputs: {spans: [], labels: $input.labels, selected: []}
+      outputs:
+        quotes: {type: array, maxItems: 0}
   from-file:
     description: Extract the fields your JSON schema names from one bounded file in the workspace, each value bound to a quotation from it.
     inputs:

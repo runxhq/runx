@@ -41,6 +41,7 @@ pub use fs::{
     FS_SEARCH_MAX_MATCHES, FileAppliedDelete, FileAppliedWrite, FileApplyBundle, FileBoundDelete,
     FileBundleWrite, FileDeleteStatus, FileEdit, FileEntryKind, FileInverseBundle, FileList,
     FileListEntry, FileRead, FileReadBundle, FileSearch, FileSearchMatch, FileWrite, MissingFile,
+    TextEdit, TextReplacement,
 };
 pub use git::{
     GIT_LOG_MAX_COMMITS, GitBlobDigest, GitBranch, GitCommit, GitDiff, GitLog, GitPatch, GitShow,

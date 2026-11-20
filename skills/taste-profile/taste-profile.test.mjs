@@ -12,9 +12,8 @@ function inputs() {
     ] }),
     evidence_digest: `sha256:${"1".repeat(64)}`,
     taste_profile_draft: {
-      decision: "ready", subject: "maintainer",
-      applicability: { surfaces: [], audience: "", expires_when: [] },
-      taste_profile: Object.fromEntries(collections.map((name) => [name, []])),
+      decision: "ready",
+      preferences: [],
       redactions: [], stop_conditions: [],
     },
   };
@@ -24,7 +23,7 @@ const finish = (value) => finalizeProfile(value).taste_profile_packet;
 
 test("all rule collections preserve exact text, sources and confidence in public context", () => {
   const value = inputs();
-  for (const name of collections) value.taste_profile_draft.taste_profile[name] = [rule(` ${name} `, ["source:2", "source:1"])];
+  value.taste_profile_draft.preferences = collections.map((kind) => ({ kind, ...rule(` ${kind} `, ["source:2", "source:1"]) }));
   const packet = finish(value);
   assert.equal(packet.decision, "ready");
   for (const name of collections) assert.deepEqual(packet.taste_profile[name], [` ${name} `]);
@@ -34,8 +33,8 @@ test("all rule collections preserve exact text, sources and confidence in public
 test("unknown or missing evidence on examples holds the whole profile", () => {
   for (const bad of [rule("Hide context", ["source:unknown"]), { rule: "Hide context" }, "Hide context"]) {
     const value = inputs();
-    value.taste_profile_draft.taste_profile.principles = [rule("Show the workflow")];
-    value.taste_profile_draft.taste_profile.examples_to_avoid = [bad];
+    value.taste_profile_draft.preferences.push({ kind: "principles", ...rule("Show the workflow") });
+    value.taste_profile_draft.preferences.push({ kind: "examples_to_avoid", ...bad });
     const packet = finish(value);
     assert.equal(packet.decision, "needs_more_evidence");
     assert.deepEqual(packet.evidence.bindings, []);
@@ -44,8 +43,8 @@ test("unknown or missing evidence on examples holds the whole profile", () => {
 
 test("equivalent repeated bindings coalesce without losing either collection", () => {
   const value = inputs();
-  value.taste_profile_draft.taste_profile.principles = [rule("Visible workflow", ["source:1", "source:2"])];
-  value.taste_profile_draft.taste_profile.likes = [rule("Visible workflow", ["source:2", "source:1"])];
+  value.taste_profile_draft.preferences.push({ kind: "principles", ...rule("Visible workflow", ["source:1", "source:2"]) });
+  value.taste_profile_draft.preferences.push({ kind: "likes", ...rule("Visible workflow", ["source:2", "source:1"]) });
   const packet = finish(value);
   assert.equal(packet.decision, "ready");
   assert.equal(packet.evidence.bindings.length, 1);
@@ -53,10 +52,10 @@ test("equivalent repeated bindings coalesce without losing either collection", (
 });
 
 test("conflicting repeated sources or confidence cannot overwrite an earlier binding", () => {
-  for (const changed of [rule("Visible workflow", ["source:2"]), rule("Visible workflow", ["source:1"], "explicit")]) {
+  for (const changed of [rule("Visible workflow", ["source:2"]), rule("Visible workflow", ["source:1"], "observed")]) {
     const value = inputs();
-    value.taste_profile_draft.taste_profile.principles = [rule("Visible workflow")];
-    value.taste_profile_draft.taste_profile.likes = [changed];
+    value.taste_profile_draft.preferences.push({ kind: "principles", ...rule("Visible workflow") });
+    value.taste_profile_draft.preferences.push({ kind: "likes", ...changed });
     const packet = finish(value);
     assert.equal(packet.decision, "needs_more_evidence");
     assert.ok(packet.validation.findings.some((finding) => finding.code === "taste_profile.binding.conflict"));
@@ -69,11 +68,20 @@ test("a stated instruction is a rule in its own words, first, whatever the synth
     { kind: "instruction", content: "Never use exclamation marks." },
     { kind: "liked", content: "Show the workflow." },
   ] }));
-  value.taste_profile_draft.taste_profile.principles = [rule("Keep punctuation calm", ["source:1"])];
+  value.taste_profile_draft.preferences.push({ kind: "principles", ...rule("Keep punctuation calm", ["source:1"]) });
+  value.taste_profile_draft.preferences.push({ kind: "likes", ...rule("Never use exclamation marks.", ["source:2"], "explicit") });
   const packet = finish(value);
   assert.equal(packet.decision, "ready");
   assert.deepEqual(packet.taste_profile.decision_rules, ["Never use exclamation marks."]);
   assert.deepEqual(packet.evidence.bindings.at(-1), rule("Never use exclamation marks.", ["source:1"], "explicit"));
+});
+
+test("a preference inferred from examples cannot become an explicit instruction", () => {
+  const value = inputs();
+  value.taste_profile_draft.preferences.push({ kind: "likes", ...rule("Prefer workflows to be visible.", ["source:1"], "explicit") });
+  const packet = finish(value);
+  assert.equal(packet.decision, "ready");
+  assert.deepEqual(packet.evidence.bindings, [rule("Prefer workflows to be visible.")]);
 });
 
 test("an empty ready profile cannot release useful-context status", () => {

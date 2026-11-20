@@ -93,8 +93,11 @@ must neither hide the target instructions nor preload and duplicate every
 manual.
 
 Managed model adapters keep the runtime's context policy and validated skill
-manuals in instruction messages. Inputs, context indexes, profiles and earlier
-call results remain data. A successful skill load contributes its manual through
+manuals in instruction messages. Inputs, context entries, profiles and earlier
+call results remain data. A driven turn includes small current context entries
+the host has admitted for that model, alongside their labels and locators.
+It leaves larger and historical entries available by locator. A successful
+skill load contributes its manual through
 that same instruction path; ordinary tool results cannot contribute guidance.
 These model roles never grant execution authority or supply human approval.
 Writing profiles are optional operator context, selected by an explicit path
@@ -166,9 +169,9 @@ paths in the validated bundle. Bare specifiers, `node:` modules, URLs, absolute
 paths, traversal, symlinks, native modules, and imports outside the bundle are
 rejected.
 
-The worker exposes ECMAScript and a frozen `Runx` object. `Runx.parseUrl(value)`
+The worker exposes ECMAScript and a frozen `runx` object. `runx.parseUrl(value)`
 performs deterministic absolute-URL parsing and returns `href`, `origin`,
-`protocol`, `hostname`, `username`, and `password`. `Runx.parseData(source, format)`
+`protocol`, `hostname`, `username`, and `password`. `runx.parseData(source, format)`
 decodes one JSON, YAML or TOML document from supplied Unicode text. It uses the
 pure parser owner, charges decoded JSON bytes during construction (including
 YAML aliases), and respects the invocation's input/output budgets. Duplicate or

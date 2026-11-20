@@ -205,6 +205,7 @@ fn stated_authority(
     "{message}; receipt={receipt_id}; outcome={outcome}; reason={reason}; skill_value={skill_value}; skill_failure={skill_failure}"
 )]
 pub struct TestExpectationFailure {
+    pub(super) assertion_mismatch: bool,
     pub message: String,
     pub receipt_id: String,
     pub outcome: String,
@@ -639,6 +640,8 @@ fn expectation_error_with_output(
     output: &TestReplayOutput,
 ) -> TestReplayError {
     TestReplayError::ExpectationFailed(Box::new(TestExpectationFailure {
+        assertion_mismatch: matches!(error, TestReplayError::Mismatch { .. })
+            && output.unanswered.is_empty(),
         message: error.to_string(),
         receipt_id: output.receipt.id.to_string(),
         outcome: format!("{:?}", output.receipt.seal.outcome),

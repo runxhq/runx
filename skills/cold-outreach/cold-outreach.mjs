@@ -47,7 +47,7 @@ export function repeated(body, earlier, footer) {
 }
 
 export function admitContact({
-  sender, prospect, purpose, offer, required_footer, contact_policy, qualification, evidence_context, memory, follows,
+  sender, prospect, purpose, offer, required_footer, contact_policy, qualification, evidence_context, memory, recipient_memory = true, follows,
 }) {
   const blockers = [];
   if (qualification) {
@@ -67,10 +67,16 @@ export function admitContact({
   blockers.push(...evidence_context.blockers);
   const eligible = blockers.length === 0 && evidence_context.decision === "ready";
   return {
-    // Recall standing rules and recipient facts only for a draft, at the
-    // levels the caller names.
+    writing_evidence: {
+      evidence_log: evidence_context.evidence_log,
+      research_brief: evidence_context.research_brief,
+      writing_contexts: evidence_context.writing_contexts,
+    },
+    // Recall standing rules, and what memory holds about the recipient
+    // unless the caller admits its own evidence of them, only for a draft,
+    // at the levels the caller names.
     memory_recall: eligible && memory
-      ? { path: "index", levels: memory, focus: prospect.email }
+      ? { path: "index", levels: memory, focus: prospect.email, standing_only: recipient_memory === false }
       : { path: "none" },
     contact_brief: {
       decision: eligible ? "eligible_for_draft" : "hold",
@@ -92,11 +98,11 @@ export function finalizeReview({ contact_brief: brief, content_draft_packet: dra
   if (brief.decision === "eligible_for_draft") {
     if (draft?.decision !== "ready" || draft?.validation?.status !== "pass") {
       // The person is told why: the writer's and the verifier's own reasons.
-      const why = [
+      const [reason, ...more] = [
         ...(Array.isArray(draft?.review_checklist) ? draft.review_checklist : []),
         ...(Array.isArray(draft?.validation?.findings) ? draft.validation.findings.map((finding) => finding?.message) : []),
-      ].filter((reason) => typeof reason === "string" && reason.trim());
-      blockers.push(why.length > 0 ? `the draft was withheld: ${why.join("; ")}` : "a validated, supported draft is required");
+      ].filter((reason) => typeof reason === "string" && reason.trim()).map((reason) => reason.trim());
+      blockers.push(reason ? `the draft was withheld: ${reason}` : "a validated, supported draft is required", ...more);
     } else if (typeof draft.draft?.title !== "string" || typeof draft.draft?.body !== "string"
         || /[\r\n]/u.test(draft.draft.title)) {
       blockers.push("a single-line subject and plain-text body are required");
@@ -108,6 +114,14 @@ export function finalizeReview({ contact_brief: brief, content_draft_packet: dra
     }
   }
   const ready = blockers.length === 0;
+  // The review packet bounds its list and text. The draft retains the full
+  // reasons. Keep separate reasons visible in the review when they fit.
+  const reasons = [...new Set(blockers)];
+  if (reasons.length > 32) reasons.splice(31, reasons.length - 31, "Further reasons are in the draft record.");
+  const reviewBlockers = reasons.map((reason) => {
+    const characters = Array.from(reason);
+    return characters.length <= 1000 ? reason : `${characters.slice(0, 999).join("")}…`;
+  });
   return {
     outreach_review: {
       decision: ready ? "ready_for_review" : "hold",
@@ -119,7 +133,7 @@ export function finalizeReview({ contact_brief: brief, content_draft_packet: dra
       draft: ready ? { subject: draft.draft.title, body: draft.draft.body } : null,
       draft_packet_digest: ready ? draft_packet_digest : null,
       delivery_status: "not_sent",
-      blockers,
+      blockers: reviewBlockers,
     },
   };
 }

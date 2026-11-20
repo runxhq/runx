@@ -424,6 +424,7 @@ fn unchanged(
                 artifacts: None,
                 outputs: None,
                 inputs,
+                output_bindings: Vec::new(),
                 bindings: Vec::new(),
                 act: None,
                 context_skills: Vec::new(),
@@ -499,6 +500,11 @@ fn turn_unchanged(
         &today
             .local_artifacts
             .labels_of(&runx_contracts::JsonValue::Object(step.inputs.clone())),
+        &today
+            .local_artifacts
+            .labels_of(&runx_contracts::JsonValue::Object(
+                step.outputs.clone().unwrap_or_default(),
+            )),
         &super::workflow::bound_step_labels(step, prior),
     ]);
     let package = match &today.skill.admitted {
@@ -804,6 +810,7 @@ pub(crate) fn reads(
                         id: call_step_id(&run.step_id, call.index),
                         kind: StepKind::Operation(target),
                         inputs,
+                        output_bindings: Vec::new(),
                         bindings: Vec::new(),
                         act: None,
                         when: None,

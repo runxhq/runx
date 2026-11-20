@@ -104,22 +104,16 @@ impl CapabilityOutput for FileApplyBundle {}
 impl CapabilityOutput for FileList {}
 impl CapabilityOutput for FileSearch {}
 
-/// One exact replacement: `old` occurs once in the file, or at least once
-/// with `replace_all`.
-#[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct TextReplacement {
-    pub(super) old: String,
-    pub(super) new: String,
-    #[serde(default, skip_serializing_if = "runx_contracts::schema::is_default")]
-    pub(super) replace_all: bool,
-}
+use runx_contracts::TextEdit;
 
 #[derive(Clone, Debug, Serialize, Deserialize, runx_contracts::schema::RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileEditInput {
     pub(super) path: String,
-    pub(super) edits: Vec<TextReplacement>,
+    pub(super) edits: Vec<TextEdit>,
+    /// Required for line ranges; binds their positions to the file read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) expected_digest: Option<Digest>,
 }
 
 impl CapabilityInput for FileEditInput {
@@ -281,12 +275,16 @@ const WRITE_FIELDS: &[CapabilityField] = &[
 
 const EDIT_FIELDS: &[CapabilityField] = &[
     CapabilityField {
+        name: "expected_digest",
+        description: "The file read's content_digest. Required for line ranges, and always checked when supplied. Refuses stale coordinates before writing.",
+    },
+    CapabilityField {
         name: "path",
         description: "UTF-8 file path from the workspace root, or its absolute path inside the workspace; the file must exist.",
     },
     CapabilityField {
         name: "edits",
-        description: "Exact replacements applied in order, each {old, new, replace_all?}: old occurs once, or at least once with replace_all.",
+        description: "Use exact replacements {old, new, replace_all?} in order, or original-file line ranges {start_line, line_count, new}. Do not mix forms. Line ranges count from 1, zero line_count inserts, and new includes its intended line endings.",
     },
 ];
 

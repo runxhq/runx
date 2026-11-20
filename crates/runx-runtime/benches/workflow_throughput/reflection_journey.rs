@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use runx_contracts::{JsonNumber, JsonObject, JsonValue, RunEventFact};
-use runx_runtime::scripted_model::{ScriptedModel, drive_env, tool_call};
+use runx_runtime::scripted_model::{ScriptedModel, drive_env};
 use runx_runtime::work_counts::snapshot;
 use runx_runtime::{DrivePolicy, LocalOrchestrator, RuntimeEffectRegistry, SkillRunRequest};
 use tempfile::TempDir;
@@ -53,9 +53,8 @@ fn reflection() -> Result<JsonValue, Box<dyn Error>> {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
-        tool_call(
+        runx_runtime::scripted_model::complete(
             "call-final",
-            "turn_complete",
             &serde_json::json!({"finding": {"met": true, "summary": "It did what its purpose asks.", "evidence": [address]}}),
         )
     })?;

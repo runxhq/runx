@@ -2007,6 +2007,72 @@ fn a_reference_in_an_operations_input_reaches_it_as_the_artifacts_content() -> T
     Ok(())
 }
 
+/// An operation that acts on a skill's decision names it by the receipt
+/// `{ receipt: true }` gave its call, and the call's record keeps that link.
+/// A link the workspace's record doesn't hold is refused before anything
+/// runs.
+#[test]
+fn an_operation_records_the_decision_it_acts_on_and_a_link_that_does_not_check_is_refused()
+-> TestResult {
+    for forged in [false, true] {
+        let temp = tempdir()?;
+        write_big(temp.path(), 4)?;
+        write_measure_connector(temp.path())?;
+        let decision = if forged {
+            "{ ...made.receipt, receipt_id: \"rx_never_made\" }"
+        } else {
+            "made.receipt"
+        };
+        let skill_dir = write_one_step(
+            temp.path(),
+            "        calls:\n          skills: [../big]\n          operations: [measure/text.measure]\n        max_calls: 2\n        outputs:\n          measured: {type: object}\n",
+            &format!(
+                r#"export default async function (ctx) {{
+  const made = await ctx.skill("../big", {{}}, {{ receipt: true }});
+  const measured = await ctx.operation("measure/text.measure", {{ text: made.output.text }}, {{ decision: {decision} }});
+  return {{ measured }};
+}}
+"#
+            ),
+        )?;
+        let orchestrator = LocalOrchestrator::with_effects_and_environment(
+            runx_runtime::RuntimeEffectRegistry::local()?,
+            env(temp.path()),
+        );
+        let ran = run_on(orchestrator, temp.path(), skill_dir)?;
+        let output = object(&ran.output)?;
+        let rendered = serde_json::to_string(output)?;
+        if forged {
+            assert_eq!(text(output, "outcome"), Some("failed"), "{rendered}");
+            assert!(
+                rendered.contains("the decision it acts on doesn't check: run ")
+                    && rendered.contains(
+                        "holds no call prepare/0 that completed with receipt rx_never_made"
+                    ),
+                "{rendered}"
+            );
+            continue;
+        }
+        assert_eq!(text(output, "status"), Some("sealed"), "{rendered}");
+        let run_id = text(output, "run_id").ok_or("the run has an id")?;
+        // The operation, the step's second call, keeps the skill call it acts on.
+        let (operation, _) = runx_runtime::run_record::read_call(
+            &env(temp.path()),
+            temp.path(),
+            run_id,
+            "prepare",
+            1,
+            0,
+        )?;
+        let operation = serde_json::to_value(operation)?;
+        let pin = &operation["call"]["input"]["decision"];
+        assert_eq!(pin["run_id"], run_id, "{operation}");
+        assert_eq!(pin["call"], "prepare/0", "{operation}");
+        assert!(pin["receipt_id"].is_string(), "{operation}");
+    }
+    Ok(())
+}
+
 /// A child skill, `pack`, whose JavaScript returns `letters` letters as the
 /// `text` of its `letters` packet.
 fn write_pack(root: &Path, letters: usize) -> TestResult {

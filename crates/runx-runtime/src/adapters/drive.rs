@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use runx_contracts::{
-    AgentContextEnvelope, CallTarget, JsonObject, JsonValue, LoadedPackage, OutputField,
-    TURN_READ_PAGE_CHARS, TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome,
-    TurnLoad, TurnLocator, TurnViewEnvelope,
+    AgentContextEnvelope, CallTarget, JsonObject, JsonValue, LoadedPackage, TURN_READ_PAGE_CHARS,
+    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnLoad, TurnLocator,
+    TurnOutput, TurnViewEnvelope, validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -26,9 +26,14 @@ use super::agent_openai_responses::OpenAiResponsesCaller;
 use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
 use crate::RuntimeError;
 use crate::config::{DriveAuthMode, DriveConfig, ModelDialect};
-use crate::execution::engine::turn::{TURN_COMPLETE_TOOL, TURN_READ_TOOL, Turn};
+use crate::execution::engine::turn::{
+    ModelRequestRecorder, TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, Turn,
+};
 use crate::host::Host;
-use crate::http::ReqwestHttpTransport;
+use crate::http::{
+    ReqwestHttpTransport, RuntimeHttpError, RuntimeHttpRequest, RuntimeHttpResponse,
+    RuntimeHttpTransport,
+};
 
 /// Extra model re-asks after an empty turn before the loop fails closed. Covers a
 /// transient text-only reply without letting a persistently silent model spin.
@@ -123,14 +128,15 @@ impl Drive {
         let Prompt {
             turns: prompt,
             parts,
+            inline_current,
         } = build_prompt(
             &turn.invocation().task,
-            &TurnViewEnvelope::from(&envelope),
+            &envelope,
             &turn.calls()?,
             &mut given,
         )
         .map_err(&fail)?;
-        let model = caller(&config).map_err(&fail)?;
+        let model = caller(&config, turn.model_request_recorder()).map_err(&fail)?;
         let complete_schema = match &envelope.output_schema {
             Some(schema @ JsonValue::Object(_)) => schema.clone(),
             _ => runx_contracts::output_value_schema(envelope.output.as_ref()),
@@ -153,6 +159,7 @@ impl Drive {
             complete_schema,
             offered: AgentToolNameMap::default(),
             targets: BTreeMap::new(),
+            inline_current,
             given,
         };
         calls.refresh()?;
@@ -221,6 +228,8 @@ struct TurnCalls<'a> {
     targets: BTreeMap<String, CallTarget>,
     /// The digests of the manuals the model has been given this pass.
     given: BTreeSet<String>,
+    /// Current context already present in the model's first request.
+    inline_current: BTreeSet<usize>,
 }
 
 impl TurnCalls<'_> {
@@ -229,15 +238,25 @@ impl TurnCalls<'_> {
     fn refresh(&mut self) -> Result<(), RuntimeError> {
         let tools = self.turn.tools()?;
         let envelope = &self.turn.invocation().envelope;
+        let calls = self.turn.calls()?;
+        let forwardable = calls
+            .iter()
+            .filter_map(|call| {
+                let TurnCallViewOutcome::Completed { output, .. } =
+                    TurnCallView::from(call).outcome
+                else {
+                    return None;
+                };
+                validate_output_schema_value(&self.complete_schema, &JsonValue::Object(output))
+                    .is_ok()
+                    .then(|| TurnLocator::Call(call.index).to_string())
+            })
+            .collect::<Vec<_>>();
         let locators = (0..envelope.current_context.len())
+            .filter(|index| !self.inline_current.contains(index))
             .map(TurnLocator::Current)
             .chain((0..envelope.historical_context.len()).map(TurnLocator::Historical))
-            .chain(
-                self.turn
-                    .calls()?
-                    .into_iter()
-                    .map(|call| TurnLocator::Call(call.index)),
-            )
+            .chain(calls.iter().map(|call| TurnLocator::Call(call.index)))
             .map(|locator| JsonValue::String(locator.to_string()))
             .collect::<Vec<_>>();
         self.targets = tools
@@ -260,9 +279,18 @@ impl TurnCalls<'_> {
                     }),
                     Some(AgentToolDefinition {
                         name: TURN_COMPLETE_TOOL.to_owned(),
-                        description: "End the turn with its output; the run continues.".to_owned(),
+                        description: "Return the result using exactly the fields declared here.".to_owned(),
                         input_schema: self.complete_schema.clone(),
                     }),
+                    if !forwardable.is_empty() {
+                        Some(AgentToolDefinition {
+                            name: TURN_FORWARD_TOOL.to_owned(),
+                            description: "Use a completed call's exact result as this turn's answer.".to_owned(),
+                            input_schema: forward_schema(&forwardable)?,
+                        })
+                    } else {
+                        None
+                    },
                 ].into_iter().flatten())
                 .collect(),
         )
@@ -291,6 +319,33 @@ impl ToolExecutor for TurnCalls<'_> {
         self.turn
             .record_model_call(&call)
             .map_err(|_| ModelMeterError::NotRecorded)
+    }
+
+    fn forward_tool(&self) -> Option<&str> {
+        self.offered
+            .definitions()
+            .iter()
+            .any(|tool| tool.name == TURN_FORWARD_TOOL)
+            .then_some(TURN_FORWARD_TOOL)
+    }
+
+    fn complete(&mut self, tool: &str, input: &JsonValue) -> Result<JsonValue, String> {
+        if tool == TURN_COMPLETE_TOOL {
+            return Ok(input.clone());
+        }
+        let completion = input
+            .clone()
+            .deserialize_into::<TurnOutput>()
+            .map_err(|_| "turn_forward takes only from, a completed call locator.".to_owned())?;
+        if !matches!(completion, TurnOutput::Call { .. }) {
+            return Err("turn_forward takes only from, a completed call locator.".to_owned());
+        }
+        let calls = self.turn.calls().map_err(|error| error.to_string())?;
+        crate::execution::engine::turn::completion_output(
+            completion,
+            &calls.iter().map(TurnCallView::from).collect::<Vec<_>>(),
+        )
+        .map(JsonValue::Object)
     }
 
     fn admitted_tool_name(&self, tool: &str) -> Option<String> {
@@ -442,6 +497,15 @@ fn project_load(
     Ok((view, guidance))
 }
 
+fn forward_schema(forwardable: &[String]) -> Result<JsonValue, RuntimeError> {
+    serde_json::from_value(serde_json::json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {"from": {"type": "string", "enum": forwardable}},
+        "required": ["from"]
+    }))
+    .map_err(|source| RuntimeError::json("describing result forwarding", source))
+}
+
 /// `turn_read`'s input: the locator, and where and how much to read.
 fn read_schema(locators: Vec<JsonValue>) -> JsonValue {
     let count = || {
@@ -536,20 +600,45 @@ fn kept_local(config: &DriveConfig, envelope: &AgentContextEnvelope) -> Option<D
 }
 
 /// The configured dialect's caller over the configured transport.
-fn caller(config: &DriveConfig) -> Result<Box<dyn ModelCaller>, DriveError> {
+fn caller(
+    config: &DriveConfig,
+    record: Option<ModelRequestRecorder>,
+) -> Result<Box<dyn ModelCaller>, DriveError> {
     match config.auth_mode {
         DriveAuthMode::LocalNone => speak(
             config,
-            ReqwestHttpTransport::for_exact_loopback_agent(&config.endpoint_url)
-                .map_err(|_| DriveError::sanitized("local model endpoint is invalid"))?
-                .with_request_timeout(config.limits.request_timeout),
+            ModelTransport {
+                transport: ReqwestHttpTransport::for_exact_loopback_agent(&config.endpoint_url)
+                    .map_err(|_| DriveError::sanitized("local model endpoint is invalid"))?
+                    .with_request_timeout(config.limits.request_timeout),
+                record,
+            },
         ),
         DriveAuthMode::ApiKey => speak(
             config,
-            ReqwestHttpTransport::for_drive()
-                .map_err(|_| DriveError::sanitized("the drive's transport is unavailable"))?
-                .with_request_timeout(config.limits.request_timeout),
+            ModelTransport {
+                transport: ReqwestHttpTransport::for_drive()
+                    .map_err(|_| DriveError::sanitized("the drive's transport is unavailable"))?
+                    .with_request_timeout(config.limits.request_timeout),
+                record,
+            },
         ),
+    }
+}
+
+struct ModelTransport<T> {
+    transport: T,
+    record: Option<ModelRequestRecorder>,
+}
+
+impl<T: RuntimeHttpTransport> RuntimeHttpTransport for ModelTransport<T> {
+    /// The request is kept before it's sent, so a call the provider saw is
+    /// never one runx can't show.
+    fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
+        if let Some((record, body)) = self.record.as_ref().zip(request.body.as_ref()) {
+            record(body.as_bytes()).map_err(|_| RuntimeHttpError::ModelRequestRecord)?;
+        }
+        self.transport.send(request)
     }
 }
 
@@ -581,17 +670,25 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
 }
 
 /// The act's instructions, the manuals of the skills its turn loaded, each
-/// once, its context with each entry as an index line, the calls the turn has
+/// once, its context as index lines with small current entries included, the calls the turn has
 /// made so far, each as its result's start and the locator that reads it whole,
 /// and how to end it. `given` gains the digest of each manual the prompt
 /// gives.
 fn build_prompt(
     task: &runx_contracts::schema::NonEmptyString,
-    envelope: &TurnViewEnvelope,
+    envelope: &runx_contracts::AgentContextEnvelope,
     calls: &[TurnCallResult],
     given: &mut BTreeSet<String>,
 ) -> Result<Prompt, DriveError> {
-    let context = pretty(&AgentPromptContext::new(task, envelope))?;
+    let view = TurnViewEnvelope::from(envelope);
+    let prompt_context = AgentPromptContext::new(task, &view, &envelope.current_context)?;
+    let inline_current = prompt_context
+        .current_context
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| entry.data.is_some().then_some(index))
+        .collect::<BTreeSet<_>>();
+    let context = pretty(&prompt_context)?;
     let mut manuals = String::new();
     let mut made = String::new();
     for call in calls {
@@ -613,14 +710,13 @@ fn build_prompt(
     };
     // turn_read is offered only when the turn holds something it reads, so
     // only then is it named.
-    let readable = !(envelope.current_context.is_empty()
-        && envelope.historical_context.is_empty()
-        && calls.is_empty());
+    let readable = inline_current.len() < envelope.current_context.len()
+        || !envelope.historical_context.is_empty()
+        || !calls.is_empty();
     let reading = if readable {
         format!(
-            " The context index lists what the turn was given; {TURN_READ_TOOL} reads an \
-             entry or an earlier call by a locator its schema lists, a page at a \
-             time from next_offset."
+            " Use context data already included. {TURN_READ_TOOL} reads other entries \
+             or earlier calls by locator, a page at a time from next_offset."
         )
     } else {
         String::new()
@@ -628,7 +724,7 @@ fn build_prompt(
     let instructions = format!(
         "Work the task the run context names, as one step of a method that is already \
          running.{reading}\n\n{}{manuals}\n\nEach tool call is admitted and recorded \
-         by runx. When the task is complete, call {TURN_COMPLETE_TOOL} once with its output.",
+         by runx. End with {TURN_COMPLETE_TOOL}, or use {TURN_FORWARD_TOOL} when offered to return an exact call result.",
         envelope.instructions
     );
     let purpose = envelope
@@ -636,10 +732,8 @@ fn build_prompt(
         .as_ref()
         .map(|act| format!("{}\n\n", act.purpose))
         .unwrap_or_default();
-    let index = if readable {
-        format!(
-            ". Each context entry is a line of an index; {TURN_READ_TOOL} reads its data by its locator"
-        )
+    let index = if !inline_current.is_empty() {
+        ". Entries with data contain their full contents".to_owned()
     } else {
         String::new()
     };
@@ -652,14 +746,17 @@ fn build_prompt(
             calls: bytes(&made),
         },
         turns: vec![AgentTurn::System(instructions), AgentTurn::User(data)],
+        inline_current,
     })
 }
 
-/// A turn's prompt: its opening turns, and the sizes of the parts they were
-/// assembled from, which each model call's record keeps.
+/// A turn's prompt: its opening turns, the sizes of the parts they were
+/// assembled from, which each model call's record keeps, and the current
+/// context entries it already holds whole.
 struct Prompt {
     turns: Vec<AgentTurn>,
     parts: PromptParts,
+    inline_current: BTreeSet<usize>,
 }
 
 /// The most of an earlier call's result a prompt shows; the rest reads by
@@ -716,39 +813,72 @@ struct AgentPromptContext<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     act: Option<&'a runx_contracts::CallAct>,
     inputs: &'a JsonObject,
-    current_context: &'a [runx_contracts::TurnContextLine],
+    #[serde(skip_serializing_if = "<[runx_contracts::ProvenanceEntry]>::is_empty")]
+    provenance: &'a [runx_contracts::ProvenanceEntry],
+    current_context: Vec<PromptContextEntry<'a>>,
     historical_context: &'a [runx_contracts::TurnContextLine],
     #[serde(skip_serializing_if = "Option::is_none")]
     profiles: Option<&'a runx_contracts::TurnProfiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     voice_profile: Option<&'a runx_contracts::TurnFile>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<&'a BTreeMap<String, OutputField>>,
 }
+
+/// A model still sees the locator and evidence labels beside any inline data.
+#[derive(Serialize)]
+struct PromptContextEntry<'a> {
+    #[serde(flatten)]
+    line: &'a runx_contracts::TurnContextLine,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a JsonObject>,
+}
+
+const INLINE_ENTRY_BYTES: usize = 2048;
+const INLINE_CONTEXT_BYTES: usize = 4096;
 
 impl<'a> AgentPromptContext<'a> {
     fn new(
         task: &'a runx_contracts::schema::NonEmptyString,
         envelope: &'a TurnViewEnvelope,
-    ) -> Self {
-        Self {
+        entries: &'a [runx_contracts::ContextEntry],
+    ) -> Result<Self, DriveError> {
+        let mut remaining = INLINE_CONTEXT_BYTES;
+        let current_context = envelope
+            .current_context
+            .iter()
+            .zip(entries)
+            .map(|(line, entry)| {
+                let mut data = None;
+                // The host has already checked that this model can read the
+                // envelope. Size determines which admitted entries need a read.
+                if entry.origin.size_bytes <= INLINE_ENTRY_BYTES as u64 {
+                    let size = pretty(&entry.data)?.len();
+                    if size <= INLINE_ENTRY_BYTES && size <= remaining {
+                        remaining -= size;
+                        data = Some(&entry.data);
+                    }
+                }
+                Ok(PromptContextEntry { line, data })
+            })
+            .collect::<Result<Vec<_>, DriveError>>()?;
+        Ok(Self {
             task,
             skill: &envelope.skill,
             step_id: envelope.step_id.as_ref(),
             act: envelope.act.as_ref(),
             inputs: &envelope.inputs,
-            current_context: &envelope.current_context,
+            provenance: &envelope.provenance,
+            current_context,
             historical_context: &envelope.historical_context,
             profiles: envelope.context.as_ref(),
             voice_profile: envelope.voice_profile.as_ref(),
-            output: envelope.output.as_ref(),
-        }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runx_contracts::OutputField;
     use runx_contracts::schema::NonEmptyString;
     use runx_contracts::{
         AgentContextProfiles, ContextEntry, ContextEntrySchema, ContextOrigin, ContextProducer,
@@ -762,18 +892,29 @@ mod tests {
             "issue_title".to_owned(),
             JsonValue::String("bug report".to_owned()),
         );
-        let Prompt { turns: prompt, .. } = build_prompt(
-            &non_empty("classify"),
-            &TurnViewEnvelope::from(&prompt_envelope("Triage", inputs, Vec::new())),
-            &[],
-            &mut BTreeSet::new(),
-        )?;
+        let mut envelope = prompt_envelope("Triage", inputs, Vec::new());
+        envelope.output = Some(BTreeMap::from([(
+            "classification".to_owned(),
+            OutputField {
+                schema: JsonObject::from([(
+                    "type".to_owned(),
+                    JsonValue::String("object".to_owned()),
+                )]),
+                ..Default::default()
+            },
+        )]));
+        let Prompt { turns: prompt, .. } =
+            build_prompt(&non_empty("classify"), &envelope, &[], &mut BTreeSet::new())?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
         };
         assert!(instructions.contains("Triage") && instructions.contains(TURN_COMPLETE_TOOL));
         assert!(!instructions.contains("bug report") && !instructions.contains("issue_title"));
         assert!(!prompt.contains("Triage"));
+        assert!(
+            !prompt.contains("classification"),
+            "the answer schema travels only on turn_complete"
+        );
         assert!(
             prompt.contains("\"task\": \"classify\"")
                 && prompt.contains("issue_title")
@@ -784,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_carries_the_act_whole_and_its_context_as_an_index() -> Result<(), DriveError> {
+    fn prompt_carries_small_current_context_and_indexes_other_context() -> Result<(), DriveError> {
         let mut inputs = JsonObject::new();
         inputs.insert(
             "objective".to_owned(),
@@ -799,7 +940,18 @@ mod tests {
             decision: None,
             previous: None,
         });
-        envelope.historical_context = vec![context_entry()];
+        let mut historical = context_entry();
+        historical.data.insert(
+            "content".to_owned(),
+            JsonValue::String("An older note.".to_owned()),
+        );
+        envelope.historical_context = vec![historical];
+        let mut oversized = context_entry();
+        oversized.data.insert(
+            "content".to_owned(),
+            JsonValue::String(format!("Large note {}", "x".repeat(2048))),
+        );
+        envelope.current_context.push(oversized);
         envelope.provenance = vec![ProvenanceEntry {
             input: non_empty("rubric"),
             output: non_empty("research.packet"),
@@ -823,13 +975,13 @@ mod tests {
             skill_directory: non_empty("/workspace/skills/review"),
             tool_roots: Some(vec![non_empty("/workspace/tools")]),
         });
-        let Prompt { turns: prompt, .. } = build_prompt(
-            &non_empty("review"),
-            &TurnViewEnvelope::from(&envelope),
-            &[],
-            &mut BTreeSet::new(),
-        )?;
+        let Prompt {
+            turns: prompt,
+            inline_current: inline,
+            ..
+        } = build_prompt(&non_empty("review"), &envelope, &[], &mut BTreeSet::new())?;
 
+        assert_eq!(inline, BTreeSet::from([0]));
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
         };
@@ -839,16 +991,13 @@ mod tests {
         assert!(!instructions.contains("Prefer typed boundaries."));
         assert!(!instructions.contains("Write with direct clarity."));
         assert!(!prompt.contains(crate::adapters::agent_loop::CONTEXT_POLICY));
-        // Each context entry is an index line with its locator and summary, and
-        // its data reaches the model only through turn_read.
         assert!(prompt.contains("runx.skill.context"));
         assert!(prompt.contains("\"current:0\"") && prompt.contains("\"historical:0\""));
         assert!(prompt.contains("Context skill taste-profile"));
-        assert!(
-            !prompt.contains("Prefer clear hierarchy."),
-            "an entry's data is never pasted into the prompt"
-        );
-        assert!(prompt.contains(TURN_READ_TOOL));
+        assert_eq!(prompt.matches("Prefer clear hierarchy.").count(), 1);
+        assert!(!prompt.contains("An older note."));
+        assert!(!prompt.contains("Large note"));
+        assert!(instructions.contains(TURN_READ_TOOL));
         assert!(prompt.contains("Remember the product constraint."));
         assert!(prompt.contains("Prefer typed boundaries."));
         // runx drives the turn, so it is its host: its model reads the
@@ -861,14 +1010,9 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("Write with direct clarity."));
-        // Nothing runx keeps for itself: no receipt or artifact id, no
-        // digest, no path on disk, no governance text.
-        for kept in [
-            "rx_receipt",
-            "sha256:",
-            "/workspace/skills/review",
-            "trust_boundary",
-        ] {
+        assert!(prompt.contains("rx_receipt"));
+        assert!(prompt.contains("sha256:artifact"));
+        for kept in ["/workspace/skills/review", "trust_boundary"] {
             assert!(!prompt.contains(kept), "{kept} in {prompt}");
         }
         assert!(instructions.contains(TURN_COMPLETE_TOOL));
@@ -878,7 +1022,7 @@ mod tests {
         // prompt doesn't name it.
         let Prompt { turns: bare, .. } = build_prompt(
             &non_empty("review"),
-            &TurnViewEnvelope::from(&prompt_envelope("Review", JsonObject::new(), Vec::new())),
+            &prompt_envelope("Review", JsonObject::new(), Vec::new()),
             &[],
             &mut BTreeSet::new(),
         )?;
@@ -921,7 +1065,7 @@ mod tests {
         };
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
-            &TurnViewEnvelope::from(&prompt_envelope("Review", JsonObject::new(), Vec::new())),
+            &prompt_envelope("Review", JsonObject::new(), Vec::new()),
             &[call, long],
             &mut BTreeSet::new(),
         )?;
@@ -980,7 +1124,7 @@ mod tests {
         let mut given = BTreeSet::new();
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
-            &TurnViewEnvelope::from(&prompt_envelope("Review", JsonObject::new(), Vec::new())),
+            &prompt_envelope("Review", JsonObject::new(), Vec::new()),
             &[load(0)?, load(1)?],
             &mut given,
         )?;

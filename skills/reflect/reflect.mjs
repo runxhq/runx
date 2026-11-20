@@ -45,12 +45,6 @@ export function inPackage(target_dir, relative) {
   return target_dir === "." ? relative : `${target_dir}/${relative}`;
 }
 
-/** A workspace path inside the package at `target_dir`, from the package's root. */
-export function fromPackage(target_dir, path) {
-  if (target_dir === ".") return path.startsWith("./") ? path.slice(2) : path;
-  return path.startsWith(`${target_dir}/`) ? path.slice(target_dir.length + 1) : path;
-}
-
 /** Survey's own check, answered by whether every run was read to its end. */
 export const RECORD_READ = {
   id: "record_read",
@@ -125,7 +119,7 @@ export function sampledOf(successes) {
   }
   return [...latest.values()]
     .sort((left, right) => (left.skill < right.skill ? -1 : left.skill > right.skill ? 1 : 0))
-    .map(({ run_id, skill, skill_path, method, receipt_id, updated_at }) => ({ run: run_id, skill, skill_path, method, evidence: receipt_id, date: updated_at.slice(0, 10) }));
+    .map(({ run_id, skill, skill_path, method, description, receipt_id, updated_at }) => ({ run: run_id, skill, skill_path, method, description, evidence: receipt_id, date: updated_at.slice(0, 10) }));
 }
 
 function later(left, right) {
@@ -191,7 +185,7 @@ export function checksOf({ resistance, unheld, sampled }) {
     ...sampled.map((run, index) => ({
       id: `sampled_${index + 1}`,
       required: true,
-      question: `Did run ${run.run} of ${run.skill} do what ${run.skill}'s purpose asks, judged from its purpose and the run alone, and where it didn't, is why kept as a fix with a case that fails on the old revision and passes on the fix, or as an observation with its sources?`.slice(0, 1024),
+      question: `Did run ${run.run} of ${run.skill}#${run.method} meet the invoked method's purpose, and is any shortfall kept as a fix with a case that fails before and passes after, or as a sourced observation?`.slice(0, 1024),
     })),
   ];
 }
@@ -284,7 +278,10 @@ export async function survey(ctx, { reader, until: given }) {
     readRuns.push(summary.run_id);
     const items = resisted(summary, records);
     resistance.push(...items);
-    if (items.length === 0 && summary.outcome === "completed") successes.push(summary);
+    if (items.length === 0 && summary.outcome === "completed") {
+      const start = records.find(({ stream, event }) => stream === summary.run_id && event.kind === "started");
+      successes.push({ ...summary, description: start?.event.description });
+    }
   };
   // The runs still owed at the mark first: each read again once it seals.
   // A run whose judgement was unresolved is here too, until its checks are met.
@@ -332,22 +329,23 @@ export async function survey(ctx, { reader, until: given }) {
   const memory = await ctx.skill("runx/memory#index", { levels: [{ level: "workspace" }] });
   const entries = await ctx.read(memory.entries);
 
-  // Only a skill the workspace owns, whose manual the repository holds at
-  // HEAD, is sampled, its purpose that manual's description: an installed or
-  // bundled skill's purpose isn't the workspace's to judge, and a check no one
-  // can answer is no check.
+  // The check uses the method as the run admitted it. Older records and
+  // methods without descriptions use the package purpose from HEAD.
   const sampled = [];
   for (const candidate of sampledOf(successes)) {
     if (sampled.length === SAMPLED_SKILLS || !room(1 + 3)) break;
     const owner = ownerOf(candidate.skill_path);
     if (!owner.owned) continue;
-    let purpose;
-    try {
-      purpose = purposeOf((await read((await tool("git.show", { revision: "HEAD", path: inPackage(owner.target_dir, "SKILL.md") })).git_show)).text);
-    } catch (rejection) {
-      if (rejection?.code !== "failed") throw rejection;
+    const { description, ...run } = candidate;
+    let purpose = description;
+    if (!purpose) {
+      try {
+        purpose = purposeOf((await read((await tool("git.show", { revision: "HEAD", path: inPackage(owner.target_dir, "SKILL.md") })).git_show)).text);
+      } catch (rejection) {
+        if (rejection?.code !== "failed") throw rejection;
+      }
     }
-    if (purpose) sampled.push({ ...candidate, purpose });
+    if (purpose) sampled.push({ ...run, purpose });
   }
   const { unheld, held, edited } = rulesOf(entries, instructions);
   const revision = (await tool("data.digest", { value: { head, runs: [...readRuns].sort(), open: [...open].sort() } })).digest_result.digest;
@@ -372,24 +370,51 @@ function eventRefs(record) {
   return [addressOf(record), record.event.receipt_id, record.event.outcome?.receipt_id].filter((ref) => typeof ref === "string");
 }
 
+/** A historical output names evidence. It is not a reference returned by
+ * this review's script step. The original descriptor stays in run.read. */
+function reviewEvent(event) {
+  if (event.kind !== "call" || !event.outcome.outputs?.length) return event;
+  const outputs = event.outcome.outputs.map(({ output, artifact }) => ({
+    output, ref: artifact.ref, digest: artifact.digest, size_bytes: artifact.size_bytes,
+  }));
+  return { ...event, outcome: { ...event.outcome, outputs } };
+}
+
 /**
  * A finding a turn returned, kept only when it cites evidence, and every ref
  * it cites is a sealed receipt or an event of the run it judged. Otherwise
  * it's dropped, and says why: a diagnosis that rests on nothing the record
  * holds is no diagnosis.
  */
-function kept(criterion, finding, { method, records }) {
-  const refs = new Set(records.flatMap(eventRefs));
+function canReplayInputs(records) {
+  return records.every(({ event }) => {
+    switch (event.kind) {
+      case "answered":
+      case "clock":
+        return false;
+      case "step":
+        return !event.model && !event.host && !event.usage;
+      case "call":
+        return !event.turn && !event.standing && ["skill", "read"].includes(event.target.kind);
+      default:
+        return true;
+    }
+  });
+}
+
+function kept(criterion, finding, { method, records }, linked = []) {
+  const refs = new Set([...records.flatMap(eventRefs), ...linked]);
   const evidence = Array.isArray(finding?.evidence) ? finding.evidence : [];
   const unknown = evidence.filter((ref) => !refs.has(ref));
   if (evidence.length === 0) return { criterion, dropped: "it cites no evidence" };
   if (unknown.length > 0) return { criterion, dropped: `it cites what the record doesn't hold: ${unknown.join(", ")}` };
+  if (finding.met === null) return { criterion, dropped: finding.summary };
   if (finding.met === true) return { criterion, finding };
   const citations = new Set(evidence);
   const events = records
     .filter((record) => eventRefs(record).some((ref) => citations.has(ref)))
-    .map((record) => ({ address: addressOf(record), event: record.event }));
-  return { criterion, finding, observation: JSON.stringify({ method, events }) };
+    .map((record) => ({ address: addressOf(record), event: reviewEvent(record.event) }));
+  return { criterion, finding, observation: { method, events }, replay_inputs: canReplayInputs(records) };
 }
 
 /** A skill's purpose: its manual's front-matter description, and nothing of its design. */
@@ -399,22 +424,164 @@ export function purposeOf(manual) {
   return line?.slice("description:".length).trim().replace(/^(["'])(.*)\1$/, "$2") || undefined;
 }
 
-/**
- * Judge the window: one diagnosis per resistance and one purpose-only
- * question per sampled success, each its own child run in a fresh context.
- * Code reads each run's record first, so a finding is kept only when what it
- * cites is in it. A sampled skill whose purpose can't be read is left
- * unjudged, which its check reads as unresolved.
- */
+/** Give the reader the method's result and the facts its work left behind.
+ * Keep the complete pages, even when only some events fit in the turn. */
+export function challengeRun(sampled, { records, pages }) {
+  const inlineBudget = 12000;
+  let hasHistoricalOutputs = false;
+  const events = records.map((record) => {
+    const event = reviewEvent(record.event);
+    if (event !== record.event) hasHistoricalOutputs = true;
+    return { address: addressOf(record), ...event };
+  });
+  const run = { run: sampled.run, skill: sampled.skill, method: sampled.method };
+  const serialized = JSON.stringify(events);
+  if (serialized.length <= inlineBudget && utf8Bytes(serialized) <= inlineBudget) {
+    return { ...run, events, ...(hasHistoricalOutputs ? { record: pages } : {}) };
+  }
+
+  const priorities = [[], [], []];
+  const operations = new Map();
+  for (const [index, { stream, event }] of records.entries()) {
+    if (stream === sampled.run && ["started", "step", "sealed"].includes(event.kind)) {
+      priorities[0].push(index);
+    } else if (event.kind === "answered") {
+      priorities[1].push(index);
+    } else if (event.kind === "call" && event.target.kind === "operation") {
+      const outcome = event.outcome.status;
+      if (["claimed", "executing", "pending"].includes(outcome)) continue;
+      const operation = `${event.target.requirement}/${event.target.operation}`;
+      const key = JSON.stringify([operation, outcome]);
+      const group = operations.get(key);
+      if (group) {
+        group.count += 1;
+      } else {
+        operations.set(key, { operation, outcome, count: 1, evidence: events[index].address });
+        priorities[1].push(index);
+      }
+    } else if (event.kind === "step" && Object.keys(event.output ?? {}).length) {
+      priorities[2].push(index);
+    }
+  }
+  const inventory = [...operations.values()];
+  const inventoryBytes = utf8Bytes(JSON.stringify(inventory));
+  const inventoryFits = inventoryBytes <= inlineBudget / 2;
+  const selected = new Map();
+  let remaining = inlineBudget - 2 - (inventoryFits ? inventoryBytes : 0);
+  for (const index of priorities.flat()) {
+    const event = events[index];
+    const serialized = JSON.stringify(event);
+    if (serialized.length >= remaining) continue;
+    const size = utf8Bytes(serialized) + 1;
+    if (size <= remaining) {
+      selected.set(index, event);
+      remaining -= size;
+    }
+  }
+  return {
+    ...run,
+    events: [...selected].sort(([left], [right]) => left - right).map(([, event]) => event),
+    ...(inventoryFits ? { operation_outcomes: inventory } : {}),
+    record: pages,
+  };
+}
+
+/** Open retained pages under the challenge run before the model reads them. */
+export async function challengeEvidence(ctx, { run }) {
+  const { record = [], ...result } = run;
+  const pages = [];
+  for (const artifact of record) {
+    const { artifact: page } = await ctx.tool("artifact.open", { artifact });
+    pages.push({ ref: page.ref, size_bytes: page.size_bytes });
+  }
+  return { run: { ...result, ...(pages.length ? { record: pages } : {}) } };
+}
+
+/** Read recorded call data under its native sharing label. */
+async function readCall(ctx, pin) {
+  try {
+    const { call } = await ctx.tool("call.read", pin);
+    const artifact = await ctx.read(call);
+    if (artifact.labels?.sharing === "local_only" || artifact.size_bytes > 8192) return null;
+    const { artifact: opened } = await ctx.tool("artifact.open", { artifact });
+    const { artifact_page } = await ctx.tool("artifact.read", { ref: opened.ref, max_bytes: 8192, encoding: "utf8" });
+    const page = await ctx.read(artifact_page);
+    if (!page.eof) return null;
+    return JSON.parse(page.data);
+  } catch (rejection) {
+    if (rejection?.code !== "failed" && rejection?.code !== "refused") throw rejection;
+    return null;
+  }
+}
+
+/** Read one recorded decline when an operator selects it for repair. */
+export async function focus(ctx, { run_id, evidence, decision }) {
+  let after;
+  const records = [];
+  let summary;
+  do {
+    const page = await ctx.read((await ctx.tool("run.read", { run_id, ...(after ? { after } : {}) })).run_read);
+    summary = page.run;
+    records.push(...page.events);
+    after = page.more ? page.cursor : undefined;
+  } while (after);
+  const item = resisted(summary, records).find((entry) => entry.evidence === evidence);
+  if (!item || item.kind !== "declined_call" || item.target.kind !== "operation" || item.skill === SELF) {
+    throw new Error("repair requires the event of a declined operation in another skill");
+  }
+  return { resistance: [{ ...item, ...(decision ? { decision } : {}) }], sampled: [] };
+}
+
+export function decisionContract({ brief, method }) {
+  const selected = brief.target?.methods?.find(({ name }) => name === method);
+  if (!selected) throw new Error(`the package's method ${method} could not be inspected`);
+  return { contract: { description: selected.description, outputs: selected.output_schema } };
+}
+
+function recordedValue(result, pointer) {
+  return pointer.slice(1).split("/").reduce((value, key) => {
+    const field = key.replaceAll("~1", "/").replaceAll("~0", "~");
+    return value && typeof value === "object" && Object.hasOwn(value, field) ? value[field] : undefined;
+  }, result);
+}
+
+function approvalObservation(item, record, records) {
+  const evidence = [item.evidence];
+  let subject;
+  if (item.kind === "declined_call") subject = "The proposed action was declined";
+  if (item.kind === "declined_ask") subject = "The approval request was declined";
+  if (item.kind === "sealed_declined") subject = "The run was declined";
+  if (item.kind === "failed_call" && record.event.target?.kind === "skill") {
+    const { index, attempt } = record.event;
+    const child = records.find(({ stream, version, event }) =>
+      stream === record.stream && version < record.version &&
+      event.kind === "call" && event.index === index && event.attempt === attempt &&
+      event.outcome.status === "child");
+    const decline = child && records.find(({ stream, event }) =>
+      stream === child.event.outcome.run_id && event.kind === "sealed" && event.outcome === "declined");
+    if (decline) {
+      subject = "The called skill ended at a declined approval";
+      evidence.push(addressOf(child), addressOf(decline));
+    }
+  }
+  if (!subject) return undefined;
+  return { action: "observe", summary: `${subject}.`, cause: item.reason, evidence };
+}
+
+/** Judge recorded failures, linked decisions and sampled successes.
+ * Approval outcomes without a linked decision are already facts we can keep. */
 export async function judge(ctx, { survey }) {
   const findings = [];
   const recordOf = async (run_id) => {
     const records = [];
+    const pages = [];
     let after;
     for (;;) {
-      const page = await ctx.read((await ctx.tool("run.read", { run_id, ...(after ? { after } : {}) })).run_read);
+      const { run_read: artifact } = await ctx.tool("run.read", { run_id, ...(after ? { after } : {}) });
+      const page = await ctx.read(artifact);
       records.push(...page.events);
-      if (!page.more) return { method: page.run.method, records };
+      pages.push(artifact);
+      if (!page.more) return { method: page.run.method, records, pages };
       after = page.cursor;
     }
   };
@@ -426,16 +593,93 @@ export async function judge(ctx, { survey }) {
       findings.push({ criterion, dropped: "the cited event is absent from the run's record" });
       continue;
     }
-    const { finding } = await ctx.skill(".#diagnose", { resistance, record });
-    findings.push(kept(criterion, finding, run));
+    const { event, stream } = record;
+    let invocation;
+    let decision;
+    // Why a decision link the decline carries couldn't be followed: the
+    // finding says so, rather than reading as one no decision stood behind.
+    let gap;
+    if (event.kind === "call" && event.target.kind === "operation") {
+      const step = stream.slice(resistance.run.length + 1, stream.lastIndexOf("@"));
+      const read = await readCall(ctx, { run_id: resistance.run, call: `${step}/${event.index}` });
+      if (read?.attempt === event.attempt) {
+        const { input, claim, decision: source } = read.call.input;
+        const pin = source ?? resistance.decision;
+        if (pin) {
+          const original = await readCall(ctx, pin);
+          const { target, outcome } = original?.call ?? {};
+          if (!original) gap = `its decision link names ${pin.run_id}/${pin.call}, which the record doesn't hold or reflection can't read whole (local_only, or past 8 KiB)`;
+          else if (target?.kind !== "skill" || !target.skill.startsWith(".#")) gap = `its decision link names ${pin.call}, which called no method of this package`;
+          else if (outcome?.status !== "completed" || !outcome.succeeded || outcome.receipt_id !== pin.receipt_id) gap = `its decision link names ${pin.call}, which didn't complete with receipt ${pin.receipt_id}`;
+          else decision = { recorded: pin, method: target.skill.slice(2), inputs: original.call.input, result: outcome.output };
+        }
+        invocation = { input, ...(!decision && claim ? { claim } : {}) };
+      }
+    }
+    let finding;
+    if (decision && ownerOf(resistance.skill_path).owned) {
+      try {
+        const result = await ctx.skill(".#diagnose-decision", {
+          feedback: resistance.reason ?? "",
+          evidence: resistance.evidence,
+          decision,
+          target_dir: resistance.skill_path,
+        });
+        let expectation;
+        if (result.action === "repair") {
+          const actual = result.at ? recordedValue(decision.result, result.at) : undefined;
+          if (actual === undefined || Object.is(actual, result.expected)) {
+            findings.push({ criterion, dropped: "the proposed assertion does not differ from the recorded result" });
+            continue;
+          }
+          expectation = { at: result.at, actual, exact: result.expected, requirement: result.requirement };
+        }
+        finding = {
+          summary: result.summary,
+          cause: result.requirement,
+          action: result.action,
+          evidence: [resistance.evidence, decision.recorded.receipt_id],
+          ...(expectation ? { expectation } : {}),
+        };
+      } catch (rejection) {
+        if (rejection?.code !== "failed") throw rejection;
+        findings.push({ criterion, dropped: rejection.message });
+        continue;
+      }
+    }
+    if (!finding && !decision) finding = approvalObservation(resistance, record, run.records);
+    if (!finding) {
+      ({ finding } = await ctx.skill(".#diagnose", {
+        resistance, record, ...(invocation ? { invocation } : {}), ...(decision ? { decision } : {}),
+      }));
+    }
+    const result = kept(criterion, finding, run, decision ? [decision.recorded.receipt_id] : []);
+    if (gap) result.gap = gap;
+    if (result.observation) Object.assign(result.observation, {
+      ...(invocation ? { invocation } : {}), ...(decision ?? {}),
+      ...(finding.expectation ? { expectation: finding.expectation } : {}),
+    });
+    findings.push(result);
   }
   for (const [index, sampled] of survey.sampled.entries()) {
     const criterion = `sampled_${index + 1}`;
     const { purpose } = sampled;
     const trace = await recordOf(sampled.run);
-    // The run as its record holds it, and the skill's purpose: never its design.
-    const run = { run: sampled.run, skill: sampled.skill, method: sampled.method, events: trace.records.map((record) => ({ address: `runx:run:${record.stream}@${record.version}`, ...record.event })) };
-    const { finding } = await ctx.skill(".#challenge", { purpose, run });
+    const run = challengeRun(sampled, trace);
+    if (run.record) {
+      const retained = [];
+      for (const page of run.record) {
+        retained.push(page.schema === "runx.artifact.v1"
+          ? page
+          : (await ctx.tool("artifact.store", { value: page })).artifact);
+      }
+      run.record = retained;
+    }
+    const { record, ...inline } = run;
+    let { finding } = await ctx.skill(".#challenge", { purpose, run: inline });
+    if (finding.met === null && record?.length) {
+      ({ finding } = await ctx.skill(".#challenge-record", { purpose, run, gap: finding.summary }));
+    }
     findings.push(kept(criterion, finding, trace));
   }
   return { findings };
@@ -523,24 +767,6 @@ export function assessments({ survey, findings, proposals = [], promoted = [], o
 }
 
 /**
- * Each test case a change to the package at `target_dir` writes: its path
- * and the name its YAML gives it. A change names files from the workspace
- * root, each inside the package, as bind admits them.
- */
-export function casesOf(target_dir, writes) {
-  return writes
-    .filter((write) => /^tests\/[^/]+\.ya?ml$/.test(fromPackage(target_dir, write.path)))
-    .map((write) => ({ path: write.path, name: /^name:\s*(\S+)/m.exec(write.contents)?.[1] ?? write.path }));
-}
-
-
-/** How each named case came out in a validation: its status, or absent when it didn't run. */
-function outcomes(validation, names) {
-  const cases = validation?.test?.cases ?? [];
-  return Object.fromEntries(names.map((name) => [name, cases.find((entry) => entry.name === name)?.status ?? "absent"]));
-}
-
-/**
  * What needs repair, one entry per check: each resistance whose diagnosis
  * was kept, and each sampled success its purpose-only reader found didn't do
  * what its purpose asks, citing the run. A wrong result is repaired as a
@@ -560,36 +786,18 @@ export function repairsOf(survey, findings) {
         item: { kind: "wrong_result", run: run.run, skill: run.skill, skill_path: run.skill_path, stream: run.run, date: run.date, reason: entry.finding.summary, evidence: run.evidence },
         finding: entry.finding,
         observation: entry.observation,
+        replay_inputs: entry.replay_inputs,
       });
     }
   }
   return repairs;
 }
 
-/**
- * Propose a fix for each repair to a package the workspace owns, through
- * skill-lab#draft, whose own turns write the fix and its case. Code keeps a
- * proposal only when a new case fails on the old revision and the package
- * with every new case passes on the fix. The two validations are: the workspace's package
- * with only the new case added, then the package with the whole change.
- * Nothing is in the workspace until then. The change
- * is applied by runx.skill.apply under effects: ask, so the person approves
- * the exact files; a decline writes nothing, and its reason is kept, so a
- * later run doesn't propose that change again unless its evidence changed.
- */
+/** Bind and prove each proposed repair against its exact package base. Retain
+ * the author's change through refusals and ask the person only about proven bytes. */
 export async function propose(ctx, { survey, findings }) {
   const proposals = [];
   const digest = async (value) => (await ctx.tool("data.digest", { value })).digest_result.digest;
-  // The cases a package holds now, from a listing of its root, which a
-  // package with no tests yet has too. Null when the package is too large to
-  // list whole, since a case it couldn't see would pass as a new one.
-  const casePaths = async (target_dir) => {
-    const listed = await ctx.read((await ctx.tool("fs.list", { path: target_dir, depth: 2, max_entries: 5000 })).file_list);
-    if (listed.truncated) return null;
-    return new Set(listed.entries
-      .filter((entry) => entry.kind === "file" && /^tests\/[^/]+$/.test(fromPackage(target_dir, entry.path)))
-      .map((entry) => entry.path));
-  };
   // Whether the workspace holds the directory at `path`, from listings of
   // each directory above it, which a path that isn't there never fails.
   const holds = async (path) => {
@@ -602,16 +810,8 @@ export async function propose(ctx, { survey, findings }) {
     }
     return true;
   };
-  // The package as it would stand with a change, validated beside where it
-  // lies, so the skills it calls resolve as they do for it. A change's paths
-  // are named from the package's root.
-  const validate = async (target_dir, { writes = [], deletes = [] }) => {
-    const relative = (path) => fromPackage(target_dir, path);
-    const change = { writes: writes.map((write) => ({ path: relative(write.path), contents: write.contents })), deletes: deletes.map(relative) };
-    return ctx.read((await ctx.tool("runx.skill.validate", { skill_path: target_dir, change, allow_execute_test: false })).skill_validation);
-  };
-
-  repair: for (const { criterion, item, finding, observation } of repairsOf(survey, findings)) {
+  repair: for (const { criterion, item, finding, observation, replay_inputs } of repairsOf(survey, findings)) {
+    if (finding.action === "observe") continue;
     // Reflection never changes its own package, its checks or its cases.
     if (item.skill === SELF) {
       proposals.push({ criterion, target_dir: null, dropped: "reflection never changes its own package" });
@@ -638,97 +838,78 @@ export async function propose(ctx, { survey, findings }) {
       proposals.push({ criterion, target_dir, declined: declined.last_event?.data?.reason ?? null, again: false });
       continue;
     }
-    const oldCases = await casePaths(target_dir);
-    if (oldCases === null) {
-      proposals.push({ criterion, target_dir, dropped: `its package at ${target_dir} holds more than 5000 files, too many to tell which cases are new` });
-      continue;
-    }
-    let testOutput = finding.cause ?? finding.summary;
+    const recorded = owner.owned && replay_inputs && item.kind === "wrong_result"
+      ? { run_id: item.run, receipt_id: item.evidence }
+      : undefined;
+    const testOutput = finding.cause ?? finding.summary;
+    let correction;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let draft;
       try {
         draft = await ctx.skill("runx/skill-lab#draft", {
-          objective: `Fix ${item.skill}: ${finding.summary}`,
+          objective: item.kind.startsWith("declined_")
+            ? `Fix the ${item.skill} decision behind the declined proposal. Preserve the approval boundary.`
+            : `Fix ${item.skill}: ${finding.summary}`,
           target_dir,
           receipt_id: item.evidence,
-          receipt_summary: observation ?? `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
+          receipt_summary: `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
+          evidence: { ...(observation ?? {}), ...(recorded ? { recorded } : {}), ...(correction ? { correction } : {}) },
           test_output: testOutput,
         });
       } catch (rejection) {
-        // A draft its plan refuses, or that fails, is this finding's, and the
-        // window goes on: it's kept as an observation, never written.
+        // Retain a failed author turn as an observation.
         if (rejection?.code !== "failed") throw rejection;
         const reason = rejection.message ?? "no reason given";
-        if (attempt === 0) {
-          testOutput += `\n\nThe prior draft failed. Correct it using this result.\n${reason}`;
-          continue;
-        }
         proposals.push({ criterion, target_dir, dropped: `the draft failed: ${reason}` });
         continue repair;
       }
-      const bundle = await ctx.read(draft.change_bundle);
-      if (!bundle || bundle.decision !== "write") {
-        const dropped = bundle
-          ? `the author returned ${bundle.decision}: ${bundle.summary}`
-          : "the draft returned no change bundle";
-        proposals.push({ criterion, target_dir, dropped });
+      const authored = await ctx.read(draft.change_draft);
+      if (authored.decision !== "write") {
+        proposals.push({ criterion, target_dir, dropped: `the author returned ${authored.decision}: ${authored.summary}` });
         continue repair;
       }
-      const cases = casesOf(target_dir, bundle.writes);
-      const added = cases.filter((written) => !oldCases.has(written.path));
-      const changed = cases.filter((written) => oldCases.has(written.path)).map((written) => written.path);
-      const removed = (bundle.deletes ?? []).filter((path) => fromPackage(target_dir, path).startsWith("tests/"));
-      if (attempt > 0 && (changed.length > 0 || removed.length > 0)) {
-        proposals.push({ criterion, target_dir, dropped: "the correction changes existing cases", changed, removed });
-        continue repair;
-      }
-      if (added.length === 0) {
-        proposals.push({ criterion, target_dir, dropped: "it adds no case", changed, removed });
-        continue repair;
-      }
-      const names = added.map((written) => written.name);
-      const addedFiles = bundle.writes.filter((write) => added.some((written) => written.path === write.path));
-      const beforeValidation = await validate(target_dir, { writes: addedFiles });
-      const before = outcomes(beforeValidation, names);
-      const afterValidation = await validate(target_dir, bundle);
-      const after = outcomes(afterValidation, names);
-      const proof = { before, after, passed: afterValidation?.test?.status ?? null };
-      // A case that never ran, or ran to no verdict, proves nothing either way:
-      // its own failures say why, or its package's validation does.
-      const validations = [beforeValidation, afterValidation];
-      const unproven = names.filter((name) => ![before[name], after[name]].every((status) => status === "passed" || status === "failed"));
-      if (unproven.length > 0) {
-        // The reason is the side's that reached no verdict: a case that failed
-        // as expected before the change says nothing of why it didn't run after.
-        const verdictless = (entry) => entry && entry.status !== "passed" && entry.status !== "failed";
-        const failures = unproven.flatMap((name) => validations.flatMap((validation) => {
-          const entry = validation?.test?.cases?.find((found) => found.name === name);
-          return verdictless(entry) ? entry.failures ?? [] : [];
-        }));
-        const absent = (validation) => unproven.some((name) => !validation?.test?.cases?.some((found) => found.name === name));
-        const why = failures.find(Boolean) ?? validations.filter(absent).map((validation) => validation?.test?.reason).find(Boolean);
-        proposals.push({ criterion, target_dir, dropped: `its case ${unproven.join(", ")} reached no verdict: ${why ?? "the package's tests didn't run"}`, proof, changed, removed });
-        continue repair;
-      }
-      if (!names.some((name) => before[name] === "failed")) {
-        proposals.push({ criterion, target_dir, dropped: "none of its new cases fail on the old revision", proof, changed, removed });
-        continue repair;
-      }
-      if (afterValidation?.test?.status !== "passed" || !names.every((name) => after[name] === "passed")) {
-        const failures = (afterValidation?.test?.cases ?? []).filter(({ status }) => status !== "passed");
-        // A concrete regression is also useful to the author. An inconclusive
-        // replay proves nothing and remains terminal.
-        if (attempt === 0 && failures.length > 0 && failures.every(({ status }) => status === "failed")) {
-          testOutput += "\n\nThe prior candidate failed native replay. Correct the edit and any new case using these results. Preserve the original behavior contract and existing cases.\n"
-            + JSON.stringify({ cases: addedFiles, baseline: outcomes(beforeValidation, failures.map(({ name }) => name)), failures });
+      let bundle;
+      let validation;
+      let retained;
+      try {
+        const bound = await ctx.tool("runx.skill.bind", {
+          mode: "improve",
+          authoring_context: await ctx.read(draft.authoring_context),
+          reproduction: await ctx.read(draft.reproduction),
+          change_draft: authored,
+        });
+        bundle = await ctx.read(bound.change_bundle);
+        retained = (await ctx.tool("runx.skill.prove", { target_dir, change_bundle: bundle })).proof;
+        validation = await ctx.read(retained);
+      } catch (rejection) {
+        if (rejection?.code !== "failed") throw rejection;
+        const reason = rejection.message ?? "no reason given";
+        if (attempt === 0 && !bundle) {
+          correction = { candidate: authored, rejection: reason };
           continue;
         }
-        proposals.push({ criterion, target_dir, dropped: "the fix doesn't pass its cases", proof, changed, removed, failures });
+        proposals.push({ criterion, target_dir, dropped: reason });
+        continue repair;
+      }
+      const { cases, before, after, passed } = validation;
+      const proof = { before, after, passed };
+      if (!validation.proven) {
+        if (attempt === 0) {
+          correction = {
+            candidate: authored,
+            rejection: validation.reason,
+            before: { test: validation.before_report },
+            after: { test: validation.after_report },
+            ...(retained?.schema === "runx.artifact.v1" ? { report: retained } : {}),
+          };
+          continue;
+        }
+        proposals.push({ criterion, target_dir, dropped: validation.reason, proof });
         continue repair;
       }
       try {
         const result = await ctx.tool("runx.skill.apply", { target_dir, mode: "improve", change_bundle: bundle });
-        proposals.push({ criterion, target_dir, applied: await ctx.read(result.apply_result), cases: names, changed, removed, proof });
+        proposals.push({ criterion, target_dir, applied: await ctx.read(result.apply_result), cases, proof });
       } catch (rejection) {
         if (rejection?.code !== "declined") throw rejection;
         // A declined call's message is the person's reason.
@@ -738,7 +919,7 @@ export async function propose(ctx, { survey, findings }) {
           { stream: DECLINES, key, expected_version: 0, type: "proposal.declined", data: { target_dir, evidence: item.evidence, summary: finding.summary, reason } },
           { idempotency_key: `decline:${key}` },
         );
-        proposals.push({ criterion, target_dir, declined: reason, again: false, cases: names, changed, removed, proof });
+        proposals.push({ criterion, target_dir, declined: reason, again: false, cases, proof });
       }
       break;
     }
@@ -926,5 +1107,5 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
       if (answer.verdict !== "met" && answer.failure?.actual) parts.push(answer.failure.actual);
     }
   }
-  return { changed: applied + promoted + closes + observed.length > 0, notice: { text: parts.join(" ") } };
+  return { changed: applied + promoted + closes + observed.length > 0, notices: [{ text: parts.join(" ") }] };
 }

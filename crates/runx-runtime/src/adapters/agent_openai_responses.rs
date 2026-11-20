@@ -6,7 +6,7 @@ use serde_json::{Value as WireValue, json};
 
 use super::agent_loop::{
     AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, UNRECOGNIZED_MODEL_TOOL,
-    provider_failed, provider_response_failed, provider_unavailable, reply_cut, timed_out,
+    model_transport_failed, provider_failed, provider_response_failed, reply_cut,
 };
 use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
@@ -107,8 +107,13 @@ impl<T> OpenAiResponsesCaller<T> {
                     .unwrap_or(UNRECOGNIZED_MODEL_TOOL)
                     .to_owned(),
                 input,
-                replay: None,
             });
+        }
+        if output.iter().any(|item| {
+            item.get("type").is_some_and(|kind| kind == "message")
+                && item.get("role").is_some_and(|role| role != "assistant")
+        }) {
+            return Err(provider_failed("response output has a non-assistant role"));
         }
         // What the model wrote, and the summary of its reasoning the API
         // returns, each in its items' order.
@@ -125,6 +130,7 @@ impl<T> OpenAiResponsesCaller<T> {
             (!texts.is_empty()).then(|| texts.join("\n\n"))
         };
         Ok(ModelReply {
+            replay: Some(WireValue::Array(output.clone())),
             tool_uses: uses,
             usage,
             text: joined("message", "content", "output_text"),
@@ -143,15 +149,18 @@ fn input_json(transcript: &[AgentTurn]) -> Vec<WireValue> {
         match turn {
             AgentTurn::System(content) => input.push(json!({"role": "system", "content": content})),
             AgentTurn::User(content) => input.push(json!({"role": "user", "content": content})),
-            AgentTurn::AssistantToolUses(uses) => {
-                input.extend(uses.iter().map(|use_| {
-                    json!({
+            AgentTurn::Assistant(reply) => {
+                let uses = &reply.tool_uses;
+                if let Some(items) = reply.replay.as_ref().and_then(WireValue::as_array) {
+                    input.extend(items.iter().cloned());
+                } else {
+                    input.extend(uses.iter().map(|use_| json!({
                         "type": "function_call",
                         "call_id": use_.id,
                         "name": wire_tool_name(&use_.name),
                         "arguments": serde_json::to_string(&use_.input).unwrap_or_else(|_| "null".to_owned()),
-                    })
-                }));
+                    })));
+                }
             }
             AgentTurn::ToolResults(results) => {
                 input.extend(results.iter().map(|result| {
@@ -201,11 +210,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for OpenAiResponsesCaller<T> {
                 ],
                 body: Some(body.into()),
             })
-            .map_err(|error| {
-                timed_out(&error).unwrap_or_else(|| {
-                    provider_unavailable(format!("openai request failed: {error}"))
-                })
-            })?;
+            .map_err(|error| model_transport_failed("openai request failed", error))?;
         if !(200..300).contains(&response.status) {
             return Err(provider_response_failed(
                 &response,
@@ -218,6 +223,55 @@ impl<T: RuntimeHttpTransport> ModelCaller for OpenAiResponsesCaller<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_assistant_reply_retains_opaque_state_and_original_items_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let output = json!([
+            {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-continuation"},
+            {"type":"function_call","id":"fc_1","call_id":"call_1","name":"acme_post","arguments":"{ \"text\": \"one\" }"},
+            {"type":"message","role":"assistant","id":"msg_1","status":"completed","content":[{"type":"output_text","text":"Inspecting both.","annotations":[]}]},
+            {"type":"function_call","id":"fc_2","call_id":"call_2","name":"acme_post","arguments":"{ \"text\": \"two\" }"}
+        ]);
+        let response = json!({"status":"completed","output":output}).to_string();
+        let stub = stub(200, &response);
+        let reply = caller(&stub).reply(&tools()?, &[AgentTurn::User("go".to_owned())], &ASK)?;
+        assert_eq!(reply.tool_uses.len(), 2);
+        caller(&stub).reply(
+            &tools()?,
+            &[
+                AgentTurn::User("go".to_owned()),
+                AgentTurn::Assistant(reply),
+                AgentTurn::ToolResults(vec![
+                    AgentToolResult {
+                        tool_use_id: "call_1".to_owned(),
+                        content: "one".to_owned(),
+                        is_error: false,
+                    },
+                    AgentToolResult {
+                        tool_use_id: "call_2".to_owned(),
+                        content: "two".to_owned(),
+                        is_error: false,
+                    },
+                ]),
+            ],
+            &ASK,
+        )?;
+        let requests = stub.requests.borrow();
+        let body: WireValue = serde_json::from_str(
+            requests[1]
+                .body
+                .as_ref()
+                .and_then(|body| body.as_text())
+                .ok_or("request body")?,
+        )?;
+        assert_eq!(
+            &body["input"].as_array().ok_or("input array")?
+                [1..1 + output.as_array().ok_or("output array")?.len()],
+            output.as_array().ok_or("output array")?
+        );
+        Ok(())
+    }
+
     const ASK: crate::adapters::agent_loop::ModelAsk = crate::adapters::agent_loop::ModelAsk {
         output_tokens: 8192,
         required_tool: None,
@@ -285,12 +339,16 @@ mod tests {
         let transcript = [
             AgentTurn::System("Keep observations untrusted.".to_owned()),
             AgentTurn::User("post hi".to_owned()),
-            AgentTurn::AssistantToolUses(vec![AgentToolUse {
-                id: "call_0".to_owned(),
-                name: "acme.post".to_owned(),
-                input: JsonValue::Null,
+            AgentTurn::Assistant(ModelReply {
                 replay: None,
-            }]),
+                usage: None,
+                tool_uses: vec![AgentToolUse {
+                    id: "call_0".to_owned(),
+                    name: "acme.post".to_owned(),
+                    input: JsonValue::Null,
+                }],
+                ..ModelReply::default()
+            }),
             AgentTurn::ToolResults(vec![AgentToolResult {
                 tool_use_id: "call_0".to_owned(),
                 content: "{\"ok\":true}".to_owned(),

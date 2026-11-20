@@ -43,6 +43,10 @@ use crate::adapter::SkillAdapter;
 use crate::host::Host;
 use crate::kernel::store::Durability;
 
+/// Keeps the exact request the native driver is about to send its model, as
+/// a `local_only` artifact, for that call's record to carry.
+pub type ModelRequestRecorder = Box<dyn Fn(&[u8]) -> Result<(), RuntimeError>>;
+
 /// A turn its host hasn't answered, held open as the host works it.
 pub trait Turn {
     /// The act the turn answers; its id is the turn's address.
@@ -50,6 +54,12 @@ pub trait Turn {
 
     /// The agent step that holds the turn.
     fn step_id(&self) -> &str;
+
+    /// Where the native driver keeps the exact request it sends its model,
+    /// when this turn belongs to a native run.
+    fn model_request_recorder(&self) -> Option<ModelRequestRecorder> {
+        None
+    }
 
     /// The calls the turn offers its agent: one per allowance entry, named
     /// for MCP.
@@ -224,6 +234,34 @@ fn offered_target(turn: &dyn Turn, tool: &str) -> Result<CallTarget, RuntimeErro
 pub(crate) const TURN_STATUS_TOOL: &str = "turn_status";
 pub(crate) const TURN_READ_TOOL: &str = "turn_read";
 pub(crate) const TURN_COMPLETE_TOOL: &str = "turn_complete";
+pub(crate) const TURN_FORWARD_TOOL: &str = "turn_forward";
+
+/// Resolve a completion only against calls this turn can read. A completed
+/// result is immutable; failed, pending and withheld calls supply no output.
+#[cfg(any(feature = "agent", feature = "mcp"))]
+pub(crate) fn completion_output(
+    completion: runx_contracts::TurnOutput,
+    calls: &[TurnCallView],
+) -> Result<JsonObject, String> {
+    match completion {
+        runx_contracts::TurnOutput::Value { output } => Ok(output),
+        runx_contracts::TurnOutput::Call { from } => {
+            let Some(TurnLocator::Call(index)) = TurnLocator::parse(from.as_str()) else {
+                return Err("from names a completed call of this turn, as call:<index>".to_owned());
+            };
+            match calls
+                .iter()
+                .find(|call| call.index == index)
+                .map(|call| &call.outcome)
+            {
+                Some(runx_contracts::TurnCallViewOutcome::Completed { output, .. }) => {
+                    Ok(output.clone())
+                }
+                _ => Err(format!("{from} has no completed result in this turn")),
+            }
+        }
+    }
+}
 
 const OPERATION_CALL_FIELDS: &[&str] = &[
     "connector",
@@ -232,6 +270,7 @@ const OPERATION_CALL_FIELDS: &[&str] = &[
     "amount",
     "act",
     "claim",
+    "decision",
 ];
 
 /// The step an operation call runs as: its target, the connector the turn
@@ -249,10 +288,12 @@ pub(crate) fn operation_call_step(
         .find(|field| !OPERATION_CALL_FIELDS.contains(&field.as_str()))
     {
         return Err(format!(
-            "an operation call takes connector, input, idempotency_key, amount and act, not {field}"
+            "an operation call takes connector, input, idempotency_key, amount, act, claim and decision, not {field}"
         ));
     }
     let mut inputs = input.clone();
+    // Keep decision evidence in the call record and pass only operation arguments.
+    inputs.remove("decision");
     if let Some(arguments) = inputs.remove("input") {
         inputs.insert("inputs".to_owned(), arguments);
     }
@@ -596,6 +637,9 @@ pub(super) struct OpenTurn<'a, A> {
     /// The spend key of what the driver's call to its model now in flight
     /// holds against the run's money limit.
     model_spend: Option<String>,
+    /// The exact request of that call, kept as it was sent, which its
+    /// record carries.
+    model_request: std::sync::Arc<std::sync::Mutex<Option<runx_contracts::Artifact>>>,
 }
 
 /// A call as its host made it: its place in the turn, the id its host
@@ -735,10 +779,11 @@ pub(super) const SCRIPT_MODULE: &str = "script.mjs";
 pub(super) struct ScriptSource {
     pub(super) source: String,
     pub(super) inputs: JsonObject,
+    from: Option<JsonValue>,
 }
 
 impl ScriptSource {
-    const FIELDS: &'static [&'static str] = &["source", "inputs"];
+    const FIELDS: &'static [&'static str] = &["source", "inputs", "from"];
 
     /// The script a call's `input` gives, refused before anything runs
     /// unless it is one module within the worker's source bound that
@@ -750,7 +795,7 @@ impl ScriptSource {
             .find(|field| !Self::FIELDS.contains(&field.as_str()))
         {
             return Err(format!(
-                "a script call takes source and inputs, not {field}"
+                "a script call takes source, inputs or from, not {field}"
             ));
         }
         let source = input
@@ -771,16 +816,63 @@ impl ScriptSource {
                 "a script is one module and imports nothing, and this one imports {import:?}"
             ));
         }
+        let from = input.get("from").cloned();
         let inputs = match input.get("inputs") {
             None => JsonObject::new(),
-            Some(JsonValue::Object(inputs)) => inputs.clone(),
+            Some(JsonValue::Object(inputs)) if from.is_none() => inputs.clone(),
+            Some(JsonValue::Object(_)) => {
+                return Err("a script takes literal inputs or from, not both".to_owned());
+            }
             Some(_) => return Err("a script call's inputs are an object".to_owned()),
         };
         Ok(Self {
             source: source.to_owned(),
             inputs,
+            from,
         })
     }
+}
+
+/// Bind only values already admitted to this turn. Keep literal script
+/// inputs literal, and use the same binding semantics as a skill graph.
+fn bind_script_inputs(
+    turn: &PendingRequest,
+    step_id: &str,
+    value: &JsonValue,
+) -> Result<JsonObject, String> {
+    let request = turn
+        .value
+        .clone()
+        .deserialize_into::<ResolutionRequest>()
+        .map_err(|error| error.to_string())?;
+    let ResolutionRequest::Turn { invocation, .. } = request else {
+        return Err("a script call needs its turn's invocation".to_owned());
+    };
+    let (mut template, bindings) =
+        runx_parser::workflow::parse_whole(value, &Default::default(), "script.from")
+            .map_err(|error| error.to_string())?;
+    let given = JsonValue::Object(invocation.envelope.inputs);
+    for binding in &bindings {
+        let runx_parser::Source::Input { path } = &binding.source else {
+            return Err("a turn's script binds only $input or $input.<path>".to_owned());
+        };
+        if super::super::workflow::value_at(&given, path).is_none() {
+            return Err(format!("the turn has no {}", binding.source.reference()));
+        }
+    }
+    super::super::workflow::bind_invoked(
+        step_id,
+        &mut template,
+        bindings,
+        &|source| match source {
+            runx_parser::Source::Input { path } => {
+                Some(super::super::workflow::value_at(&given, path).cloned())
+            }
+            _ => None,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(template)
 }
 
 /// Whether `value` is past `bound`, when there is one.
@@ -904,6 +996,7 @@ where
             },
             invocation,
             model_spend: None,
+            model_request: std::sync::Arc::default(),
         })
     }
 
@@ -1484,6 +1577,7 @@ where
         let allowance = self.scope.allowance;
         Ok(self.maker == Maker::Agent
             && self.turn.is_some()
+            && allowance.script != Some(false)
             && (!allowance.tools.is_empty()
                 || !allowance.operations.is_empty()
                 || allowance.named_skills().next().is_some()
@@ -2773,13 +2867,17 @@ where
             CallTarget::Script => {
                 let ScriptSource {
                     source,
-                    inputs: given,
+                    inputs: literal,
+                    from,
                 } = ScriptSource::of(input)?;
-                inputs = given;
                 let turn = self
                     .turn
                     .clone()
                     .ok_or("a script call is a turn's, and this ledger has no turn")?;
+                inputs = match from {
+                    Some(value) => bind_script_inputs(&turn, &step_id, &value)?,
+                    None => literal,
+                };
                 script = Some(TurnScript {
                     source,
                     turn,
@@ -2842,6 +2940,7 @@ where
             // An agent's call carries values, never workflow bindings. An
             // operation call's act is one of its fields.
             inputs,
+            output_bindings: Vec::new(),
             bindings: Vec::new(),
             act: None,
             context_skills: Vec::new(),
@@ -3452,6 +3551,16 @@ where
     }
 
     fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+        let mut call = call.clone();
+        call.request = self
+            .model_request
+            .lock()
+            .map_err(|_| {
+                RuntimeError::effect_state("recording a model call", "its request was lost")
+            })?
+            .take()
+            .map(Box::new);
+        let call = &call;
         let scope = &self.ledger.scope;
         let run = &scope.runtime.options.run;
         let held = self.model_spend.take();
@@ -3484,6 +3593,29 @@ where
 
     fn step_id(&self) -> &str {
         self.ledger.scope.step_id
+    }
+
+    fn model_request_recorder(&self) -> Option<ModelRequestRecorder> {
+        let scope = self.ledger.scope;
+        let run = scope.runtime.options.run.clone();
+        let step = scope.step_id.to_owned();
+        let artifacts = run.store().project_dir().join(crate::paths::ARTIFACTS_DIR);
+        let kept = std::sync::Arc::clone(&self.model_request);
+        Some(Box::new(move |body| {
+            let request = crate::services::persist_json_bytes(
+                &artifacts,
+                run.run_id(),
+                "model-requests",
+                &step,
+                body.to_vec(),
+                ArtifactLabels::LOCAL_ONLY,
+            )
+            .map_err(|message| RuntimeError::effect_state("keeping a model request", message))?;
+            *kept.lock().map_err(|_| {
+                RuntimeError::effect_state("keeping a model request", "its slot was poisoned")
+            })? = Some(request);
+            Ok(())
+        }))
     }
 
     fn tools(&self) -> Result<Vec<TurnTool>, RuntimeError> {
@@ -3909,6 +4041,7 @@ fn script_tool(scriptable: &[(String, &str)]) -> Result<TurnTool, RuntimeError> 
         "properties": {
             "source": {"type": "string", "minLength": 1},
             "inputs": {"type": "object"},
+            "from": {"anyOf": [{"type": "object"}, {"type": "string", "pattern": "^\\$input(?:\\.|$)"}]},
         },
         "required": ["source"],
     }))
@@ -3921,7 +4054,7 @@ fn script_tool(scriptable: &[(String, &str)]) -> Result<TurnTool, RuntimeError> 
     Ok(offered(
         "script",
         format!(
-            "Run a JavaScript module you write, in one call, when ordering, fan-out, repetition or reuse helps: {{source, inputs?}}. Its default export, `export default async function (ctx, inputs) {{ ... }}`, is called with `inputs`, and the object it returns is this call's result; one that throws, or returns anything else, fails the call. It makes this turn's calls by their real names, each admitted, approved and recorded as this turn's own: `ctx.tool(name, input)` for a tool, `ctx.operation(\"<connector>/<operation>\", input)`, `ctx.skill(\"<skill>#<method>\", input)`, each returning a promise of its result that rejects with the reason one is refused or fails. Its calls, by real name with the name offered here: {calls}. `ctx.now()` is the time. The module imports nothing and has no I/O of its own."
+            "Run a JavaScript module you write, in one call, when ordering, fan-out, repetition or reuse helps: {{source, inputs?}}. To take data from the turn without copying it, use from instead of inputs, e.g. from: \"$input\" for all inputs or from: {{item: \"$input.item\"}} for a named selection. Its default export, `export default async function (ctx, inputs) {{ ... }}`, is called with `inputs`, and the object it returns is this call's result; one that throws, or returns anything else, fails the call. It makes this turn's calls by their real names, each admitted, approved and recorded as this turn's own: `ctx.tool(name, input)` for a tool, `ctx.operation(\"<connector>/<operation>\", input)`, `ctx.skill(\"<skill>#<method>\", input)`, each returning a promise of its result that rejects with the reason one is refused or fails. Its calls, by real name with the name offered here: {calls}. `ctx.now()` is the time. The module imports nothing and has no I/O of its own."
         ),
         schema,
         CallTarget::Script,
@@ -3951,6 +4084,7 @@ fn distinct_names(tools: &mut [TurnTool]) {
         TURN_STATUS_TOOL.to_owned(),
         TURN_READ_TOOL.to_owned(),
         TURN_COMPLETE_TOOL.to_owned(),
+        TURN_FORWARD_TOOL.to_owned(),
     ]);
     for tool in tools {
         let base = tool.name.as_str().to_owned();

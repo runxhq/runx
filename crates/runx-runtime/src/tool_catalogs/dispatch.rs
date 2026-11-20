@@ -50,7 +50,7 @@ pub(crate) fn inspect_catalog_tool(
 
 /// What a catalog tool says it returns, which a tool step projects into its
 /// workflow's context: the outputs a tool's manifest declares, and the
-/// artifacts they keep. A native tool declares its artifact alone.
+/// artifacts they keep. A native tool declares a packet or typed fields.
 #[derive(Default)]
 pub(crate) struct ToolResultContract {
     pub(crate) outputs: Option<JsonObject>,
@@ -67,6 +67,12 @@ pub(crate) fn resolve_tool_result(
         return Ok(ToolResultContract {
             outputs: None,
             artifacts: Some(artifacts),
+        });
+    }
+    if let Some(outputs) = crate::tool_catalogs::native::plain_outputs(tool, effects) {
+        return Ok(ToolResultContract {
+            outputs: Some(outputs),
+            artifacts: None,
         });
     }
     local::resolve_result(request, tool)

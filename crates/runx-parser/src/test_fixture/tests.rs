@@ -1,12 +1,27 @@
 #![allow(clippy::expect_used)]
 
 use super::*;
+use runx_contracts::JsonValue;
+
+#[test]
+fn a_subset_is_an_object_and_never_a_stringified_assertion() {
+    for value in ["'{}'", "null", "true", "12", "[]"] {
+        assert!(
+            parse_test_fixture(&format!(
+                "name: subset\nexpect:\n  output: {{subset: {value}}}\n"
+            ))
+            .is_err()
+        );
+    }
+    assert!(parse_test_fixture("name: exact\nexpect:\n  output: {exact: null}\n").is_ok());
+}
 
 #[test]
 fn output_expectations_preserve_explicit_null() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = parse_test_fixture("name: null-result\nexpect:\n  output: {exact: null}\n")?;
     let expected = TestJsonExpectation::Exact {
         exact: JsonValue::Null,
+        at: None,
     };
     assert_eq!(fixture.expect.output.as_ref(), Some(&expected));
     assert_eq!(
@@ -66,7 +81,7 @@ fn every_json_expectation_requires_exactly_one_mode() {
     assert!(
         refused
             .to_string()
-            .contains("an expectation is {exact: <value>}")
+            .contains("an expectation is {exact: <value>, at?: <pointer>}")
             && refused.to_string().contains("this one has quote"),
         "{refused}"
     );
@@ -450,4 +465,14 @@ fn exact_text_http_bodies_cover_forms_and_remain_byte_bounded() -> Result<(), Te
     let oversized = document.replace("amount=150&currency=usd", &"é".repeat(524289));
     assert!(parse_test_fixture(&oversized).is_err());
     Ok(())
+}
+
+#[test]
+fn a_fixture_cannot_select_the_hosts_worker() {
+    let refused = parse_test_fixture(
+        "name: worker\nenv:\n  RUNX_JS_WORKER_PATH: /example/worker\nexpect: {status: sealed}\n",
+    );
+    assert!(
+        matches!(refused, Err(TestFixtureError::Invalid { field, .. }) if field == "env.RUNX_JS_WORKER_PATH")
+    );
 }

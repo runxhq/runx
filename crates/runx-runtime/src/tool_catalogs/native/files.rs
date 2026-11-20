@@ -462,45 +462,27 @@ fn edited(invocation: &NativeInvocation<'_, FileEditInput>) -> Result<Edited, Ru
         MAX_FILE_READ_BYTES,
         invocation.reach,
     )?;
-    if inputs.edits.is_empty() {
-        return Err(invalid_input(EDIT_TOOL, "edits names at least one edit"));
+    let names_lines = inputs.edits.iter().any(|edit| match edit {
+        runx_contracts::TextEdit::Lines { .. } => true,
+        runx_contracts::TextEdit::Replace(replacement) => replacement.line.is_some(),
+    });
+    if names_lines && inputs.expected_digest.is_none() {
+        return Err(invalid_input(
+            EDIT_TOOL,
+            "line-based edits require the read's content_digest as expected_digest",
+        ));
     }
-    let mut contents = file.contents;
-    let mut replacements = 0_u64;
-    for (index, edit) in inputs.edits.iter().enumerate() {
-        if edit.old.is_empty() {
-            return Err(invalid_input(
-                EDIT_TOOL,
-                format!("edit {index} names no old text"),
-            ));
-        }
-        if edit.old == edit.new {
-            return Err(invalid_input(
-                EDIT_TOOL,
-                format!("edit {index} changes nothing"),
-            ));
-        }
-        let found = contents.matches(edit.old.as_str()).count();
-        contents = match (found, edit.replace_all) {
-            (0, _) => {
-                return Err(invalid_input(
-                    EDIT_TOOL,
-                    format!("edit {index}: its old text is not in {}", file.path),
-                ));
-            }
-            (1, _) | (_, true) => contents.replace(edit.old.as_str(), &edit.new),
-            (found, false) => {
-                return Err(invalid_input(
-                    EDIT_TOOL,
-                    format!(
-                        "edit {index}: its old text occurs {found} times in {}; make it unique or set replace_all",
-                        file.path
-                    ),
-                ));
-            }
-        };
-        replacements += found as u64;
+    if let Some(expected) = &inputs.expected_digest
+        && expected != &file.content_digest
+    {
+        return Err(invalid_input(
+            EDIT_TOOL,
+            "the file changed since it was read",
+        ));
     }
+    let (contents, replacements) =
+        crate::filesystem::edit_text(file.path.as_str(), &file.contents, &inputs.edits)
+            .map_err(|reason| invalid_input(EDIT_TOOL, reason))?;
     Ok(Edited {
         root,
         path: file.path,

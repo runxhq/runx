@@ -85,7 +85,8 @@ methods:
       replying_to: {}
     result_from:
       - reject
-      - finalize
+      - keep
+      - verify-revision
     examples:
       - objective: Announce that exports now run in the background.
         audience: existing customers
@@ -118,6 +119,7 @@ methods:
         inputs:
           memory: $input.memory
           focus: $input.focus
+          replying_to: $input.replying_to
         outputs:
           memory_recall:
             type: object
@@ -125,23 +127,85 @@ methods:
             required: [path]
             properties:
               path: {enum: [index, none]}
-              levels: {type: array}
-              focus: {type: string}
-      - id: recall
-        when:
-          value: $steps.recall-plan.memory_recall.path
-          equals: index
-        skill: runx/memory#index
-        inputs:
-          levels: $steps.recall-plan.memory_recall.levels
-          focus: $steps.recall-plan.memory_recall.focus
+              inputs: {type: object}
       - id: author
+        when: {value: $steps.admit.evidence_context.decision, equals: ready}
+        skill: .#write
+        inputs:
+          evidence_context: $steps.admit.evidence_context
+          voice_guide: $input.voice_guide
+          memory_recall: $steps.recall-plan.memory_recall
+        outputs:
+          content_draft: {type: object}
+      - id: finalize
         when:
           value: $steps.admit.evidence_context.decision
           equals: ready
+        skill: .#verify
+        inputs:
+          evidence_context: $steps.admit.evidence_context
+          content_draft: $steps.author.content_draft
+          quoted: $input.quoted
+        outputs:
+          content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
+      - id: review-draft
+        when: {value: $steps.admit.evidence_context.decision, equals: ready}
+        tool: {module: ghostwrite.mjs, export: draftFeedback}
+        inputs: {candidate: $steps.author.content_draft, verified: $steps.finalize.content_draft_packet}
+        outputs:
+          revise: {type: boolean}
+          findings: {type: array, items: {type: string}}
+      - id: revise
+        when: {value: $steps.review-draft.revise, equals: true}
+        skill: .#write
+        inputs:
+          evidence_context: $steps.admit.evidence_context
+          voice_guide: $input.voice_guide
+          memory_recall: $steps.recall-plan.memory_recall
+          revision:
+            candidate: $steps.author.content_draft
+            findings: $steps.review-draft.findings
+        outputs:
+          content_draft: {type: object}
+      - id: verify-revision
+        when: {value: $steps.review-draft.revise, equals: true}
+        skill: .#verify
+        inputs:
+          evidence_context: $steps.admit.evidence_context
+          content_draft: $steps.revise.content_draft
+          quoted: $input.quoted
+        outputs:
+          content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
+      - id: keep
+        when: {value: $steps.review-draft.revise, equals: false}
+        tool: {module: ghostwrite.mjs, export: draftResult}
+        inputs: {verified: $steps.finalize.content_draft_packet}
+        outputs:
+          content_draft_packet: {packet: runx/ghostwrite.draft.v1}
+  write:
+    description: Author or revise a candidate for verification from one admitted evidence context.
+    inputs:
+      evidence_context: {type: object}
+      voice_guide: {type: string, optional: true}
+      memory_recall: {type: object}
+      revision: {type: object, optional: true}
+    result_from: [author]
+    steps:
+      - id: recall
+        when: {value: $input.memory_recall.path, equals: index}
+        skill: runx/memory#index
+        inputs:
+          levels: $input.memory_recall.inputs.levels
+          focus: $input.memory_recall.inputs.focus
+          standing_only: $input.memory_recall.inputs.standing_only
+      - id: author
         agent: ghostwrite-draft
         context:
           entries: [$steps.recall.entries]
+        inputs:
+          evidence_context: $input.evidence_context
+          voice_guide: $input.voice_guide
+          revision: $input.revision
         outputs:
           content_draft:
             type: object
@@ -221,26 +285,6 @@ methods:
               - draft
               - context_binding
               - review_checklist
-        inputs:
-          objective: $input.objective
-          audience: $input.audience
-          channel: $input.channel
-          voice_guide: $input.voice_guide
-          evidence_context: $steps.admit.evidence_context
-          evidence_pack: $input.evidence_pack
-          brand_context: $input.brand_context
-          taste_context: $input.taste_context
-      - id: finalize
-        when:
-          value: $steps.admit.evidence_context.decision
-          equals: ready
-        skill: .#verify
-        inputs:
-          evidence_context: $steps.admit.evidence_context
-          content_draft: $steps.author.content_draft
-          quoted: $input.quoted
-        outputs:
-          content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
   admit:
     description: Admit the evidence packet, and any voice or taste context, that a draft may use, by digest. For a skill that composes its own writing turn.
     inputs:

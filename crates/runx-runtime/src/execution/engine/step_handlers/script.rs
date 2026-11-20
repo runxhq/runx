@@ -890,11 +890,26 @@ where
             ScriptCallOutcome::Resolved {
                 value: serde_json::to_value(&value).map_err(delivering)?,
                 references,
+                receipt: matches!(
+                    call.target,
+                    CallTarget::Skill { .. } | CallTarget::Operation { .. }
+                )
+                .then(|| {
+                    let run_id = ledger.scope().runtime.options.run.run_id();
+                    let root = crate::execution::run_record::root_run_id(run_id);
+                    let address = format!("{run_id}/{}/{}", call.step_id, call.index);
+                    runx_contracts::javascript_worker::ScriptCallReceipt {
+                        run_id: root.to_owned(),
+                        call: address[root.len() + 1..].to_owned(),
+                        receipt_id: run.receipt.id.to_string(),
+                    }
+                }),
             }
         }
         CallOutcome::Read(artifact) => ScriptCallOutcome::Resolved {
             value: serde_json::to_value(ledger.content(artifact)?).map_err(delivering)?,
             references: Vec::new(),
+            receipt: None,
         },
         CallOutcome::TooLarge { size_bytes, bound } => rejected(
             ScriptRejection::TooLarge,
@@ -930,6 +945,7 @@ where
         CallOutcome::Waited(at) => ScriptCallOutcome::Resolved {
             value: serde_json::Value::from(*at),
             references: Vec::new(),
+            receipt: None,
         },
         CallOutcome::Pending(_)
         | CallOutcome::Claimed(_)
@@ -1130,6 +1146,7 @@ where
             connector,
             claim,
             act,
+            decision,
         } => {
             let (requirement, operation) = operation.rsplit_once('/').ok_or_else(|| {
                 format!("ctx.operation names <connector>/<operation>, not {operation:?}")
@@ -1152,6 +1169,24 @@ where
             }
             if let Some(act) = act {
                 input.insert("act".to_owned(), act.clone());
+            }
+            if let Some(decision) = decision {
+                // The decision an operation acts on is one this workspace's
+                // record holds: a skill call completed with that receipt.
+                if let Some(why) = crate::execution::run_record::not_decided_by(
+                    ledger.scope().runtime.options.run.store(),
+                    &decision.run_id,
+                    &decision.call,
+                    &decision.receipt_id,
+                )
+                .map_err(|error| error.to_string())?
+                {
+                    return Err(format!("the decision it acts on doesn't check: {why}"));
+                }
+                input.insert(
+                    "decision".to_owned(),
+                    serde_json::to_value(decision).map_err(|error| error.to_string())?,
+                );
             }
             (
                 CallTarget::Operation {

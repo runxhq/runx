@@ -132,7 +132,7 @@ pub(crate) fn parse_call(
 
 /// Parse a whole value that may itself be one reference, such as
 /// `inputs: $input`.
-pub(crate) fn parse_whole(
+pub fn parse_whole(
     value: &JsonValue,
     previous_steps: &BTreeSet<String>,
     field: &str,

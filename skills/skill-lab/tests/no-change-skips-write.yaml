@@ -12,18 +12,19 @@ inputs:
 host:
   answers:
     author:
-      repair:
-        decision: no_change
-        summary: The report has no receipt or reproducible test output, so the evidence justifies no change; reproduce it with a sealed receipt first.
-        edits: []
-        writes: []
-        deletes: []
+      decision: no_change
+      summary: The report has no receipt or reproducible test output, so the evidence justifies no change; reproduce it with a sealed receipt first.
+      edits: []
+      writes: []
+      deletes: []
+      regression: null
 expect:
   status: sealed
   receipt:
     schema: runx.receipt.v1
   steps:
     - draft
+    - bind
     - apply
   step_outputs:
     apply:

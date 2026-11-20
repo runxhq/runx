@@ -139,6 +139,12 @@ pub fn tool_call(id: &str, name: &str, arguments: &Value) -> Value {
     }]}}]})
 }
 
+/// Complete a driven turn with its declared output fields.
+#[must_use]
+pub fn complete(id: &str, output: &Value) -> Value {
+    tool_call(id, "turn_complete", output)
+}
+
 /// The drive's settings for a scripted model at `endpoint`, named
 /// `model`, served keyless from this machine.
 #[must_use]
@@ -193,7 +199,7 @@ pub fn memory_reader(request: &Value) -> Value {
         } else {
             json!({"answer": text, "found": found})
         };
-        tool_call("call-answer", "turn_complete", &value)
+        complete("call-answer", &value)
     };
     let called = messages
         .iter()

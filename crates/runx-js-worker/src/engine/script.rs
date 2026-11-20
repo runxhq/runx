@@ -7,7 +7,7 @@
 //! every call it saw: the kernel admits, runs and records the new ones and
 //! starts the next pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use boa_engine::builtins::promise::{PromiseState, ResolvingFunctions};
@@ -69,6 +69,9 @@ struct Ledger {
     now: i64,
     /// The promise of each call not yet settled, by position.
     pending: BTreeMap<u32, ResolvingFunctions>,
+    /// Calls whose script asked for the result's receipt pin.
+    #[unsafe_ignore_trace]
+    receipts: BTreeSet<u32>,
     /// Each reference the kernel gave the script, which only `ctx.read`
     /// reads: the object is its brand, which a script can't make.
     references: Vec<Issued>,
@@ -203,6 +206,7 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
             .collect(),
         now: request.now,
         pending: BTreeMap::new(),
+        receipts: BTreeSet::new(),
         references: Vec::new(),
     }));
     let ctx = script_context(&ledger, (request.max_calls, request.context), &mut context)?;
@@ -262,8 +266,33 @@ impl LiveScript {
         for settled in settled {
             let value = match &settled.outcome {
                 ScriptCallOutcome::Now { .. } => continue,
-                ScriptCallOutcome::Resolved { value, references } => {
-                    Ok(resolved(value, references, &self.ledger, context)?)
+                ScriptCallOutcome::Resolved {
+                    value,
+                    references,
+                    receipt,
+                } => {
+                    let output = resolved(value, references, &self.ledger, context)?;
+                    if self.ledger.borrow_mut().receipts.remove(&settled.position) {
+                        let pin = receipt.as_ref().ok_or_else(|| {
+                            EngineError::new(
+                                WorkerFailureCode::InvalidRequest,
+                                "a recorded call returned no receipt",
+                            )
+                        })?;
+                        let pin = serde_json::to_value(pin).map_err(|error| {
+                            EngineError::new(WorkerFailureCode::InvalidRequest, error.to_string())
+                        })?;
+                        let pin = JsValue::from_json(&pin, context).map_err(|error| {
+                            engine_failure("materializing the call receipt", error)
+                        })?;
+                        Ok(ObjectInitializer::new(context)
+                            .property(js_string!("output"), output, Attribute::all())
+                            .property(js_string!("receipt"), pin, Attribute::all())
+                            .build()
+                            .into())
+                    } else {
+                        Ok(output)
+                    }
                 }
                 ScriptCallOutcome::Rejected {
                     reason,
@@ -533,7 +562,13 @@ fn skill(
     let SkillOptions {
         reuse,
         context: given,
+        receipt,
     } = skill_options(arguments.get_or_undefined(2), context)?;
+    if receipt {
+        let mut ledger = ledger.borrow_mut();
+        let position = ledger.next;
+        ledger.receipts.insert(position);
+    }
     call(
         ledger,
         ScriptCallTarget::Skill {
@@ -546,17 +581,19 @@ fn skill(
     )
 }
 
-/// `ctx.skill`'s options, `{ reuse: { max_age_seconds, model }, context }`:
+/// `ctx.skill`'s options, `{ reuse: { max_age_seconds, model }, context, receipt }`:
 /// how old a result it may reuse is, in whole seconds, and the model that
 /// made it, when it names one; and the context its child's turns are given,
-/// each entry's text with a line that says what it is. Any other key is
-/// refused.
+/// each entry's text with a line that says what it is. With `receipt: true`
+/// the call resolves to `{ output, receipt }`, pinning its exact record.
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SkillOptions {
     reuse: Option<ReuseAsk>,
     #[serde(default)]
     context: Vec<ScriptContext>,
+    #[serde(default)]
+    receipt: bool,
 }
 
 fn skill_options(value: &JsValue, context: &mut Context) -> JsResult<SkillOptions> {
@@ -568,7 +605,11 @@ fn skill_options(value: &JsValue, context: &mut Context) -> JsResult<SkillOption
     };
     let options = match value.to_json(context)? {
         Some(options @ serde_json::Value::Object(_)) => options,
-        _ => return Err(refused("they are an object, { reuse, context }".to_owned())),
+        _ => {
+            return Err(refused(
+                "they are an object, { reuse, context, receipt }".to_owned(),
+            ));
+        }
     };
     let options: SkillOptions =
         serde_json::from_value(options).map_err(|error| refused(error.to_string()))?;
@@ -622,8 +663,8 @@ fn operation(
     )?;
     let inputs = inputs(arguments.get_or_undefined(1), "ctx.operation", context)?;
     let options = arguments.get_or_undefined(2);
-    let (idempotency_key, connector, claim, act) = match options.as_object() {
-        None if options.is_undefined() => (None, None, None, None),
+    let (idempotency_key, connector, claim, act, decision, receipt) = match options.as_object() {
+        None if options.is_undefined() => (None, None, None, None, None, false),
         None => {
             return Err(JsNativeError::typ()
                 .with_message("ctx.operation's options are an object")
@@ -636,7 +677,7 @@ fn operation(
                 if !OPERATION_OPTIONS.contains(&key.as_str()) {
                     return Err(JsNativeError::typ()
                         .with_message(format!(
-                            "ctx.operation's options take an idempotency_key, a connector, a claim and an act, not {key}"
+                            "ctx.operation's options take idempotency_key, connector, claim, act, decision and receipt, not {key}"
                         ))
                         .into());
                 }
@@ -662,6 +703,14 @@ fn operation(
                 }
                 self::inputs(&value, &format!("ctx.operation's {name}"), context).map(Some)
             };
+            let receipt = options.get(js_string!("receipt"), context)?;
+            let receipt = if receipt.is_undefined() {
+                false
+            } else {
+                receipt.as_boolean().ok_or_else(|| {
+                    JsNativeError::typ().with_message("ctx.operation's receipt option is a boolean")
+                })?
+            };
             (
                 text_option("idempotency_key", "an idempotency_key string", context)?,
                 // A requirement chosen per run names the connector it chose.
@@ -674,9 +723,22 @@ fn operation(
                 )?,
                 // Why the call is made, which a person approving it is shown.
                 object_option("act", "{form, purpose, reason, target}", context)?,
+                object_option("decision", "a skill call receipt", context)?
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| {
+                        JsNativeError::typ()
+                            .with_message(format!("ctx.operation's decision: {error}"))
+                    })?,
+                receipt,
             )
         }
     };
+    if receipt {
+        let mut ledger = ledger.borrow_mut();
+        let position = ledger.next;
+        ledger.receipts.insert(position);
+    }
     call(
         ledger,
         ScriptCallTarget::Operation {
@@ -686,13 +748,21 @@ fn operation(
             connector,
             claim,
             act,
+            decision,
         },
         context,
     )
 }
 
 /// What `ctx.operation`'s options may name.
-const OPERATION_OPTIONS: &[&str] = &["idempotency_key", "connector", "claim", "act"];
+const OPERATION_OPTIONS: &[&str] = &[
+    "idempotency_key",
+    "connector",
+    "claim",
+    "act",
+    "decision",
+    "receipt",
+];
 
 /// `ctx.now()`: what the record holds at this position, or the pass's time,
 /// which the kernel then records there.

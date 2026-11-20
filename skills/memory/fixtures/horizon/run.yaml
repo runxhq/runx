@@ -21,7 +21,6 @@ methods:
         tool: runx.skill.validate
         inputs:
           skill_path: $input.memory
-          allow_execute_test: false
       - id: sweep
         script: {module: horizon.mjs, export: sweep}
         inputs:

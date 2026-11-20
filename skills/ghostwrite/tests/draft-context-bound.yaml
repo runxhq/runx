@@ -170,6 +170,8 @@ expect:
     - recall-plan
     - author
     - finalize
+    - review-draft
+    - keep
   step_outputs:
     finalize:
       subset:

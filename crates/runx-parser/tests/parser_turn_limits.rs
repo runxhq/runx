@@ -78,6 +78,7 @@ methods:
         tools: vec!["fs.read".into(), "git.status".into()],
         skills: vec![SkillAllowance::Skill("./label".into())],
         asks: true,
+        script: None,
     };
     for step in &manifest.methods["review"].workflow.steps {
         let StepKind::Agent(agent) = &step.kind else {

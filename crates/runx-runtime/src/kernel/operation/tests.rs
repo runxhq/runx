@@ -3936,6 +3936,7 @@ impl Fixture {
                     artifacts: None,
                     outputs: None,
                     inputs: JsonObject::new(),
+                    output_bindings: Vec::new(),
                     bindings: Vec::new(),
                     act: None,
                     context_skills: Vec::new(),

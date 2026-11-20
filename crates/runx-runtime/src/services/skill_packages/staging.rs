@@ -182,6 +182,7 @@ pub(super) fn isolated_test_env(
         "LANG",
         "LC_ALL",
         "SHELL",
+        runx_contracts::javascript_worker::WORKER_PATH_ENV,
     ]
     .into_iter()
     .chain(REGISTRY_SELECTION_ENV)

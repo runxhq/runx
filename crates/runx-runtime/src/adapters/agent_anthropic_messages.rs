@@ -15,7 +15,7 @@ use serde_json::{Value as WireValue, json};
 
 use super::agent_loop::{
     AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, UNRECOGNIZED_MODEL_TOOL,
-    provider_response_failed, provider_unavailable, reply_cut, timed_out,
+    model_transport_failed, provider_response_failed, reply_cut,
 };
 use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
@@ -100,17 +100,16 @@ fn message_json(turn: &AgentTurn) -> Option<WireValue> {
             "role": "user",
             "content": [{ "type": "text", "text": text }],
         }),
-        AgentTurn::AssistantToolUses(uses) => json!({
+        AgentTurn::Assistant(reply) => json!({
             "role": "assistant",
-            "content": uses
-                .iter()
-                .map(|use_| json!({
+            "content": reply.replay.clone().unwrap_or_else(|| {
+                WireValue::Array(reply.tool_uses.iter().map(|use_| json!({
                     "type": "tool_use",
                     "id": use_.id,
                     "name": wire_tool_name(&use_.name),
                     "input": to_wire(&use_.input),
-                }))
-                .collect::<Vec<WireValue>>(),
+                })).collect())
+            }),
         }),
         AgentTurn::ToolResults(results) => json!({
             "role": "user",
@@ -194,10 +193,10 @@ fn parse_reply(body: &str, ask: &ModelAsk) -> Result<ModelReply, RuntimeError> {
             id: id.to_owned(),
             name: name.to_owned(),
             input,
-            replay: None,
         });
     }
     Ok(ModelReply {
+        replay: Some(WireValue::Array(content.clone())),
         tool_uses: uses,
         text: joined("text", "text"),
         reasoning: joined("thinking", "thinking"),
@@ -218,16 +217,19 @@ impl<T: RuntimeHttpTransport> ModelCaller for AnthropicMessagesCaller<T> {
             "messages": messages_json(transcript),
             "tools": tools_json(tools),
         });
-        if let Some(name) = &ask.required_tool {
-            request_body["tool_choice"] = json!({"type":"tool","name":wire_tool_name(name)});
-        }
-        let system = transcript
+        // Forced tool choice is incompatible with several Messages models
+        // and thinking modes. State the constraint as guidance; the shared
+        // loop still admits only the required tool on this reply.
+        let mut system = transcript
             .iter()
             .filter_map(|turn| match turn {
                 AgentTurn::System(text) => Some(json!({"type": "text", "text": text})),
                 _ => None,
             })
             .collect::<Vec<_>>();
+        if let Some(name) = &ask.required_tool {
+            system.push(json!({"type":"text", "text":format!("For this reply, call only {} to finish the turn.", wire_tool_name(name))}));
+        }
         if !system.is_empty() {
             request_body["system"] = system.into();
         }
@@ -245,11 +247,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for AnthropicMessagesCaller<T> {
                 ],
                 body: Some(request_body.into()),
             })
-            .map_err(|source| {
-                timed_out(&source).unwrap_or_else(|| {
-                    provider_unavailable(format!("anthropic request failed: {source}"))
-                })
-            })?;
+            .map_err(|error| model_transport_failed("anthropic request failed", error))?;
         if !(200..300).contains(&response.status) {
             return Err(provider_response_failed(
                 &response,
@@ -266,6 +264,61 @@ impl<T: RuntimeHttpTransport> ModelCaller for AnthropicMessagesCaller<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_assistant_reply_retains_every_content_block_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let content = json!([
+            {"type":"thinking","thinking":"sample","signature":"opaque-signature"},
+            {"type":"redacted_thinking","data":"opaque-redaction"},
+            {"type":"text","text":"I will inspect both."},
+            {"type":"tool_use","id":"tu_1","name":"acme_post","input":{"text":"one"}},
+            {"type":"tool_use","id":"tu_2","name":"acme_post","input":{"text":"two"}}
+        ]);
+        let stub = StubTransport {
+            body: json!({"content":content}).to_string(),
+            status: 200,
+            requests: RefCell::new(Vec::new()),
+        };
+        let reply = caller(&stub).reply(
+            &tools("acme.post")?,
+            &[AgentTurn::User("go".to_owned())],
+            &ASK,
+        )?;
+        assert_eq!(reply.tool_uses.len(), 2);
+        assert_eq!(reply.tool_uses[0].name, "acme.post");
+        caller(&stub).reply(
+            &tools("acme.post")?,
+            &[
+                AgentTurn::User("go".to_owned()),
+                AgentTurn::Assistant(reply),
+                AgentTurn::ToolResults(vec![
+                    crate::adapters::agent_loop::AgentToolResult {
+                        tool_use_id: "tu_1".to_owned(),
+                        content: "one".to_owned(),
+                        is_error: false,
+                    },
+                    crate::adapters::agent_loop::AgentToolResult {
+                        tool_use_id: "tu_2".to_owned(),
+                        content: "two".to_owned(),
+                        is_error: false,
+                    },
+                ]),
+            ],
+            &ASK,
+        )?;
+        let requests = stub.requests.borrow();
+        let body: WireValue = serde_json::from_str(
+            requests[1]
+                .body
+                .as_ref()
+                .and_then(|body| body.as_text())
+                .ok_or("request body")?,
+        )?;
+        assert_eq!(body["messages"][1]["content"], content);
+        assert_eq!(body["messages"][1]["role"], "assistant");
+        Ok(())
+    }
+
     const ASK: crate::adapters::agent_loop::ModelAsk = crate::adapters::agent_loop::ModelAsk {
         output_tokens: 8192,
         required_tool: None,
@@ -449,9 +502,11 @@ mod tests {
         let sent = stub.requests.borrow();
         let body = sent[0].body_text().unwrap_or_default();
         let request: WireValue = serde_json::from_str(body).map_err(|error| error.to_string())?;
-        assert_eq!(
-            request["tool_choice"],
-            json!({"type":"tool","name":"acme_post"})
+        assert!(request.get("tool_choice").is_none());
+        assert!(
+            request["system"]
+                .to_string()
+                .contains("call only acme_post")
         );
         assert!(
             body.contains("\"acme_post\"") && !body.contains("acme.post"),

@@ -57,6 +57,7 @@ pub(crate) fn validate_method_definition(
         &inputs,
         &input_constraints,
     )?;
+    let workflow = bound_schemas_required(name, method_workflow(skill, name, &method)?, &inputs)?;
     Ok(SkillMethodDefinition {
         name: name.to_owned(),
         description: FIELDS
@@ -72,7 +73,7 @@ pub(crate) fn validate_method_definition(
         inputs,
         input_constraints,
         examples,
-        workflow: method_workflow(skill, name, &method)?,
+        workflow,
         raw: method,
     })
 }
@@ -109,6 +110,37 @@ fn method_workflow(
     }
     validate_workflow_document(&document)
         .map_err(|error| FIELDS.validation_error(format!("methods.{name}: {error}")))
+}
+
+/// A method whose step takes an output schema from one of its inputs
+/// requires that input or gives it a default, so a run can't start without
+/// the schema its step checks an answer against
+/// (contracts/authoring-additions.md §2).
+fn bound_schemas_required(
+    method: &str,
+    workflow: crate::Workflow,
+    inputs: &BTreeMap<String, super::SkillInput>,
+) -> Result<crate::Workflow, ValidationError> {
+    for step in &workflow.steps {
+        for binding in &step.output_bindings {
+            let crate::workflow::Source::Input { path } = &binding.source else {
+                continue;
+            };
+            let Some(input) = path.first() else {
+                continue;
+            };
+            let required = inputs
+                .get(input)
+                .is_some_and(|declared| declared.required || declared.default.is_some());
+            if !required {
+                return Err(FIELDS.validation_error(format!(
+                    "methods.{method}.steps.{}.outputs takes its schema from $input.{input}, so the method must require {input} or give it a default.",
+                    step.id
+                )));
+            }
+        }
+    }
+    Ok(workflow)
 }
 
 /// A method's cross-field constraints: a JSON Schema object of only

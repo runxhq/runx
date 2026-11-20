@@ -169,7 +169,9 @@ steps:
 - Each entry keeps the labels its producer gave it: its `purpose`, its `trust`
   and its `sharing`. The runtime never raises an entry's trust or widens
   where it may go. An output that isn't a list of context entries fails the
-  step, saying which output it read.
+  step, saying which output it read. If the model cannot receive an explicitly
+  selected entry because it is `local_only`, the turn fails before the request
+  is sent.
 - The turn reads the entries after its `context.skills`, and before the
   context its run's caller supplied.
 - An agent turn receives its explicit inputs, `context.entries`,

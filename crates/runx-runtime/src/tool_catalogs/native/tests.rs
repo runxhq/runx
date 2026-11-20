@@ -259,10 +259,16 @@ fn a_capability_input_offers_the_defaults_decoding_takes_written_out() {
             "description": "Zero to 128 exact string arguments.",
         })
     );
+    // An edit is an exact replacement or a range of the file's lines.
     let edit = offered("fs.edit");
+    let forms = &edit["properties"]["edits"]["items"]["anyOf"];
     assert_eq!(
-        edit["properties"]["edits"]["items"]["properties"]["replace_all"],
+        forms[0]["properties"]["replace_all"],
         serde_json::json!({ "type": "boolean" })
+    );
+    assert_eq!(
+        forms[1]["required"],
+        serde_json::json!(["start_line", "line_count", "new"])
     );
 }
 

@@ -2270,7 +2270,7 @@ export type MissingFileContract = {
   readonly reason: string;
 };
 
-/** One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. The request isn't kept: the replies before it and the results of the calls they made are what it sent. */
+/** One call runx's own driver made to a model while it drove a turn, as it ended (`plans/0.12/contracts/control.md` §2): a reply, a reply cut at its output cap, or a call that failed. A host that works a turn itself states the turn's usage instead. Its exact request is kept on this machine alone, so what the model read can be checked byte for byte. */
 export type ModelCallContract = {
   /** Whether that's the most it could have cost, because its provider counted no tokens, as a run's money limit takes it. */
   readonly cost_is_most?: true;
@@ -2282,6 +2282,8 @@ export type ModelCallContract = {
   readonly outcome: ModelCallOutcomeContract;
   /** The reasoning the provider returned with the reply, when it returns any. */
   readonly reasoning?: string;
+  /** The exact request it sent, an artifact labelled `local_only`. The operator's history reads it; a skill's `run.read` leaves it out. */
+  readonly request?: ArtifactContract;
   /** The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round. */
   readonly round: number;
   /** What it sent, in bytes, by part. Absent on a call recorded before runx kept it. */
@@ -3290,6 +3292,23 @@ export type ReceiptEnforcementContract = {
   readonly execution_boundary?: ExecutionBoundaryObservationContract;
 };
 
+export type ReceiptExpectationContract = {
+  /** Each list is asserted when present, an empty one included: `[]` asserts there is none. */
+  readonly act_ids?: readonly string[];
+  readonly body_digest?: string;
+  readonly child_receipt_count?: number;
+  readonly child_receipt_uris?: readonly string[];
+  readonly decision_ids?: readonly string[];
+  readonly outcome?: RunOutcomeContract;
+  readonly reason?: SealReasonContract;
+  readonly receipt_digest?: string;
+  readonly receipt_id?: string;
+  readonly schema?: ReceiptSchemaContract;
+  readonly state?: string;
+  readonly subject_uri?: string;
+  readonly verification_uris?: readonly string[];
+};
+
 export type ReceiptIssuerContract = {
   readonly kid: string;
   readonly public_key_digest: string;
@@ -3680,6 +3699,8 @@ export type RunContextContract = {
 export type RunDriverContract = "attached" | "managed";
 
 export type RunEventFactContract = {
+  /** What the admitted method says it does, when declared. */
+  readonly description?: string;
   /** What started it: the source-tree digest each of its binaries reports. */
   readonly implementation: RunImplementationContract;
   readonly kind: "started";
@@ -4294,16 +4315,25 @@ export type SkillChangeBundleSchemaContract = "runx.skill.change_bundle.v1";
 /** What an author decided: to `write` the change, that the package needs `no_change`, that the work is `no_skill`'s, or that it `needs_core`: a capability runx lacks, which its summary names. */
 export type SkillChangeDecisionContract = "write" | "no_skill" | "no_change" | "needs_core";
 
-/** What an author returns: its decision, why, and the package files it writes and deletes, named from the workspace root as the authoring context names them. The files are the package's contract, and runx checks them. It carries no digest: an author never calculates or copies one. */
+/** What an author returns: its decision, why, exact edits, structured tests, new files and deletions. Paths are named from the workspace root as the authoring context names them. Native code materializes and checks the package. It carries no digest: an author never calculates or copies one. */
 export type SkillChangeDraftContract = {
   readonly decision: SkillChangeDecisionContract;
   readonly deletes: readonly string[];
+  readonly edits?: readonly SkillFileEditContract[];
+  readonly regression?: SkillRegressionContract;
   readonly schema: SkillChangeDraftSchemaContract;
   readonly summary: string;
+  readonly tests?: readonly SkillTestWriteContract[];
   readonly writes: readonly SkillFileWriteContract[];
 };
 
 export type SkillChangeDraftSchemaContract = "runx.skill.change_draft.v1";
+
+/** Edits to one existing package file, bound to its inspected base. */
+export type SkillFileEditContract = {
+  readonly edits: readonly TextEditContract[];
+  readonly path: string;
+};
 
 /** One file a change writes whole: its path from the workspace root, inside the target package, as the authoring context lists it. */
 export type SkillFileWriteContract = {
@@ -4446,6 +4476,15 @@ export type SkillPackageMetricsContract = {
   readonly test_lines: number;
 };
 
+/** A new case for the supplied reproduction. runx takes its method and inputs from the reproduction and renders its file in tests/. */
+export type SkillRegressionContract = {
+  /** JSON pointer in the method's public result. */
+  readonly at: string;
+  /** The value expected at that pointer after the repair. */
+  readonly exact: unknown;
+  readonly name: string;
+};
+
 /** `runx://skills`. */
 export type SkillsViewContract = {
   readonly at: {
@@ -4459,6 +4498,12 @@ export type SkillsViewContract = {
 };
 
 export type SkillsViewSchemaContract = "runx.skills.v1";
+
+/** A native test as structured data. runx validates and renders its YAML. */
+export type SkillTestWriteContract = {
+  readonly case: TestFixtureContract;
+  readonly path: string;
+};
 
 /** What `runx.skill.validate` returns: one package's inspection and test outcome. A failed validation names its failure in both. */
 export type SkillValidationContract = {
@@ -4790,6 +4835,229 @@ export type TestBasisContract = {
 /** Who ran a version's tests. */
 export type TestedByContract = "registry" | "publisher";
 
+export type TestExpectationContract = {
+  /** Exact requests answered by each HTTP exchange, in declaration order. */
+  readonly http_request_counts?: readonly number[];
+  readonly output?: TestJsonExpectationContract;
+  readonly receipt?: ReceiptExpectationContract;
+  readonly status?: TestExpectedStatusContract;
+  readonly step_outputs?: {
+    readonly [key: string]: TestJsonExpectationContract;
+  };
+  /** The steps that ran, in order, asserted when present. */
+  readonly steps?: readonly string[];
+};
+
+export type TestExpectedStatusContract = "sealed" | "failure" | "needs_agent" | "needs_approval" | "policy_denied" | "declined" | "escalated";
+
+/** One test: the method it runs, in this package or a fixture package, what answers it, what it reaches, and what it expects. */
+export type TestFixtureContract = {
+  readonly env?: {
+    readonly [key: string]: string;
+  };
+  readonly expect: TestExpectationContract;
+  readonly host?: TestHostContract;
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  /** The method it runs; the package's default when absent. */
+  readonly method?: string;
+  readonly name: string;
+  /** A fixture package under `fixtures/` it runs instead of this one, by its package-relative directory. */
+  readonly package?: string;
+  readonly providers?: TestProvidersContract;
+  readonly setup?: TestSetupContract;
+  /** A directory of its staged `fixtures/` it runs in as its workspace root, as `fixtures/<directory>`: a workspace laid out as a project's, its paths read from there as a run's are from the person's. */
+  readonly workspace?: string;
+};
+
+/** What answers the run: the act it is invoked with, the agent turns it answers or works, and the approvals it decides. */
+export type TestHostContract = {
+  /** The act the run is invoked with, which its steps read as `$run.act`. */
+  readonly act?: CallActContract;
+  /** Agent turn outputs, by request id. */
+  readonly answers?: {
+    readonly [key: string]: unknown;
+  };
+  /** Approval decisions, by the address of the request each decides: an operation step's id or an ask's gate at the root, `<child>#<id>` below. */
+  readonly approvals?: {
+    readonly [key: string]: boolean;
+  };
+  /** Agent turns the host works call by call, by request id. A turn is answered or worked, not both. */
+  readonly turns?: {
+    readonly [key: string]: TestTurnCallsContract;
+  };
+};
+
+export type TestHttpExchangeFixtureContract = {
+  readonly request: TestHttpRequestFixtureContract;
+  readonly response: TestHttpResponseFixtureContract;
+};
+
+/** Exact body identity for a request-sensitive test exchange. `none` is an absent body; `{ json: ... }` is one structural JSON value, including null; `{ text: ... }` is an exact UTF-8 wire body, including a form or XML. */
+export type TestHttpRequestBodyFixtureContract = string | {
+  readonly json: unknown;
+} | {
+  readonly text: string;
+};
+
+/** One exact HTTP request admitted only by deterministic test execution. Matching the method, URL, and JSON body lets a fixture distinguish multiple MCP operations that share one endpoint without weakening live transport. */
+export type TestHttpRequestFixtureContract = {
+  readonly body: TestHttpRequestBodyFixtureContract;
+  readonly method: string;
+  readonly url: string;
+};
+
+/** One exact HTTP response available only while the native test executes. Production skill inputs and environment never carry this contract. */
+export type TestHttpResponseFixtureContract = {
+  readonly body: string;
+  readonly headers?: {
+    readonly [key: string]: string;
+  };
+  readonly status: number;
+};
+
+/** What a value must be: `{exact: <value>, at?: <pointer>}`, or `{subset: <object>, absent?: [<pointer>, ...]}`. Anything else is refused saying which shape it takes, with the keys it was given. */
+export type TestJsonExpectationContract = {
+  /** Optional JSON pointer to the value. Omit to compare the whole result. */
+  readonly at?: string;
+  readonly exact: unknown;
+} | {
+  readonly absent?: readonly string[];
+  readonly subset: {
+    readonly [key: string]: unknown;
+  };
+};
+
+/** One tool call the test answers in place of an MCP server: the exact tool, arguments and session headers a call renders, and the result the server gives (`content`, `structuredContent`, `isError`). */
+export type TestMcpCallFixtureContract = {
+  readonly arguments?: {
+    readonly [key: string]: unknown;
+  };
+  readonly headers?: {
+    readonly [key: string]: string;
+  };
+  readonly result: {
+    readonly [key: string]: unknown;
+  };
+  readonly tool: string;
+};
+
+/** One exact connector process-tool call answered by the native test. This fixture substitutes a result; it never starts the tool's host process. */
+export type TestProcessCallFixtureContract = {
+  readonly arguments?: {
+    readonly [key: string]: unknown;
+  };
+  readonly result: unknown;
+  readonly tool: string;
+};
+
+export type TestProviderAccessContract = "read" | "mutate";
+
+/** One hosted-provider grant exposed only to deterministic test execution. This is authority-shaped test evidence, not a production credential or a public method input. */
+export type TestProviderGrantFixtureContract = {
+  readonly grant_id: string;
+  readonly provider: string;
+  readonly scopes: readonly string[];
+};
+
+/** One lease Connect holds for the test's principal: the seller's connector, the `kind: lease` credential, and the leased resource's target. */
+export type TestProviderLeaseFixtureContract = {
+  readonly connector: string;
+  readonly credential: string;
+  readonly target: string;
+};
+
+/** One exact provider operation and readback result admitted by the test. The runtime still performs its normal admission, approval, custody, finality, and receipt transitions. */
+export type TestProviderOperationFixtureContract = {
+  readonly access: TestProviderAccessContract;
+  /** What the run must send the operation, matched `exact` or as a `subset` of its input. A call that sends anything else is refused, as one no operation matches is. */
+  readonly input?: TestJsonExpectationContract;
+  readonly operation: string;
+  readonly result: unknown;
+  readonly target: string;
+};
+
+export type TestProviderResponsesFixtureContract = {
+  /** The grant the case's hosted instance is confirmed with. A case that acts only on what purchases hold names none. */
+  readonly grant?: TestProviderGrantFixtureContract;
+  /** What Connect already holds for the principal: it presents a lease only to an operation on that resource, and refuses one the principal does not hold. */
+  readonly leases?: readonly TestProviderLeaseFixtureContract[];
+  /** The provider operations Connect answers. A case whose operations are refused before any request leaves declares none. */
+  readonly operations?: readonly TestProviderOperationFixtureContract[];
+  readonly principal_id: string;
+  /** The purchase Connect holds for the case's run, which a declared request sends as `{"$runx": "purchase"}`. Without one such a request fails closed, as it does for a run no purchase is bound to. */
+  readonly purchase_id?: string;
+};
+
+/** What the run reaches, exactly, with anything else refused, never sent. */
+export type TestProvidersContract = {
+  /** The hosted provider the run's operations reach. */
+  readonly hosted?: TestProviderResponsesFixtureContract;
+  /** The exact HTTP exchanges the run may make. */
+  readonly http?: readonly TestHttpExchangeFixtureContract[];
+  /** The MCP tool calls the run may make. */
+  readonly mcp?: readonly TestMcpCallFixtureContract[];
+  /** Exact local connector process-tool results. Unmatched calls fail closed; they never fall through to a real process. */
+  readonly processes?: readonly TestProcessCallFixtureContract[];
+};
+
+export type TestSetupContract = {
+  /** The run's authority, as a host states it (authority.md), which the test gives its run. A test that states none runs with none, so a `private` call, which always needs a term, can only be refused. */
+  readonly authority?: {
+    readonly [key: string]: unknown;
+  };
+  /** Connectors whose credential the case stores from its environment and selects, the way `runx connector use --credential` would: the one declared credential whose variable the case sets. Named as `sessions` names them. */
+  readonly credentials?: readonly string[];
+  /** Parameters pinned when the fixture confirms a session or credential instance. */
+  readonly parameters?: {
+    readonly [key: string]: {
+      readonly [key: string]: unknown;
+    };
+  };
+  readonly receipts?: readonly string[];
+  /** Connectors whose local session the case confirms and selects before it runs, the way `runx connector use <connector> --session` would. Each is named as the skill's `connectors:` block keys it: a connector id, or a qualified `<publisher>/<id>` ref. */
+  readonly sessions?: readonly string[];
+};
+
+/** One call a scripted turn makes. */
+export type TestTurnCallContract = {
+  /** What the call must return: its result, matched exactly or as a subset. */
+  readonly expect?: TestJsonExpectationContract;
+  readonly input?: {
+    readonly [key: string]: unknown;
+  };
+  /** The tool the turn offers for the call, by the name its status lists. */
+  readonly tool: string;
+};
+
+/** An agent turn the host works: the calls it makes in order, then the output it ends the turn with. */
+export type TestTurnCallsContract = {
+  readonly calls?: readonly TestTurnCallContract[];
+  readonly output: {
+    readonly [key: string]: unknown;
+  };
+};
+
+/** One file edit. Exact replacements run in order; line ranges address the original, base-bound file. A list uses one form, never both. */
+export type TextEditContract = TextReplacementContract | {
+  /** Lines to replace; zero inserts before start_line. */
+  readonly line_count: number;
+  /** Replacement text, including its intended line endings. */
+  readonly new: string;
+  /** The first original line, counting from 1. */
+  readonly start_line: number;
+};
+
+/** A literal replacement. runx copies the bytes on either side unchanged. */
+export type TextReplacementContract = {
+  /** Search just this line, counting from 1 after earlier replacements. */
+  readonly line?: number;
+  readonly new: string;
+  readonly old: string;
+  readonly replace_all?: true;
+};
+
 /** The connector operation a request gates. */
 export type ThroughContract = {
   /** The connector requirement it calls through, as its step names it. */
@@ -4887,6 +5155,8 @@ export type TurnAllowanceContract = {
   /** Whether the turn may ask the human. */
   readonly asks?: true;
   readonly operations?: readonly AllowedOperationContract[];
+  /** `Some(false)` when the step withholds `script`, the JavaScript a turn that may call anything is otherwise offered to compose its calls. */
+  readonly script?: boolean;
   /** Child skills by ref, and the catalog rules a load is admitted under. */
   readonly skills?: readonly SkillAllowanceContract[];
   /** Catalog tool names. */
@@ -5105,7 +5375,7 @@ export type TurnViewContract = {
   readonly task: string;
 };
 
-/** An act's envelope as its turn's agent reads it: its brief. It holds the act's job and what it was given, and none of what runx keeps for itself: no digest, no run id, no path on disk, no governance text. Each context entry is a line of an index, its data read by `turn_read`; the act's instructions and inputs stay whole, as the act itself, and each input also reads by its ref. The answer is offered as one schema it can read cold. */
+/** An act's envelope as its turn's agent reads it: its brief. It holds the act's job and what it was given, with provenance for its bound inputs. It omits execution internals such as the run's own id. Each context entry is a line of an index, its data read by `turn_read`; the act's instructions and inputs stay whole, as the act itself, and each input also reads by its ref. The answer is offered as one schema it can read cold. */
 export type TurnViewEnvelopeContract = {
   readonly act?: CallActContract;
   /** The project's files a turn reads with its job: its conventions, its instructions, and the memory an older envelope recorded. */
@@ -5116,11 +5386,9 @@ export type TurnViewEnvelopeContract = {
     readonly [key: string]: unknown;
   };
   readonly instructions: string;
-  readonly output?: {
-    readonly [key: string]: OutputFieldContract;
-  };
   /** The answer as one self-contained schema. */
   readonly output_schema?: unknown;
+  readonly provenance?: readonly ProvenanceEntryContract[];
   /** The skill whose step the turn is. */
   readonly skill: string;
   /** The step the turn is, which its calls' addresses begin with. */

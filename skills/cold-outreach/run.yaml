@@ -7,11 +7,15 @@ catalog:
 shared_inputs:
   memory:
     type: array
-    description: The memory levels the draft recalls standing rules and recipient facts from, through runx/memory#index focused on the recipient. Without them nothing is recalled, and the run reads only the streams its authority names.
+    description: The memory levels the draft recalls the person's standing writing rules from, and what memory holds about the recipient unless recipient_memory is false.
     minItems: 1
     maxItems: 8
     items: {type: object, additionalProperties: true}
     optional: true
+  recipient_memory:
+    type: boolean
+    description: Whether the draft recalls what memory holds about the recipient. A caller that admits its own evidence about them turns it off, so only that evidence speaks for them.
+    default: true
   sender:
     type: object
     description: Exact approved writing identity; does not grant send authority.
@@ -93,6 +97,7 @@ methods:
       brand_context: {packet: runx/brand-voice.context.v1, description: 'Scoped validated brand voice, selected by the caller.', optional: true}
       taste_context: {packet: runx/taste-profile.context.v1, description: 'Scoped validated taste, selected by the caller.', optional: true}
       memory: {}
+      recipient_memory: {}
       follows:
         type: object
         description: The cold sequence this email follows, which makes it a follow-up, as the caller read it just now. earlier holds the sequence's emails, oldest first, and since what came back after the first. number is this follow-up's place in the sequence and limit the most the user allows. A reply ends the sequence and an opt-out, complaint or bounce stops it; an away message does neither.
@@ -170,8 +175,10 @@ methods:
         qualification: $input.qualification
         evidence_context: $steps.admit-evidence.evidence_context
         memory: $input.memory
+        recipient_memory: $input.recipient_memory
         follows: $input.follows
       outputs:
+        writing_evidence: {type: object}
         memory_recall:
           type: object
           additionalProperties: false
@@ -180,6 +187,7 @@ methods:
             path: {enum: [index, none]}
             levels: {type: array, items: {type: object, additionalProperties: true}}
             focus: {type: string}
+            standing_only: {type: boolean}
         contact_brief:
           type: object
           additionalProperties: false
@@ -228,6 +236,7 @@ methods:
       inputs:
         levels: $steps.admit.memory_recall.levels
         focus: $steps.admit.memory_recall.focus
+        standing_only: $steps.admit.memory_recall.standing_only
     - id: draft
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
       agent: cold-outreach-draft
@@ -307,8 +316,6 @@ methods:
           required:
           - decision
           - draft
-          - review_checklist
-          - context_binding
       inputs:
         sender: $steps.admit.contact_brief.sender
         prospect: $steps.admit.contact_brief.prospect
@@ -316,7 +323,7 @@ methods:
         offer: $steps.admit.contact_brief.offer
         required_footer: $steps.admit.contact_brief.required_footer
         follows: $steps.admit.contact_brief.follows
-        evidence_context: $steps.admit-evidence.evidence_context
+        evidence_context: $steps.admit.writing_evidence
     - id: verify
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
       skill: ../ghostwrite#verify
@@ -367,6 +374,7 @@ methods:
         description: The evaluation time of every lead's enrichment. No host clock is read, so an unchanged lead is qualified from the same packet in a revised batch.
         format: date-time
       memory: {}
+      recipient_memory: {}
       brand_context: {packet: runx/brand-voice.context.v1, description: 'Scoped validated brand voice every lead is drafted in, selected by the caller.', optional: true}
       taste_context: {packet: runx/taste-profile.context.v1, description: 'Scoped validated taste every lead is drafted with, selected by the caller.', optional: true}
       leads:
@@ -476,6 +484,7 @@ methods:
         requested_fields: $input.requested_fields
         as_of: $input.as_of
         memory: $input.memory
+        recipient_memory: $input.recipient_memory
         brand_context: $input.brand_context
         taste_context: $input.taste_context
         leads: $input.leads

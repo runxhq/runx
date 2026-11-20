@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use runx_contracts::javascript_worker::{
     MAX_WORKER_POOL_SIZE, ScriptCallOutcome, ScriptEnding, ScriptInputReference, ScriptSettlement,
+    WORKER_PATH_ENV,
 };
 use runx_contracts::{JsonObject, JsonValue};
 
@@ -16,8 +17,6 @@ use crate::RuntimeError;
 use crate::adapter::{InvocationOutput, InvocationStatus, SkillAdapter, SkillInvocation};
 use crate::adapter_pipeline::AdapterProjection;
 use crate::observations::Observations;
-
-const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
 
 /// One explicit deterministic-JavaScript session. Clones share a bounded lazy
 /// worker pool so warm sequential work reuses one process while concurrent

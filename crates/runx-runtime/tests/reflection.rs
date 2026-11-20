@@ -111,7 +111,7 @@ fn answer(
         .to_owned();
     let request = run["requests"][0]["id"]
         .as_str()
-        .ok_or("the approval it waits on")?;
+        .ok_or_else(|| format!("expected an approval, got {run}"))?;
     let answers = crate::support::bind_resume(
         &env(root),
         root,
@@ -366,8 +366,8 @@ fn turn_inputs(request: &serde_json::Value) -> serde_json::Value {
         .unwrap_or_default()
 }
 
-/// Reflection on scripted answers: each resistance is diagnosed and each
-/// sampled success asked the purpose-only question, each a fresh turn. A
+/// Reflection on scripted answers: an approval decline is kept from the
+/// record; other failures and sampled successes get fresh turns. A
 /// diagnosis citing what the record doesn't hold is dropped. A success that
 /// did the wrong thing is repaired as a failure is: its fix is drafted, and it
 /// is kept as an observation. The window is decided by the one rule: what
@@ -391,37 +391,12 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
     assert_eq!(first["outcome"], "completed", "{first}");
     assert_eq!(second["outcome"], "completed", "{second}");
     let requests = model.finish()?;
-    let decline = requests
-        .iter()
-        .map(turn_inputs)
-        .find(|inputs| inputs["resistance"]["kind"] == "declined_ask")
-        .ok_or("the diagnosis received the declined ask")?;
-    assert_eq!(
-        decline["record"]["event"]["receipt_id"], decline["resistance"]["evidence"],
-        "{decline}"
-    );
-    assert!(decline["record"].to_string().contains("Only the team."));
-    // The repair author receives the original event beside the diagnosis.
-    let author = requests
-        .iter()
-        .map(turn_inputs)
-        .find(|inputs| {
-            inputs["objective"]
-                .as_str()
-                .is_some_and(|text| text.contains("declined_ask"))
-        })
-        .ok_or("the repair author received the recorded decline")?;
-    let observed: serde_json::Value = serde_json::from_str(
-        author["failure"]["observed"]
-            .as_str()
-            .ok_or("the recorded observation")?,
-    )?;
-    assert_eq!(observed["method"], "asks", "{observed}");
-    assert_eq!(
-        observed["events"][0]["event"], decline["record"]["event"],
-        "{observed}"
-    );
-    assert_eq!(author["failure"]["reproduction"], "The record shows it.");
+    assert!(requests.iter().map(turn_inputs).all(|inputs| {
+        inputs["resistance"]["kind"] != "declined_ask"
+            && !inputs["failure"]["evidence"]
+                .to_string()
+                .contains("Only the team.")
+    }));
 
     let findings = first["result"]["findings"].as_array().ok_or("findings")?;
     let finding = |criterion: &str| {
@@ -444,9 +419,13 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
             .is_some_and(|why| why.contains("doesn't hold")),
         "{first}"
     );
-    assert!(
-        finding(&resistance("declined_ask"))["finding"].is_object(),
-        "{first}"
+    let decline = finding(&resistance("declined_ask"));
+    assert_eq!(decline["finding"]["action"], "observe", "{decline}");
+    assert_eq!(decline["finding"]["cause"], "Only the team.", "{decline}");
+    assert_eq!(
+        decline["finding"]["evidence"][0],
+        decline["observation"]["events"][0]["event"]["receipt_id"],
+        "{decline}"
     );
     assert_eq!(finding("sampled_1")["finding"]["met"], false, "{first}");
     // The wrong result went the way a failure goes: a fix was drafted, and it
@@ -505,7 +484,7 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
     );
     assert_eq!(waiting[0]["kind"], "sealed_blocked");
     assert!(
-        first["result"]["loop"]["notice"]["text"]
+        first["result"]["loop"]["notices"][0]["text"]
             .as_str()
             .is_some_and(|text| text.contains("1 run still needs reflection"))
     );
@@ -537,7 +516,7 @@ fn drafted(objective: &str, target_dir: &str) -> serde_json::Value {
     serde_json::json!({
         "decision": "no_change",
         "summary": "The record shows nothing in greet to fix.",
-        "edits": [], "writes": [], "deletes": [],
+        "edits": [], "tests": [], "writes": [], "deletes": [],
     })
 }
 
@@ -550,13 +529,20 @@ fn fixed_greet(target_dir: &str) -> serde_json::Value {
         "decision": "write",
         "summary": "Make broken's compare agree, so its guard lets insist run.",
         "edits": [
-            {"path": path, "line": 1, "old": "minimum_runx: 0.12.0\n", "new": "minimum_runx: 0.12.0\ncatalog:\n  visibility: internal\n"},
-            {"path": path, "line": 13, "old": "{expected: a, actual: b}", "new": "{expected: b, actual: b}"},
+            {"path": path, "edits": [
+                {"start_line": 2, "end_line": 1, "new": "catalog:\n  visibility: internal\n"},
+                {"start_line": 13, "end_line": 13, "new": "        inputs: {expected: b, actual: b}\n"},
+            ]},
         ],
-        "writes": [
-            {"path": format!("{target_dir}/tests/broken-insists.yaml"), "contents": "name: broken-insists\nmethod: broken\nexpect:\n  status: sealed\n  steps: [compare, insist]\n"},
-            {"path": format!("{target_dir}/tests/hello-still-digests.yaml"), "contents": "name: hello-still-digests\nmethod: hello\ninputs: {name: Team}\nexpect:\n  status: sealed\n  steps: [digest]\n"},
+        "tests": [
+            {"path": format!("{target_dir}/tests/broken-insists.yaml"), "case": {
+                "name": "broken-insists", "method": "broken", "expect": {"status": "sealed", "steps": ["compare", "insist"]},
+            }},
+            {"path": format!("{target_dir}/tests/hello-still-digests.yaml"), "case": {
+                "name": "hello-still-digests", "method": "hello", "inputs": {"name": "Team"}, "expect": {"status": "sealed", "steps": ["digest"]},
+            }},
         ],
+        "writes": [],
         "deletes": [],
     })
 }
@@ -581,7 +567,7 @@ enum Diagnoses {
 fn reflection_model(
     diagnoses: Diagnoses,
 ) -> TestResult<runx_runtime::scripted_model::ScriptedModel> {
-    use runx_runtime::scripted_model::{ScriptedModel, tool_call};
+    use runx_runtime::scripted_model::ScriptedModel;
     let diagnosed = std::sync::atomic::AtomicUsize::new(0);
     Ok(ScriptedModel::serve(move |request| {
         let inputs = turn_inputs(request);
@@ -592,24 +578,50 @@ fn reflection_model(
             .find(|tool| tool["function"]["name"] == "turn_complete")
             .map(|tool| tool["function"]["parameters"]["properties"].clone())
             .unwrap_or_default();
-        let complete =
-            |output: serde_json::Value| tool_call("call-final", "turn_complete", &output);
-        if offered.get("repair").is_some() {
+        let complete = |output: serde_json::Value| {
+            runx_runtime::scripted_model::complete("call-final", &output)
+        };
+        if offered.get("selection").is_some() {
+            return complete(
+                serde_json::json!({"selection": {"basis": "Broken makes the decision.", "methods": ["broken"], "paths": ["run.yaml"]}}),
+            );
+        }
+        if offered.get("edits").is_some() && offered.get("decision").is_some() {
             let objective = inputs["objective"].as_str().unwrap_or_default();
             let target_dir = inputs["target_dir"].as_str().unwrap_or_default();
             let mut repair = drafted(objective, target_dir);
-            let feedback = inputs["failure"]["reproduction"]
-                .as_str()
-                .unwrap_or_default();
+            let correction = &inputs["failure"]["evidence"]["correction"];
             if diagnoses == Diagnoses::Reworded
                 && repair["decision"] == "write"
-                && !feedback.contains("expect.output.subset")
+                && !correction.is_object()
             {
-                repair["writes"][0]["contents"] = serde_json::json!(
-                    "name: broken-insists\nmethod: broken\nexpect:\n  output:\n    subset: {unproduced: true}\n"
+                repair["tests"][0]["case"]["expect"] = serde_json::json!({
+                    "status": "sealed", "output": {"subset": {"unproduced": true}},
+                });
+            } else if correction.is_object() {
+                assert_eq!(
+                    correction["candidate"]["tests"][0]["case"]["expect"]["output"]["subset"]["unproduced"],
+                    true
                 );
+                assert!(correction["cases"].is_array());
+                assert!(inputs["failure"]["evidence"]["events"].is_array());
             }
-            return complete(serde_json::json!({"repair": repair}));
+            let edits = repair["edits"].as_array().cloned().unwrap_or_default();
+            let mut replacements = Vec::new();
+            for file in edits {
+                for mut edit in file["edits"].as_array().cloned().unwrap_or_default() {
+                    edit["path"] = file["path"].clone();
+                    replacements.push(edit);
+                }
+            }
+            repair["edits"] = serde_json::json!(replacements);
+            if repair.get("regression").is_none() {
+                repair["regression"] = serde_json::Value::Null;
+            }
+            if let Some(fields) = repair.as_object_mut() {
+                fields.remove("schema");
+            }
+            return complete(repair);
         }
         if let Some(resistance) = inputs.get("resistance") {
             // Misdirected, the stopped run's diagnosis cites a receipt no
@@ -624,6 +636,7 @@ fn reflection_model(
                 serde_json::json!([resistance["evidence"]])
             };
             return complete(serde_json::json!({"finding": {
+                "action": "repair",
                 "summary": format!("The {} stopped the run.", resistance["kind"].as_str().unwrap_or_default()),
                 "cause": if diagnoses == Diagnoses::Reworded {
                     format!(
@@ -767,11 +780,7 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
         fix["proof"]["after"]["hello-still-digests"], "passed",
         "{fix}"
     );
-    assert!(
-        proposals.iter().any(|entry| entry["dropped"]
-            == "the author returned no_change: The record shows nothing in greet to fix."),
-        "{sealed}"
-    );
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
     assert!(
         std::fs::read_to_string(root.join("skills/greet/run.yaml"))?
             .contains("{expected: b, actual: b}")
@@ -808,7 +817,7 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
     assert_eq!(result["kept"]["mark"]["moved"], true, "{sealed}");
     // What it tells a loop that reflects, in words code writes.
     assert_eq!(result["loop"]["changed"], true, "{sealed}");
-    let notice = result["loop"]["notice"]["text"]
+    let notice = result["loop"]["notices"][0]["text"]
         .as_str()
         .unwrap_or_default();
     assert!(
@@ -912,7 +921,24 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
         again["result"]["kept"]["closed"][0]["again"], false,
         "{again}"
     );
-    model.finish()?;
+    let requests = model.finish()?;
+    let correction = requests
+        .iter()
+        .map(turn_inputs)
+        .map(|inputs| inputs["failure"]["evidence"]["correction"].clone())
+        .find(|value| value["cases"].is_array())
+        .ok_or("the author received the native replay results")?;
+    assert_eq!(
+        correction["cases"][0]["name"], "broken-insists",
+        "{correction}"
+    );
+    assert_eq!(correction["cases"][0]["status"], "failed", "{correction}");
+    assert!(
+        correction["cases"][0]["failures"]
+            .to_string()
+            .contains("unproduced"),
+        "{correction}"
+    );
     Ok(())
 }
 
@@ -969,7 +995,7 @@ fn a_fix_for_a_package_the_workspace_doesn_t_own_is_kept_for_its_owner() -> Test
         .flatten()
         .any(|entry| entry["id"] == criterion && entry["verdict"] == "met");
     assert!(met, "{sealed}");
-    let notice = result["loop"]["notice"]["text"]
+    let notice = result["loop"]["notices"][0]["text"]
         .as_str()
         .unwrap_or_default();
     assert!(

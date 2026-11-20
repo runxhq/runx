@@ -33,6 +33,200 @@ use crate::paths::RunxPaths;
 /// The most events one read returns.
 const PAGE: usize = 500;
 
+/// Read the original invocation for a candidate regression. This reads
+/// exactly one sealed root in this project and does not inherit its
+/// authority, context, environment or effects.
+pub(crate) fn reproduction(
+    paths: &RunxPaths,
+    run_id: &str,
+    receipt_id: &str,
+    target: &str,
+    call: Option<&str>,
+) -> Result<
+    (
+        runx_contracts::SkillReproduction,
+        runx_contracts::test_fixture::TestHost,
+    ),
+    RunRecordError,
+> {
+    let run_id = validate_run_id(run_id)?;
+    let store = KernelStore::for_project(paths)?;
+    let Some(RunEvent::Started(started)) =
+        store.first::<RunEvent>(run_id)?.map(|first| first.event)
+    else {
+        return Err(invalid(
+            run_id,
+            "a reproduction needs a recorded root invocation".to_owned(),
+        ));
+    };
+    if paths.named(std::path::Path::new(&started.skill_path)) != target {
+        return Err(invalid(
+            run_id,
+            "the recorded invocation ran a different package".to_owned(),
+        ));
+    }
+    if let Some(address) = call {
+        return call_reproduction(paths, &store, run_id, address, receipt_id);
+    }
+    let latest = standing_event(&store, run_id)?
+        .ok_or_else(|| invalid(run_id, "the invocation has no standing event".to_owned()))?;
+    if !matches!(latest.event, RunEvent::Sealed(sealed) if sealed.receipt_id == receipt_id) {
+        return Err(invalid(
+            run_id,
+            "the reproduction must name the run's sealed receipt".to_owned(),
+        ));
+    }
+    let inputs = reproduction_inputs(paths, &store, run_id, &started.inputs)?;
+    Ok((
+        runx_contracts::SkillReproduction {
+            method: started.method.into(),
+            inputs,
+        },
+        Default::default(),
+    ))
+}
+
+fn reproduction_inputs(
+    paths: &RunxPaths,
+    store: &KernelStore,
+    run_id: &str,
+    digest: &str,
+) -> Result<JsonObject, RunRecordError> {
+    let value = store.blob_json::<JsonValue>(digest)?;
+    let labels =
+        crate::services::LocalArtifactService::for_run(paths.project(), run_id).labels_of(&value);
+    if labels.is_local_only() {
+        return Err(invalid(
+            run_id,
+            "local_only inputs cannot become a package test".to_owned(),
+        ));
+    }
+    let JsonValue::Object(inputs) = value else {
+        return Err(invalid(
+            run_id,
+            "the recorded invocation inputs are not an object".to_owned(),
+        ));
+    };
+    Ok(inputs)
+}
+
+/// Replay a completed call to a method of the root package. Agent answers
+/// come from the recorded child; authority, effects and human decisions do not.
+fn call_reproduction(
+    paths: &RunxPaths,
+    store: &KernelStore,
+    run_id: &str,
+    address: &str,
+    receipt_id: &str,
+) -> Result<
+    (
+        runx_contracts::SkillReproduction,
+        runx_contracts::test_fixture::TestHost,
+    ),
+    RunRecordError,
+> {
+    let fail = |why: &str| invalid(run_id, format!("reproduction of {address}: {why}"));
+    let (step, index) = address
+        .rsplit_once('/')
+        .and_then(|(step, index)| Some((step, index.parse::<u32>().ok()?)))
+        .filter(|(step, _)| !step.is_empty() && !step.contains('/'))
+        .ok_or_else(|| fail("expected a call made by a root step"))?;
+    let (_, call) = pinned_call(store, run_id, step, index, receipt_id)?;
+    let CallTarget::Skill { skill, .. } = &call.target else {
+        return Err(fail("the recorded call is not a skill method"));
+    };
+    let method = skill
+        .as_str()
+        .strip_prefix(".#")
+        .ok_or_else(|| fail("the recorded call must target its own package"))?;
+    if call.context.is_some()
+        || call_labels(store, &call.outcome)?.is_local_only()
+        || call.given.is_some_and(|labels| labels.is_local_only())
+        || seen_before(store, run_id, step, index, call.attempt)?
+            .into_iter()
+            .any(ArtifactLabels::is_local_only)
+    {
+        return Err(fail(
+            "the call used context that cannot become a package test",
+        ));
+    }
+    let child = format!("{run_id}/{address}");
+    let Some(RunEvent::ChildStarted(started)) =
+        store.first::<RunEvent>(&child)?.map(|first| first.event)
+    else {
+        return Err(fail("the call has no recorded child"));
+    };
+    if started.parent != run_id
+        || started.skill != method
+        || started.inputs != call.input
+        || started.act.is_some()
+    {
+        return Err(fail(
+            "the child does not match the recorded method and inputs",
+        ));
+    }
+    let CallOutcomeEvent::Completed { nested, .. } = &call.outcome else {
+        return Err(fail("the recorded call did not complete"));
+    };
+    let Some(RunEvent::Sealed(sealed)) = standing_event(store, &child)?.map(|event| event.event)
+    else {
+        return Err(fail("the child was not sealed"));
+    };
+    if sealed.outcome != runx_contracts::RunOutcome::Completed || !nested.contains(&sealed.receipt)
+    {
+        return Err(fail("the child was not sealed by this call"));
+    }
+    let mut host = runx_contracts::test_fixture::TestHost::default();
+    let prefix = format!("{child}/");
+    let heads = store.heads_from::<RunEvent>(&prefix)?;
+    for key in std::iter::once(child.as_str()).chain(heads.iter().map(|head| head.key.as_str())) {
+        for recorded in store.read::<RunEvent>(key)? {
+            let step = match recorded.event {
+                RunEvent::Step(step) => step,
+                RunEvent::Call(_) | RunEvent::Clock(_) | RunEvent::Answered(_) => {
+                    return Err(fail(
+                        "the child used calls, clock reads or human answers that cannot be replayed as model outputs",
+                    ));
+                }
+                _ => continue,
+            };
+            let value = store.blob_json::<super::RecordedStep>(&step.record)?;
+            if value.labels.is_local_only() {
+                return Err(fail("local_only step outputs cannot become a package test"));
+            }
+            for answer in step.answers {
+                let agent = matches!(answer.by, runx_contracts::Actor::Agent { .. });
+                if !agent || answer.input_digest.is_none() || answer.gate.is_some() {
+                    return Err(fail("the child used an answer other than an agent output"));
+                }
+                let relative = answer
+                    .request_id
+                    .strip_prefix(address)
+                    .and_then(|tail| tail.strip_prefix('#').or_else(|| tail.strip_prefix('/')))
+                    .ok_or_else(|| fail("the recorded answer is outside the child"))?;
+                let value = store.blob_json::<JsonValue>(&answer.value)?;
+                let key = relative.to_owned();
+                if host
+                    .answers
+                    .get(&key)
+                    .is_some_and(|earlier| earlier != &value)
+                {
+                    return Err(fail("more than one answer was recorded for the same turn"));
+                }
+                host.answers.insert(key, value);
+            }
+        }
+    }
+    let inputs = reproduction_inputs(paths, store, run_id, &started.inputs)?;
+    Ok((
+        runx_contracts::SkillReproduction {
+            method: method.into(),
+            inputs,
+        },
+        host,
+    ))
+}
+
 /// Read run `run_id` of the workspace at `cwd`, from the events after
 /// `after`, a cursor an earlier read returned.
 pub fn read_run(
@@ -301,6 +495,18 @@ pub fn read_call(
     index: u32,
     from: u32,
 ) -> Result<(CallRead, ArtifactLabels), RunRecordError> {
+    read_call_pinned(env, cwd, run_id, step_id, index, from, None)
+}
+
+pub(crate) fn read_call_pinned(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+    step_id: &str,
+    index: u32,
+    from: u32,
+    receipt_id: Option<&str>,
+) -> Result<(CallRead, ArtifactLabels), RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
@@ -320,15 +526,16 @@ pub fn read_call(
     // The step's calls are on its attempts' streams, and a script call's
     // under it; a call's latest event is how it stands. Only those streams
     // are read, whatever else the run holds.
-    let mut calls = calls_on(&store, &format!("{run_id}/{step_id}@"))?;
     let made = calls_on(&store, &format!("{run_id}/{address}@"))?;
-    let attempt = calls
-        .keys()
-        .filter(|(_, at)| *at == index)
-        .map(|(attempt, _)| *attempt)
-        .max()
-        .ok_or_else(unknown)?;
-    let call = calls.remove(&(attempt, index)).ok_or_else(unknown)?;
+    let (attempt, call) = if let Some(receipt_id) = receipt_id {
+        pinned_call(&store, run_id, step_id, index, receipt_id)?
+    } else {
+        calls_on(&store, &format!("{run_id}/{step_id}@"))?
+            .into_iter()
+            .rev()
+            .find_map(|((attempt, at), call)| (at == index).then_some((attempt, call)))
+            .ok_or_else(unknown)?
+    };
     let turn = call
         .turn
         .as_ref()
@@ -378,6 +585,70 @@ pub fn read_call(
             next,
         },
         ArtifactLabels::derived_from(labels.iter()),
+    ))
+}
+
+/// Why `call`, a `<step>/<index>` address in the root run `run_id`, isn't
+/// the decision an operation may record that it acts on: a skill call that
+/// completed with receipt `receipt_id`. None when it is, so a decision an
+/// operation names is one its workspace's record holds.
+pub(crate) fn not_decided_by(
+    store: &KernelStore,
+    run_id: &str,
+    call: &str,
+    receipt_id: &str,
+) -> Result<Option<String>, RunRecordError> {
+    let run_id = validate_run_id(run_id)?;
+    let Some((step, index)) = call
+        .rsplit_once('/')
+        .and_then(|(step, index)| Some((step, index.parse::<u32>().ok()?)))
+        .filter(|(step, _)| !step.is_empty())
+    else {
+        return Ok(Some(format!("{call} is no <step>/<index>")));
+    };
+    for ((_, at), made) in calls_on(store, &format!("{run_id}/{step}@"))? {
+        let CallOutcomeEvent::Completed { receipt, .. } = &made.outcome else {
+            continue;
+        };
+        if at == index
+            && store
+                .blob_json::<runx_contracts::Receipt>(receipt)?
+                .id
+                .as_str()
+                == receipt_id
+        {
+            return Ok((!matches!(made.target, CallTarget::Skill { .. })).then(|| {
+                format!("{call} of run {run_id} called no skill, so it made no decision")
+            }));
+        }
+    }
+    Ok(Some(format!(
+        "run {run_id} holds no call {call} that completed with receipt {receipt_id}"
+    )))
+}
+
+fn pinned_call(
+    store: &KernelStore,
+    run_id: &str,
+    step: &str,
+    index: u32,
+    receipt_id: &str,
+) -> Result<(u32, super::CallEvent), RunRecordError> {
+    for ((attempt, at), call) in calls_on(store, &format!("{run_id}/{step}@"))? {
+        if at == index
+            && let CallOutcomeEvent::Completed { receipt, .. } = &call.outcome
+            && store
+                .blob_json::<runx_contracts::Receipt>(receipt)?
+                .id
+                .as_str()
+                == receipt_id
+        {
+            return Ok((attempt, call));
+        }
+    }
+    Err(invalid(
+        run_id,
+        format!("call {step}/{index} did not complete with receipt {receipt_id}"),
     ))
 }
 
@@ -557,6 +828,7 @@ fn project(
         RunEvent::Started(started) => RunEventFact::Started {
             skill: started.skill.into(),
             method: started.method.into(),
+            description: started.description.and_then(NonEmptyString::new),
             implementation: started.implementation,
             ran_on: started.ran_on,
         },

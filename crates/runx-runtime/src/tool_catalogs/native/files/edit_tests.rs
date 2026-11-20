@@ -8,6 +8,43 @@ use super::{apply_files, edit, write};
 use runx_contracts::Reach;
 
 #[test]
+fn line_edits_require_the_exact_read_base() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let original = "α\r\nconst pattern = /\\d+/;\r\nω";
+    fs::write(root.join("code.mjs"), original)?;
+    let change = |expected: Option<serde_json::Value>| {
+        let mut input = serde_json::json!({"path":"code.mjs", "edits":[
+            {"start_line":2,"line_count":1,"new":"const pattern = /[0-9]+/;\r\n"}
+        ]});
+        if let Some(expected) = expected {
+            input["expected_digest"] = expected;
+        }
+        invoke::<FileEditInput, _>(root, input, Reach::Workspace, edit)
+    };
+    assert!(
+        change(None)
+            .err()
+            .unwrap_or_default()
+            .contains("expected_digest")
+    );
+    assert!(
+        change(Some(serde_json::json!(digest("stale"))))
+            .err()
+            .unwrap_or_default()
+            .contains("changed since")
+    );
+    assert_eq!(fs::read_to_string(root.join("code.mjs"))?, original);
+    let applied = change(Some(serde_json::json!(digest(original))))?;
+    assert_eq!(applied.before_digest, digest(original));
+    assert_eq!(
+        fs::read_to_string(root.join("code.mjs"))?,
+        "α\r\nconst pattern = /[0-9]+/;\r\nω"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_edit_replaces_exact_text_once_or_everywhere_and_says_why_it_cannot() -> TestResult {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();

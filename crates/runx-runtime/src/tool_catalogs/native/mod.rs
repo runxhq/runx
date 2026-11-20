@@ -40,8 +40,8 @@ use capability::RawNativeInvocation;
 pub(super) use input::{invalid_input, non_empty, root_name};
 pub(super) use workspace::resolve_root_for;
 
-pub(crate) use catalog::artifacts;
 pub(crate) use catalog::inventory;
+pub(crate) use catalog::{artifacts, plain_outputs};
 pub(crate) use catalog::{inspect, list_items, search};
 pub use snapshot::{NativeCapabilitySnapshot, native_capability_snapshot};
 

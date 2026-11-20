@@ -1,7 +1,7 @@
 //! The actual outreach workflow, revised while a send has only an acknowledgement.
 
 use super::*;
-use runx_runtime::scripted_model::{drive_env, read_chat_request, tool_call, write_chat_response};
+use runx_runtime::scripted_model::{drive_env, read_chat_request, write_chat_response};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,13 +18,17 @@ fn prompt(request: &Value) -> TestResult<Value> {
         .find(|message| message["role"] == "user")
         .and_then(|message| message["content"].as_str())
         .ok_or("no prompt")?;
-    let marker = "Run context (JSON). Each context entry is a line of an index; turn_read reads its data by its locator:\n";
-    let (_, context) = text.split_once(marker).ok_or_else(|| {
-        format!(
-            "no run context: {}",
-            text.chars().take(300).collect::<String>()
-        )
-    })?;
+    // The run context follows its heading, whatever the heading says of it.
+    let marker = "Run context (JSON)";
+    let (_, context) = text
+        .split_once(marker)
+        .and_then(|(_, rest)| rest.split_once(":\n"))
+        .ok_or_else(|| {
+            format!(
+                "no run context: {}",
+                text.chars().take(300).collect::<String>()
+            )
+        })?;
     Ok(serde_json::Deserializer::from_str(context)
         .into_iter::<Value>()
         .next()
@@ -47,16 +51,22 @@ fn response(request: &Value) -> TestResult<Value> {
         if context["task"] != "cold-outreach-draft" {
             return Err("the selected writing task did not reach the model".into());
         }
+        // The writer cites the admitted evidence it was given, by digest.
+        let cited = inputs["evidence_context"]["evidence_log"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["source_digest"].as_str())
+            .collect::<Vec<_>>();
         json!({"content_draft": {
             "decision": "ready",
-            "content_brief": {"objective": inputs["purpose"], "audience": inputs["evidence_context"]["audience"], "channel": "email"},
             "draft": {"title": inputs["offer"], "body": format!("Your company sells B2B software. {}\n{}", inputs["offer"].as_str().ok_or("no offer")?, inputs["required_footer"].as_str().ok_or("no footer")?),
-                "claims": [{"claim": "The fictional company sells B2B software.", "source_digests": inputs["evidence_context"]["source_digests"]}]},
+                "claims": [{"claim": "The fictional company sells B2B software.", "source_digests": cited}]},
             "review_checklist": ["Confirm current contact eligibility before any send."],
-            "distribution_notes": {"primary_channel": "email"}, "context_binding": {"applied": []}
+            "context_binding": {"applied": []}
         }})
     };
-    Ok(tool_call("done", "turn_complete", &output))
+    Ok(runx_runtime::scripted_model::complete("done", &output))
 }
 
 /// Forward the complete request unchanged to the actual local model. No
@@ -99,6 +109,10 @@ fn local_response(request: &Value) -> TestResult<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// Whether the revised batch's qualifications reused each lead's earlier
+/// assessment: the model's judgment of the same subject, facts and criteria,
+/// which Lead Qualify reuses for a week inside each qualification, while the
+/// qualification itself binds the current enrichment and contact policy.
 fn assert_reuse(root: &Path, expected: bool) -> TestResult {
     let read = runx_runtime::run_record::read_run(
         &std::collections::BTreeMap::new(),
@@ -116,7 +130,7 @@ fn assert_reuse(root: &Path, expected: bool) -> TestResult {
             outcome,
             ..
         } = record.event
-            && skill.as_str() == "../lead-qualify#qualify"
+            && skill.as_str() == ".#assess"
             && let runx_contracts::ReuseDecision::Reused { from } = reuse.decision
             && let runx_contracts::RunCallOutcome::Completed { receipt_id, .. } = *outcome
         {
@@ -382,12 +396,13 @@ fn project(root: &Path, reuse: bool) -> TestResult<PathBuf> {
     }
     let skill = root.join("skills/revisable-outreach");
     crate::support::copy_dir(&repo.join("fixtures/skills/revisable-outreach"), &skill)?;
+    // Without reuse, Lead Qualify assesses each lead again.
     if !reuse {
-        let path = root.join("skills/cold-outreach/batch.mjs");
+        let path = root.join("skills/lead-qualify/lead-qualify.mjs");
         let original = fs::read_to_string(&path)?;
-        let option = "{ reuse: { max_age_seconds: QUALIFICATION_MAX_AGE_SECONDS } }";
+        let option = "reuse: { max_age_seconds: ASSESSMENT_MAX_AGE_SECONDS },";
         assert_eq!(original.matches(option).count(), 1);
-        fs::write(path, original.replace(option, "{}"))?;
+        fs::write(path, original.replace(option, ""))?;
     }
     Ok(skill)
 }

@@ -182,7 +182,7 @@ function parsed(handle, kind, { short = false } = {}) {
 /// content, so the same words name one entry. One that supersedes a handle
 /// names that entry at its version: an observation's next version, or for
 /// the person's words, the entry their correction replaces.
-export function newEntry({ kind, level, project, brand, workspace_id, text, date, sources, supersedes }) {
+export function newEntry({ kind, level, project, brand, workspace_id, text, date, sources, subject, supersedes }) {
   const stream = streamOf(kind, { level, project, brand, workspace_id });
   if (supersedes !== undefined) {
     const replaced = parsed(supersedes, kind);
@@ -191,7 +191,7 @@ export function newEntry({ kind, level, project, brand, workspace_id, text, date
     }
     return { stream, key: replaced.key, version: replaced.version };
   }
-  const key = sha256(JSON.stringify(["runx/memory.entry.v1", kind, stream, text, date, sources]));
+  const key = sha256(JSON.stringify(["runx/memory.entry.v1", kind, stream, text, date, sources, ...(subject === undefined ? [] : [subject])]));
   return { stream, key, version: 0 };
 }
 
@@ -395,6 +395,7 @@ function dataOf({ stream, key, event }) {
     sources: event.data?.sources ?? [],
   };
   if (kind === "said") data.purpose = purposeOf({ stream, event });
+  if (event.data?.subject !== undefined) data.subject = event.data.subject;
   if (event.data?.answers) data.answers = event.data.answers;
   if (event.valid_until) data.valid_until = event.valid_until;
   if (event.type === "memory.disabled") data.reason = event.data?.reason ?? null;
@@ -685,7 +686,7 @@ class Lines {
 /// summaries go, newest first, which keeps the request's prefix, and the index
 /// says so. It says when it cut entries, which search and read reach, and
 /// counts nothing.
-export async function index(ctx, { levels, max_characters = 4096, focus, workspace_id }) {
+export async function index(ctx, { levels, max_characters = 4096, focus, standing_only = false, workspace_id }) {
   const streams = streamsOf(levels, workspace_id);
   const valid_at = today(ctx);
   const budget = max_characters;
@@ -729,7 +730,7 @@ export async function index(ctx, { levels, max_characters = 4096, focus, workspa
     seen.add(`${stream}#${key}`);
     return true;
   };
-  for (const kind of Object.keys(KINDS)) {
+  for (const kind of standing_only ? [] : Object.keys(KINDS)) {
     const query = { types: KINDS[kind].types, standing: false, valid_at };
     if (focus) {
       const matched = [];

@@ -1,5 +1,7 @@
 //! Portable contracts for one digest-bound skill-authoring transaction.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::list::{RunxListItemKind, RunxListStatus};
@@ -79,11 +81,62 @@ pub struct SkillFileWrite {
     pub contents: String,
 }
 
-/// What an author returns: its decision, why, and the package files it
-/// writes and deletes, named from the workspace root as the authoring
-/// context names them. The files are the package's contract, and runx checks
-/// them. It carries no digest: an author never calculates or copies one.
+/// Edits to one existing package file, bound to its inspected base.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillFileEdit {
+    pub path: NonEmptyString,
+    pub edits: Vec<crate::TextEdit>,
+}
+
+/// A native test as structured data. runx validates and renders its YAML.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillTestWrite {
+    pub path: NonEmptyString,
+    pub case: crate::test_fixture::TestFixture,
+}
+
+/// The observed method input supplied by the caller, separate from the
+/// author's proposed assertion.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillReproduction {
+    pub method: NonEmptyString,
+    pub inputs: JsonObject,
+}
+
+/// A new case for the supplied reproduction. runx takes its method and
+/// inputs from the reproduction and renders its file in tests/.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRegression {
+    pub name: NonEmptyString,
+    /// JSON pointer in the method's public result.
+    pub at: String,
+    /// The value expected at that pointer after the repair.
+    pub exact: crate::JsonValue,
+}
+
+/// The same file changes are accepted by authoring and candidate validation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillFileChanges {
+    #[serde(default)]
+    pub writes: Vec<SkillFileWrite>,
+    #[serde(default)]
+    pub deletes: Vec<NonEmptyString>,
+    #[serde(default)]
+    pub edits: Vec<SkillFileEdit>,
+    #[serde(default)]
+    pub tests: Vec<SkillTestWrite>,
+}
+
+/// What an author returns: its decision, why, exact edits, structured tests,
+/// new files and deletions. Paths are named from the workspace root as the
+/// authoring context names them. Native code materializes and checks the
+/// package. It carries no digest: an author never calculates or copies one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 #[runx_schema(id = "runx.skill.change_draft.v1")]
 pub struct SkillChangeDraft {
@@ -92,6 +145,23 @@ pub struct SkillChangeDraft {
     pub summary: NonEmptyString,
     pub writes: Vec<SkillFileWrite>,
     pub deletes: Vec<NonEmptyString>,
+    #[serde(default)]
+    pub edits: Vec<SkillFileEdit>,
+    #[serde(default)]
+    pub tests: Vec<SkillTestWrite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regression: Option<SkillRegression>,
+}
+
+impl From<SkillChangeDraft> for SkillFileChanges {
+    fn from(draft: SkillChangeDraft) -> Self {
+        Self {
+            writes: draft.writes,
+            deletes: draft.deletes,
+            edits: draft.edits,
+            tests: draft.tests,
+        }
+    }
 }
 
 /// A draft bound to the package state it was authored against, so a change
@@ -266,6 +336,10 @@ pub struct SkillAuthoringBrief {
     /// The target's files, as the read tools and a change name them.
     pub target_files: Vec<SkillPackageFile>,
     pub target_metrics: SkillPackageMetrics,
+    /// Up to three complete native cases per method, selected from parsed cases.
+    /// Other cases remain available through target_files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<SkillTestWrite>,
     /// What inspecting the existing target found, or why it would not
     /// inspect; absent when the target does not exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,7 +382,26 @@ pub struct SkillMethodBrief {
     pub description: Option<String>,
     /// Its inputs as one JSON schema, with the method's examples.
     pub input_schema: JsonObject,
+    pub output_schema: JsonObject,
     pub outputs: Vec<crate::InspectedOutput>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packets: BTreeMap<String, crate::PacketId>,
+    /// The steps whose outputs form the public method result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_from: Vec<String>,
+    /// The method's step targets and their input bindings, from the parsed manifest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<JsonObject>,
+    /// The module each local JavaScript step calls, by step id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modules: BTreeMap<String, SkillStepModule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillStepModule {
+    pub path: String,
+    pub export: String,
 }
 
 impl From<&SkillAuthoringContext> for SkillAuthoringBrief {
@@ -329,7 +422,12 @@ impl From<&SkillAuthoringContext> for SkillAuthoringBrief {
                             name: entry.method.name,
                             description: entry.method.description,
                             input_schema: entry.method.input_schema,
+                            output_schema: entry.method.schemas.output_schema,
                             outputs: entry.method.outputs,
+                            packets: entry.method.packets,
+                            result_from: Vec::new(),
+                            steps: Vec::new(),
+                            modules: BTreeMap::new(),
                         })
                         .collect(),
                     eval_queries: inspected.eval_queries,
@@ -349,6 +447,7 @@ impl From<&SkillAuthoringContext> for SkillAuthoringBrief {
             target_exists: context.target_exists,
             target_files: context.target_files.clone(),
             target_metrics: context.target_metrics.clone(),
+            examples: Vec::new(),
             target,
             catalog_root: context.catalog_root.clone(),
             catalog_skills: context.catalog_skills.clone(),

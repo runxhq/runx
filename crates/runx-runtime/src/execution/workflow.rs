@@ -145,6 +145,20 @@ pub(crate) fn inherited_step_provenance(
                     }
                 }
             }
+            for binding in &step.output_bindings {
+                let Source::Input { path } = &binding.source else {
+                    continue;
+                };
+                let name = format!("outputs.{}", binding.at.join("."));
+                if let Some(input) = path.first() {
+                    inherit_provenance(parent, input, &name, &mut entries);
+                } else {
+                    entries.extend(parent.iter().map(|entry| runx_contracts::ProvenanceEntry {
+                        input: name.clone().into(),
+                        ..entry.clone()
+                    }));
+                }
+            }
             (step.id.clone(), entries)
         })
         .filter(|(_, entries)| !entries.is_empty())
@@ -176,6 +190,7 @@ pub(crate) fn bind_known_inputs(
 ) -> Result<Workflow, RuntimeError> {
     let input = JsonValue::Object(inputs.clone());
     for step in &mut workflow.steps {
+        bind_output_schemas(step, &input)?;
         step.bindings = bind_invoked(
             &step.id,
             &mut step.inputs,
@@ -235,6 +250,7 @@ pub(crate) fn bind_run_inputs(
         Source::Step { .. } | Source::Principal { .. } => None,
     };
     for step in &mut workflow.steps {
+        bind_output_schemas(step, &run_input)?;
         step.bindings = bind_invoked(
             &step.id,
             &mut step.inputs,
@@ -265,6 +281,59 @@ pub(crate) fn bind_run_inputs(
         }
     }
     Ok(workflow)
+}
+
+/// Bind a supplied schema as schema data, never as an output declaration:
+/// caller annotations named optional or packet cannot alter runx's contract.
+fn bind_output_schemas(step: &mut WorkflowStep, input: &JsonValue) -> Result<(), RuntimeError> {
+    if step.output_bindings.is_empty() {
+        return Ok(());
+    }
+    let mut waiting = Vec::new();
+    for binding in std::mem::take(&mut step.output_bindings) {
+        let Source::Input { path } = &binding.source else {
+            return Err(RuntimeError::step_failed(
+                step.id.clone(),
+                "output schemas read method inputs",
+            ));
+        };
+        let Some(schema) = value_at(input, path) else {
+            waiting.push(binding);
+            continue;
+        };
+        let mut schema = schema.clone();
+        if let JsonValue::Object(object) = &mut schema
+            && !object.contains_key("$id")
+        {
+            let digest = runx_contracts::canonical_json::canonical_digest(object)
+                .map_err(|error| RuntimeError::step_failed(step.id.clone(), error.to_string()))?;
+            object.insert(
+                "$id".to_owned(),
+                JsonValue::String(format!("urn:runx:schema:{digest}")),
+            );
+        }
+        let schema = JsonValue::Object(JsonObject::from([(
+            "allOf".to_owned(),
+            JsonValue::Array(vec![schema]),
+        )]));
+        let outputs = step.outputs.as_mut().ok_or_else(|| {
+            RuntimeError::step_failed(
+                step.id.clone(),
+                "output schema binding has no output declaration",
+            )
+        })?;
+        place(&step.id, outputs, &binding, Some(schema))?;
+    }
+    step.output_bindings = waiting;
+    if let Some(outputs) = &step.outputs {
+        runx_contracts::parse_output_contract(outputs).map_err(|error| {
+            RuntimeError::step_failed(
+                step.id.clone(),
+                format!("output schema is invalid: {error}"),
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// The id of the workspace the run runs in, as `$run.workspace_id` reads it:
@@ -376,7 +445,7 @@ pub(crate) fn bind_principals<'a>(
 /// Place every binding `invoked` resolves, last first so a list item left out
 /// never moves one still to place, and return the rest for the step to bind
 /// when it runs, each moved up past any item left out before it.
-fn bind_invoked(
+pub(super) fn bind_invoked(
     step_id: &str,
     values: &mut JsonObject,
     bindings: Vec<Binding>,
@@ -617,6 +686,7 @@ pub(crate) fn purchase_workflow(skill: &str, method: &str, inputs: &JsonObject) 
             artifacts: None,
             outputs: None,
             inputs: inputs.clone(),
+            output_bindings: Vec::new(),
             bindings: Vec::new(),
             act: None,
             context_skills: Vec::new(),
@@ -653,6 +723,7 @@ pub(crate) fn child_skill_steps(step: &WorkflowStep) -> Vec<Cow<'_, WorkflowStep
                 artifacts: None,
                 outputs: None,
                 inputs: JsonObject::new(),
+                output_bindings: Vec::new(),
                 bindings: Vec::new(),
                 act: None,
                 context_skills: Vec::new(),
@@ -1131,6 +1202,79 @@ mod tests {
     use runx_parser::{Operand, Workflow};
 
     use super::bind_run_inputs;
+
+    #[test]
+    fn a_supplied_output_schema_composes_without_binding_literal_values() -> Result<(), String> {
+        let source = r#"minimum_runx: 0.12.0
+methods:
+  run:
+    inputs:
+      schema: {description: The value's schema.}
+    steps:
+      - id: answer
+        agent: answer
+        outputs:
+          value:
+            anyOf: [$input.schema, {type: "null"}, {const: "$input.literal"}]
+"#;
+        // The schema a step checks its answer against is the method's to
+        // require or default: a method that leaves it out, or optional with
+        // no default, doesn't load.
+        for inputs in [
+            "",
+            "    inputs:\n      schema: {description: The value's schema., optional: true}\n",
+        ] {
+            let unrequired = source.replace(
+                "    inputs:\n      schema: {description: The value's schema.}\n",
+                inputs,
+            );
+            let refused = workflow(&unrequired)
+                .err()
+                .ok_or("an unrequired schema loads")?;
+            assert!(
+                refused.contains("must require schema or give it a default"),
+                "{refused}"
+            );
+        }
+        for inputs in [
+            serde_json::json!({"schema": "an object"}),
+            serde_json::json!({"schema": {"type": "not-a-type"}}),
+        ] {
+            assert!(
+                bind_run_inputs(workflow(source)?, &object(inputs), None, "run", None).is_err()
+            );
+        }
+        for schema in [serde_json::json!(true), serde_json::json!(false)] {
+            let parsed = workflow(source)?;
+            assert_eq!(parsed.steps[0].output_bindings.len(), 1);
+            let bound = bind_run_inputs(
+                parsed,
+                &object(serde_json::json!({"schema": schema})),
+                None,
+                "run",
+                None,
+            )
+            .map_err(|error| error.to_string())?;
+            let output = runx_contracts::parse_output_contract(
+                bound.steps[0].outputs.as_ref().ok_or("outputs")?,
+            )
+            .map_err(|error| error.to_string())?;
+            let value = JsonValue::Object(object(serde_json::json!({"value":{"kept":true}})));
+            assert_eq!(
+                runx_contracts::validate_output_value(Some(&output), &value).is_ok(),
+                schema == serde_json::json!(true)
+            );
+            for value in [
+                serde_json::json!({"value": null}),
+                serde_json::json!({"value":"$input.literal"}),
+            ] {
+                let value = JsonValue::Object(object(value));
+                runx_contracts::validate_output_value(Some(&output), &value)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
+    }
 
     fn workflow(source: &str) -> Result<Workflow, String> {
         super::testing::method_workflow("bindings", source)

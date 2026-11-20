@@ -1,0 +1,51 @@
+name: sets-aside-a-quote-for-a-missing-field
+inputs:
+  content: Invoice INV-105. Customer Northstar. The due date is not stated.
+  source_id: document:invoice-105
+  objective: Extract the invoice id, customer and due date. Do not infer missing fields.
+  schema:
+    type: object
+    required:
+    - invoice_id
+    - customer
+    - due_date
+    additionalProperties: false
+    properties:
+      invoice_id:
+        type: string
+      customer:
+        type: string
+      due_date:
+        type:
+        - string
+        - 'null'
+host:
+  answers:
+    extract:
+      extraction:
+        value:
+          invoice_id: INV-105
+          customer: Northstar
+          due_date: null
+        citations:
+        - pointer: /invoice_id
+          quote: INV-105
+        - pointer: /customer
+          quote: Northstar
+        - pointer: /due_date
+          quote: The due date is not stated.
+        missing_fields: []
+expect:
+  status: sealed
+  step_outputs:
+    finalize:
+      subset:
+        structured_extraction_result:
+          decision: ready
+          citations:
+          - pointer: /invoice_id
+            quote: INV-105
+          - pointer: /customer
+            quote: Northstar
+          missing_fields:
+          - /due_date

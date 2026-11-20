@@ -127,9 +127,6 @@ pub struct AgentToolUse {
     pub id: String,
     pub name: String,
     pub input: JsonValue,
-    /// What the provider returned with this call and needs back when the call
-    /// is replayed (Gemini's thought signature); opaque to the loop.
-    pub replay: Option<serde_json::Value>,
 }
 
 /// A tool result fed back to the model on the next round.
@@ -147,7 +144,7 @@ pub enum AgentTurn {
     /// ordinary tool results never get this role, even when they claim it.
     System(String),
     User(String),
-    AssistantToolUses(Vec<AgentToolUse>),
+    Assistant(ModelReply),
     ToolResults(Vec<AgentToolResult>),
 }
 
@@ -167,6 +164,10 @@ pub struct CallUsage {
 /// it, and what the model wrote and the provider says of it.
 #[derive(Clone, Debug, Default)]
 pub struct ModelReply {
+    /// The original provider response content, opaque to the loop. Its
+    /// adapter restores it alongside the calls, without losing continuation
+    /// data or reconstructing source strings from parsed arguments.
+    pub replay: Option<serde_json::Value>,
     pub tool_uses: Vec<AgentToolUse>,
     pub usage: Option<CallUsage>,
     /// What the model wrote beside its calls, when it wrote anything.
@@ -296,6 +297,16 @@ pub(crate) fn timed_out(error: &crate::http::RuntimeHttpError) -> Option<Runtime
     })
 }
 
+pub(crate) fn model_transport_failed(
+    endpoint: &str,
+    error: crate::http::RuntimeHttpError,
+) -> RuntimeError {
+    if matches!(error, crate::http::RuntimeHttpError::ModelRequestRecord) {
+        return provider_failed(error.to_string());
+    }
+    timed_out(&error).unwrap_or_else(|| provider_unavailable(format!("{endpoint}: {error}")))
+}
+
 /// A provider that couldn't be reached now, which the driver asks again.
 pub(crate) fn provider_unavailable(detail: impl Into<String>) -> RuntimeError {
     RuntimeError::ModelUnavailable {
@@ -350,6 +361,16 @@ pub trait ToolExecutor {
     fn admitted_tool_name(&self, tool: &str) -> Option<String>;
 
     fn execute(&mut self, tool: &str, input: &JsonValue) -> Result<ToolOutcome, RuntimeError>;
+
+    /// The tool that can forward a completed result, if offered this round.
+    fn forward_tool(&self) -> Option<&str> {
+        None
+    }
+
+    /// Resolve the completion to the value checked by the output contract.
+    fn complete(&mut self, _tool: &str, input: &JsonValue) -> Result<JsonValue, String> {
+        Ok(input.clone())
+    }
 
     /// Hold what the loop's next call to its model can cost, at most
     /// `most_micro_usd`, before it's sent: refused when the run can't cover
@@ -413,13 +434,21 @@ impl Meter<'_> {
                 // The first of the person's turns is the prompt's own.
                 AgentTurn::User(text) if opening.is_none() => opening = Some(text.len()),
                 AgentTurn::User(text) => rounds += text.len(),
-                AgentTurn::AssistantToolUses(uses) => {
-                    rounds += uses
-                        .iter()
-                        .map(|tool_use| {
-                            tool_use.id.len() + tool_use.name.len() + json(&tool_use.input)
-                        })
-                        .sum::<usize>();
+                // A reply goes back as its provider returned it, when it
+                // can be, text and reasoning included.
+                AgentTurn::Assistant(reply) => {
+                    rounds += reply.replay.as_ref().map_or_else(
+                        || {
+                            reply
+                                .tool_uses
+                                .iter()
+                                .map(|tool_use| {
+                                    tool_use.id.len() + tool_use.name.len() + json(&tool_use.input)
+                                })
+                                .sum::<usize>()
+                        },
+                        |replay| serde_json::to_string(replay).map_or(0, |text| text.len()),
+                    );
                 }
                 AgentTurn::ToolResults(results) => {
                     rounds += results
@@ -511,6 +540,7 @@ impl Meter<'_> {
             cost_micro_usd,
             cost_is_most,
             sent: Some(sent),
+            request: None,
         }
     }
 }
@@ -595,7 +625,7 @@ impl From<ModelMeterError> for TurnStop {
 /// turn, or fails closed if every attempt is empty. Each reply is asked for as
 /// [`answered`] asks. Every call counts in `model_calls`, and its usage joins
 /// `usage`, which a call that reports none leaves at none.
-fn next_tool_uses_resilient<M, T>(
+fn next_reply_resilient<M, T>(
     (model, executor): (&M, &mut T),
     tools: &AgentToolNameMap,
     transcript: &[AgentTurn],
@@ -603,7 +633,7 @@ fn next_tool_uses_resilient<M, T>(
     ask: &ModelAsk,
     (model_calls, usage): (&mut u32, &mut Option<CallUsage>),
     meter: &Meter<'_>,
-) -> Result<Vec<AgentToolUse>, TurnStop>
+) -> Result<ModelReply, TurnStop>
 where
     M: ModelCaller + ?Sized,
     T: ToolExecutor + ?Sized,
@@ -619,7 +649,7 @@ where
             meter,
         )?;
         if !reply.tool_uses.is_empty() {
-            return Ok(reply.tool_uses);
+            return Ok(reply);
         }
     }
     Err(TurnStop::EmptyTurns)
@@ -804,12 +834,25 @@ where
     let mut seen_tool_call_ids = BTreeSet::new();
 
     for round in 1..=config.max_rounds {
-        let offered = executor.tools().clone();
+        let current_tools = executor.tools().clone();
+        let offered = if round == config.max_rounds {
+            let final_tools = current_tools.filtered(|name| is_completion(config, executor, name));
+            if round > 1 {
+                transcript.push(AgentTurn::User(format!(
+                    "The tool results above are the evidence for your answer. Your work round is over. Submit the final answer now through {}. If the evidence is incomplete, give the best answer its limits support.",
+                    config.final_result_tool
+                )));
+            }
+            final_tools
+        } else {
+            current_tools
+        };
         let completion_required = round == config.max_rounds
             || matches!(offered.definitions(), [tool] if tool.name == config.final_result_tool);
         let ask = ModelAsk {
             output_tokens: config.limits.output_tokens,
-            required_tool: completion_required.then(|| config.final_result_tool.clone()),
+            required_tool: (completion_required && executor.forward_tool().is_none())
+                .then(|| config.final_result_tool.clone()),
         };
         let meter = Meter {
             model: &config.model,
@@ -817,7 +860,7 @@ where
             pricing: config.pricing,
             parts,
         };
-        let uses = match next_tool_uses_resilient(
+        let reply = match next_reply_resilient(
             (model, executor),
             &offered,
             &transcript,
@@ -830,7 +873,7 @@ where
             (&mut model_calls, &mut usage),
             &meter,
         ) {
-            Ok(uses) => uses,
+            Ok(reply) => reply,
             Err(TurnStop::OverLimit(reason)) => {
                 return Err(AgentLoopFailure::new(
                     AgentLoopFailureReason::CostLimitExceeded,
@@ -910,6 +953,7 @@ where
                 ));
             }
         };
+        let uses = reply.tool_uses.clone();
         let mut round_ids = BTreeSet::new();
         // A call the provider's protocol can't be answered on, with no id, an
         // id already used, or input that isn't an object, ends the run.
@@ -934,7 +978,7 @@ where
             ));
         }
         seen_tool_call_ids.extend(round_ids.into_iter().map(str::to_owned));
-        transcript.push(AgentTurn::AssistantToolUses(uses.clone()));
+        transcript.push(AgentTurn::Assistant(reply));
         // The whole batch is admitted before any of it runs, so no call has
         // effects a later call's refusal would strand. A batch that can't be
         // admitted whole runs nothing: each of its calls is answered with why,
@@ -972,10 +1016,28 @@ where
         let mut results = Vec::with_capacity(uses.len());
         let mut guidance = Vec::new();
         for (use_, admitted_name) in uses.iter().zip(admitted_names) {
-            if use_.name == config.final_result_tool {
-                if let Err(error) = validate_final_result(config, &use_.input) {
+            if is_completion(config, executor, &use_.name) {
+                let value = match executor.complete(&use_.name, &use_.input) {
+                    Ok(value) => value,
+                    Err(reason) => {
+                        tool_executions.push(AgentToolExecutionTrace {
+                            tool: use_.name.clone(),
+                            status: "failure".to_owned(),
+                            receipt_id: None,
+                            resolution_kind: Some("completion_source_refused".to_owned()),
+                            rule: None,
+                        });
+                        results.push(AgentToolResult {
+                            tool_use_id: use_.id.clone(),
+                            content: reason,
+                            is_error: true,
+                        });
+                        continue;
+                    }
+                };
+                if let Err(error) = validate_final_result(config, &value) {
                     tool_executions.push(AgentToolExecutionTrace {
-                        tool: config.final_result_tool.clone(),
+                        tool: use_.name.clone(),
                         status: "failure".to_owned(),
                         receipt_id: None,
                         resolution_kind: Some("output_contract_failed".to_owned()),
@@ -991,7 +1053,7 @@ where
                     continue;
                 }
                 return Ok(AgentLoopEnd {
-                    answer: Some(use_.input.clone()),
+                    answer: Some(value),
                     telemetry: telemetry(
                         round,
                         model_calls,
@@ -1123,6 +1185,14 @@ struct BatchRefusal {
     unrecognized: bool,
 }
 
+fn is_completion<T: ToolExecutor + ?Sized>(
+    config: &AgentLoopConfig,
+    executor: &T,
+    tool: &str,
+) -> bool {
+    tool == config.final_result_tool || executor.forward_tool() == Some(tool)
+}
+
 /// The tool each call of `uses` runs, or why the batch runs nothing: the
 /// final result goes on its own, after the calls it depends on have
 /// returned, and every call names a tool the turn offers.
@@ -1135,12 +1205,15 @@ fn admit_batch<T: ToolExecutor + ?Sized>(
     if completion_required
         && uses
             .iter()
-            .any(|use_| use_.name != config.final_result_tool)
+            .any(|use_| !is_completion(config, executor, &use_.name))
     {
         return Err(BatchRefusal {
             reason: format!(
                 "This round only accepts {}. Nothing in this batch ran.",
-                config.final_result_tool
+                executor.forward_tool().map_or_else(
+                    || config.final_result_tool.clone(),
+                    |forward| format!("{} or {forward}", config.final_result_tool),
+                )
             ),
             unrecognized: false,
         });
@@ -1148,7 +1221,7 @@ fn admit_batch<T: ToolExecutor + ?Sized>(
     if uses.len() > 1
         && uses
             .iter()
-            .any(|use_| use_.name == config.final_result_tool)
+            .any(|use_| is_completion(config, executor, &use_.name))
     {
         return Err(BatchRefusal {
             reason: format!(
@@ -1161,8 +1234,8 @@ fn admit_batch<T: ToolExecutor + ?Sized>(
     let mut admitted = Vec::with_capacity(uses.len());
     let mut unknown = Vec::new();
     for use_ in uses {
-        if use_.name == config.final_result_tool {
-            admitted.push(config.final_result_tool.clone());
+        if is_completion(config, executor, &use_.name) {
+            admitted.push(use_.name.clone());
         } else if let Some(name) = executor.admitted_tool_name(&use_.name) {
             admitted.push(name);
         } else {
@@ -1317,6 +1390,7 @@ mod tests {
     /// A reply that reports no usage, as a fake's replies are.
     fn unmetered(tool_uses: Vec<AgentToolUse>) -> ModelReply {
         ModelReply {
+            replay: None,
             tool_uses,
             ..ModelReply::default()
         }
@@ -1372,7 +1446,6 @@ mod tests {
             id: "call-1".to_owned(),
             name: "noop".to_owned(),
             input: JsonValue::Object(Default::default()),
-            replay: None,
         };
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
@@ -1444,7 +1517,6 @@ mod tests {
                 id: "final-alone".to_owned(),
                 name: FINAL.to_owned(),
                 input: done_payload(),
-                replay: None,
             }]))
         }
     }
@@ -1458,7 +1530,6 @@ mod tests {
             id: "call-1".to_owned(),
             name: "noop".to_owned(),
             input: JsonValue::Object(Default::default()),
-            replay: None,
         };
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
@@ -1479,7 +1550,6 @@ mod tests {
                     id: "final".to_owned(),
                     name: FINAL.to_owned(),
                     input: done_payload(),
-                    replay: None,
                 },
             ],
             vec![
@@ -1488,7 +1558,6 @@ mod tests {
                     id: "unknown".to_owned(),
                     name: "not_offered".to_owned(),
                     input: JsonValue::Object(Default::default()),
-                    replay: None,
                 },
             ],
         ] {
@@ -1551,14 +1620,12 @@ mod tests {
                     id: "f".to_owned(),
                     name: FINAL.to_owned(),
                     input: done_payload(),
-                    replay: None,
                 }]))
             } else {
                 Ok(unmetered(vec![AgentToolUse {
                     id: "t1".to_owned(),
                     name: "pay".to_owned(),
                     input: JsonValue::Object(Default::default()),
-                    replay: None,
                 }]))
             }
         }
@@ -1693,7 +1760,6 @@ mod tests {
                     id: format!("final-{call}"),
                     name: FINAL.to_owned(),
                     input,
-                    replay: None,
                 }]))
             }
         }
@@ -1801,7 +1867,6 @@ mod tests {
                     id: format!("final-{call}"),
                     name: FINAL.to_owned(),
                     input,
-                    replay: None,
                 }]))
             }
         }
@@ -1923,7 +1988,6 @@ mod tests {
                     id: format!("x{calls}"),
                     name: "noop".to_owned(),
                     input: JsonValue::Object(Default::default()),
-                    replay: None,
                 }]))
             }
         }
@@ -2034,14 +2098,12 @@ mod tests {
                         id: "f".to_owned(),
                         name: FINAL.to_owned(),
                         input: done_payload(),
-                        replay: None,
                     }]))
                 } else {
                     Ok(unmetered(vec![AgentToolUse {
                         id: "t1".to_owned(),
                         name: "pay".to_owned(),
                         input: JsonValue::Object(Default::default()),
-                        replay: None,
                     }]))
                 }
             }
@@ -2106,7 +2168,6 @@ mod tests {
             id: id.to_owned(),
             name: "pay".to_owned(),
             input: JsonValue::Object(Default::default()),
-            replay: None,
         }
     }
 
@@ -2115,12 +2176,12 @@ mod tests {
             id: "f".to_owned(),
             name: FINAL.to_owned(),
             input: done_payload(),
-            replay: None,
         }
     }
 
     fn metered(tool_uses: Vec<AgentToolUse>, input_tokens: u64, output_tokens: u64) -> ModelReply {
         ModelReply {
+            replay: None,
             tool_uses,
             usage: Some(CallUsage {
                 input_tokens,
@@ -2442,7 +2503,6 @@ mod tests {
                     id: "unknown".to_owned(),
                     name: SENSITIVE_MARKER.to_owned(),
                     input: JsonValue::Object(Default::default()),
-                    replay: None,
                 }]))
             }
         }
@@ -2611,7 +2671,6 @@ mod tests {
                 id: format!("c{executed}"),
                 name: name.to_owned(),
                 input,
-                replay: None,
             }]))
         }
     }
@@ -2689,7 +2748,6 @@ mod tests {
             id: "done".to_owned(),
             name: FINAL.to_owned(),
             input: JsonValue::Object(Default::default()),
-            replay: None,
         }]))
     }
 

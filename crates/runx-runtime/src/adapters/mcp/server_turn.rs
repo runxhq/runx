@@ -110,11 +110,12 @@ pub(super) fn turn_tools(runs: &McpTurnRuns) -> Vec<McpServerTool> {
         (
             McpTurnAction::Complete,
             "turn_complete",
-            "End an open turn with its output, which must match the turn's output schema, or with a failure and its reason when the act cannot be done; the run continues. A turn that requires something of its agent harness ends with `requirements` naming each one its agent harness met, or fails with `unsupported_requirement` naming the one it can't. A turn whose calls have not settled cannot end.",
+            "End an open turn with output, from a completed call of this turn as call:<index>, or with a failure and its reason. The output must match the turn's schema either way. A turn that requires something of its agent harness ends with `requirements` naming each one its agent harness met, or fails with `unsupported_requirement` naming the one it can't. A turn whose calls have not settled cannot end.",
             fields(
                 &[turn()],
                 &[
                     ("output", any_object_schema()),
+                    ("from", string_schema()),
                     ("requirements", requirements_schema()),
                     (
                         "failure",
@@ -262,11 +263,20 @@ pub(super) fn execute_mcp_turn_tool(
                 .map_err(|error| error.to_string())
         }),
         McpTurnAction::Complete => text(&arguments, "turn").and_then(|turn| {
-            let ended = match (arguments.get("output"), arguments.get("failure")) {
-                (Some(_), None) => {
+            let ended = match (arguments.get("output"), arguments.get("from"), arguments.get("failure")) {
+                (Some(_), None, None) | (None, Some(_), None) => {
                     let met = requirements(&arguments)?;
+                    let completion = if arguments.contains_key("output") {
+                        runx_contracts::TurnOutput::Value { output: object(&arguments, "output")? }
+                    } else {
+                        runx_contracts::TurnOutput::Call { from: text(&arguments, "from")?.to_owned().into() }
+                    };
+                    let calls = if arguments.contains_key("from") {
+                        session.status(turn).map_err(|error| error.to_string())?.calls
+                    } else { Vec::new() };
+                    let output = crate::execution::engine::turn::completion_output(completion, &calls)?;
                     let mut answer = crate::execution::outcome::with_met_requirements(
-                        JsonValue::Object(object(&arguments, "output")?),
+                        JsonValue::Object(output),
                         &met,
                     )?;
                     // The answer records the client that gave it, as its
@@ -279,13 +289,13 @@ pub(super) fn execute_mcp_turn_tool(
                     };
                     session.complete(turn, answer)
                 }
-                (None, Some(_)) if arguments.contains_key("requirements") => {
+                (None, None, Some(_)) if arguments.contains_key("requirements") => {
                     return Err(
                         "a failed turn names what its agent harness couldn't meet in failure.unsupported_requirement, not requirements"
                             .to_owned(),
                     );
                 }
-                (None, Some(_)) => {
+                (None, None, Some(_)) => {
                     let failure = object(&arguments, "failure")?;
                     let unsupported = failure
                         .get("unsupported_requirement")
@@ -293,7 +303,7 @@ pub(super) fn execute_mcp_turn_tool(
                         .transpose()?;
                     session.fail(turn, text(&failure, "reason")?, unsupported)
                 }
-                _ => return Err("turn_complete takes its output or a failure, not both".to_owned()),
+                _ => return Err("turn_complete takes exactly one of output, from and failure".to_owned()),
             };
             ended
                 .map(|result| {

@@ -44,6 +44,23 @@ impl AgentToolNameMap {
         &self.definitions
     }
 
+    pub(super) fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
+        Self {
+            definitions: self
+                .definitions
+                .iter()
+                .filter(|definition| keep(&definition.name))
+                .cloned()
+                .collect(),
+            real_by_wire: self
+                .real_by_wire
+                .iter()
+                .filter(|(_, real)| keep(real))
+                .map(|(wire, real)| (wire.clone(), real.clone()))
+                .collect(),
+        }
+    }
+
     pub fn real_name(&self, wire: &str) -> Option<&str> {
         self.real_by_wire.get(wire).map(String::as_str)
     }

@@ -55,6 +55,7 @@ pub mod skill_authoring;
 pub mod skill_inspection;
 pub mod skill_output;
 pub mod source_packet;
+pub mod test_fixture;
 pub mod tools;
 pub mod verdict;
 pub mod views;
@@ -119,7 +120,7 @@ pub use host_protocol::{
     QuestionOption, RESERVED_ANSWER_FIELDS, ResolutionRequest, ResolutionResponse, RetryResend,
     SkillAllowance, SkillManual, TURN_READ_PAGE_CHARS, TurnAllowance, TurnArtifactView,
     TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnFile,
-    TurnInvocation, TurnLoad, TurnLoadView, TurnLocator, TurnProfiles, TurnReadPage,
+    TurnInvocation, TurnLoad, TurnLoadView, TurnLocator, TurnOutput, TurnProfiles, TurnReadPage,
     TurnRequirement, TurnStatus, TurnTool, TurnUsage, TurnUsageCall, TurnView, TurnViewEnvelope,
     check_answer,
 };
@@ -151,7 +152,7 @@ pub use native_packets::{
     ReceiptProofVerification, ReceiptQuery, ReceiptQuerySchema, ReceiptQuerySource,
     ReceiptQueryVerification, ReceiptRead, ReceiptReadSchema, ReceiptReadStatus,
     RegistryInspection, RegistrySearchPacket, RunContext, RunList, RunListEntry, RunListSchema,
-    RuntimeSealPending, RunxProcess, TerminalSize, UnreadableRun,
+    RuntimeSealPending, RunxProcess, TerminalSize, TextEdit, TextReplacement, UnreadableRun,
 };
 pub use native_packets::{
     StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend, StoreConflictStatus,
@@ -249,8 +250,9 @@ pub use skill_authoring::{
     SKILL_VALIDATION_RESULT_SCHEMA, SkillApplyResult, SkillApplyResultSchema, SkillApplyVerdict,
     SkillAuthoringBrief, SkillAuthoringContext, SkillAuthoringMode, SkillCatalogEntry,
     SkillChangeBundle, SkillChangeBundleSchema, SkillChangeDecision, SkillChangeDraft,
-    SkillChangeDraftSchema, SkillFileWrite, SkillMethodBrief, SkillPackageDelta, SkillPackageFile,
-    SkillPackageMetrics, SkillTargetBrief, SkillValidation, SkillValidationCheck,
+    SkillChangeDraftSchema, SkillFileChanges, SkillFileEdit, SkillFileWrite, SkillMethodBrief,
+    SkillPackageDelta, SkillPackageFile, SkillPackageMetrics, SkillRegression, SkillReproduction,
+    SkillStepModule, SkillTargetBrief, SkillTestWrite, SkillValidation, SkillValidationCheck,
     SkillValidationCheckStatus, SkillValidationResult, SkillValidationResultSchema,
     SkillValidationSchema, SkillValidationVerdict,
 };

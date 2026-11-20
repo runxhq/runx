@@ -137,6 +137,9 @@ pub enum RunEventFact {
     Started {
         skill: NonEmptyString,
         method: NonEmptyString,
+        /// What the admitted method says it does, when declared.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<NonEmptyString>,
         /// What started it: the source-tree digest each of its binaries
         /// reports.
         implementation: RunImplementation,

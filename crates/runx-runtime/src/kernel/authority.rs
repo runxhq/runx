@@ -241,6 +241,7 @@ mod tests {
             artifacts: None,
             outputs: None,
             inputs: runx_contracts::JsonObject::new(),
+            output_bindings: Vec::new(),
             bindings: Vec::new(),
             act: None,
             context_skills: Vec::new(),

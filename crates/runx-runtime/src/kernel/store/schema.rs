@@ -13,9 +13,11 @@ const APPLICATION_ID: i64 = 0x5255_4e4b;
 /// a store holds goes on under any runx that keeps its version, and the
 /// corpus of stored runs (`runx-cli/tests/corpus`) holds every build to it.
 /// 0.12 raised it from 2 when `kernel_streams` and its `kind` became
-/// `kernel_keys` and `stream`, and from 3 when `kernel_receipts` indexed
-/// each receipt by its id. A store from an earlier runx is never read.
-pub const STORE_VERSION: i64 = 4;
+/// `kernel_keys` and `stream`, from 3 when `kernel_receipts` indexed each
+/// receipt by its id, and from 4 when a run's start kept its method's
+/// description and a model call its exact request. A store from an earlier
+/// runx is never read.
+pub const STORE_VERSION: i64 = 5;
 
 /// `sequence` is the store's commit order: one number per event across every
 /// stream, assigned at commit, so it only grows and no two events share one.
