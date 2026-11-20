@@ -19,6 +19,7 @@ mod records;
 mod schedule;
 mod state;
 mod store;
+mod today;
 mod view;
 mod webhooks;
 
@@ -39,6 +40,7 @@ pub use state::{
     Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
     Status,
 };
+pub use today::today_part;
 pub use view::{Host, Trouble, loop_view, loops_view};
 
 use runx_runtime::orchestrator::LocalOrchestrator;

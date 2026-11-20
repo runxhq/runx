@@ -500,6 +500,15 @@ export type CatalogTrustContract = {
   readonly trust: TrustTierContract;
 };
 
+/** What a run told the person. */
+export type ChangedContract = {
+  readonly at: string;
+  readonly loop: string;
+  readonly run: string;
+  readonly text: string;
+  readonly workspace: string;
+};
+
 /** One file a change makes: its path and diff, and the digests of what it held and holds. */
 export type ChangedFileContract = {
   readonly after_digest?: string;
@@ -956,6 +965,16 @@ export type DataValueValidationContract = {
   readonly valid: boolean;
 };
 
+/** The day's counts: requests waiting, runs working now, things not ready, loops failing, loops overdue, and runs that ended today. */
+export type DayTallyContract = {
+  readonly failing: number;
+  readonly overdue: number;
+  readonly ran: number;
+  readonly running: number;
+  readonly unready: number;
+  readonly waiting: number;
+};
+
 export type DecisionContract = {
   readonly choice: DecisionChoiceContract;
   readonly decision_id: string;
@@ -1211,6 +1230,17 @@ export type FailingContract = {
   readonly since: string;
   readonly what: FailingWhatContract;
   readonly why: string;
+};
+
+/** A loop whose wakes fail, or that couldn't run. */
+export type FailingLoopContract = {
+  /** Failures, or couldn't-runs, in a row. */
+  readonly in_a_row: number;
+  readonly loop: string;
+  /** When it's tried again. */
+  readonly retry_at?: string;
+  readonly why: string;
+  readonly workspace: string;
 };
 
 /** What of a loop fails, beside a wake it couldn't run, which its state says. */
@@ -1802,6 +1832,13 @@ export type LoopFileViewContract = {
   readonly wakes_on?: readonly TriggerContract[];
 };
 
+/** A message the person sent a loop. */
+export type LoopMessageContract = {
+  readonly at: string;
+  readonly by: ActorContract;
+  readonly text: string;
+};
+
 /** Something a run told the person, with the action it offers. */
 export type LoopNoticeContract = {
   readonly action?: ActionContract;
@@ -2079,6 +2116,14 @@ export type ModelCallUsageContract = {
   readonly cached_input_tokens?: number;
   readonly input_tokens: number;
   readonly output_tokens: number;
+};
+
+export type NextWakeContract = {
+  readonly at: string;
+  readonly kind: WakeKindContract;
+  readonly loop: string;
+  readonly what: string;
+  readonly workspace: string;
 };
 
 export type NoAuthContract = {};
@@ -2386,6 +2431,16 @@ export type OutputFieldContract = {
   readonly optional?: boolean;
   readonly packet?: string;
   readonly [key: string]: unknown;
+};
+
+/** A loop that was due and hasn't woken. */
+export type OverdueContract = {
+  readonly due: string;
+  readonly loop: string;
+  /** The events waiting in its inbox. */
+  readonly queued: number;
+  readonly why: string;
+  readonly workspace: string;
 };
 
 /** One eval: a prompt, and what the work it asks for should produce. */
@@ -3681,6 +3736,8 @@ export type ScheduleLaneContract = {
   readonly couldnt?: readonly CouldntRunContract[];
   /** Whether a feed or a webhook can wake it at any time while it runs. */
   readonly listens: boolean;
+  /** The messages the person sent it in the range, oldest first. */
+  readonly messages?: readonly LoopMessageContract[];
   readonly name: string;
   readonly state: LoopStateNameContract;
   /** Its wakes that started in the range or were still open in it, oldest first. */
@@ -4297,6 +4354,32 @@ export type TestBasisContract = {
 /** Who ran a version's tests. */
 export type TestedByContract = "registry" | "publisher";
 
+/** `runx://today`: the person's day, at `now`. */
+export type TodayViewContract = {
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** What runs told the person since they last looked, newest first. */
+  readonly changed: readonly ChangedContract[];
+  readonly failing: readonly FailingLoopContract[];
+  /** Each loop's next wake, soonest first. */
+  readonly next: readonly NextWakeContract[];
+  readonly now: string;
+  readonly overdue: readonly OverdueContract[];
+  /** Changes and new loops runs proposed, waiting on the person's answer. */
+  readonly proposals: readonly WaitingProposalContract[];
+  readonly schema: TodayViewSchemaContract;
+  /** What the person has seen up to: what changed after it is new to them. */
+  readonly seen_through?: string;
+  readonly tally: DayTallyContract;
+  /** What a loop needs that isn't there: its model, a connection. */
+  readonly unready: readonly UnreadyContract[];
+  /** Each run that waits on the person, its requests together, oldest first. */
+  readonly waiting: readonly WaitingRunContract[];
+};
+
+export type TodayViewSchemaContract = "runx.today.v1";
+
 export type ToolCommandInputModeContract = "args" | "stdin" | "none";
 
 /** A tool: a named process that declares its interface the way a method does. */
@@ -4607,6 +4690,19 @@ export type UnreadableRunContract = {
   readonly updated_at: string;
 };
 
+/** Something loops need that isn't there. */
+export type UnreadyContract = {
+  /** The loops it stops, `<workspace>/<loop>` each. */
+  readonly loops: readonly string[];
+  /** The model, or the connection, `<connector>/<instance>`. */
+  readonly name: string;
+  readonly since: string;
+  readonly what: UnreadyWhatContract;
+  readonly why: string;
+};
+
+export type UnreadyWhatContract = "model" | "connection";
+
 /** Whether an exact subject meets a fixed set of checks it didn't choose, each check answered, with the evidence the evaluator obtained itself. */
 export type VerdictContract = {
   /** One answer per check. Every answer stays visible, even when one failure already decides the whole. */
@@ -4649,6 +4745,34 @@ export type WaitedRequestContract = {
   readonly address: string;
   readonly request: ResolutionRequestContract;
   readonly request_digest: string;
+};
+
+export type WaitingProposalContract = {
+  readonly loop: string;
+  readonly proposal: LoopProposalContract;
+  readonly workspace: string;
+};
+
+/** One request a run waits on the person for, in full. */
+export type WaitingRequestContract = {
+  /** What the model wrote in the round that asked, when a model asked. */
+  readonly said?: string;
+  /** When the run began waiting on it. */
+  readonly since: string;
+  /** The calls before it in its round or its step, oldest first. */
+  readonly trail?: readonly RunCallContract[];
+  readonly waited: WaitedRequestContract;
+};
+
+/** A run that waits on the person. */
+export type WaitingRunContract = {
+  /** The loop it's a run of; absent for a run started outside any loop. */
+  readonly loop?: string;
+  readonly method: string;
+  readonly requests: readonly WaitingRequestContract[];
+  readonly run: string;
+  readonly skill: string;
+  readonly workspace: string;
 };
 
 /** What a run waits on. */

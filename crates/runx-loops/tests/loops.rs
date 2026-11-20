@@ -11,6 +11,7 @@ use runx_contracts::views::{
 };
 use runx_loops::{
     Ending, Host, LoopName, Loops, Range, Status, Trouble, Waiting, loop_view, schedule_lanes,
+    today_part,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
 
@@ -440,6 +441,27 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         let (_, mut lanes) = schedule_lanes(loops, "work", day)?;
         Ok(lanes.remove(0))
     };
+    // The person's day has both runs waiting on them, under their loop,
+    // each request whole with when it began waiting.
+    let today = today_part(
+        &loops,
+        "work",
+        &off(),
+        day,
+        None,
+        start + Duration::seconds(15),
+    )?;
+    let asked: Vec<_> = today
+        .waiting
+        .iter()
+        .map(|waiting| (waiting.loop_name.as_deref(), waiting.requests.len()))
+        .collect();
+    assert_eq!(asked, [(Some("asking"), 1), (Some("asking"), 1)]);
+    assert!(matches!(
+        today.waiting[0].requests[0].waited.request,
+        runx_contracts::ResolutionRequest::Approval { .. }
+    ));
+    assert_eq!(today.tally.waiting, 2);
     let waiting = lane(&loops)?;
     assert_eq!(waiting.wakes[0].open, Some(WaitsOn::Person));
     assert!(waiting.wakes[0].waiting_since.is_some());
@@ -489,6 +511,11 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         .collect();
     assert_eq!(said, [(Some(run.as_str()), "approved", &kam())]);
     assert!(root.join("told.txt").exists());
+    // Answered, only the person's own run waits, and the wake ran.
+    let today = today_part(&loops, "work", &off(), day, None, Utc::now())?;
+    assert_eq!(today.waiting.len(), 1);
+    assert_eq!(today.waiting[0].run.as_str(), person_run.as_str());
+    assert_eq!(today.tally.ran, 1);
     Ok(())
 }
 

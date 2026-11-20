@@ -107,6 +107,28 @@ impl Loops {
         Ok(events)
     }
 
+    /// Each event of loop `name`'s inbox, in order, with when it committed.
+    pub(crate) fn each_inbox(
+        &self,
+        name: &LoopName,
+        mut each: impl FnMut(&str, InboxEvent),
+    ) -> Result<(), LoopError> {
+        let keys = Keys::of(name);
+        let mut after = 0;
+        loop {
+            let page = self.streams.read_after(&keys.inbox, after, PAGE)?;
+            let Some(last) = page.last() else {
+                return Ok(());
+            };
+            after = last.version;
+            for record in page {
+                let event: InboxEvent = join(&record.event_type, from_store(&record.data)?)
+                    .map_err(|error| LoopError::json("reading a loop's inbox", &error))?;
+                each(&record.committed_at, event);
+            }
+        }
+    }
+
     /// The inbox's version: how many events it holds.
     pub(crate) fn inbox_version(&self, name: &LoopName) -> Result<u64, LoopError> {
         Ok(self.streams.version(&Keys::of(name).inbox)?)

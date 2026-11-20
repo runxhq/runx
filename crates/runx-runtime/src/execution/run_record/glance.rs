@@ -20,8 +20,9 @@ pub struct RunGlance {
     pub model_calls: u32,
     /// What they used, summed.
     pub usage: ModelCallUsage,
-    /// When it began waiting on the person, while it does.
-    pub waiting_since: Option<String>,
+    /// Each request it waits on the person at now, by address, with when it
+    /// began waiting on it.
+    pub waiting: BTreeMap<String, String>,
     /// Each span it waited on the person and was answered, oldest first.
     pub waited: Vec<(String, String)>,
     /// The person's answers, oldest first.
@@ -46,6 +47,14 @@ pub enum Said {
     Retry(bool),
     /// An answer to a question or a turn.
     Answered,
+}
+
+impl RunGlance {
+    /// When it began waiting on the person, while it does.
+    #[must_use]
+    pub fn waiting_since(&self) -> Option<&String> {
+        self.waiting.values().min()
+    }
 }
 
 impl Said {
@@ -118,7 +127,7 @@ pub fn glance(
             }
         }
     }
-    glance.waiting_since = open.into_values().min();
+    glance.waiting = open;
     Ok(glance)
 }
 

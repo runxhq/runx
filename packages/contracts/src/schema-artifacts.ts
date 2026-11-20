@@ -2564,6 +2564,40 @@ export const runxSchemaArtifacts = {
         "title": "CatalogTrust",
         "type": "object"
       },
+      "Changed": {
+        "additionalProperties": false,
+        "description": "What a run told the person.",
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop",
+          "run",
+          "at",
+          "text"
+        ],
+        "title": "Changed",
+        "type": "object"
+      },
       "ChangedFile": {
         "additionalProperties": false,
         "description": "One file a change makes: its path and diff, and the digests of what it held and holds.",
@@ -3614,6 +3648,46 @@ export const runxSchemaArtifacts = {
         "title": "DataValueValidation",
         "type": "object"
       },
+      "DayTally": {
+        "additionalProperties": false,
+        "description": "The day's counts: requests waiting, runs working now, things not ready, loops failing, loops overdue, and runs that ended today.",
+        "properties": {
+          "failing": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "overdue": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ran": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "running": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unready": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "waiting": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "waiting",
+          "running",
+          "unready",
+          "failing",
+          "overdue",
+          "ran"
+        ],
+        "title": "DayTally",
+        "type": "object"
+      },
       "DecisionChoice": {
         "description": "The decisions a governed call can carry out.",
         "enum": [
@@ -4528,6 +4602,41 @@ export const runxSchemaArtifacts = {
           "why"
         ],
         "title": "Failing",
+        "type": "object"
+      },
+      "FailingLoop": {
+        "additionalProperties": false,
+        "description": "A loop whose wakes fail, or that couldn't run.",
+        "properties": {
+          "in_a_row": {
+            "description": "Failures, or couldn't-runs, in a row.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "retry_at": {
+            "description": "When it's tried again.",
+            "type": "string"
+          },
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop",
+          "why",
+          "in_a_row"
+        ],
+        "title": "FailingLoop",
         "type": "object"
       },
       "FailingWhat": {
@@ -6097,6 +6206,29 @@ export const runxSchemaArtifacts = {
         "title": "LoopFileView",
         "type": "object"
       },
+      "LoopMessage": {
+        "additionalProperties": false,
+        "description": "A message the person sent a loop.",
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "text"
+        ],
+        "title": "LoopMessage",
+        "type": "object"
+      },
       "LoopNotice": {
         "additionalProperties": false,
         "description": "Something a run told the person, with the action it offers.",
@@ -6869,6 +7001,39 @@ export const runxSchemaArtifacts = {
           "output_tokens"
         ],
         "title": "ModelCallUsage",
+        "type": "object"
+      },
+      "NextWake": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeKind"
+          },
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "what": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop",
+          "at",
+          "kind",
+          "what"
+        ],
+        "title": "NextWake",
         "type": "object"
       },
       "NoAuth": {
@@ -7818,6 +7983,42 @@ export const runxSchemaArtifacts = {
           }
         },
         "title": "OutputField",
+        "type": "object"
+      },
+      "Overdue": {
+        "additionalProperties": false,
+        "description": "A loop that was due and hasn't woken.",
+        "properties": {
+          "due": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "queued": {
+            "description": "The events waiting in its inbox.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop",
+          "due",
+          "why",
+          "queued"
+        ],
+        "title": "Overdue",
         "type": "object"
       },
       "PackageEval": {
@@ -11066,6 +11267,14 @@ export const runxSchemaArtifacts = {
             "description": "Whether a feed or a webhook can wake it at any time while it runs.",
             "type": "boolean"
           },
+          "messages": {
+            "description": "The messages the person sent it in the range, oldest first.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopMessage"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "name": {
             "minLength": 1,
             "type": "string"
@@ -12637,6 +12846,13 @@ export const runxSchemaArtifacts = {
         "title": "TestedBy",
         "type": "string"
       },
+      "TodayViewSchema": {
+        "enum": [
+          "runx.today.v1"
+        ],
+        "title": "TodayViewSchema",
+        "type": "string"
+      },
       "ToolCommandInputMode": {
         "enum": [
           "args",
@@ -13471,6 +13687,53 @@ export const runxSchemaArtifacts = {
         "title": "UnreadableRun",
         "type": "object"
       },
+      "Unready": {
+        "additionalProperties": false,
+        "description": "Something loops need that isn't there.",
+        "properties": {
+          "loops": {
+            "description": "The loops it stops, `<workspace>/<loop>` each.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "The model, or the connection, `<connector>/<instance>`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "since": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "what": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/UnreadyWhat"
+          },
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "what",
+          "name",
+          "why",
+          "since",
+          "loops"
+        ],
+        "title": "Unready",
+        "type": "object"
+      },
+      "UnreadyWhat": {
+        "enum": [
+          "model",
+          "connection"
+        ],
+        "title": "UnreadyWhat",
+        "type": "string"
+      },
       "VerdictAnswer": {
         "description": "An answer: to one criterion, or for the whole.",
         "enum": [
@@ -13536,6 +13799,103 @@ export const runxSchemaArtifacts = {
           "request"
         ],
         "title": "WaitedRequest",
+        "type": "object"
+      },
+      "WaitingProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "proposal": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopProposal"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop",
+          "proposal"
+        ],
+        "title": "WaitingProposal",
+        "type": "object"
+      },
+      "WaitingRequest": {
+        "additionalProperties": false,
+        "description": "One request a run waits on the person for, in full.",
+        "properties": {
+          "said": {
+            "description": "What the model wrote in the round that asked, when a model asked.",
+            "type": "string"
+          },
+          "since": {
+            "description": "When the run began waiting on it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "trail": {
+            "description": "The calls before it in its round or its step, oldest first.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCall"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "waited": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
+          }
+        },
+        "required": [
+          "waited",
+          "since"
+        ],
+        "title": "WaitingRequest",
+        "type": "object"
+      },
+      "WaitingRun": {
+        "additionalProperties": false,
+        "description": "A run that waits on the person.",
+        "properties": {
+          "loop": {
+            "description": "The loop it's a run of; absent for a run started outside any loop.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "method": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "requests": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitingRequest"
+            },
+            "type": "array"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "skill": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "run",
+          "skill",
+          "method",
+          "requests"
+        ],
+        "title": "WaitingRun",
         "type": "object"
       },
       "WaitsOn": {
@@ -17019,6 +17379,99 @@ export const runxSchemaArtifacts = {
     "title": "StoreResult",
     "x-runx-packet": true,
     "x-runx-schema": "runx.store.result.v1"
+  } as JsonSchema,
+  "today.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/today/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://today`: the person's day, at `now`.",
+    "properties": {
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "changed": {
+        "description": "What runs told the person since they last looked, newest first.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Changed"
+        },
+        "type": "array"
+      },
+      "failing": {
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/FailingLoop"
+        },
+        "type": "array"
+      },
+      "next": {
+        "description": "Each loop's next wake, soonest first.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/NextWake"
+        },
+        "type": "array"
+      },
+      "now": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "overdue": {
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Overdue"
+        },
+        "type": "array"
+      },
+      "proposals": {
+        "description": "Changes and new loops runs proposed, waiting on the person's answer.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitingProposal"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TodayViewSchema"
+      },
+      "seen_through": {
+        "description": "What the person has seen up to: what changed after it is new to them.",
+        "type": "string"
+      },
+      "tally": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DayTally"
+      },
+      "unready": {
+        "description": "What a loop needs that isn't there: its model, a connection.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Unready"
+        },
+        "type": "array"
+      },
+      "waiting": {
+        "description": "Each run that waits on the person, its requests together, oldest first.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitingRun"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "now",
+      "waiting",
+      "proposals",
+      "unready",
+      "failing",
+      "overdue",
+      "changed",
+      "next",
+      "tally"
+    ],
+    "title": "TodayView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.today.v1"
   } as JsonSchema,
   "tool-manifest.schema.json": {
     "$id": "https://schemas.runx.ai/runx/tool/manifest/v1.json",

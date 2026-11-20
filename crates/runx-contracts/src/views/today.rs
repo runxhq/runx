@@ -1,0 +1,172 @@
+//! The person's day across every workspace runx serves: what waits on them,
+//! what isn't ready or is failing or overdue, what changed since they last
+//! looked, and what comes next.
+
+use serde::{Deserialize, Serialize};
+
+use super::{LoopProposal, Position, RunCall, WakeKind};
+use crate::schema::{NonEmptyString, RunxSchema};
+use crate::{Actor, WaitedRequest};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum TodayViewSchema {
+    #[serde(rename = "runx.today.v1")]
+    V1,
+}
+
+/// `runx://today`: the person's day, at `now`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+#[runx_schema(id = "runx.today.v1")]
+pub struct TodayView {
+    pub schema: TodayViewSchema,
+    pub at: Position,
+    pub now: NonEmptyString,
+    /// What the person has seen up to: what changed after it is new to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_through: Option<String>,
+    /// Each run that waits on the person, its requests together, oldest first.
+    pub waiting: Vec<WaitingRun>,
+    /// Changes and new loops runs proposed, waiting on the person's answer.
+    pub proposals: Vec<WaitingProposal>,
+    /// What a loop needs that isn't there: its model, a connection.
+    pub unready: Vec<Unready>,
+    pub failing: Vec<FailingLoop>,
+    pub overdue: Vec<Overdue>,
+    /// What runs told the person since they last looked, newest first.
+    pub changed: Vec<Changed>,
+    /// Each loop's next wake, soonest first.
+    pub next: Vec<NextWake>,
+    pub tally: DayTally,
+}
+
+/// A run that waits on the person.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingRun {
+    pub workspace: NonEmptyString,
+    /// The loop it's a run of; absent for a run started outside any loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "loop")]
+    pub loop_name: Option<NonEmptyString>,
+    pub run: NonEmptyString,
+    pub skill: NonEmptyString,
+    pub method: NonEmptyString,
+    pub requests: Vec<WaitingRequest>,
+}
+
+/// One request a run waits on the person for, in full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingRequest {
+    pub waited: WaitedRequest,
+    /// When the run began waiting on it.
+    pub since: NonEmptyString,
+    /// What the model wrote in the round that asked, when a model asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// The calls before it in its round or its step, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trail: Vec<RunCall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingProposal {
+    pub workspace: NonEmptyString,
+    #[serde(rename = "loop")]
+    pub loop_name: NonEmptyString,
+    pub proposal: LoopProposal,
+}
+
+/// Something loops need that isn't there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Unready {
+    pub what: UnreadyWhat,
+    /// The model, or the connection, `<connector>/<instance>`.
+    pub name: NonEmptyString,
+    pub why: NonEmptyString,
+    pub since: NonEmptyString,
+    /// The loops it stops, `<workspace>/<loop>` each.
+    pub loops: Vec<NonEmptyString>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadyWhat {
+    Model,
+    Connection,
+}
+
+/// A loop whose wakes fail, or that couldn't run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FailingLoop {
+    pub workspace: NonEmptyString,
+    #[serde(rename = "loop")]
+    pub loop_name: NonEmptyString,
+    pub why: NonEmptyString,
+    /// Failures, or couldn't-runs, in a row.
+    pub in_a_row: u32,
+    /// When it's tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<String>,
+}
+
+/// A loop that was due and hasn't woken.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Overdue {
+    pub workspace: NonEmptyString,
+    #[serde(rename = "loop")]
+    pub loop_name: NonEmptyString,
+    pub due: NonEmptyString,
+    pub why: NonEmptyString,
+    /// The events waiting in its inbox.
+    pub queued: u64,
+}
+
+/// What a run told the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Changed {
+    pub workspace: NonEmptyString,
+    #[serde(rename = "loop")]
+    pub loop_name: NonEmptyString,
+    pub run: NonEmptyString,
+    pub at: NonEmptyString,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NextWake {
+    pub workspace: NonEmptyString,
+    #[serde(rename = "loop")]
+    pub loop_name: NonEmptyString,
+    pub at: NonEmptyString,
+    pub kind: WakeKind,
+    pub what: NonEmptyString,
+}
+
+/// The day's counts: requests waiting, runs working now, things not ready,
+/// loops failing, loops overdue, and runs that ended today.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DayTally {
+    pub waiting: u32,
+    pub running: u32,
+    pub unready: u32,
+    pub failing: u32,
+    pub overdue: u32,
+    pub ran: u32,
+}
+
+/// A person's mark that they've seen everything up to `through`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    pub through: NonEmptyString,
+    pub by: Actor,
+}

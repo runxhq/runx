@@ -1,0 +1,93 @@
+{
+  "$id": "https://schemas.runx.ai/runx/today/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://today`: the person's day, at `now`.",
+  "properties": {
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "changed": {
+      "description": "What runs told the person since they last looked, newest first.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Changed"
+      },
+      "type": "array"
+    },
+    "failing": {
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/FailingLoop"
+      },
+      "type": "array"
+    },
+    "next": {
+      "description": "Each loop's next wake, soonest first.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/NextWake"
+      },
+      "type": "array"
+    },
+    "now": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "overdue": {
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Overdue"
+      },
+      "type": "array"
+    },
+    "proposals": {
+      "description": "Changes and new loops runs proposed, waiting on the person's answer.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitingProposal"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TodayViewSchema"
+    },
+    "seen_through": {
+      "description": "What the person has seen up to: what changed after it is new to them.",
+      "type": "string"
+    },
+    "tally": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DayTally"
+    },
+    "unready": {
+      "description": "What a loop needs that isn't there: its model, a connection.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Unready"
+      },
+      "type": "array"
+    },
+    "waiting": {
+      "description": "Each run that waits on the person, its requests together, oldest first.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitingRun"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "now",
+    "waiting",
+    "proposals",
+    "unready",
+    "failing",
+    "overdue",
+    "changed",
+    "next",
+    "tally"
+  ],
+  "title": "TodayView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.today.v1"
+}

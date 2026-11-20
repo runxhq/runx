@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 mod loops;
 mod run;
 mod schedule;
+mod today;
 
 pub use loops::*;
 pub use run::*;
 pub use schedule::*;
+pub use today::*;
 
 /// Where a view was read: for each store it read, by the store's path, the
 /// sequence of the latest commit it holds. A view holds every commit up to

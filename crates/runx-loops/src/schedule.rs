@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use runx_contracts::Actor;
 use runx_contracts::views::{
-    AnswerMark, ComingWake, CouldntRun, Late, Position, ScheduleLane, ScheduledWake, Span, WakeEnd,
-    WakeKind, WakeUsage, WokenBy,
+    AnswerMark, ComingWake, CouldntRun, Late, LoopMessage, Position, ScheduleLane, ScheduledWake,
+    Span, WakeEnd, WakeKind, WakeUsage, WokenBy,
 };
 
 use crate::pass::stamp;
@@ -176,7 +176,7 @@ fn lane(
                 Some(_) => None,
                 None => Some(waits_on(loops, &woke.run)?.0),
             },
-            waiting_since: glance.waiting_since.clone(),
+            waiting_since: glance.waiting_since().cloned(),
             ended: woke.ended.map(|(at, ending)| WakeEnd {
                 at: at.into(),
                 ending,
@@ -220,6 +220,18 @@ fn lane(
         }
     }
     coming.sort_by(|left, right| left.at.cmp(&right.at));
+    let mut messages = Vec::new();
+    loops.each_inbox(name, |at, event| {
+        if let InboxEvent::Message { by, text, .. } = event
+            && instant(at).is_some_and(|at| range.holds(at))
+        {
+            messages.push(LoopMessage {
+                at: at.into(),
+                by,
+                text,
+            });
+        }
+    })?;
     Ok(ScheduleLane {
         workspace: workspace.into(),
         name: name.as_str().into(),
@@ -235,6 +247,7 @@ fn lane(
         couldnt,
         coming,
         answers,
+        messages,
     })
 }
 

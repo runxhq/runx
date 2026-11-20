@@ -53,6 +53,18 @@ pub struct ScheduleLane {
     /// The person's answers to its runs and proposals in the range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<AnswerMark>,
+    /// The messages the person sent it in the range, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<LoopMessage>,
+}
+
+/// A message the person sent a loop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopMessage {
+    pub at: NonEmptyString,
+    pub by: Actor,
+    pub text: String,
 }
 
 /// One run of the loop: what woke it, when, how it stands or ended.

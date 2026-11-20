@@ -1,0 +1,345 @@
+//! One workspace's part of the person's day (`runx.today.v1`, control §6
+//! and §8): every run of it that waits on the person, the proposals that
+//! wait on them, what its loops need that isn't there, which fail or are
+//! overdue, what runs told the person since they last looked, and what wakes
+//! next. The host merges each workspace's part into the day.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Duration, Utc};
+use runx_contracts::views::{
+    Changed, DayTally, FailingLoop, LoopStateName, NextWake, Overdue, RunCall, RunRound, RunStep,
+    TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun,
+    WaitsOn,
+};
+use runx_contracts::{ResolutionRequest, RunCallOutcome, WaitedRequest};
+use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view};
+
+use crate::pass::stamp;
+use crate::records::Ending;
+use crate::schedule::{Range, schedule_lanes};
+use crate::view::{loops_view, position};
+use crate::{Host, LoopError, LoopName, Loops, Status};
+
+/// How long past its time a loop that hasn't woken is overdue.
+const OVERDUE_AFTER: i64 = 120;
+/// How far ahead the next wakes are looked for.
+const NEXT_WITHIN_DAYS: i64 = 7;
+/// The most paused runs of a workspace the day reads.
+const PAUSED_RUNS: usize = 500;
+
+/// The workspace `loops` keeps, shown as `workspace`, as its part of the
+/// person's `day`, at `now`, with what they've seen up to.
+///
+/// # Errors
+///
+/// Returns why a loop's record, its inbox or a run couldn't be read.
+pub fn today_part(
+    loops: &Loops,
+    workspace: &str,
+    host: &Host,
+    day: Range,
+    seen_through: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<TodayView, LoopError> {
+    let at = position(loops)?;
+    let listing = loops_view(loops, host, now)?;
+    // Which loop each open run is a run of.
+    let mut runs_of: BTreeMap<String, String> = BTreeMap::new();
+    let mut proposals = Vec::new();
+    let mut failing = Vec::new();
+    let mut overdue = Vec::new();
+    let mut changed = Vec::new();
+    let mut outages: Vec<(String, String, String)> = Vec::new();
+    let mut running = 0_u32;
+    for summary in &listing.loops {
+        let name = LoopName::new(summary.name.as_str())?;
+        let state = loops.state(&name)?;
+        let loop_name = summary.name.clone();
+        if let Some(live) = &summary.live {
+            runs_of.insert(live.run.to_string(), loop_name.to_string());
+            if live.waits_on == WaitsOn::Nothing {
+                running += 1;
+            }
+        }
+        for open in &summary.open {
+            runs_of.insert(open.run.to_string(), loop_name.to_string());
+        }
+        proposals.extend(summary.proposals.iter().map(|proposal| WaitingProposal {
+            workspace: workspace.into(),
+            loop_name: loop_name.clone(),
+            proposal: proposal.clone(),
+        }));
+        if matches!(
+            summary.state,
+            LoopStateName::Failing | LoopStateName::CouldntRun
+        ) {
+            failing.push(FailingLoop {
+                workspace: workspace.into(),
+                loop_name: loop_name.clone(),
+                why: summary
+                    .why
+                    .clone()
+                    .unwrap_or_else(|| "it failed".to_owned())
+                    .into(),
+                in_a_row: state.failures.max(state.couldnts),
+                retry_at: summary.retry_at.clone(),
+            });
+        }
+        if state.outages > 0
+            && let Some(last) = &state.last
+            && let Ending::Unavailable { why, .. } = &last.ending
+        {
+            outages.push((
+                format!("{workspace}/{loop_name}"),
+                why.clone()
+                    .unwrap_or_else(|| "its model didn't answer".to_owned()),
+                last.at.clone(),
+            ));
+        }
+        if state.status == Status::Running
+            && state.live.is_none()
+            && let Some(due) = summary.next_wake.as_deref().and_then(instant)
+            && due + Duration::seconds(OVERDUE_AFTER) < now
+        {
+            overdue.push(Overdue {
+                workspace: workspace.into(),
+                loop_name: loop_name.clone(),
+                due: stamp(due).into(),
+                why: if listing.host.on {
+                    "runx hasn't woken it yet"
+                } else {
+                    "runx is off"
+                }
+                .into(),
+                queued: loops.inbox_version(&name)?.saturating_sub(state.position),
+            });
+        }
+        for notice in &state.notices {
+            if seen_through.is_none_or(|seen| instant(&notice.at).is_some_and(|at| at > seen)) {
+                changed.push(Changed {
+                    workspace: workspace.into(),
+                    loop_name: loop_name.clone(),
+                    run: notice.run.clone().into(),
+                    at: notice.at.clone().into(),
+                    text: notice.text.clone(),
+                });
+            }
+        }
+    }
+    changed.sort_by(|left, right| right.at.cmp(&left.at));
+    let unready = unready_model(loops, outages);
+    let waiting = waiting(loops, workspace, &runs_of)?;
+    // The day's wakes, and the week ahead's.
+    let ahead = Range {
+        from: day.from,
+        until: day.until.max(now + Duration::days(NEXT_WITHIN_DAYS)),
+    };
+    let (_, lanes) = schedule_lanes(loops, workspace, ahead)?;
+    let mut next = lanes
+        .iter()
+        .filter_map(|lane| {
+            let coming = lane
+                .coming
+                .iter()
+                .find(|wake| instant(wake.at.as_str()).is_some_and(|at| at >= now))?;
+            Some(NextWake {
+                workspace: workspace.into(),
+                loop_name: lane.name.clone(),
+                at: coming.at.clone(),
+                kind: coming.kind,
+                what: coming.what.clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    next.sort_by(|left, right| left.at.cmp(&right.at));
+    let ran = lanes
+        .iter()
+        .flat_map(|lane| &lane.wakes)
+        .filter(|wake| {
+            wake.ended
+                .as_ref()
+                .and_then(|ended| instant(ended.at.as_str()))
+                .is_some_and(|ended| day.from <= ended && ended < day.until)
+        })
+        .count();
+    let tally = DayTally {
+        waiting: count(
+            waiting.iter().map(|run| run.requests.len()).sum::<usize>() + proposals.len(),
+        ),
+        running,
+        unready: count(unready.len()),
+        failing: count(failing.len()),
+        overdue: count(overdue.len()),
+        ran: count(ran),
+    };
+    Ok(TodayView {
+        schema: TodayViewSchema::V1,
+        at,
+        now: stamp(now).into(),
+        seen_through: seen_through.map(stamp),
+        waiting,
+        proposals,
+        unready,
+        failing,
+        overdue,
+        changed,
+        next,
+        tally,
+    })
+}
+
+/// The model, unready since the loops it stops last found it so.
+fn unready_model(loops: &Loops, outages: Vec<(String, String, String)>) -> Vec<Unready> {
+    let Some((_, why, _)) = outages.first() else {
+        return Vec::new();
+    };
+    let since = outages
+        .iter()
+        .map(|(_, _, at)| at.clone())
+        .min()
+        .unwrap_or_default();
+    let model = loops
+        .env
+        .get("RUNX_AGENT_MODEL")
+        .cloned()
+        .unwrap_or_else(|| "the model".to_owned());
+    vec![Unready {
+        what: UnreadyWhat::Model,
+        name: model.into(),
+        why: why.clone().into(),
+        since: since.into(),
+        loops: outages
+            .into_iter()
+            .map(|(name, _, _)| name.into())
+            .collect(),
+    }]
+}
+
+/// Every run of the workspace paused on the person, each with its requests
+/// in full, when it began waiting on each, what the model said asking, and
+/// the calls before it.
+fn waiting(
+    loops: &Loops,
+    workspace: &str,
+    runs_of: &BTreeMap<String, String>,
+) -> Result<Vec<WaitingRun>, LoopError> {
+    let runtime =
+        |error: runx_runtime::run_record::RunRecordError| LoopError::Runtime(error.to_string());
+    let listing = list_runs(
+        &loops.env,
+        &loops.cwd,
+        &RunFilter {
+            state: Some("paused".to_owned()),
+            limit: Some(PAUSED_RUNS),
+            ..RunFilter::default()
+        },
+    )
+    .map_err(runtime)?;
+    let mut waiting = Vec::new();
+    for entry in listing.runs {
+        let run_id = entry.run_id.to_string();
+        let read = read_run(&loops.env, &loops.cwd, &run_id, None).map_err(runtime)?;
+        let asked = read
+            .waiting
+            .into_iter()
+            .filter(|waited| persons(&waited.request))
+            .collect::<Vec<_>>();
+        if asked.is_empty() {
+            continue;
+        }
+        let glance = glance(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
+        let view = run_view(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
+        let mut requests = asked
+            .into_iter()
+            .map(|waited| request(waited, &glance.waiting, &view.steps, &read.run.updated_at))
+            .collect::<Vec<_>>();
+        requests.sort_by(|left, right| left.since.cmp(&right.since));
+        waiting.push(WaitingRun {
+            workspace: workspace.into(),
+            loop_name: runs_of.get(&run_id).map(|name| name.clone().into()),
+            run: read.run.run_id,
+            skill: read.run.skill,
+            method: read.run.method,
+            requests,
+        });
+    }
+    waiting.sort_by(|left, right| left.requests[0].since.cmp(&right.requests[0].since));
+    Ok(waiting)
+}
+
+/// `waited`, with when the run began waiting on it, and the round or step
+/// that asked.
+fn request(
+    waited: WaitedRequest,
+    since: &BTreeMap<String, String>,
+    steps: &[RunStep],
+    updated_at: &str,
+) -> WaitingRequest {
+    let address = waited.address.to_string();
+    let (said, trail) = asked_by(steps, &address);
+    WaitingRequest {
+        since: since
+            .get(&address)
+            .cloned()
+            .unwrap_or_else(|| updated_at.to_owned())
+            .into(),
+        waited,
+        said,
+        trail,
+    }
+}
+
+/// What the model wrote in the round whose call waits at `address`, and the
+/// calls before that call in its round, or in its step when no round asked.
+fn asked_by(steps: &[RunStep], address: &str) -> (Option<String>, Vec<RunCall>) {
+    let waits_here = |call: &RunCall| {
+        matches!(&call.outcome,
+            RunCallOutcome::Pending { address: at, .. } | RunCallOutcome::Claimed { address: at, .. }
+            if at.as_str() == address)
+    };
+    for step in steps.iter().rev() {
+        for round in step.rounds.iter().rev() {
+            if let Some(index) = round.calls.iter().position(waits_here) {
+                return (said(round), round.calls[..index].to_vec());
+            }
+        }
+        if let Some(index) = step.calls.iter().position(waits_here) {
+            return (None, step.calls[..index].to_vec());
+        }
+    }
+    (None, Vec::new())
+}
+
+fn said(round: &RunRound) -> Option<String> {
+    round
+        .model_calls
+        .iter()
+        .rev()
+        .find_map(|call| call.text.clone())
+}
+
+/// Whether a request is the person's to answer: an approval, a question, a
+/// purchase, or a claimed call's acknowledgement.
+const fn persons(request: &ResolutionRequest) -> bool {
+    matches!(
+        request,
+        ResolutionRequest::Input { .. }
+            | ResolutionRequest::Approval { .. }
+            | ResolutionRequest::Purchase { .. }
+            | ResolutionRequest::Retry {
+                retry_after_seconds: 0,
+                ..
+            }
+    )
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn instant(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
