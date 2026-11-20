@@ -39,6 +39,9 @@ type Subscribed = (Peer<RoleServer>, BTreeSet<String>);
 /// What a host does with a command's answered run: drives it on apart.
 pub(crate) type Drive = Arc<dyn Fn(&WorkspaceEnv, Executed) + Send + Sync>;
 
+/// Makes a session's server for whom its channel vouches.
+pub(crate) type Maker = Arc<dyn Fn(Answerers) -> Control + Send + Sync>;
+
 impl Subscribers {
     fn add(&self, session: u64, peer: Peer<RoleServer>, uri: String) {
         if let Ok(mut held) = self.0.lock() {

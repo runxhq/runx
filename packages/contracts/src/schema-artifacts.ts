@@ -1480,7 +1480,8 @@ export const runxSchemaArtifacts = {
         "description": "What proves an actor came through its client.",
         "enum": [
           "none",
-          "local_user"
+          "local_user",
+          "client_key"
         ],
         "title": "ActorProof",
         "type": "string"

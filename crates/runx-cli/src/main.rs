@@ -121,6 +121,7 @@ fn dispatch_command(action: RouterAction, workspace: &runx_runtime::WorkspaceEnv
         RouterAction::RunAlwaysOn(plan) => {
             runx_cli::always_on::run_native_always_on(plan, workspace)
         }
+        RouterAction::RunLink(plan) => runx_cli::link::run_native_link(plan, workspace),
         RouterAction::Error(_)
         | RouterAction::JsonError(_)
         | RouterAction::PrintHelp

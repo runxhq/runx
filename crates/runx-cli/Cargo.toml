@@ -32,7 +32,7 @@ fs2.workspace = true
 ring = "0.17.14"
 # runx's views and commands as one MCP server (control §6), on the runtime's
 # pins.
-rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
+rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-async-rw"] }
 # A credential typed at a terminal is read without echo.
 rpassword = "7.5.4"
 runx-contracts.workspace = true
@@ -42,7 +42,10 @@ runx-receipts.workspace = true
 runx-runtime = { workspace = true, features = ["mcp", "mcp-http-server", "agent", "store"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "=1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "sync"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "io-util", "time"] }
+futures-util = { version = "0.3.33", default-features = false, features = ["sink"] }
+# The link: the always-on runx dials its relay and holds one WebSocket open.
+tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 toml_edit = { workspace = true, features = ["display"] }
 url.workspace = true
 

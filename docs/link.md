@@ -56,7 +56,8 @@ The client speaks MCP to the relay at `{address}/link/mcp`, with the headers:
 - `runx-home`: the home it linked to;
 - `runx-client`: its client id;
 - `runx-time`: the time it signed, RFC 3339;
-- `runx-signature`: base64url ECDSA P-256 over the SHA-256 of
+- `runx-signature`: base64url of the raw 64-byte ECDSA P-256 signature with
+  SHA-256 (WebCrypto's `{name: "ECDSA", hash: "SHA-256"}`) over the bytes
   `{runx-time}\n{mcp-session-id or ""}\n{body}`.
 
 A `POST` carries one JSON-RPC message and is answered with that message's

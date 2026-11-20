@@ -37,7 +37,7 @@ export type ActorContract = {
 };
 
 /** What proves an actor came through its client. */
-export type ActorProofContract = "none" | "local_user";
+export type ActorProofContract = "none" | "local_user" | "client_key";
 
 /** The checks admission runs, in order; each refuses before the next. */
 export type AdmissionCheckContract = "requirement" | "instance" | "capability" | "delegation" | "cost" | "approval" | "implementation" | "tolerance";

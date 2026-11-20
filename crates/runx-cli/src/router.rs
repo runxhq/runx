@@ -45,6 +45,7 @@ pub enum RouterAction {
     RunTool(ToolPlan),
     RunLoops(crate::loops::LoopsPlan),
     RunAlwaysOn(crate::always_on::AlwaysOnPlan),
+    RunLink(crate::link::LinkPlan),
     PrintHelp,
     PrintHelpJson,
     PrintCommandHelp(&'static str),
@@ -309,6 +310,17 @@ fn route_args_with_optional_workspace(
             &args,
             crate::always_on::parse_always_on_plan(&args),
             RouterAction::RunAlwaysOn,
+        );
+    }
+
+    if ["link", "unlink"]
+        .iter()
+        .any(|command| first_arg_is(&args, command))
+    {
+        return route_parse(
+            &args,
+            crate::link::parse_link_plan(&args),
+            RouterAction::RunLink,
         );
     }
 

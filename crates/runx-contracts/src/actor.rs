@@ -48,6 +48,9 @@ pub enum ActorProof {
     /// agent with a shell is that user too, so it proves the machine, not
     /// the person.
     LocalUser,
+    /// A client linked to this runx signed it, with the key it registered
+    /// when the person linked it: a relay that carried it can't make one.
+    ClientKey,
 }
 
 impl Actor {

@@ -16,6 +16,7 @@ mod credential;
 mod doctor;
 mod drivers;
 mod export;
+mod link;
 mod list;
 mod local_credential;
 mod locality;

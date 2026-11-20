@@ -15,6 +15,7 @@ pub mod document_input;
 mod drive;
 pub mod export;
 pub mod history;
+pub mod link;
 pub mod list;
 mod local_model;
 pub mod login;

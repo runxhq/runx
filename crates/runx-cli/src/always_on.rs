@@ -308,8 +308,13 @@ pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
         .iter()
         .map(|trouble| format!("\n  {}", trouble_line(trouble)))
         .collect::<String>();
+    let link = if workspace.paths().home().join("link.json").exists() {
+        format!("\n{}", link_line(workspace))
+    } else {
+        String::new()
+    };
     format!(
-        "{on}{troubles}\n{}",
+        "{on}{troubles}{link}\n{}",
         crate::at_login::status_line(&dir, login_unit(workspace).as_ref(), &binary)
     )
 }
@@ -507,6 +512,40 @@ type TroubleKey = (String, Option<String>, Option<String>, Option<String>);
 
 const TROUBLES: &str = "troubles.json";
 
+/// How the link stands, as the always-on runx last said.
+const LINK: &str = "linked.json";
+
+/// How this home's link stands: connected to its relay since when, or why
+/// not.
+pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
+    let dir = dir(workspace);
+    if !running(&dir) {
+        return "runx is off, so nothing reaches it: `runx on`".to_owned();
+    }
+    match std::fs::read(dir.join(LINK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<crate::link::Standing>(&bytes).ok())
+    {
+        Some(crate::link::Standing {
+            connected_since: Some(since),
+            ..
+        }) => format!("connected to its relay since {since}"),
+        Some(crate::link::Standing { why: Some(why), .. }) => {
+            format!("not connected to its relay: {why}")
+        }
+        _ => "connecting to its relay".to_owned(),
+    }
+}
+
+/// Come on, if runx is off, so it holds the link; and take a new code now.
+pub(crate) fn start_for_link(workspace: &WorkspaceEnv) -> Result<(), String> {
+    if !running(&dir(workspace)) {
+        start(workspace, None)?;
+    }
+    ring(workspace);
+    Ok(())
+}
+
 /// What the always-on runx serving `workspace` can't do now, when it's on.
 pub(crate) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
     let dir = dir(workspace);
@@ -569,7 +608,10 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         Condvar::new(),
     ));
     let subscribers = crate::control::Subscribers::default();
-    let port = serve_port(workspace, listener, &bell, &dir, &subscribers)?;
+    let (port, maker) = serve_port(workspace, listener, &bell, &dir, &subscribers)?;
+    // The link: the relay's connection, held while runx is on, and a server
+    // for each linked client's session.
+    let link = crate::link::hold(&port.handle, workspace.clone(), dir.join(LINK), maker);
     let binary = Binary::now();
     let mut served: BTreeMap<Key, Served> = BTreeMap::new();
     // Each feed being read, by its loop, and the word that stops it.
@@ -615,6 +657,7 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         // reads it again.
         let subscribed = subscribers.clone();
         port.handle.spawn(async move { subscribed.changed().await });
+        link.kick.notify_one();
         if off(&bell) {
             let deadline = std::time::Instant::now() + OFF_GRACE;
             while in_pass(&served) && std::time::Instant::now() < deadline {
@@ -993,7 +1036,13 @@ fn serve_port(
     bell: &Ringer,
     dir: &Path,
     subscribers: &crate::control::Subscribers,
-) -> Result<runx_runtime::adapters::mcp::PortServer, String> {
+) -> Result<
+    (
+        runx_runtime::adapters::mcp::PortServer,
+        crate::control::Maker,
+    ),
+    String,
+> {
     let token = token(dir)?;
     let (home, held) = (workspace.clone(), subscribers.clone());
     let drives = Arc::clone(bell);
@@ -1024,16 +1073,15 @@ fn serve_port(
             ring(&workspace);
         });
     });
+    let maker: crate::control::Maker = Arc::new(move |by| {
+        crate::control::Control::new(home.clone(), by, held.clone(), Arc::clone(&drive))
+    });
+    let agents = Arc::clone(&maker);
     let serve = move || {
-        Ok(crate::control::Control::new(
-            home.clone(),
-            runx_contracts::Answerers {
-                person: None,
-                agent: runx_contracts::Actor::mcp_agent(),
-            },
-            held.clone(),
-            Arc::clone(&drive),
-        ))
+        Ok(agents(runx_contracts::Answerers {
+            person: None,
+            agent: runx_contracts::Actor::mcp_agent(),
+        }))
     };
     let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
     let routes: runx_runtime::adapters::mcp::PlainRoutes = Arc::new(move |request| {
@@ -1048,6 +1096,7 @@ fn serve_port(
         runx_runtime::adapters::mcp::PlainResponse { status, body }
     });
     runx_runtime::adapters::mcp::serve_port(listener, serve, token, routes, BODY_MOST)
+        .map(|port| (port, maker))
         .map_err(|error| error.to_string())
 }
 
