@@ -26,8 +26,9 @@ use crate::{Host, LoopError, LoopName, Loops, Status};
 const OVERDUE_AFTER: i64 = 120;
 /// How far ahead the next wakes are looked for.
 const NEXT_WITHIN_DAYS: i64 = 7;
-/// The most paused runs of a workspace the day reads.
-const PAUSED_RUNS: usize = 500;
+/// Every paused run: the listing pages through the store, and none is left
+/// out of what waits on the person, however many there are.
+const PAUSED_RUNS: usize = usize::MAX;
 
 /// The workspace `loops` keeps, shown as `workspace`, as its part of the
 /// person's `day`, at `now`, with what they've seen up to.
