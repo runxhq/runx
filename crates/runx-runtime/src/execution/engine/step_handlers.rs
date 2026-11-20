@@ -2399,7 +2399,11 @@ pub(super) fn ask_questions(value: &JsonValue) -> Result<Vec<runx_contracts::Que
                 runx_contracts::schema::NonEmptyString::new(question.prompt.trim().to_owned())
                     .ok_or_else(|| format!("question {id} has a prompt"))?;
             if question.options.len() > 4 {
-                return Err(format!("question {id} offers at most four options"));
+                // The refusal says the way on: a model that splits its
+                // choices across questions asks the person to answer twice.
+                return Err(format!(
+                    "question {id} offers at most four options: keep it one question, offer the four likeliest and set free_text so any other answer is the person's own words, or offer none and let them write it"
+                ));
             }
             let mut labels = std::collections::BTreeSet::new();
             if !question
@@ -2776,6 +2780,38 @@ methods:
 
         assert_eq!(environment.required, ["REGION"]);
         assert_eq!(environment.optional, ["TRACE_LABEL"]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod asks {
+    use runx_contracts::JsonValue;
+
+    /// A question takes at most four options, and its refusal says how to
+    /// ask what has more: one question, with the person's own words open.
+    #[test]
+    fn a_question_past_four_options_is_refused_with_the_way_to_ask_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+        let asked = |options: &[&str], free_text: bool| -> Result<JsonValue, serde_json::Error> {
+            serde_json::from_value(serde_json::json!([{
+                "id": "day",
+                "prompt": "Which day?",
+                "options": options.iter().map(|label| serde_json::json!({"label": label})).collect::<Vec<_>>(),
+                "free_text": free_text,
+            }]))
+        };
+        let refused = super::ask_questions(&asked(&days, false)?)
+            .err()
+            .ok_or("five options were taken")?;
+        assert!(
+            refused.contains("at most four options") && refused.contains("free_text"),
+            "{refused}"
+        );
+        let taken = super::ask_questions(&asked(&days[..4], true)?)?;
+        assert_eq!(taken[0].options.len(), 4);
+        assert!(taken[0].free_text);
         Ok(())
     }
 }
