@@ -5916,6 +5916,42 @@ export const runxSchemaArtifacts = {
         "title": "Intent",
         "type": "object"
       },
+      "LastModelCall": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "description": "Whether the model replied.",
+            "type": "boolean"
+          },
+          "at": {
+            "description": "When it ended.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "ms": {
+            "description": "How long it took, in milliseconds.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "answered",
+          "ms",
+          "workspace",
+          "run"
+        ],
+        "title": "LastModelCall",
+        "type": "object"
+      },
       "LastRun": {
         "additionalProperties": false,
         "description": "How the loop's run last settled.",
@@ -7374,6 +7410,10 @@ export const runxSchemaArtifacts = {
           },
           "endpoint": {
             "type": "string"
+          },
+          "last_call": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LastModelCall",
+            "description": "The newest call a loop's wake made to the model in the last four weeks, as its run recorded it. Nothing probes a model, which on a priced one costs money."
           },
           "model": {
             "type": "string"
@@ -11937,6 +11977,26 @@ export const runxSchemaArtifacts = {
         ],
         "title": "SealReason",
         "type": "string"
+      },
+      "ServedWorkspace": {
+        "additionalProperties": false,
+        "description": "A workspace runx serves: its id, and the name of its directory, which a person knows it by.",
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ServedWorkspace",
+        "type": "object"
       },
       "SessionAuth": {
         "anyOf": [
@@ -17467,12 +17527,20 @@ export const runxSchemaArtifacts = {
       },
       "schema": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SettingsViewSchema"
+      },
+      "workspaces": {
+        "description": "Each workspace this runx serves.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServedWorkspace"
+        },
+        "type": "array"
       }
     },
     "required": [
       "schema",
       "at",
       "runx",
+      "workspaces",
       "connections",
       "clients"
     ],

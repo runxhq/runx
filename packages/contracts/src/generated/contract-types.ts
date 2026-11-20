@@ -1743,6 +1743,17 @@ export type IntentContract = {
   readonly purpose: string;
 };
 
+export type LastModelCallContract = {
+  /** Whether the model replied. */
+  readonly answered: boolean;
+  /** When it ended. */
+  readonly at: string;
+  /** How long it took, in milliseconds. */
+  readonly ms: number;
+  readonly run: string;
+  readonly workspace: string;
+};
+
 /** How the loop's run last settled. */
 export type LastRunContract = {
   readonly at: string;
@@ -2246,6 +2257,8 @@ export type ModelServingContract = {
 export type ModelSettingsContract = {
   readonly dialect: string;
   readonly endpoint: string;
+  /** The newest call a loop's wake made to the model in the last four weeks, as its run recorded it. Nothing probes a model, which on a priced one costs money. */
+  readonly last_call?: LastModelCallContract;
   readonly model: string;
   /** The most a call may write, in tokens. */
   readonly output_cap: number;
@@ -3957,6 +3970,12 @@ export type SealFailureContract = {
 /** Why a receipt's subject ended as it did, beyond its outcome. */
 export type SealReasonContract = "preflight_refused" | "input_contract_invalid" | "workflow_step_failed" | "workflow_blocked" | "authority_denied" | "approval_declined" | "cost_limit_exceeded" | "receipt_budget_exceeded" | "resolution_pending" | "drive_provider_failed" | "drive_provider_unavailable" | "drive_resolution_failed" | "drive_empty_turn_budget_exhausted" | "drive_tool_execution_failed" | "drive_round_budget_exhausted" | "host_closed" | "cancelled";
 
+/** A workspace runx serves: its id, and the name of its directory, which a person knows it by. */
+export type ServedWorkspaceContract = {
+  readonly id: string;
+  readonly name: string;
+};
+
 /** A local session: authority the person already holds on this machine. */
 export type SessionAuthContract = {
   /** The program, found on `PATH` and run without a shell, and its arguments. */
@@ -3993,6 +4012,8 @@ export type SettingsViewContract = {
   readonly model?: ModelSettingsContract;
   readonly runx: RunxStatusContract;
   readonly schema: SettingsViewSchemaContract;
+  /** Each workspace this runx serves. */
+  readonly workspaces: readonly ServedWorkspaceContract[];
 };
 
 export type SettingsViewSchemaContract = "runx.settings.v1";

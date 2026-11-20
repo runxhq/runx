@@ -38,12 +38,20 @@
     },
     "schema": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SettingsViewSchema"
+    },
+    "workspaces": {
+      "description": "Each workspace this runx serves.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServedWorkspace"
+      },
+      "type": "array"
     }
   },
   "required": [
     "schema",
     "at",
     "runx",
+    "workspaces",
     "connections",
     "clients"
   ],

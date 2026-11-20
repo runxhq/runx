@@ -266,6 +266,17 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
     assert_eq!(settings["runx"]["port"].to_string(), port, "{settings}");
     assert_eq!(settings["model"]["model"], "local-model", "{settings}");
     assert_eq!(settings["clients"], json!([]), "{settings}");
+    let name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("a root name")?;
+    assert_eq!(
+        settings["workspaces"],
+        json!([{"id": workspace, "name": name}]),
+        "{settings}"
+    );
+    // No wake here called the model, so there's no last call to show.
+    assert!(settings["model"].get("last_call").is_none(), "{settings}");
     assert!(settings.get("link").is_none(), "{settings}");
 
     // The skills a loop here can call: runx's own, vouched for as its own,

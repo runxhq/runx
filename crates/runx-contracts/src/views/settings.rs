@@ -23,6 +23,8 @@ pub struct SettingsView {
     /// The model a driven turn calls; absent when none is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelSettings>,
+    /// Each workspace this runx serves.
+    pub workspaces: Vec<ServedWorkspace>,
     /// Each connector instance of each served workspace, as runx keeps it.
     pub connections: Vec<Connection>,
     /// The clients linked to this runx.
@@ -63,6 +65,24 @@ pub struct ModelSettings {
     /// How the model served on this machine answers, when runx keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serving: Option<ModelServing>,
+    /// The newest call a loop's wake made to the model in the last four
+    /// weeks, as its run recorded it. Nothing probes a model, which on a
+    /// priced one costs money.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_call: Option<LastModelCall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LastModelCall {
+    /// When it ended.
+    pub at: NonEmptyString,
+    /// Whether the model replied.
+    pub answered: bool,
+    /// How long it took, in milliseconds.
+    pub ms: u64,
+    pub workspace: NonEmptyString,
+    pub run: NonEmptyString,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
@@ -81,6 +101,15 @@ pub struct ModelServing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     pub at: NonEmptyString,
+}
+
+/// A workspace runx serves: its id, and the name of its directory, which a
+/// person knows it by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServedWorkspace {
+    pub id: NonEmptyString,
+    pub name: NonEmptyString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
