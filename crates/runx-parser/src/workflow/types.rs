@@ -128,9 +128,8 @@ pub struct AgentTask {
     /// `context.kinds` (N22, D31).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_kinds: Vec<String>,
-    /// Whether the turn inherits its caller's historical context. Omitted
-    /// means false. What the run was given to work from, its current
-    /// context, reaches every turn of it either way.
+    /// Omitted inherits the run's current context. True also inherits the
+    /// caller's history. False keeps only the step's explicitly selected context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_inherit: Option<bool>,
     /// The earlier steps' outputs of context entries the turn is given: the

@@ -1474,15 +1474,15 @@ pub(crate) fn ask_turn(
         env: env.clone(),
         credential_delivery: crate::credentials::CredentialDelivery::none(),
     };
-    // Then the entries its earlier steps produced, each with its own labels,
-    // then what the run was given to work from: a loop's brief and the
-    // events that woke it, or what a script handed its call. That is the
-    // run's own, so every turn of it reads it. The caller's history is
-    // ambient, and reaches a turn only when the turn asks for it.
+    // Selected entries belong to this step. By default a turn also receives
+    // the run's current context (including its wake). An isolated turn gets
+    // only its own selection, even when a wake contains several people's mail.
     invocation.current_context.extend(context_entries);
-    invocation
-        .current_context
-        .extend(current_context.iter().cloned());
+    if agent.context_inherit != Some(false) {
+        invocation
+            .current_context
+            .extend(current_context.iter().cloned());
+    }
     if agent.context_inherit == Some(true) {
         invocation.historical_context = historical_context.to_vec();
     }

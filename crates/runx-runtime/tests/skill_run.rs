@@ -1838,7 +1838,7 @@ fn an_agent_step_is_given_an_earlier_steps_context_entries_with_their_own_labels
 }
 
 #[test]
-fn a_turn_reads_its_runs_context_and_takes_its_callers_history_only_when_it_asks()
+fn turn_context_inheritance_preserves_the_steps_explicit_selection()
 -> Result<(), Box<dyn std::error::Error>> {
     for inherit in [None, Some(true), Some(false)] {
         let temp = tempdir()?;
@@ -1905,15 +1905,18 @@ fn a_turn_reads_its_runs_context_and_takes_its_callers_history_only_when_it_asks
             "skill-manual"
         );
         assert_eq!(envelope["current_context"][1], entry);
-        // The run's own context reaches the turn whatever it says.
+        let takes_current = inherit != Some(false);
         assert_eq!(
             envelope["current_context"]
                 .as_array()
                 .ok_or("missing current context")?
                 .len(),
-            3
+            2 + usize::from(takes_current)
         );
-        assert!(envelope.to_string().contains("Two replies arrived."));
+        assert_eq!(
+            envelope.to_string().contains("Two replies arrived."),
+            takes_current
+        );
         let inherited = inherit == Some(true);
         assert_eq!(
             envelope["historical_context"]
@@ -1941,7 +1944,10 @@ fn a_turn_reads_its_runs_context_and_takes_its_callers_history_only_when_it_asks
             serde_json::from_str::<serde_json::Value>(&page.text)?,
             entry["data"]
         );
-        assert!(session.read(turn, "current:2", 0, None).is_ok());
+        assert_eq!(
+            session.read(turn, "current:2", 0, None).is_ok(),
+            takes_current
+        );
         assert_eq!(
             session.read(turn, "historical:0", 0, None).is_ok(),
             inherited
