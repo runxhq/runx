@@ -159,6 +159,12 @@ pub fn changes(
             run_id: run_id.to_owned(),
         });
     }
+    claims(&store, run_id)
+}
+
+/// What the tree of run `run_id` changed, by its claims and how each
+/// settled.
+pub(super) fn claims(store: &KernelStore, run_id: &str) -> Result<RunChanges, RunRecordError> {
     // Each claim where it was made, its stream, step and attempt, and a
     // call's index: true once it settled done, false while it may have run.
     // A claim that settled as nothing done is dropped.
@@ -217,7 +223,7 @@ pub fn changes(
                 RunEvent::Step(step) => {
                     let at = (key, step.step_id.clone(), step.attempt, None);
                     if claims.get(&at) == Some(&false) {
-                        let (outcome, _) = step_status(&store, &step.record, &step.receipt)?;
+                        let (outcome, _) = step_status(store, &step.record, &step.receipt)?;
                         settle(&mut claims, at, Some(outcome.succeeded()));
                     }
                 }
@@ -235,7 +241,7 @@ pub fn changes(
                             record, receipt, ..
                         } => {
                             if claims.get(&at) == Some(&false) {
-                                let (outcome, _) = step_status(&store, record, receipt)?;
+                                let (outcome, _) = step_status(store, record, receipt)?;
                                 settle(&mut claims, at, Some(outcome.succeeded()));
                             }
                         }

@@ -212,8 +212,9 @@ impl BoundRun {
         let workflow = self.workflow(&workflow_inputs, run_act.as_ref(), log.run_id())?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
         match started {
-            // A continuation runs on the implementation the run started on,
-            // unless it's refused as it starts and runs nothing.
+            // A continuation with an act in flight runs only on the
+            // implementation the run started on, unless it's refused as it
+            // starts and runs nothing; any other goes on under this runx.
             Some(started) => {
                 if self.overrides.host_events.is_some() {
                     return Err(invalid(
@@ -231,6 +232,7 @@ impl BoundRun {
                         )
                     })
                     .flatten()
+                    && log.in_flight()?
                 {
                     return Err(invalid(format!(
                         "run identity cannot replace its original implementation: {reason}"

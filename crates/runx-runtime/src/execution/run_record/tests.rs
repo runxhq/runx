@@ -1867,13 +1867,15 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
     );
 }
 
-/// A run an earlier runx started is stranded: this runx says so from its
-/// record before anything moves, refuses its answer before writing it, so
-/// nothing is delivered that no driver could take, and refuses to start it
-/// again by its id before binding anything. A run this runx started isn't,
-/// and neither is one that has ended, whose answer is refused as ended.
+/// A run an earlier runx started goes on under this one, unless it has an
+/// act in flight whose end runx doesn't know. Then it's stranded: this runx
+/// says so from its record before anything moves, refuses its answer before
+/// writing it, so nothing is delivered that no driver could take, and refuses
+/// to start it again by its id before binding anything. A run this runx
+/// started isn't, and neither is one that has ended, whose answer is refused
+/// as ended.
 #[test]
-fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
+fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answer_refused() {
     let root = tempfile::tempdir().expect("tempdir");
     let env = BTreeMap::from([
         ("RUNX_CWD".to_owned(), root.path().display().to_string()),
@@ -1888,6 +1890,27 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
     start(&older, &JsonObject::new());
     let asked = approval("write.approval");
     older.record_request("write", 1, &asked).expect("request");
+    // Waiting at a gate with nothing under way, it goes on under this runx.
+    assert_eq!(
+        stranded(&env, root.path(), "run_older").expect("read"),
+        None
+    );
+    // An act it sent, whose end runx doesn't know, holds it to its own runx.
+    let retry = crate::execution::engine::unsettled_retry(
+        older.address("send/retry"),
+        "step send",
+        runx_contracts::RetryResend::Unsafe,
+    );
+    older
+        .record_claim(
+            "send",
+            1,
+            &retry,
+            &[],
+            crate::kernel::store::Durability::Durable,
+            Leaves::World,
+        )
+        .expect("claim");
     let found = stranded(&env, root.path(), "run_older")
         .expect("read")
         .expect("stranded");
@@ -1922,7 +1945,7 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
     .err()
     .map(|error| error.to_string())
     .unwrap_or_default();
-    assert!(refused.contains("an earlier runx started it"), "{refused}");
+    assert!(refused.contains("an act of its was under way"), "{refused}");
     assert_eq!(
         store
             .version::<inbox::InboxEvent>("run_older")
@@ -1954,7 +1977,7 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
     .err()
     .map(|error| error.to_string())
     .unwrap_or_default();
-    assert!(again.contains("an earlier runx started it"), "{again}");
+    assert!(again.contains("an act of its was under way"), "{again}");
 
     let current = RunLog::open(Arc::clone(&store), "run_current").expect("open");
     current

@@ -18889,7 +18889,7 @@ export const runxSchemaArtifacts = {
         "type": "string"
       },
       "stranded": {
-        "description": "Runs an earlier runx started, which this one can't go on with: each waits on the person to close it.",
+        "description": "Runs an earlier runx started while an act of theirs was under way, which this one can't go on with: each waits on the person to close it.",
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StrandedRun"
         },

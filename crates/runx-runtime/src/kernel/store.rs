@@ -31,6 +31,8 @@ use thiserror::Error;
 
 mod schema;
 
+pub use schema::STORE_VERSION;
+
 /// The store's file name inside the project `.runx` directory.
 pub const KERNEL_STORE_FILE: &str = "kernel-v2.sqlite";
 

@@ -6,9 +6,12 @@
 //! worker's sources refuses a worker that reports others before the run
 //! begins, and one whose turn may be offered `script` is bound to the worker
 //! this runtime was built beside, which the script's handshake proves. A run
-//! records its implementation when it starts, and a resume under another is
-//! refused, so a build of changed sources never replays old history; a run
-//! that runs no JavaScript is never tied to the worker's sources.
+//! records its implementation when it starts. A resume under another goes on
+//! when the store's version is the same, which the corpus of stored runs
+//! holds every build to, except while the run has an act in flight whose end
+//! runx doesn't know: that goes on only under the implementation that started
+//! it (run-across-upgrades §1). A run that runs no JavaScript is never tied
+//! to the worker's sources.
 
 use std::collections::BTreeMap;
 
@@ -181,8 +184,9 @@ pub(crate) fn continuing(started: &RunImplementation) -> Option<String> {
     refusal(started, &current)
 }
 
-/// Why a run started under `started` can't go on under `current`: a run
-/// resumes only under the implementation that started it.
+/// How the implementation a run started under differs from `current`, when
+/// it does: a run with an act in flight resumes only under the one that
+/// started it.
 pub(crate) fn refusal(started: &RunImplementation, current: &RunImplementation) -> Option<String> {
     let describe = |implementation: &RunImplementation| match &implementation.worker {
         Some(worker) => format!("runtime {}, worker {worker}", implementation.runtime),
@@ -190,7 +194,7 @@ pub(crate) fn refusal(started: &RunImplementation, current: &RunImplementation) 
     };
     (started != current).then(|| {
         format!(
-            "the run was started by {} and this runx is {}; a run resumes only under the implementation that started it",
+            "the run was started by {} and this runx is {}; a run with an act in flight resumes only under the implementation that started it",
             describe(started),
             describe(current)
         )

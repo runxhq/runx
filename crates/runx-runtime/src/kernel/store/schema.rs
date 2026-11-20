@@ -8,10 +8,14 @@ use super::{BUSY_TIMEOUT, KernelStoreError};
 
 /// `RUNK`: marks a kernel store. A `store` connector's database never carries it.
 const APPLICATION_ID: i64 = 0x5255_4e4b;
+/// What a stored run means to this runx: its schema, how its events and
+/// blobs encode, and how its record replays (run-across-upgrades §1). A run
+/// a store holds goes on under any runx that keeps its version, and the
+/// corpus of stored runs (`runx-cli/tests/corpus`) holds every build to it.
 /// 0.12 raised it from 2 when `kernel_streams` and its `kind` became
 /// `kernel_keys` and `stream`, and from 3 when `kernel_receipts` indexed
 /// each receipt by its id. A store from an earlier runx is never read.
-const SCHEMA_VERSION: i64 = 4;
+pub const STORE_VERSION: i64 = 4;
 
 /// `sequence` is the store's commit order: one number per event across every
 /// stream, assigned at commit, so it only grows and no two events share one.
@@ -100,8 +104,8 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
 fn marked(path: &Path, application_id: i64, version: i64) -> Result<bool, KernelStoreError> {
     let path = path.to_path_buf();
     match (application_id, version) {
-        (APPLICATION_ID, SCHEMA_VERSION) => Ok(true),
-        (APPLICATION_ID, ..SCHEMA_VERSION) => Err(KernelStoreError::BeforeThisRunx { path }),
+        (APPLICATION_ID, STORE_VERSION) => Ok(true),
+        (APPLICATION_ID, ..STORE_VERSION) => Err(KernelStoreError::BeforeThisRunx { path }),
         (APPLICATION_ID, _) => Err(KernelStoreError::AfterThisRunx { path }),
         (0, 0) => Ok(false),
         _ => Err(KernelStoreError::Foreign { path }),
@@ -153,7 +157,7 @@ fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStor
         .pragma_update(None, "application_id", APPLICATION_ID)
         .map_err(database("marking the store"))?;
     transaction
-        .pragma_update(None, "user_version", SCHEMA_VERSION)
+        .pragma_update(None, "user_version", STORE_VERSION)
         .map_err(database("sealing the schema version"))?;
     transaction
         .commit()
@@ -200,7 +204,7 @@ mod tests {
             .pragma_update(None, "application_id", APPLICATION_ID)
             .unwrap();
         other
-            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .pragma_update(None, "user_version", STORE_VERSION + 1)
             .unwrap();
         drop(other);
         let refused = initialize(&mut late, &path).unwrap_err();

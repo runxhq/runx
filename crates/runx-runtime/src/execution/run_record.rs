@@ -105,16 +105,32 @@ impl RunLog {
         if record.sealed.is_some() {
             return Ok(None);
         }
-        Ok(
-            crate::implementation::continuing(&started.implementation).map(|_| Stranded {
-                started_by: started.implementation.runtime.to_string(),
-                why: "an earlier runx started it, and a run goes on only under the runx that \
-                      started it: close it, and its loop wakes again"
-                    .to_owned(),
-            }),
-        )
+        if crate::implementation::continuing(&started.implementation).is_none()
+            || !self.in_flight()?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Stranded {
+            started_by: started.implementation.runtime.to_string(),
+            why: IN_FLIGHT.to_owned(),
+        }))
+    }
+
+    /// Whether the run's tree holds an act in flight: one it claimed that
+    /// may have reached the world, whose end runx doesn't know. A run with
+    /// one goes on only under the runx that started it; any other goes on
+    /// under any runx that keeps its store's version (run-across-upgrades
+    /// §1), until stored runs prove an act in flight across builds too.
+    pub(crate) fn in_flight(&self) -> Result<bool, RunRecordError> {
+        Ok(read::claims(&self.0.store, crate::kernel::store::tree_of(&self.0.run_id))?.unknown > 0)
     }
 }
+
+/// Why a run an earlier runx started, with an act in flight, goes on only
+/// under that runx.
+const IN_FLIGHT: &str = "an earlier runx started it while an act of its was under way, and \
+    runx doesn't know how that act ended, so it goes on only under the runx that started it: \
+    close it, and its loop wakes again";
 
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]
@@ -1702,6 +1718,7 @@ impl RunLog {
             if let Some(reason) = must_match
                 .then(|| crate::implementation::refusal(&recorded.implementation, implementation))
                 .flatten()
+                && self.in_flight()?
             {
                 return Err(RunRecordError::Implementation {
                     run_id: self.0.run_id.clone(),

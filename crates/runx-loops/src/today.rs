@@ -275,8 +275,8 @@ pub fn answered_runs(loops: &Loops) -> Result<Vec<String>, LoopError> {
 
 /// Every run of the workspace paused on the person, each with its requests
 /// in full, when it began waiting on each, what the model said asking, and
-/// the calls before it; and apart, each paused run an earlier runx started,
-/// which waits on the person only to close it.
+/// the calls before it; and apart, each paused run an earlier runx started
+/// with an act under way, which waits on the person only to close it.
 fn waiting(
     loops: &Loops,
     workspace: &str,
