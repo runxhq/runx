@@ -166,7 +166,12 @@ pub(crate) fn deliver_answers(
         delivered.check_waiting(run_id, &waiting)?;
         match crate::execution::run_record::inbox::deliver(log.store(), run_id, answers, standing) {
             Ok(()) => return Ok(RunResult::accepted(run_id)),
-            Err(crate::kernel::store::KernelStoreError::Moved { .. }) => {}
+            // The run moved, or another delivery reached its inbox first:
+            // decided again from what both hold now.
+            Err(
+                crate::kernel::store::KernelStoreError::Moved { .. }
+                | crate::kernel::store::KernelStoreError::Conflict { .. },
+            ) => {}
             Err(error) => {
                 return Err(crate::execution::run_record::RunRecordError::from(error).into());
             }
