@@ -125,11 +125,17 @@ fn take() -> TestResult {
         }
         let root = temp_root(&format!("runx-corpus-take-{}", stored.name));
         (stored.make)(&root, &run_id(stored))?;
-        // The corpus keeps a store's database alone, so it must hold
-        // everything: runx checkpoints its log as it closes.
-        let log = root.join(".runx/kernel-v2.sqlite-wal");
-        if fs::metadata(&log).is_ok_and(|log| log.len() > 0) {
-            return Err(format!("{} left writes in its store's log", stored.name).into());
+        // The corpus keeps a store's database alone, so everything a run
+        // left in its log, as a killed one does, is checkpointed into it.
+        let store = root.join(".runx/kernel-v2.sqlite");
+        rusqlite::Connection::open(&store)?.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+        for log in ["kernel-v2.sqlite-wal", "kernel-v2.sqlite-shm"] {
+            match fs::remove_file(root.join(".runx").join(log)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
         }
         copy_dir(&root, &at)?;
     }
