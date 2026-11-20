@@ -242,6 +242,8 @@ pub enum KernelStoreError {
         expected: u64,
         actual: u64,
     },
+    #[error("kernel store stream tree {kind}/{root} moved since it was read")]
+    Moved { kind: String, root: String },
     #[error("kernel store key {kind}/{key:?} is invalid")]
     InvalidKey { kind: String, key: String },
     #[error("kernel store event for {kind}/{key} exceeds the size limit")]
@@ -406,6 +408,28 @@ impl KernelStore {
         batch: Vec<Append>,
         durability: Durability,
     ) -> Result<Vec<u64>, KernelStoreError> {
+        self.commit(batch, durability, None)
+    }
+
+    /// Append every event durably, or none, only while `root`'s stream tree
+    /// of `E` stands at `sequence`, its last commit as it was read: a commit
+    /// to the tree since refuses the batch as moved, so what was decided from
+    /// that read is decided again from what the tree holds now.
+    pub(crate) fn append_while<E: StreamEvent>(
+        &self,
+        root: &str,
+        sequence: u64,
+        batch: Vec<Append>,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        self.commit(batch, Durability::Durable, Some((E::KIND, root, sequence)))
+    }
+
+    fn commit(
+        &self,
+        batch: Vec<Append>,
+        durability: Durability,
+        standing: Option<(&str, &str, u64)>,
+    ) -> Result<Vec<u64>, KernelStoreError> {
         if batch.is_empty() || batch.len() > MAX_BATCH {
             return Err(KernelStoreError::InvalidBatch);
         }
@@ -428,6 +452,22 @@ impl KernelStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| self.database("starting a batch", source))?;
+        if let Some((kind, root, sequence)) = standing {
+            let last = transaction
+                .query_row(
+                    "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
+                    params![kind, root],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(|source| self.database("reading a stream tree's last commit", source))?
+                as u64;
+            if last != sequence {
+                return Err(KernelStoreError::Moved {
+                    kind: kind.to_owned(),
+                    root: root.to_owned(),
+                });
+            }
+        }
         // The batch commits after every earlier one, so its events follow
         // every committed event, in the batch's order.
         let mut sequence = transaction
@@ -1087,7 +1127,8 @@ fn head_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
 }
 
 /// The root key of `key`'s stream tree: its key up to the first `/`.
-fn tree_of(key: &str) -> &str {
+/// The root key of `key`'s stream tree: its key up to the first `/`.
+pub(crate) fn tree_of(key: &str) -> &str {
     key.split_once('/').map_or(key, |(root, _)| root)
 }
 

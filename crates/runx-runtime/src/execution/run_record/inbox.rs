@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::execution::orchestrator::Answers;
 
-use crate::kernel::store::{Append, Expected, KernelStore, KernelStoreError, StreamEvent};
+use crate::kernel::store::{Append, Expected, KernelStore, KernelStoreError, StreamEvent, tree_of};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
@@ -28,23 +28,31 @@ impl StreamEvent for InboxEvent {
 }
 
 /// Deliver `answers` to run `run_id`'s inbox, after every delivery before
-/// it.
+/// it, only while the run's tree stands at `standing`, its last commit as the
+/// waits the answers were checked against were read. Anything committed to
+/// the run since, its driver moving on, its seal or its close, refuses the
+/// delivery as moved.
 pub(crate) fn deliver(
     store: &KernelStore,
     run_id: &str,
     answers: &Answers,
+    standing: u64,
 ) -> Result<(), KernelStoreError> {
     let expected = match store.version::<InboxEvent>(run_id)? {
         0 => Expected::Absent,
         version => Expected::Version(version),
     };
-    store.append(vec![Append::kernel(
-        run_id,
-        expected,
-        &InboxEvent::Delivered {
-            answers: Box::new(answers.clone()),
-        },
-    )?])?;
+    store.append_while::<super::RunEvent>(
+        tree_of(run_id),
+        standing,
+        vec![Append::kernel(
+            run_id,
+            expected,
+            &InboxEvent::Delivered {
+                answers: Box::new(answers.clone()),
+            },
+        )?],
+    )?;
     Ok(())
 }
 

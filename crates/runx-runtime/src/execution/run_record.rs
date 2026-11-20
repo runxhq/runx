@@ -1303,6 +1303,15 @@ impl RunLog {
         }
     }
 
+    /// Where the run's tree stands: its last commit, at any depth. A write
+    /// made while it stands there is made on what was read.
+    pub(crate) fn standing(&self) -> Result<u64, RunRecordError> {
+        Ok(self
+            .0
+            .store
+            .tree_sequence::<RunEvent>(crate::kernel::store::tree_of(&self.0.run_id))?)
+    }
+
     /// Everything the run waits on, at any depth, each request once: its
     /// hold, the calls of its held step that still wait, and what each child
     /// run they wait on waits on, from what this log and its child logs read,

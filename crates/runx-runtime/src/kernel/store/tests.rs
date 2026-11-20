@@ -155,6 +155,56 @@ fn an_event_type_must_match_its_typed_payload() {
     ));
 }
 
+/// A batch made on what a stream tree held commits only while the tree
+/// stands where it was read: a commit anywhere in it since, a child's
+/// stream among them, refuses the batch as moved and writes none of it.
+#[test]
+fn a_batch_made_on_a_tree_commits_only_while_the_tree_stands_where_it_was_read() {
+    let (_root, store) = store();
+    let opened = Ledger::Opened {
+        owner: "kam".to_owned(),
+    };
+    store
+        .append(vec![
+            Append::kernel("run_a", Expected::Absent, &opened).unwrap(),
+        ])
+        .unwrap();
+    let read = store.tree_sequence::<Ledger>("run_a").unwrap();
+    store
+        .append(vec![
+            Append::kernel("run_a/child", Expected::Absent, &opened).unwrap(),
+        ])
+        .unwrap();
+    let moved = Ledger::Moved { amount: 1 };
+    let made_on_the_read = || {
+        store.append_while::<Ledger>(
+            "run_a",
+            read,
+            vec![Append::kernel("run_a", Expected::Version(1), &moved).unwrap()],
+        )
+    };
+    assert!(matches!(
+        made_on_the_read(),
+        Err(KernelStoreError::Moved { .. })
+    ));
+    assert_eq!(
+        store.version::<Ledger>("run_a").unwrap(),
+        1,
+        "nothing was written"
+    );
+    let now = store.tree_sequence::<Ledger>("run_a").unwrap();
+    assert_eq!(
+        store
+            .append_while::<Ledger>(
+                "run_a",
+                now,
+                vec![Append::kernel("run_a", Expected::Version(1), &moved).unwrap()],
+            )
+            .unwrap(),
+        vec![2]
+    );
+}
+
 #[test]
 fn a_foreign_database_is_refused() {
     let root = tempfile::tempdir().unwrap();

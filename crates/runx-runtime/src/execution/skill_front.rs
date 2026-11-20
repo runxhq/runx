@@ -138,22 +138,40 @@ pub(crate) fn deliver_answers(
     let run_id = crate::execution::run_record::validate_run_id(run_id)?;
     let log = crate::execution::run_record::RunLog::open(store, run_id)?;
     refuse_stranded(&log)?;
-    let waiting = log.waiting()?;
-    let mut delivered = resolution_answers::ResolutionAnswers::from_document(
-        answers.document.clone(),
-        &answers.by,
-    )?;
-    // A resend of answers the run took already takes nothing twice: one
-    // that brings nothing else is accepted with nothing delivered.
-    if delivered.names_unwaited(&waiting) {
-        delivered.pass_over_applied(&waiting, &log.applied()?);
+    // The answers are checked against what the run waits on and delivered
+    // as one decision: anything committed to the run between the two, its
+    // driver moving on, its seal or its close, refuses the delivery, and
+    // it's decided again from what the run holds now. So an answer is never
+    // accepted for a wait that had already gone.
+    loop {
+        let standing = log.standing()?;
+        let waiting = log.waiting()?;
+        let mut delivered = resolution_answers::ResolutionAnswers::from_document(
+            answers.document.clone(),
+            &answers.by,
+        )?;
+        // A resend of answers the run took already takes nothing twice: one
+        // that brings nothing else is accepted with nothing delivered.
+        if delivered.names_unwaited(&waiting) {
+            delivered.pass_over_applied(&waiting, &log.applied()?);
+        }
+        if delivered.is_empty() {
+            return Ok(RunResult::accepted(run_id));
+        }
+        if log.load()?.is_some_and(|record| record.sealed.is_some()) {
+            return Err(invalid(format!(
+                "run {run_id} has ended, so it takes no answer"
+            )));
+        }
+        delivered.check_waiting(run_id, &waiting)?;
+        match crate::execution::run_record::inbox::deliver(log.store(), run_id, answers, standing) {
+            Ok(()) => return Ok(RunResult::accepted(run_id)),
+            Err(crate::kernel::store::KernelStoreError::Moved { .. }) => {}
+            Err(error) => {
+                return Err(crate::execution::run_record::RunRecordError::from(error).into());
+            }
+        }
     }
-    delivered.check_waiting(run_id, &waiting)?;
-    if !delivered.is_empty() {
-        crate::execution::run_record::inbox::deliver(log.store(), run_id, answers)
-            .map_err(crate::execution::run_record::RunRecordError::from)?;
-    }
-    Ok(RunResult::accepted(run_id))
 }
 
 /// Refuse the run `log` holds when an earlier runx started it, before anything is

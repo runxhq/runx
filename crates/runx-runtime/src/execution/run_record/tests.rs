@@ -1871,7 +1871,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
 /// record before anything moves, refuses its answer before writing it, so
 /// nothing is delivered that no driver could take, and refuses to start it
 /// again by its id before binding anything. A run this runx started isn't,
-/// and neither is one that has ended.
+/// and neither is one that has ended, whose answer is refused as ended.
 #[test]
 fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -1893,10 +1893,10 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
         .expect("stranded");
     assert_eq!(found.started_by, "sha256:runtime");
 
-    let answers = crate::execution::orchestrator::Answers {
+    let answering = |log: &RunLog| crate::execution::orchestrator::Answers {
         document: runx_contracts::ResumeDocument {
             approvals: BTreeMap::from([(
-                older.address("write.approval"),
+                log.address("write.approval"),
                 runx_contracts::BoundApproval {
                     request_digest: request_digest(&asked).expect("digest").into(),
                     approved: Some(true),
@@ -1913,11 +1913,15 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
             agent: runx_contracts::Actor::agent_at_terminal(),
         },
     };
-    let refused =
-        crate::execution::skill_front::deliver_answers("run_older", &env, root.path(), &answers)
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
+    let refused = crate::execution::skill_front::deliver_answers(
+        "run_older",
+        &env,
+        root.path(),
+        &answering(&older),
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
     assert!(refused.contains("an earlier runx started it"), "{refused}");
     assert_eq!(
         store
@@ -1976,5 +1980,36 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
     assert_eq!(
         stranded(&env, root.path(), "run_current").expect("read"),
         None
+    );
+    current.record_request("write", 1, &asked).expect("request");
+    let receipt = workflow_receipt(
+        RunScope {
+            run_id: "run_current",
+            workflow_name: "triage",
+        },
+        &[],
+        "2026-10-09T00:00:00.000Z",
+        signature().signature_policy(),
+    )
+    .expect("receipt");
+    current
+        .record_sealed(&receipt, None, None, None, None)
+        .expect("seal");
+    let ended = crate::execution::skill_front::deliver_answers(
+        "run_current",
+        &env,
+        root.path(),
+        &answering(&current),
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(ended.contains("has ended"), "{ended}");
+    assert_eq!(
+        store
+            .version::<inbox::InboxEvent>("run_current")
+            .expect("inbox"),
+        0,
+        "nothing was delivered to the run that ended"
     );
 }
