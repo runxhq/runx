@@ -39,6 +39,8 @@ packages/cli/*.tgz
 
 # local runx state
 .runx/
+# but the stored runs each store version keeps, which every build resumes
+!crates/runx-cli/tests/corpus/store-*/*/.runx/
 /knowledge/
 /runx-receipts/
 /runx-output/

@@ -1,0 +1,18 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/intake",
+  "packages": [
+    {
+      "directory": "skills/intake",
+      "package_root": "skills/intake",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:c3f610260a0e7a1a0fd9ab7ebaee30f2dc6d21a5f30968212f3528ec2546e531",
+      "files": {
+        "SKILL.md": "e4a2f25dc724112dd5b5151a8e467cee8a8efc955a4756117f6ec8263b6d5ce0",
+        "run.yaml": "b1fbe01ec7086224a9d7580fc305b011b79c785d93866d4d095f1a66f3a1e0d5"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

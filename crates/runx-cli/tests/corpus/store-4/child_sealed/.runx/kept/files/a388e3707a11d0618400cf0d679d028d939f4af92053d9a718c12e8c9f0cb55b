@@ -1,0 +1,18 @@
+minimum_runx: 0.12.0
+methods:
+  prepare:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: prepare
+        script: {module: prepare.mjs}
+        inputs:
+          value: $input.value
+        calls:
+          tools: [data.digest, fs.write]
+          skills: [../confirm-child]
+        max_calls: 4
+        concurrency: 2
+        outputs:
+          digested: {type: number}
+          confirmed: {type: number}
