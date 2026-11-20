@@ -123,6 +123,10 @@ pub struct Connection {
     pub account: Option<String>,
     /// Whether it's the connector's default here.
     pub selected: bool,
+    /// The loops whose skill may call its connector, its child skills'
+    /// included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<NonEmptyString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

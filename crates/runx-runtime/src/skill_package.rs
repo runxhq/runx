@@ -19,7 +19,7 @@ mod inspection;
 pub(crate) mod kept;
 mod resolve;
 
-pub use held::{HeldSkill, bundled_skills, package_named, workspace_skills};
+pub use held::{HeldSkill, bundled_skills, package_named, skill_connectors, workspace_skills};
 
 pub use inspection::inspect_connector_readiness;
 pub(crate) use inspection::{

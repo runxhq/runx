@@ -327,6 +327,8 @@ pub(crate) struct Weighed {
     /// The bundled skills it calls, by `runx/<name>` and the method named,
     /// when they were weighed apart rather than walked.
     pub(crate) bundled_children: BTreeSet<(String, Option<String>)>,
+    /// Every connector the closure binds, by name.
+    pub(crate) connectors: BTreeSet<String>,
 }
 
 /// Weighs `loaded`'s method `method_name` over its whole closure, its child
@@ -376,6 +378,11 @@ pub(crate) fn weigh_method(
     Ok(Weighed {
         asks,
         spends,
+        connectors: closure
+            .connector_bindings
+            .keys()
+            .map(|binding| binding.connector.to_string())
+            .collect(),
         bundled_children: closure.bundled_children,
     })
 }

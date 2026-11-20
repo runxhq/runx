@@ -89,6 +89,50 @@ fn write_paying_skill(root: &Path) -> TestResult {
     Ok(())
 }
 
+/// A skill that reads the forge's issues, the forge bound as a connection,
+/// and a loop that calls the skill, not started.
+fn write_reading_loop(root: &Path) -> TestResult {
+    crate::support::copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/plugins/kernel/connectors/fixture/forge"),
+        &root.join("connectors/fixture/forge"),
+    )?;
+    let skill = root.join("skills/reader");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: reader\ndescription: Reads one issue.\n---\n\nReads.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  look:\n    inputs:\n      issue: {type: string}\n    steps:\n      - id: look\n        operation: fixture/forge/issue.read\n        inputs: {issue: $input.issue}\n",
+    )?;
+    fs::write(
+        root.join("loops/reading.yaml"),
+        "calls: ./skills/reader#look\nbrief: Read the issue.\ninputs: {issue: \"forge://acme/site/issues/1\"}\non: [{every: 1d}]\n",
+    )?;
+    let bound = runx(
+        root,
+        &[
+            "connector",
+            "use",
+            "fixture/forge",
+            "--credential",
+            "token",
+            "--json",
+        ],
+    )
+    .env("FORGE_TOKEN", "fixture-token")
+    .output()?;
+    assert!(
+        bound.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&bound.stdout),
+        String::from_utf8_lossy(&bound.stderr)
+    );
+    Ok(())
+}
+
 /// What an agent found about the person, kept through the memory runx
 /// bundles and then superseded: the handle of what stands.
 fn observe_twice(root: &Path) -> TestResult<String> {
@@ -148,6 +192,7 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     write_paying_skill(&root)?;
+    write_reading_loop(&root)?;
     let observed = observe_twice(&root)?;
     let started = runx(&root, &["start", "asking"]).output()?;
     assert!(
@@ -273,6 +318,16 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
     assert_eq!(
         settings["workspaces"],
         json!([{"id": workspace, "name": name}]),
+        "{settings}"
+    );
+    // The forge is a connection, which the reading loop's skill calls.
+    assert_eq!(
+        settings["connections"][0]["connector"], "fixture/forge",
+        "{settings}"
+    );
+    assert_eq!(
+        settings["connections"][0]["loops"],
+        json!(["reading"]),
         "{settings}"
     );
     // No wake here called the model, so there's no last call to show.

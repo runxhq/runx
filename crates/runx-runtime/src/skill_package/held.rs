@@ -101,12 +101,17 @@ pub fn package_named(env: &BTreeMap<String, String>, cwd: &Path, skill: &str) ->
     Some(crate::registry::parse_registry_ref(reference).skill_id)
 }
 
-/// A bundled skill as weighed: its view, whether it's offered, and what its
-/// default method is, for a child step that names none.
+/// The connectors each method's closure binds, by method.
+type MethodConnectors = BTreeMap<String, BTreeSet<String>>;
+
+/// A bundled skill as weighed: its view, whether it's offered, what its
+/// default method is, for a child step that names none, and the connectors
+/// each method's closure binds.
 struct WeighedBundled {
     skill: Skill,
     public: bool,
     default_method: Option<String>,
+    connectors: MethodConnectors,
 }
 
 /// The bundle as weighed, kept once it is: a weighing that failed is tried
@@ -156,7 +161,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
             super::load_validated_skill_package(&installed.destination)
                 .map_err(|error| format!("{}: {error}", bundled.skill_id))?,
         );
-        let methods = methods(&loaded, &env, false)?;
+        let (methods, connectors) = methods(&loaded, &env, false)?;
         weighed.push(WeighedBundled {
             skill: Skill {
                 name: manifest.skill.as_str().into(),
@@ -172,6 +177,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
             },
             public: public(manifest),
             default_method: manifest.default_method().map(|method| method.name.clone()),
+            connectors,
         });
     }
     weighed.sort_by(|left, right| left.skill.name.cmp(&right.skill.name));
@@ -210,7 +216,7 @@ fn held_skill(
         description: loaded.package.skill.description.clone(),
         mark: mark(&loaded),
         template: loaded.package.loop_template.is_some(),
-        methods: methods(&loaded, env, true)?,
+        methods: methods(&loaded, env, true)?.0,
         loops: Vec::new(),
     };
     Ok(Some(HeldSkill {
@@ -223,27 +229,32 @@ const fn offered(public: bool, skill: &Skill) -> bool {
     public || skill.template
 }
 
-/// Each method of `loaded`, weighed over its closure. With `bundled_apart`,
-/// a bundled child adds what its own weighing found.
+/// Each method of `loaded`, weighed over its closure, and the connectors
+/// each method's closure binds. With `bundled_apart`, a bundled child adds
+/// what its own weighing found.
 fn methods(
     loaded: &Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
     bundled_apart: bool,
-) -> Result<Vec<SkillMethod>, String> {
+) -> Result<(Vec<SkillMethod>, MethodConnectors), String> {
     let Some(manifest) = loaded.manifest() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeMap::new()));
     };
-    manifest
+    let mut connectors = BTreeMap::new();
+    let methods = manifest
         .methods
         .values()
         .map(|method| {
             let weighed = weigh_method(Arc::clone(loaded), &method.name, env, bundled_apart)
                 .map_err(|error| format!("{}#{}: {error}", manifest.skill, method.name))?;
             let (mut pauses, mut spends) = (weighed.asks, weighed.spends);
-            for (child_pauses, child_spends) in bundled_children(&weighed.bundled_children)? {
-                pauses |= child_pauses;
-                spends |= child_spends;
+            let mut reached = weighed.connectors;
+            for child in bundled_children(&weighed.bundled_children)? {
+                pauses |= child.pauses;
+                spends |= child.spends;
+                reached.extend(child.connectors);
             }
+            connectors.insert(method.name.clone(), reached);
             Ok(SkillMethod {
                 name: method.name.as_str().into(),
                 purpose: method.description.clone(),
@@ -259,14 +270,64 @@ fn methods(
                 spends,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((methods, connectors))
 }
 
-/// Whether the bundled methods a closure calls, as runx weighed them, can
-/// pause and spend: each named method, or its skill's default.
+/// The connectors a run of `skill`'s method `method`, as a loop's `calls`
+/// names it, may call over its whole closure: those it binds and those its
+/// bundled children bind. Nothing is fetched or materialized, so a registry
+/// skill the project doesn't hold yet reaches none.
+///
+/// # Errors
+///
+/// Returns why the skill here doesn't weigh.
+pub fn skill_connectors(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    skill: &str,
+    method: &str,
+) -> Result<BTreeSet<String>, String> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let local = paths.existing_input(skill);
+    let directory = if local.exists() {
+        local
+    } else if crate::registry::is_bundled_reference(skill) {
+        return Ok(bundled()?
+            .iter()
+            .find(|weighed| weighed.skill.package.as_str() == skill)
+            .and_then(|weighed| weighed.connectors.get(method).cloned())
+            .unwrap_or_default());
+    } else {
+        let reference = runx_parser::registry_ref(skill).unwrap_or(skill);
+        match crate::execution::workflow::installed_registry_skill(reference, &paths)
+            .map_err(|error| error.to_string())?
+        {
+            Some(directory) => directory,
+            None => return Ok(BTreeSet::new()),
+        }
+    };
+    let loaded = Arc::new(
+        super::load_validated_skill_package(&directory).map_err(|error| error.to_string())?,
+    );
+    Ok(methods(&loaded, env, true)?
+        .1
+        .remove(method)
+        .unwrap_or_default())
+}
+
+/// A bundled method a closure calls, as runx weighed it.
+struct BundledChild {
+    pauses: bool,
+    spends: bool,
+    connectors: BTreeSet<String>,
+}
+
+/// The bundled methods a closure calls, as runx weighed them: each named
+/// method, or its skill's default.
 fn bundled_children(
     children: &BTreeSet<(String, Option<String>)>,
-) -> Result<Vec<(bool, bool)>, String> {
+) -> Result<Vec<BundledChild>, String> {
     // Weighing the bundle itself walks its children, so it asks for none.
     if children.is_empty() {
         return Ok(Vec::new());
@@ -287,8 +348,12 @@ fn bundled_children(
                 .skill
                 .methods
                 .iter()
-                .find(|weighed| weighed.name.as_str() == method)
-                .map(|weighed| (weighed.pauses, weighed.spends))
+                .find(|found| found.name.as_str() == method)
+                .map(|found| BundledChild {
+                    pauses: found.pauses,
+                    spends: found.spends,
+                    connectors: weighed.connectors.get(method).cloned().unwrap_or_default(),
+                })
                 .ok_or_else(|| format!("{skill} has no method {method}"))
         })
         .collect()

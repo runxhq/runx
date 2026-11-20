@@ -2774,6 +2774,15 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "loops": {
+            "description": "The loops whose skill may call its connector, its child skills' included.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "selected": {
             "description": "Whether it's the connector's default here.",
             "type": "boolean"

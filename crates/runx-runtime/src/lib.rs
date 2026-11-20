@@ -242,7 +242,7 @@ pub use services::{
 };
 pub use skill_package::{
     HeldSkill, bundled_skills, inspect_connector_readiness, package_named,
-    resolve_local_skill_reference, workspace_skills,
+    resolve_local_skill_reference, skill_connectors, workspace_skills,
 };
 pub use skill_package::{
     LoadedSkillPackage, SkillInspectionError, inspect_skill_package, inspect_skill_readiness,

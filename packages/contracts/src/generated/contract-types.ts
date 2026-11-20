@@ -610,6 +610,8 @@ export type ConnectionContract = {
   readonly account?: string;
   readonly connector: string;
   readonly instance: string;
+  /** The loops whose skill may call its connector, its child skills' included. */
+  readonly loops?: readonly string[];
   /** Whether it's the connector's default here. */
   readonly selected: boolean;
   readonly workspace: string;

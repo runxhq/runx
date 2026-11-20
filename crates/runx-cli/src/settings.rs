@@ -44,12 +44,19 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
             store.path().display().to_string(),
             store.position().map_err(|error| error.to_string())?,
         );
+        let reaches = loop_connectors(&workspace)?;
         for record in Instances::new(store)
             .list()
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|record| !record.revoked)
         {
+            let connector = record.instance.connector.to_string();
+            let loops = reaches
+                .iter()
+                .filter(|(_, connectors)| connectors.contains(&connector))
+                .map(|(name, _)| name.as_str().into())
+                .collect();
             connections.push(Connection {
                 workspace: id.as_str().into(),
                 connector: record.instance.connector.to_string().into(),
@@ -59,6 +66,7 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
                     .account_id
                     .map(|account| account.to_string()),
                 selected: record.selected,
+                loops,
             });
         }
     }
@@ -145,4 +153,29 @@ fn last_model_call(workspace: &WorkspaceEnv, run: &str) -> Option<LastModelCall>
         workspace: crate::workspace::id(workspace).ok()?.as_str().into(),
         run: run.into(),
     })
+}
+
+/// Each loop in `workspace` whose file reads, with the connectors its
+/// skill's method may call. A loop whose skill doesn't weigh here reaches
+/// none, and its own view says why.
+fn loop_connectors(
+    workspace: &WorkspaceEnv,
+) -> Result<Vec<(String, std::collections::BTreeSet<String>)>, String> {
+    let loops = crate::loops::open(workspace)?;
+    let mut reaches = Vec::new();
+    for name in loops.names().map_err(|error| error.to_string())? {
+        let state = loops.state(&name).map_err(|error| error.to_string())?;
+        let Ok(Some(file)) = loops.file(&name, &state) else {
+            continue;
+        };
+        let connectors = runx_runtime::skill_connectors(
+            workspace.env(),
+            workspace.cwd(),
+            &file.calls.skill,
+            &file.calls.method,
+        )
+        .unwrap_or_default();
+        reaches.push((name.as_str().to_owned(), connectors));
+    }
+    Ok(reaches)
 }
