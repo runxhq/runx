@@ -127,11 +127,11 @@ fn a_settled_spend_stays_spent_and_closes_once() {
     assert!(settle(&store, "run-1", "never").unwrap().is_none());
 }
 
-/// A model call holds the most it can cost and settles at what it cost,
+/// A model call reserves the most it can cost and settles at what it cost,
 /// freeing the rest for the run's next call; it never settles above what it
-/// held.
+/// reserved.
 #[test]
-fn a_spend_settled_below_what_it_held_frees_the_rest() {
+fn a_spend_settled_below_what_it_reserved_frees_the_rest() {
     let root = tempfile::tempdir().unwrap();
     let store = KernelStore::open(root.path()).unwrap();
     reserve(&store, "run-1", 10_000, "model-0", 9_000);

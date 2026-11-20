@@ -1486,9 +1486,9 @@ impl RunLog {
         self.kept_calls(step_id, attempt, |calls| calls.model_calls)
     }
 
-    /// Hold what a call to the model can cost against the run's money
+    /// Reserve what a call to the model can cost against the run's money
     /// limit, durably, before it's sent.
-    pub(crate) fn hold_spend(&self, reservation: Append) -> Result<(), RunRecordError> {
+    pub(crate) fn reserve_spend(&self, reservation: Append) -> Result<(), RunRecordError> {
         match self
             .0
             .store

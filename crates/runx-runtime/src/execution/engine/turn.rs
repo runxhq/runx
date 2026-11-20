@@ -3433,7 +3433,7 @@ where
                 .map_err(|error| holding(error.to_string()))?
             {
                 None => true,
-                Some(reservation) => match run.hold_spend(reservation) {
+                Some(reservation) => match run.reserve_spend(reservation) {
                     Ok(()) => true,
                     // Another call of the run spent first: check the limit
                     // again against the ledger as it now stands.

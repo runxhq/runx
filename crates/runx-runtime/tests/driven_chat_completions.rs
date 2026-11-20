@@ -848,12 +848,12 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     let last_words = rounds
         .iter()
         .flat_map(|round| &round.model_calls)
-        .filter_map(|call| {
+        .rev()
+        .find_map(|call| {
             call.text
                 .as_deref()
                 .and_then(runx_runtime::run_record::first_line)
-        })
-        .last();
+        });
     assert!(last_words.is_some(), "a reply writes words: {rounds:?}");
     assert_eq!(view.line, last_words);
     let usage = view.usage.ok_or("the run's model use is summed")?;
@@ -2510,12 +2510,12 @@ fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
     Ok(())
 }
 
-/// A priced model's call holds the most it can cost against its run's money
+/// A priced model's call reserves the most it can cost against its run's money
 /// limit before it's sent, and settles at what its provider counted, which
 /// is the run's spend; a call its limit can't cover is never sent
 /// (control.md §3).
 #[test]
-fn a_priced_models_calls_hold_and_settle_against_the_runs_limit()
+fn a_priced_models_calls_reserve_and_settle_against_the_runs_limit()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let skill_dir = temp.path().join("priced");
