@@ -158,6 +158,7 @@ pub(crate) fn read(
             chain: &[],
             clock: &FEED_CLOCK,
             reconciliation: None,
+            claim: None,
             revision: None,
         })
         .map_err(|error| error.to_string())?

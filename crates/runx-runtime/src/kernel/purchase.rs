@@ -463,6 +463,8 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
                 approval: Some(&approval),
                 implementation_digest: None,
                 admitted_at: recorded.head,
+                sequence: recorded.sequence,
+                claim: None,
             },
             &[],
             spend_cover.as_ref(),

@@ -133,6 +133,7 @@ mod tests {
             chain: &[],
             clock: &crate::RunClock::System,
             reconciliation: None,
+            claim: None,
             revision: None,
         });
         assert!(
@@ -180,6 +181,7 @@ mod tests {
             chain: &[],
             clock: &crate::RunClock::System,
             reconciliation: None,
+            claim: None,
             revision: None,
         });
 
@@ -226,6 +228,7 @@ mod tests {
             chain: &[],
             clock: &crate::RunClock::System,
             reconciliation: None,
+            claim: None,
             revision: None,
         });
 

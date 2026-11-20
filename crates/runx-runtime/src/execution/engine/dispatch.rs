@@ -31,6 +31,8 @@ pub(super) struct LoadedStepExecutionRequest<'a, A: SkillAdapter> {
     pub(super) host: &'a mut dyn Host,
     /// How a claimed step whose run stopped is taken further, when it is.
     pub(super) reconciliation: Option<crate::effects::Reconciliation>,
+    /// The run's claim the step reaches the world under.
+    pub(super) claim: Option<crate::execution::run_record::ClaimId>,
 }
 
 pub(super) fn run_step_with_loaded_skill_index<A>(
@@ -123,6 +125,7 @@ where
         held_by_effects,
         host,
         reconciliation,
+        claim,
     } = request;
     let StepValues {
         inputs,
@@ -148,6 +151,7 @@ where
         ask_reason,
         given,
         reconciliation,
+        claim,
         reused: None,
         script: None,
     };

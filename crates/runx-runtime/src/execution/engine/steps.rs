@@ -37,9 +37,10 @@ pub(super) struct WorkflowExecution {
     /// What that step waited on. A step that suspends on it again still
     /// waits; the run records nothing new.
     suspended_hold: Option<Hold>,
-    /// A step claimed and never settled, and its retry: it runs again only
-    /// on the person's acknowledgement, which its new claim records.
-    claimed: Option<(String, PendingRequest)>,
+    /// A step claimed and never settled, its retry, and the version its
+    /// claim was committed at: it runs again only on the person's
+    /// acknowledgement, which its new claim records.
+    claimed: Option<(String, PendingRequest, u64)>,
 }
 
 /// What one step runs against, apart from its host.
@@ -258,10 +259,11 @@ impl WorkflowExecution {
         if let Some(Suspension {
             step_id,
             hold: Hold::Claimed(retry),
+            version,
             ..
         }) = &record.suspension
         {
-            execution.claimed = Some((step_id.clone(), retry.clone()));
+            execution.claimed = Some((step_id.clone(), retry.clone(), *version));
         }
         if let Some(suspension) = &record.suspension
             && !matches!(suspension.hold, Hold::Retry { .. } | Hold::Claimed(_))
@@ -527,10 +529,17 @@ impl WorkflowExecution {
         // it again on their word, which its new claim consumes, and
         // `{"retry": false}` leaves it failed, its act as custody holds it.
         let mut reconciliation = None;
-        if let Some((_, retry)) = self
+        // The claim the step stood on, which recovery with nobody asked
+        // takes further under its own link.
+        let mut stood_on = None;
+        if let Some((_, retry, version)) = self
             .claimed
-            .take_if(|(step_id, _)| step_id == context.plan.step_id)
+            .take_if(|(step_id, _, _)| step_id == context.plan.step_id)
         {
+            stood_on = Some(crate::execution::run_record::ClaimId {
+                stream: log.run_id().to_owned(),
+                version,
+            });
             match answering
                 .resolve(super::turn::resolution_request(&retry)?)?
                 .map(|response| super::retry_answer(&response.payload))
@@ -578,9 +587,13 @@ impl WorkflowExecution {
         let result = match floor {
             Err(error) => Err(error),
             Ok(admitted) => {
+                // The claim the step reaches the world under: the one it
+                // stood on, taken further with nobody asked, or a new one,
+                // which carries a retried claim's links.
+                let mut claim = stood_on.filter(|_| reconciling);
                 if claimed && !reconciling {
                     let retry = log.address(&format!("{}/retry", context.plan.step_id));
-                    log.record_claim(
+                    claim = Some(log.record_claim(
                         context.plan.step_id,
                         context.plan.attempt,
                         &super::unsettled_retry(
@@ -591,7 +604,7 @@ impl WorkflowExecution {
                         &std::mem::take(&mut answering.answers),
                         super::claim_durability(context.step, workflow_dir, env),
                         leaves,
-                    )?;
+                    )?);
                     if leaves.effect() {
                         crate::interrupt::note_effect();
                     }
@@ -621,7 +634,7 @@ impl WorkflowExecution {
                             loaded_skill,
                             admission_refs,
                             held_by_effects,
-                            reconciliation,
+                            (reconciliation, claim),
                         )
                     });
                     if crate::interrupt::caller_cancelled() {
@@ -637,7 +650,7 @@ impl WorkflowExecution {
                         loaded_skill,
                         admission_refs,
                         held_by_effects,
-                        reconciliation,
+                        (reconciliation, claim),
                     )
                 }
             }
@@ -730,7 +743,10 @@ impl WorkflowExecution {
         loaded_skill: Result<Option<LoadedStepSkill>, RuntimeError>,
         admission_refs: Vec<Reference>,
         held_by_effects: bool,
-        reconciliation: Option<crate::effects::Reconciliation>,
+        (reconciliation, claim): (
+            Option<crate::effects::Reconciliation>,
+            Option<crate::execution::run_record::ClaimId>,
+        ),
     ) -> Result<StepRun, RuntimeError>
     where
         A: SkillAdapter,
@@ -748,6 +764,7 @@ impl WorkflowExecution {
                 held_by_effects,
                 host,
                 reconciliation,
+                claim,
             },
             &prior_run_index,
         )

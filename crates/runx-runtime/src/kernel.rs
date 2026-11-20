@@ -11,6 +11,7 @@
 //! - `admission`: the one evaluator that admits an operation call or projects
 //!   a requirement's readiness.
 //! - `custody`: effect custody for each act, across runs.
+//! - `link`: each run claim's link to the exact attempts its effects made.
 //! - `operation`: operation steps, from admission to the sealed packet.
 
 pub mod admission;
@@ -21,6 +22,7 @@ pub mod connectors;
 pub(crate) mod custody;
 pub mod host_streams;
 pub mod instances;
+pub(crate) mod link;
 pub mod operation;
 pub(crate) mod purchase;
 pub(crate) mod session;

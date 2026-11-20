@@ -57,6 +57,8 @@ fn attempt(custody: &EffectCustody, number: u32) -> Attempt<'static> {
         approval: None,
         implementation_digest: None,
         admitted_at: custody.custody().unwrap().head,
+        sequence: custody.custody().unwrap().sequence,
+        claim: None,
     }
 }
 

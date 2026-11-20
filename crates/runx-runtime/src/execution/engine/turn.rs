@@ -375,6 +375,7 @@ where
             made,
             call,
             claim,
+            claim_id,
             admitted_by,
             held_by_effects,
             stop,
@@ -400,7 +401,7 @@ where
                     admitted_by,
                     held_by_effects,
                     host,
-                    reconciliation,
+                    (reconciliation, claim_id),
                 )
             });
             if stop.cancelled() || crate::interrupt::caller_cancelled() {
@@ -421,7 +422,7 @@ where
                     admitted_by,
                     held_by_effects,
                     host,
-                    reconciliation,
+                    (reconciliation, claim_id),
                 )
             })?
         } else {
@@ -432,7 +433,7 @@ where
                 admitted_by,
                 held_by_effects,
                 host,
-                reconciliation,
+                (reconciliation, claim_id),
             )?
         };
         Ok(ExecutedCall {
@@ -456,7 +457,10 @@ where
         admitted_by: Vec<Reference>,
         held_by_effects: bool,
         host: &mut dyn Host,
-        reconciliation: Option<crate::effects::Reconciliation>,
+        (reconciliation, claim): (
+            Option<crate::effects::Reconciliation>,
+            Option<crate::execution::run_record::ClaimId>,
+        ),
     ) -> Result<Ran, RuntimeError> {
         let scope = self;
         let step = &call.step;
@@ -482,6 +486,7 @@ where
             ask_reason: None,
             given: call.given,
             reconciliation,
+            claim,
             reused: call.reused.clone(),
             script: call.script.as_ref(),
         };
@@ -734,6 +739,8 @@ pub struct AdmittedCall {
     made: Made,
     call: CallStep,
     claim: CallOutcome,
+    /// The claim's id in the run's record, which its act's attempt names.
+    claim_id: Option<crate::execution::run_record::ClaimId>,
     /// What admitted it on the floor, for its receipt.
     admitted_by: Vec<Reference>,
     /// The floor holds its write under `effects: ask`.
@@ -1200,13 +1207,19 @@ where
         };
         let admitted_by = admitted.reference()?.into_iter().collect::<Vec<_>>();
         let held_by_effects = admitted == super::floor::Admitted::Held;
+        // It's taken further under the claim it was recorded with.
+        let claim = self.scope.runtime.options.run.call_claim(
+            self.scope.step_id,
+            self.scope.attempt,
+            call.version,
+        );
         let ran = self.scope.run_call_step(
             &step,
             &made.target,
             admitted_by,
             held_by_effects,
             &mut host,
-            Some(crate::effects::Reconciliation::Evidence),
+            (Some(crate::effects::Reconciliation::Evidence), Some(claim)),
         )?;
         match ran {
             Ran::Settled(outcome @ CallOutcome::Completed(_)) => {
@@ -2171,7 +2184,7 @@ where
                     admitted_by,
                     held_by_effects,
                     host,
-                    None,
+                    (None, None),
                 )?;
                 return match ran {
                     Ran::Settled(outcome) => {
@@ -2192,12 +2205,26 @@ where
         };
         let authorized = std::mem::take(&mut host.answers);
         self.record(&made, claim.clone(), &authorized)?;
+        // The claim's id, which the call's act is linked to: its stream and
+        // the version it was committed at.
+        let claim_id = self
+            .recorded()?
+            .iter()
+            .find(|recorded| recorded.index == made.index)
+            .map(|recorded| {
+                self.scope.runtime.options.run.call_claim(
+                    self.scope.step_id,
+                    self.scope.attempt,
+                    recorded.version,
+                )
+            });
         // From here until it's recorded, its host can cancel it.
         let stop = self.stop(made.index, &call.step);
         Ok(Admission::Admitted(Box::new(AdmittedCall {
             made,
             call,
             claim,
+            claim_id,
             admitted_by,
             held_by_effects,
             stop,
@@ -2393,7 +2420,7 @@ where
         stop.start();
         let mut run = || {
             self.scope
-                .run_call_step(&step, &made.target, Vec::new(), false, &mut answering, None)
+                .run_call_step(&step, &made.target, Vec::new(), false, &mut answering, (None, None))
         };
         let ran = match stop.caller() {
             Some(caller) => crate::interrupt::while_called(caller, run)?,
@@ -2550,7 +2577,7 @@ where
                 })?;
             }
         }
-        self.scope.runtime.options.run.record_call(&CallRecord {
+        let version = self.scope.runtime.options.run.record_call(&CallRecord {
             step_id: self.scope.step_id,
             attempt: self.scope.attempt,
             turn: self.turn.as_ref(),
@@ -2592,6 +2619,7 @@ where
             inline_bound,
             reuse: made.reuse.clone(),
             reuse_identity: made.reuse_identity.clone(),
+            version,
         };
         crate::execution::run_record::settle_call(calls, call);
         Ok(outputs)

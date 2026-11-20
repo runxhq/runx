@@ -30,6 +30,7 @@ use runx_contracts::{JsonObject, JsonValue, OperationIntent, Reference, sha256_p
 use super::operation::packet::Readback;
 use serde::{Deserialize, Serialize};
 
+use super::link::{ClaimId, Entry, Role};
 use super::store::{Append, Expected, KernelStore, KernelStoreError, StreamEvent};
 use super::usage::UseCover;
 
@@ -136,6 +137,9 @@ impl StreamEvent for EffectEvent {
 /// An attempt that has not settled.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pending {
+    /// The version its `Attempted` was committed at, which a claim's link
+    /// names.
+    pub attempted: u64,
     pub intent_digest: String,
     pub authority_term_id: String,
     pub mandate_ref: Option<Reference>,
@@ -165,6 +169,27 @@ pub(crate) struct Attempt<'a> {
     /// so a call admitted before another run attempted the same act is
     /// refused, never sent.
     pub admitted_at: u64,
+    /// The stream version the attempt's sequence opened from.
+    pub sequence: u64,
+    /// The run's claim the attempt is made under, which its link names in
+    /// the attempt's own batch.
+    pub claim: Option<&'a ClaimId>,
+}
+
+/// How one attempt's sequence settled after it, as custody holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    Finalized { receipt_id: String },
+    Rejected { code: String },
+}
+
+/// What custody holds of one exact attempt: the attempt as recorded, with
+/// the acknowledgement, readback or unknown outcome that followed it, and
+/// how its sequence settled, if it has.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Followed {
+    pub attempt: Pending,
+    pub settled: Option<Settled>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -294,6 +319,7 @@ impl EffectCustody {
                 } => {
                     let prior = pending.take();
                     pending = Some(Pending {
+                        attempted: recorded.version,
                         intent_digest,
                         authority_term_id,
                         mandate_ref,
@@ -428,6 +454,18 @@ impl EffectCustody {
         {
             batch.push(append);
         }
+        if let Some(claim) = attempt.claim {
+            batch.push(super::link::attempted(
+                &self.store,
+                claim,
+                Role::Act,
+                &Entry {
+                    custody: self.key.clone(),
+                    attempted: attempt.admitted_at + 1,
+                    sequence: attempt.sequence,
+                },
+            )?);
+        }
         batch.push(Self::append_at(
             &self.key,
             attempt.admitted_at,
@@ -520,6 +558,100 @@ impl EffectCustody {
     /// The store the act's custody is kept in.
     pub(crate) fn store(&self) -> &KernelStore {
         &self.store
+    }
+
+    /// The custody stream's key, which a claim's link names.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// What custody holds of the attempt committed at `attempted`: none when
+    /// no `Attempted` is there. What follows it is read up to the first
+    /// settlement of its sequence; a later attempt of the same sequence, a
+    /// recovery's, carries the sequence on.
+    pub(crate) fn followed(&self, attempted: u64) -> Result<Option<Followed>, CustodyError> {
+        let mut followed: Option<Followed> = None;
+        let mut after = attempted.saturating_sub(1);
+        loop {
+            let page = self.store.read_after::<EffectEvent>(&self.key, after, 256)?;
+            let Some(last) = page.last() else { break };
+            after = last.version;
+            for recorded in page {
+                let Some(found) = followed.as_mut() else {
+                    // The first event read is the attempt itself, or custody
+                    // holds no such attempt.
+                    let EffectEvent::Attempted {
+                        intent_digest,
+                        authority_term_id,
+                        mandate_ref,
+                        idempotency_key,
+                        instance_binding,
+                        attempt,
+                        approval,
+                        implementation_digest,
+                    } = recorded.event
+                    else {
+                        return Ok(None);
+                    };
+                    if recorded.version != attempted {
+                        return Ok(None);
+                    }
+                    followed = Some(Followed {
+                        attempt: Pending {
+                            attempted,
+                            intent_digest,
+                            authority_term_id,
+                            mandate_ref,
+                            idempotency_key,
+                            instance_binding,
+                            attempt,
+                            approval,
+                            implementation_digest,
+                            acknowledgement: None,
+                            readback: None,
+                            unknown: false,
+                        },
+                        settled: None,
+                    });
+                    continue;
+                };
+                match recorded.event {
+                    EffectEvent::Attempted { .. } => {}
+                    EffectEvent::Acknowledged { acknowledgement } => {
+                        found.attempt.acknowledgement = Some(acknowledgement);
+                    }
+                    EffectEvent::ReadBack { readback } => found.attempt.readback = Some(readback),
+                    EffectEvent::Unknown { .. } => found.attempt.unknown = true,
+                    EffectEvent::Finalized { receipt_id } => {
+                        found.settled = Some(Settled::Finalized { receipt_id });
+                        return Ok(followed);
+                    }
+                    EffectEvent::Rejected { code } => {
+                        found.settled = Some(Settled::Rejected { code });
+                        return Ok(followed);
+                    }
+                }
+            }
+        }
+        Ok(followed)
+    }
+
+    /// Link `claim` to the attempt `pending`, made under another claim: a
+    /// claim that takes an attempt already in custody further binds itself
+    /// to it before anything moves.
+    pub(crate) fn join(&self, claim: &ClaimId, pending: &Pending, sequence: u64) -> Result<(), CustodyError> {
+        let append = super::link::attempted(
+            &self.store,
+            claim,
+            Role::Act,
+            &Entry {
+                custody: self.key.clone(),
+                attempted: pending.attempted,
+                sequence,
+            },
+        )?;
+        self.store.append(vec![append])?;
+        Ok(())
     }
 
     fn commit(&self, event: &EffectEvent) -> Result<(), CustodyError> {

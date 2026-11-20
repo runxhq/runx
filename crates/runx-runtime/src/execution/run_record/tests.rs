@@ -904,6 +904,8 @@ fn a_step_settles_its_effect_in_the_same_transaction() {
                 approval: None,
                 implementation_digest: None,
                 admitted_at: 0,
+                sequence: 0,
+                claim: None,
             },
             &[],
             None,
@@ -974,6 +976,56 @@ fn a_calls_claims_are_read_from_its_whole_history() {
     assert!(log.claimed_under("answer/1").unwrap());
     assert!(!log.claimed_under("answer/0").unwrap());
     assert!(!log.claimed_under("answer/2").unwrap());
+}
+
+/// A claim's id is its event's place on the run's stream, and a step
+/// claimed again where its run stands claimed retries that claim: the new
+/// claim carries what the earlier one's links named, in its own batch, so a
+/// crash before the retry attempts anything can't lose the uncertainty.
+#[test]
+fn a_retried_steps_claim_carries_the_links_of_the_claim_it_retries() {
+    use crate::kernel::link::{Entry, Role, attempted, entries};
+    let (_root, store) = store();
+    let log = RunLog::open(Arc::clone(&store), "run_retried").unwrap();
+    start(&log, &JsonObject::new());
+    let retry = crate::execution::engine::unsettled_retry(
+        log.address("send/retry"),
+        "step send",
+        runx_contracts::RetryResend::Unsafe,
+    );
+    let claim = || {
+        log.record_claim(
+            "send",
+            1,
+            &retry,
+            &[],
+            crate::kernel::store::Durability::Durable,
+            Leaves::World,
+        )
+        .unwrap()
+    };
+    let first = claim();
+    let record = log.load().unwrap().unwrap();
+    assert_eq!(
+        record.suspension.as_ref().map(|held| held.version),
+        Some(first.version),
+        "the claim's id is where its event stands"
+    );
+    let sent = Entry {
+        custody: "sha256:act".to_owned(),
+        attempted: 1,
+        sequence: 0,
+    };
+    store
+        .append(vec![attempted(&store, &first, Role::Act, &sent).unwrap()])
+        .unwrap();
+    let second = claim();
+    assert_ne!(second, first);
+    assert_eq!(entries(&store, &second, Role::Act).unwrap(), [sent.clone()]);
+    // A claim made where the run doesn't stand claimed carries nothing.
+    log.record_request("ask", 1, &approval("ask")).unwrap();
+    let fresh = claim();
+    assert!(entries(&store, &fresh, Role::Act).unwrap().is_empty());
 }
 
 #[test]

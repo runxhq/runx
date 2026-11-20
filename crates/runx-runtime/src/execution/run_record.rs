@@ -44,6 +44,7 @@ use thiserror::Error;
 use super::engine::{StepOutcome, StepRun};
 use crate::kernel::authority::RunAuthority;
 use crate::kernel::custody::Settlement;
+pub(crate) use crate::kernel::link::ClaimId;
 use crate::kernel::store::{
     Append, Blob, Durability, Expected, Head, IndexedReceipt, KernelStore, KernelStoreError,
     Recorded, StreamEvent,
@@ -736,6 +737,9 @@ pub(crate) struct Suspension {
     pub step_id: String,
     pub attempt: u32,
     pub hold: Hold,
+    /// The version its event was committed at on the run's stream: a
+    /// claim's id, with the run.
+    pub version: u64,
 }
 
 /// A call an agent made during its turn, as its latest event settled it.
@@ -764,6 +768,9 @@ pub(crate) struct RecordedCall {
     pub reuse: Option<runx_contracts::RunCallReuse>,
     /// The reuse identity its child is indexed under, when it asked.
     pub reuse_identity: Option<String>,
+    /// The version its latest event was committed at on its step's calls
+    /// stream: a claimed call's claim id, with that stream.
+    pub version: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -1044,7 +1051,10 @@ impl KeptCalls {
                         Some(waits) => self.waiting.insert(call.index, waits),
                         None => self.waiting.remove(&call.index),
                     };
-                    settle_call(&mut self.calls, recorded_call(store, *call, self.order)?);
+                    settle_call(
+                        &mut self.calls,
+                        recorded_call(store, *call, self.order, recorded.version)?,
+                    );
                     self.order += 1;
                 }
                 RunEvent::Clock(read) => {
@@ -1416,7 +1426,7 @@ impl RunLog {
                 .read_all_after::<RunEvent>(&self.0.run_id, *through)?;
             let mut held = self.version();
             for recorded in newer {
-                record.apply(&self.0.store, &self.0.run_id, recorded.event)?;
+                record.apply(&self.0.store, &self.0.run_id, recorded.event, recorded.version)?;
                 *through = recorded.version;
             }
             *held = *through;
@@ -1426,11 +1436,7 @@ impl RunLog {
         let events = self.0.store.read::<RunEvent>(&self.0.run_id)?;
         let version = events.last().map_or(0, |event| event.version);
         *self.version() = version;
-        let record = replay(
-            &self.0.store,
-            &self.0.run_id,
-            events.into_iter().map(|event| event.event),
-        )?;
+        let record = replay(&self.0.store, &self.0.run_id, events)?;
         if let Some(record) = &record {
             self.keep_act(record.act.as_ref());
             kept.record = Some((version, record.clone()));
@@ -1653,14 +1659,16 @@ impl RunLog {
         blobs.extend(context);
         match host {
             None => self.append_first(RunEvent::Started(Box::new(event)), blobs)?,
-            Some(host) => self.commit(
-                Expected::Absent,
-                RunEvent::Started(Box::new(event)),
-                blobs,
-                host.into_appends()?,
-                Durability::Durable,
-                Vec::new(),
-            )?,
+            Some(host) => {
+                self.commit(
+                    Expected::Absent,
+                    RunEvent::Started(Box::new(event)),
+                    blobs,
+                    host.into_appends()?,
+                    Durability::Durable,
+                    Vec::new(),
+                )?;
+            }
         }
         self.keep_act(started.act);
         Ok(())
@@ -1879,10 +1887,40 @@ impl RunLog {
         answers: &[Answer],
         durability: Durability,
         leaves: Leaves,
-    ) -> Result<(), RunRecordError> {
+    ) -> Result<ClaimId, RunRecordError> {
         let (request_id, blob, digest) = request_blob(retry)?;
         let (answers, values) = answer_events(answers)?;
-        self.append(
+        // A step claimed again where its run stands claimed retries that
+        // claim, and carries what its links name, committed with it.
+        let predecessor = self
+            .load()?
+            .and_then(|record| record.suspension)
+            .filter(|held| held.step_id == step_id && matches!(held.hold, Hold::Claimed(_)))
+            .map(|held| ClaimId {
+                stream: self.0.run_id.clone(),
+                version: held.version,
+            });
+        let at = *self.version();
+        if at == 0 {
+            return Err(RunRecordError::Invalid {
+                run_id: self.0.run_id.clone(),
+                reason: "the run was not started".to_owned(),
+            });
+        }
+        let claim = ClaimId {
+            stream: self.0.run_id.clone(),
+            version: at + 1,
+        };
+        let inherited = match &predecessor {
+            Some(predecessor) => crate::kernel::link::inherited(&self.0.store, predecessor, &claim)
+                .map_err(|error| RunRecordError::Invalid {
+                    run_id: self.0.run_id.clone(),
+                    reason: format!("carrying a retried claim's links: {error}"),
+                })?,
+            None => Vec::new(),
+        };
+        let committed = self.commit(
+            Expected::Version(at),
             RunEvent::Suspended(Box::new(SuspendedEvent {
                 step_id: step_id.to_owned(),
                 attempt,
@@ -1896,8 +1934,15 @@ impl RunLog {
                 answers,
             })),
             std::iter::once(blob).chain(values).collect(),
+            inherited,
             durability,
-        )
+            Vec::new(),
+        )?;
+        debug_assert_eq!(committed, claim.version);
+        Ok(ClaimId {
+            stream: claim.stream,
+            version: committed,
+        })
     }
 
     /// The step has not started; it waits for a bounded retry, due
@@ -2014,7 +2059,9 @@ impl RunLog {
     }
 
     /// A call an agent made during its turn, with the answers it consumed.
-    pub(crate) fn record_call(&self, call: &CallRecord<'_>) -> Result<(), RunRecordError> {
+    /// Record `call`, returning the version it was committed at on its
+    /// step's calls stream: with them, a claimed call's claim id.
+    pub(crate) fn record_call(&self, call: &CallRecord<'_>) -> Result<u64, RunRecordError> {
         let input = Blob::json(call.input)?;
         let turn = call.turn.map(|turn| Blob::json(&turn.value)).transpose()?;
         let turn_event = call
@@ -2188,13 +2235,40 @@ impl RunLog {
             }
             None => Vec::new(),
         };
-        self.append_call(
+        // A call claimed again at an index whose latest outcome is a claim
+        // retries it, and carries what that claim's links name.
+        let claims = matches!(call.outcome, CallOutcome::Claimed(_));
+        let inherits = if claims {
+            self.kept_calls(call.step_id, call.attempt, |calls| {
+                calls
+                    .calls
+                    .iter()
+                    .find(|recorded| {
+                        recorded.index == call.index
+                            && matches!(recorded.outcome, CallOutcome::Claimed(_))
+                    })
+                    .map(|recorded| recorded.version)
+            })?
+        } else {
+            None
+        };
+        self.append_call_at(
             (call.step_id, call.attempt),
             (RunEvent::Call(Box::new(event)), blobs, indexed),
             consumed,
             settled,
             call.durability,
+            inherits,
         )
+    }
+
+    /// The id of the claim the call event of `step_id`'s `attempt` committed
+    /// at `version` made.
+    pub(crate) fn call_claim(&self, step_id: &str, attempt: u32, version: u64) -> ClaimId {
+        ClaimId {
+            stream: calls_key(&self.0.run_id, step_id, attempt),
+            version,
+        }
     }
 
     /// The calls of the step at `step_id`'s `attempt` that still wait, by
@@ -2339,6 +2413,7 @@ impl RunLog {
             None => Vec::new(),
         };
         self.commit(expected, event, blobs, settles, durability, receipts)
+            .map(|_| ())
     }
 
     fn append_expected(
@@ -2355,6 +2430,7 @@ impl RunLog {
             Durability::Ordered,
             Vec::new(),
         )
+        .map(|_| ())
     }
 
     fn commit(
@@ -2365,7 +2441,7 @@ impl RunLog {
         settles: Vec<Append>,
         durability: Durability,
         receipts: Vec<IndexedReceipt>,
-    ) -> Result<(), RunRecordError> {
+    ) -> Result<u64, RunRecordError> {
         let mut version = self.version();
         let append = Append::kernel(self.0.run_id.clone(), expected, &event)?
             .with_blobs(blobs)
@@ -2376,7 +2452,7 @@ impl RunLog {
             Ok(versions) => {
                 let before = *version;
                 *version = versions.first().copied().unwrap_or(before + 1);
-                Ok(())
+                Ok(*version)
             }
             Err(KernelStoreError::Conflict { .. }) => Err(RunRecordError::Contended {
                 run_id: self.0.run_id.clone(),
@@ -2390,12 +2466,28 @@ impl RunLog {
     /// stream, and the effect it settled, in one transaction.
     fn append_call(
         &self,
+        step: (&str, u32),
+        appended: (RunEvent, Vec<Blob>, Vec<IndexedReceipt>),
+        run_event: Option<RunEvent>,
+        also: Vec<Append>,
+        durability: Durability,
+    ) -> Result<(), RunRecordError> {
+        self.append_call_at(step, appended, run_event, also, durability, None)
+            .map(|_| ())
+    }
+
+    /// [`Self::append_call`], returning the version the event was committed
+    /// at on its step's calls stream. A claim that retries the one committed
+    /// at `inherits` carries that claim's links, in the same batch.
+    fn append_call_at(
+        &self,
         (step_id, attempt): (&str, u32),
         (event, blobs, receipts): (RunEvent, Vec<Blob>, Vec<IndexedReceipt>),
         run_event: Option<RunEvent>,
         also: Vec<Append>,
         durability: Durability,
-    ) -> Result<(), RunRecordError> {
+        inherits: Option<u64>,
+    ) -> Result<u64, RunRecordError> {
         let key = calls_key(&self.0.run_id, step_id, attempt);
         let step = (step_id.to_owned(), attempt);
         let known = self
@@ -2411,12 +2503,31 @@ impl RunLog {
             0 => Expected::Absent,
             version => Expected::Version(version),
         };
+        let inherited = match inherits {
+            Some(predecessor) => crate::kernel::link::inherited(
+                &self.0.store,
+                &ClaimId {
+                    stream: key.clone(),
+                    version: predecessor,
+                },
+                &ClaimId {
+                    stream: key.clone(),
+                    version: stream_version + 1,
+                },
+            )
+            .map_err(|error| RunRecordError::Invalid {
+                run_id: self.0.run_id.clone(),
+                reason: format!("carrying a retried claim's links: {error}"),
+            })?,
+            None => Vec::new(),
+        };
         let mut batch = vec![
             Append::kernel(key, expected, &event)?
                 .with_blobs(blobs)
                 .with_receipts(receipts),
         ];
         batch.extend(also);
+        batch.extend(inherited);
         let mut version = self.version();
         if *version == 0 {
             return Err(RunRecordError::Invalid {
@@ -2440,7 +2551,7 @@ impl RunLog {
                 drop(version);
                 let written = versions.first().copied().unwrap_or(stream_version + 1);
                 self.kept().steps.entry(step).or_default().written = written;
-                Ok(())
+                Ok(written)
             }
             Err(KernelStoreError::Conflict { .. }) => Err(RunRecordError::Contended {
                 run_id: self.0.run_id.clone(),
@@ -2666,15 +2777,15 @@ fn request_blob(request: &ResolutionRequest) -> Result<(String, Blob, String), R
 fn replay(
     store: &KernelStore,
     run_id: &str,
-    events: impl IntoIterator<Item = RunEvent>,
+    events: impl IntoIterator<Item = Recorded<RunEvent>>,
 ) -> Result<Option<RunRecord>, RunRecordError> {
     let mut events = events.into_iter();
     let Some(first) = events.next() else {
         return Ok(None);
     };
-    let mut record = RunRecord::begin(store, run_id, first)?;
-    for event in events {
-        record.apply(store, run_id, event)?;
+    let mut record = RunRecord::begin(store, run_id, first.event)?;
+    for recorded in events {
+        record.apply(store, run_id, recorded.event, recorded.version)?;
     }
     Ok(Some(record))
 }
@@ -2752,6 +2863,7 @@ impl RunRecord {
         store: &KernelStore,
         run_id: &str,
         event: RunEvent,
+        version: u64,
     ) -> Result<(), RunRecordError> {
         let invalid = |reason: &str| RunRecordError::Invalid {
             run_id: run_id.to_owned(),
@@ -2825,6 +2937,7 @@ impl RunRecord {
                     step_id: suspended.step_id,
                     attempt: suspended.attempt,
                     hold,
+                    version,
                 });
             }
             RunEvent::Consumed(consumed) => record.consume(store, &consumed.answers)?,
@@ -2894,8 +3007,10 @@ fn recorded_call(
     store: &KernelStore,
     call: CallEvent,
     order: u64,
+    version: u64,
 ) -> Result<RecordedCall, RunRecordError> {
     Ok(RecordedCall {
+        version,
         order,
         outcome: call_outcome(store, &call)?,
         input: store.blob_json(&call.input)?,

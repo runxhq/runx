@@ -202,6 +202,7 @@ impl Today<'_> {
             chain: &self.chain,
             clock: &self.options.clock,
             reconciliation: None,
+            claim: None,
             revision: None,
         }
     }
@@ -1277,6 +1278,7 @@ mod tests {
             inline_bound: None,
             reuse: None,
             reuse_identity: None,
+            version: 0,
         };
         for target in [
             runx_contracts::CallTarget::Skill {

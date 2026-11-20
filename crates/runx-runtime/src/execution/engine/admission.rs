@@ -48,6 +48,7 @@ where
             chain: &chain,
             clock: &runtime.options.clock,
             reconciliation: None,
+            claim: None,
             revision: None,
         };
         match runtime.options.effects.admit_declared(request) {
@@ -98,6 +99,7 @@ where
         chain: &chain,
         clock: &runtime.options.clock,
         reconciliation: None,
+        claim: None,
         revision: None,
     };
     runtime
@@ -266,6 +268,22 @@ fn runtime_effect_error(step: &WorkflowStep, source: RuntimeEffectError) -> Runt
             plan_digest,
             idempotency_key,
             reason: message,
+        },
+        // The provider refused the claim's attempt before it executed: the
+        // step settles refused, with nothing sent again.
+        RuntimeEffectError::Rejected {
+            plan_digest,
+            idempotency_key,
+            code,
+            message,
+            ..
+        } => RuntimeError::ProviderEffectRejected {
+            plan_digest,
+            idempotency_key,
+            provider_code: code,
+            http_status: 0,
+            reason: message,
+            conflict: None,
         },
         RuntimeEffectError::CostLimitExceeded { message, .. } => RuntimeError::CostLimitExceeded {
             step_id: step.id.clone(),

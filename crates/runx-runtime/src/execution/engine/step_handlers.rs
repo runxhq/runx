@@ -147,6 +147,8 @@ pub(super) struct StepRunRequest<'a, A> {
     pub(super) given: ArtifactLabels,
     /// How a claimed step whose run stopped is taken further, when it is.
     pub(super) reconciliation: Option<crate::effects::Reconciliation>,
+    /// The run's claim the step reaches the world under.
+    pub(super) claim: Option<crate::execution::run_record::ClaimId>,
     /// The source a skill call that reused a result settles with, in place
     /// of the child run it would start (reuse, D32).
     pub(super) reused: Option<crate::execution::reuse::Source>,
@@ -252,6 +254,7 @@ where
         ask_reason,
         given,
         reconciliation,
+        claim,
         reused,
         script,
     } = request;
@@ -293,6 +296,7 @@ where
             chain: &chain,
             clock: &runtime.options.clock,
             reconciliation,
+            claim: claim.as_ref(),
             revision: revision.as_ref(),
         };
         let authority = enforce_step_authority_admission(effect_request, &runtime.options.effects)?;

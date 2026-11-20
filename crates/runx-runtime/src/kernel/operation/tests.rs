@@ -412,6 +412,8 @@ struct Fixture {
     effect: OperationEffect,
     /// How a claimed call is taken further, for a test of its recovery.
     reconciliation: Option<crate::effects::Reconciliation>,
+    /// The run's claim the call is made under, for a test of its link.
+    claim: Option<crate::kernel::link::ClaimId>,
 }
 
 impl Fixture {
@@ -480,6 +482,7 @@ impl Fixture {
             provider,
             effect,
             reconciliation: None,
+            claim: None,
         };
         fixture.confirm_grant("grant_chat", connector, &scopes);
         fixture
@@ -597,6 +600,7 @@ impl Fixture {
                 chain,
                 clock: &crate::RunClock::System,
                 reconciliation: self.reconciliation,
+                claim: self.claim.as_ref(),
                 revision: None,
             })
             .map(|admission| admission.expect("an operation step is owned by the effect"))
@@ -636,6 +640,7 @@ impl Fixture {
             },
             clock: &crate::RunClock::System,
             reconciliation: None,
+            claim: None,
         })
     }
 
@@ -2343,6 +2348,107 @@ fn a_persons_retry_of_an_unknown_write_sends_it_again_under_its_key() {
     assert_eq!(packet(&outcome).get("already_done"), None);
 }
 
+/// The claim a write is made under is linked to its attempt, in the
+/// attempt's own batch (run-across-upgrades.md §3, "The link").
+#[test]
+fn a_claimed_writes_attempt_is_linked_to_its_claim() {
+    let mut fixture = Fixture::new(&["channel.post"]);
+    let claim = crate::kernel::link::ClaimId {
+        stream: "run-1".to_owned(),
+        version: 3,
+    };
+    fixture.claim = Some(claim.clone());
+    fixture.provider.answer(Answer::TimeOut);
+    fixture
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
+        .expect_err("unknown");
+    let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(
+        &fixture.env,
+        fixture.root.path(),
+    ))
+    .unwrap();
+    let entries =
+        crate::kernel::link::entries(&store, &claim, crate::kernel::link::Role::Act).unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].attempted, 1);
+}
+
+/// A claim's attempt its provider refused settles the claim refused: taken
+/// further with nobody asked, nothing is sent again, though custody alone,
+/// its sequence settled, would read the act as never attempted.
+#[test]
+fn a_claims_attempt_its_provider_refused_is_never_sent_again() {
+    let mut fixture = Fixture::new(&["channel.post"]);
+    fixture.claim = Some(crate::kernel::link::ClaimId {
+        stream: "run-1".to_owned(),
+        version: 3,
+    });
+    fixture.provider.answer(Answer::Reject);
+    fixture
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
+        .expect_err("refused");
+    assert_eq!(fixture.provider.calls(), 1);
+    fixture.provider.answer(Answer::Succeed);
+    fixture.reconciliation = Some(crate::effects::Reconciliation::Evidence);
+    let refused = fixture
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
+        .expect_err("settled refused");
+    assert!(refused.contains("refused the attempt"), "{refused}");
+    assert_eq!(fixture.provider.calls(), 1, "nothing is sent again");
+}
+
+/// A claim whose link names custody this runx keys otherwise holds the call:
+/// a build that derives the act's key differently never reads it as never
+/// attempted, and nothing is sent.
+#[test]
+fn a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call() {
+    let mut fixture = Fixture::new(&["channel.post"]);
+    let claim = crate::kernel::link::ClaimId {
+        stream: "run-1".to_owned(),
+        version: 3,
+    };
+    let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(
+        &fixture.env,
+        fixture.root.path(),
+    ))
+    .unwrap();
+    let linked = crate::kernel::link::attempted(
+        &store,
+        &claim,
+        crate::kernel::link::Role::Act,
+        &crate::kernel::link::Entry {
+            custody: "sha256:another-build's-key".to_owned(),
+            attempted: 1,
+            sequence: 0,
+        },
+    )
+    .unwrap();
+    store.append(vec![linked]).unwrap();
+    fixture.claim = Some(claim);
+    fixture.reconciliation = Some(crate::effects::Reconciliation::Evidence);
+    let held = fixture
+        .run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
+        .expect_err("held");
+    assert!(held.contains("nothing is sent until they agree"), "{held}");
+    assert_eq!(fixture.provider.calls(), 0);
+}
+
 /// A key means one intent (D34): the same act, under its caller's request
 /// key, reaches its provider under one key from any workspace and whatever
 /// was revised, so a provider that deduplicates catches a second workspace
@@ -3023,6 +3129,7 @@ methods:
                 chain: &[],
                 clock: &crate::RunClock::System,
                 reconciliation: None,
+                claim: None,
                 revision: None,
             })
             .unwrap()
@@ -3977,6 +4084,7 @@ impl Fixture {
             provider,
             effect,
             reconciliation: None,
+            claim: None,
         };
         let connector = crate::kernel::connectors::ConnectorScope::at(fixture.root.path())
             .unwrap()

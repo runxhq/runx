@@ -27,6 +27,16 @@ pub enum RuntimeEffectError {
         idempotency_key: String,
         message: String,
     },
+    /// The provider refused, before it executed, the attempt the call's
+    /// claim made (`code`): the call settles refused, and nothing is sent.
+    #[error("effect family {family}: its provider refused the attempt ({code}): {message}")]
+    Rejected {
+        family: String,
+        plan_digest: String,
+        idempotency_key: String,
+        code: String,
+        message: String,
+    },
     /// The run's money limit doesn't cover the call: it would spend more
     /// than is left, its cost can't be counted, or it quotes a charge in a
     /// run that states no limit.

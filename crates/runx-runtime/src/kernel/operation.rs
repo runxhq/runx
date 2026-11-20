@@ -491,6 +491,8 @@ pub(crate) struct OperationAdmission {
     caller: Option<crate::identity::ChainLink>,
     /// How a claimed call whose run stopped is taken further, when it is.
     reconciliation: Option<crate::effects::Reconciliation>,
+    /// The run's claim the call is made under: its attempt is linked to it.
+    run_claim: Option<crate::kernel::link::ClaimId>,
     /// The record the write claims before it acts, when it claims one: an
     /// admitted store append of its own, which settles with the write.
     claim: Option<Box<OperationAdmission>>,
@@ -699,6 +701,7 @@ impl OperationEffect {
             },
             clock: request.clock,
             reconciliation: request.reconciliation,
+            claim: request.claim,
         }
     }
 }
@@ -957,6 +960,7 @@ impl RuntimeEffect for OperationEffect {
             attempt: None,
             caller: request.chain.last().cloned(),
             reconciliation: request.reconciliation,
+            run_claim: request.claim.cloned(),
             claim,
             step_inputs: request.inputs.clone(),
             revision: request.revision.cloned(),
@@ -1552,6 +1556,8 @@ pub(crate) fn execute(
                 approval: plan.approval.as_ref(),
                 implementation_digest: implementation_digest.as_deref(),
                 admitted_at: admitted.custody_head,
+                sequence: admitted.custody_sequence,
+                claim: context.run_claim.as_ref(),
             },
             admitted,
             step_id,
@@ -3163,6 +3169,19 @@ fn refused(error: AdmitError) -> RuntimeEffectError {
             plan_digest,
             idempotency_key,
             message: reason,
+        },
+        AdmitError::Rejected {
+            plan_digest,
+            idempotency_key,
+            code,
+        } => RuntimeEffectError::Rejected {
+            family: OPERATION_EFFECT_FAMILY.to_owned(),
+            plan_digest,
+            idempotency_key,
+            message: format!(
+                "the provider refused the attempt this call's claim made ({code}); nothing is sent again"
+            ),
+            code,
         },
     }
 }
