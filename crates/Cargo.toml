@@ -13,6 +13,7 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+chrono = "0.4.45"
 dotenvy = "0.15.7"
 fs2 = "0.4.3"
 runx-contracts = { path = "runx-contracts", version = "0.1.0" }

@@ -17,8 +17,8 @@ yanked = "deny"
 # an impostor `paste` shim. Remove this exception when Boa removes that edge.
 ignore = [
   "RUSTSEC-2024-0436",
-  # Review by 2026-12-18. Remove once the MCP SDK no longer requires chrono.
-  { id = "RUSTSEC-2026-0543", reason = "Unmaintained notice for chrono, still required transitively by the MCP SDK." },
+  # Review by 2026-12-18.
+  { id = "RUSTSEC-2026-0543", reason = "Unmaintained notice for chrono, required by loop scheduling, the CLI and the MCP SDK." },
 ]
 
 [bans]

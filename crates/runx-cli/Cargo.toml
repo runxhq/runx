@@ -26,6 +26,7 @@ default = []
 
 [dependencies]
 base64 = "0.23.1"
+chrono.workspace = true
 ctrlc = "3.5.2"
 fs2.workspace = true
 ring = "0.17.14"
