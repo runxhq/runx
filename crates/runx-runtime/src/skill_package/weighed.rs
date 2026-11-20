@@ -14,18 +14,18 @@ use std::sync::{Arc, Mutex};
 
 use runx_contracts::TrustTier;
 use runx_contracts::schema::NonEmptyString;
-use runx_contracts::views::{BrokenSkill, MethodInput, Skill, SkillMethod};
+use runx_contracts::views::{BrokenSkill, LoopTemplate, MethodInput, Skill, SkillMethod};
 
 use super::LoadedSkillPackage;
 use super::inspection::weigh_method;
 use crate::identity::PackageIdentity;
 use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RunxPaths};
 
-/// A skill as a workspace holds it, and whether it's offered to a person:
+/// A skill a workspace can call, and whether it's offered to a person:
 /// its catalog offers it, or it ships a loop to start. One that isn't is
 /// shown only when a loop calls it.
 #[derive(Clone, Debug)]
-pub struct HeldSkill {
+pub struct WeighedSkill {
     pub skill: Skill,
     pub offered: bool,
 }
@@ -35,10 +35,10 @@ pub struct HeldSkill {
 /// # Errors
 ///
 /// Returns why the bundle runx carries couldn't be weighed.
-pub fn bundled_skills() -> Result<Vec<HeldSkill>, String> {
+pub fn bundled_skills() -> Result<Vec<WeighedSkill>, String> {
     Ok(bundled()?
         .iter()
-        .map(|weighed| HeldSkill {
+        .map(|weighed| WeighedSkill {
             skill: weighed.skill.clone(),
             offered: offered(weighed.public, &weighed.skill),
         })
@@ -57,7 +57,7 @@ pub fn workspace_skills(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     workspace: &NonEmptyString,
-) -> Result<(Vec<HeldSkill>, Vec<BrokenSkill>), String> {
+) -> Result<(Vec<WeighedSkill>, Vec<BrokenSkill>), String> {
     let paths = RunxPaths::resolve(env, cwd);
     let mut directories = super::discover_workspace_skill_package_dirs(paths.workspace())
         .map_err(|error| error.to_string())?;
@@ -65,10 +65,10 @@ pub fn workspace_skills(
     let mut skills = Vec::new();
     let mut broken = Vec::new();
     for directory in directories {
-        let held = super::load_validated_skill_package(&directory)
+        let weighed = super::load_validated_skill_package(&directory)
             .map_err(|error| error.to_string())
-            .and_then(|loaded| held_skill(Arc::new(loaded), env, &paths, workspace));
-        match held {
+            .and_then(|loaded| weighed_skill(Arc::new(loaded), env, &paths, workspace));
+        match weighed {
             Ok(Some(skill)) => skills.push(skill),
             Ok(None) => {}
             Err(why) => broken.push(BrokenSkill {
@@ -166,12 +166,13 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
             skill: Skill {
                 name: manifest.skill.as_str().into(),
                 package: bundled.skill_id.as_str().into(),
+                calls: bundled.skill_id.as_str().into(),
                 workspace: None,
                 version: manifest.version.as_deref().map(Into::into),
                 tier: Some(TrustTier::FirstParty),
                 description: package.skill.description.clone(),
                 mark: mark(&loaded),
-                template: loaded.package.loop_template.is_some(),
+                template: template(&loaded),
                 methods,
                 loops: Vec::new(),
             },
@@ -186,12 +187,12 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
 
 /// The skill `loaded` is, held in `workspace`: none when it has no profile
 /// to run.
-fn held_skill(
+fn weighed_skill(
     loaded: Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,
     workspace: &NonEmptyString,
-) -> Result<Option<HeldSkill>, String> {
+) -> Result<Option<WeighedSkill>, String> {
     let Some(manifest) = loaded.manifest() else {
         return Ok(None);
     };
@@ -209,24 +210,57 @@ fn held_skill(
     };
     let skill = Skill {
         name: manifest.skill.as_str().into(),
+        calls: match &identity {
+            PackageIdentity::Project { .. } => format!(
+                "./{}",
+                crate::path_util::project_path(paths.workspace(), &loaded.package_root)
+            ),
+            _ => identity.name(),
+        }
+        .into(),
         package: identity.name().into(),
         workspace: Some(workspace.clone()),
         version,
         tier,
         description: loaded.package.skill.description.clone(),
         mark: mark(&loaded),
-        template: loaded.package.loop_template.is_some(),
+        template: template(&loaded),
         methods: methods(&loaded, env, true)?.0,
         loops: Vec::new(),
     };
-    Ok(Some(HeldSkill {
+    Ok(Some(WeighedSkill {
         offered: offered(public(manifest), &skill),
         skill,
     }))
 }
 
 const fn offered(public: bool, skill: &Skill) -> bool {
-    public || skill.template
+    public || skill.template.is_some()
+}
+
+/// The loop `loaded` ships to start from, in its file's own words.
+fn template(loaded: &LoadedSkillPackage) -> Option<LoopTemplate> {
+    let path = loaded.package.loop_template.as_deref()?;
+    let document: serde_json::Value =
+        runx_parser::parse_yaml_document(loaded.package.file_text(path)?).ok()?;
+    let text = |key: &str| {
+        document
+            .get(key)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    };
+    Some(LoopTemplate {
+        calls: text("calls"),
+        brief: text("brief"),
+        inputs: document
+            .get("inputs")
+            .and_then(|inputs| serde_json::from_value(inputs.clone()).ok())
+            .unwrap_or_default(),
+        on: document
+            .get("on")
+            .and_then(|on| serde_json::from_value(on.clone()).ok())
+            .unwrap_or_default(),
+    })
 }
 
 /// Each method of `loaded`, weighed over its closure, and the connectors
@@ -263,7 +297,9 @@ fn methods(
                     .iter()
                     .map(|(name, input)| MethodInput {
                         name: name.as_str().into(),
+                        input_type: input.input_type.as_str().into(),
                         required: input.required,
+                        description: input.description.clone(),
                     })
                     .collect(),
                 pauses,

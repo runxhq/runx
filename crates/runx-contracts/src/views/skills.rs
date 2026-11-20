@@ -3,6 +3,8 @@
 //! each method takes, and whether a run of it can stop for them or move
 //! money.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::Position;
@@ -16,7 +18,7 @@ pub enum SkillsViewSchema {
 }
 
 /// `runx://skills`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 #[runx_schema(id = "runx.skills.v1")]
 pub struct SkillsView {
@@ -31,13 +33,17 @@ pub struct SkillsView {
 }
 
 /// One skill a loop can call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
     pub name: NonEmptyString,
     /// Who it is: `runx/<name>` for one runx bundles, `<publisher>/<name>`
     /// for one a registry signed, `project:<name>` for a workspace's own.
     pub package: NonEmptyString,
+    /// What a loop file writes to call it, before `#<method>`: the package
+    /// for one runx bundles or a registry signed, and the path from its
+    /// workspace for a workspace's own, such as `./skills/brief`.
+    pub calls: NonEmptyString,
     /// The workspace that holds it; absent for one runx bundles, which every
     /// workspace can call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,8 +61,9 @@ pub struct Skill {
     /// Its `mark.svg`, as the package admitted it: geometry and paint only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
-    /// Whether it ships a loop to start from.
-    pub template: bool,
+    /// The loop it ships to start from, when it ships one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<LoopTemplate>,
     pub methods: Vec<SkillMethod>,
     /// The loops that call it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,7 +91,30 @@ pub struct SkillMethod {
 #[serde(deny_unknown_fields)]
 pub struct MethodInput {
     pub name: NonEmptyString,
+    /// Its JSON type: `string`, `number`, `integer`, `boolean`, `array` or
+    /// `object`.
+    #[serde(rename = "type")]
+    pub input_type: NonEmptyString,
     pub required: bool,
+    /// What it's for, in its package's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The loop a skill ships to start from, in its file's own words: what a new
+/// loop from it is prefilled with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopTemplate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: crate::JsonObject,
+    /// What wakes it, each as the file writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<crate::JsonValue>,
 }
 
 /// A loop that calls a skill.

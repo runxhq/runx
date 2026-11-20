@@ -6561,6 +6561,31 @@ export const runxSchemaArtifacts = {
         "title": "LoopSummary",
         "type": "object"
       },
+      "LoopTemplate": {
+        "additionalProperties": false,
+        "description": "The loop a skill ships to start from, in its file's own words: what a new loop from it is prefilled with.",
+        "properties": {
+          "brief": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {},
+            "minProperties": 1,
+            "type": "object"
+          },
+          "on": {
+            "description": "What wakes it, each as the file writes it.",
+            "items": {},
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "title": "LoopTemplate",
+        "type": "object"
+      },
       "LoopViewSchema": {
         "enum": [
           "runx.loop.v1"
@@ -6989,16 +7014,26 @@ export const runxSchemaArtifacts = {
       "MethodInput": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "description": "What it's for, in its package's words.",
+            "type": "string"
+          },
           "name": {
             "minLength": 1,
             "type": "string"
           },
           "required": {
             "type": "boolean"
+          },
+          "type": {
+            "description": "Its JSON type: `string`, `number`, `integer`, `boolean`, `array` or `object`.",
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
           "name",
+          "type",
           "required"
         ],
         "title": "MethodInput",
@@ -12190,6 +12225,11 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "One skill a loop can call.",
         "properties": {
+          "calls": {
+            "description": "What a loop file writes to call it, before `#<method>`: the package for one runx bundles or a registry signed, and the path from its workspace for a workspace's own, such as `./skills/brief`.",
+            "minLength": 1,
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -12221,8 +12261,8 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "template": {
-            "description": "Whether it ships a loop to start from.",
-            "type": "boolean"
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopTemplate",
+            "description": "The loop it ships to start from, when it ships one."
           },
           "tier": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier",
@@ -12241,7 +12281,7 @@ export const runxSchemaArtifacts = {
         "required": [
           "name",
           "package",
-          "template",
+          "calls",
           "methods"
         ],
         "title": "Skill",

@@ -364,11 +364,19 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
     // neither offered nor called here.
     let reflect = skill("runx/reflect")?;
     assert_eq!(reflect["tier"], "first_party", "{reflect}");
-    assert_eq!(reflect["template"], true, "{reflect}");
+    assert_eq!(reflect["calls"], "runx/reflect", "{reflect}");
+    // The loop it ships, to start one from.
+    assert!(
+        reflect["template"]["calls"]
+            .as_str()
+            .is_some_and(|calls| calls.starts_with("runx/reflect#")),
+        "{reflect}"
+    );
     assert!(reflect.get("workspace").is_none(), "{reflect}");
     assert!(skill("runx/revert").is_err(), "{skills}");
     let asker = skill("project:asker")?;
     assert_eq!(asker["workspace"], workspace.as_str(), "{asker}");
+    assert_eq!(asker["calls"], "./skills/asker", "{asker}");
     assert!(asker.get("tier").is_none(), "{asker}");
     assert_eq!(
         asker["methods"],
@@ -391,7 +399,10 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
         }, {
             "name": "pay",
             "purpose": "Pay for one resource.",
-            "inputs": [{"name": "note", "required": false}, {"name": "url", "required": true}],
+            "inputs": [
+                {"name": "note", "type": "string", "required": false},
+                {"name": "url", "type": "string", "required": true},
+            ],
             "pauses": true,
             "spends": true,
         }]),

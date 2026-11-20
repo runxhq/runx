@@ -1955,6 +1955,17 @@ export type LoopsViewContract = {
 
 export type LoopsViewSchemaContract = "runx.loops.v1";
 
+/** The loop a skill ships to start from, in its file's own words: what a new loop from it is prefilled with. */
+export type LoopTemplateContract = {
+  readonly brief?: string;
+  readonly calls?: string;
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  /** What wakes it, each as the file writes it. */
+  readonly on?: readonly unknown[];
+};
+
 /** `runx loop show <loop> --json`: one loop in full. */
 export type LoopViewContract = {
   /** The inbox position it has answered for. */
@@ -2126,8 +2137,12 @@ export type MemoryViewContract = {
 export type MemoryViewSchemaContract = "runx.memory.v1";
 
 export type MethodInputContract = {
+  /** What it's for, in its package's words. */
+  readonly description?: string;
   readonly name: string;
   readonly required: boolean;
+  /** Its JSON type: `string`, `number`, `integer`, `boolean`, `array` or `object`. */
+  readonly type: string;
 };
 
 /** One method as a caller reads it: what it takes, what it returns, and what it needs. */
@@ -4046,6 +4061,8 @@ export type SignatureAlgorithmContract = "Ed25519";
 
 /** One skill a loop can call. */
 export type SkillContract = {
+  /** What a loop file writes to call it, before `#<method>`: the package for one runx bundles or a registry signed, and the path from its workspace for a workspace's own, such as `./skills/brief`. */
+  readonly calls: string;
   readonly description?: string;
   /** The loops that call it. */
   readonly loops?: readonly SkillLoopContract[];
@@ -4055,8 +4072,8 @@ export type SkillContract = {
   readonly name: string;
   /** Who it is: `runx/<name>` for one runx bundles, `<publisher>/<name>` for one a registry signed, `project:<name>` for a workspace's own. */
   readonly package: string;
-  /** Whether it ships a loop to start from. */
-  readonly template: boolean;
+  /** The loop it ships to start from, when it ships one. */
+  readonly template?: LoopTemplateContract;
   /** How far the registry vouches for its publisher, as a decision here reads it now: `first_party` for one runx bundles, and for a signed one the statement kept in the home while it holds, else `community`. Absent for a workspace's own. */
   readonly tier?: TrustTierContract;
   readonly version?: string;
