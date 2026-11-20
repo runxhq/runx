@@ -6460,6 +6460,14 @@ export const runxSchemaArtifacts = {
           "run": {
             "minLength": 1,
             "type": "string"
+          },
+          "wakes_on": {
+            "description": "What would wake a proposed new loop, each in runx's words, as a loop's own wakes are said.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [

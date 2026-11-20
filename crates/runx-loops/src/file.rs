@@ -196,7 +196,7 @@ impl Trigger {
         matches!(self, Self::Every(_) | Self::At { .. } | Self::Cron { .. })
     }
 
-    fn parse(value: &Value) -> Result<Self, LoopError> {
+    pub(crate) fn parse(value: &Value) -> Result<Self, LoopError> {
         let invalid = |why: &str| LoopError::Invalid(format!("on: {why}"));
         let entry = value.as_object().ok_or_else(|| {
             invalid("each trigger is a map, such as {every: 1d} or {at: \"08:00\", tz: Australia/Hobart}")

@@ -362,12 +362,14 @@ impl Host {
             })?,
             // What the person saw is their day, across every workspace.
             None if tool == "seen" => {
-                let mut said = Vec::new();
+                let (mut said, mut at) = (Vec::new(), Position::new());
                 for (_, workspace) in self.workspaces()? {
                     let command = commands::from_tool(tool, arguments.clone())?;
-                    said.push(commands::execute(&command, &workspace, by, Utc::now())?.said);
+                    let executed = commands::execute(&command, &workspace, by, Utc::now())?;
+                    said.push(executed.said);
+                    at.extend(executed.at);
                 }
-                return Ok(serde_json::json!({ "said": said.join("; ") }));
+                return Ok(serde_json::json!({ "said": said.join("; "), "at": at }));
             }
             _ => {
                 return Err(ControlRefusal {

@@ -213,6 +213,10 @@ pub struct LoopProposal {
     pub run: NonEmptyString,
     pub at: String,
     pub proposal: Proposal,
+    /// What would wake a proposed new loop, each in runx's words, as a
+    /// loop's own wakes are said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes_on: Vec<String>,
     /// Made against a revision the loop no longer runs, so only declined.
     pub outdated: bool,
 }

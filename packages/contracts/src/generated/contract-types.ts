@@ -1909,6 +1909,8 @@ export type LoopProposalContract = {
   readonly outdated: boolean;
   readonly proposal: ProposalContract;
   readonly run: string;
+  /** What would wake a proposed new loop, each in runx's words, as a loop's own wakes are said. */
+  readonly wakes_on?: readonly string[];
 };
 
 /** Whether a loop runs, as a person reads it. */

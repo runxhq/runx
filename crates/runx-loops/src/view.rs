@@ -217,6 +217,7 @@ fn summary(
                 id: pending.id.clone().into(),
                 run: pending.run.clone().into(),
                 at: pending.at.clone(),
+                wakes_on: proposed_wakes(&pending.proposal),
                 proposal: pending.proposal.clone(),
                 outdated: state.outdated(pending),
             })
@@ -393,6 +394,22 @@ pub(crate) fn run_line(
     )
 }
 
+/// What would wake a proposed new loop, each as a loop's wakes are said; one
+/// that doesn't parse, whose proposal was refused as it was recorded, as its
+/// JSON.
+fn proposed_wakes(proposal: &runx_contracts::loops::Proposal) -> Vec<String> {
+    let runx_contracts::loops::Proposal::NewLoop { on, .. } = proposal else {
+        return Vec::new();
+    };
+    on.iter()
+        .map(|wake| {
+            let value = serde_json::to_value(wake).unwrap_or_default();
+            crate::Trigger::parse(&value)
+                .map_or_else(|_| value.to_string(), |trigger| trigger.to_string())
+        })
+        .collect()
+}
+
 /// A loop's file as written now, in its own words.
 fn written_view(written: crate::WrittenFile) -> WrittenLoopFile {
     let field = |key: &str| written.document.get(key);
@@ -411,5 +428,32 @@ fn written_view(written: crate::WrittenFile) -> WrittenLoopFile {
         on: field("on")
             .and_then(|on| serde_json::from_value(on.clone()).ok())
             .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use runx_contracts::loops::Proposal;
+
+    type Tested = Result<(), Box<dyn std::error::Error>>;
+
+    /// A proposed new loop's wakes are said as a loop's own are; one that
+    /// doesn't parse stays its JSON.
+    #[test]
+    fn a_proposed_loops_wakes_are_said_in_runxs_words() -> Tested {
+        let proposal: Proposal = serde_json::from_value(serde_json::json!({
+            "kind": "new_loop", "calls": "./skills/tidy#count", "name": "notes-daily",
+            "brief": "Count the notes once a day.", "why": "Enough.",
+            "on": [{"every": "1d"}, {"at": "08:00", "days": ["mon"], "tz": "Australia/Hobart"}, {"every": "soon"}],
+        }))?;
+        assert_eq!(
+            super::proposed_wakes(&proposal),
+            [
+                "every 1d",
+                "at 08:00 on mon in Australia/Hobart",
+                r#"{"every":"soon"}"#
+            ]
+        );
+        Ok(())
     }
 }
