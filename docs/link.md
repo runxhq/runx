@@ -74,16 +74,23 @@ Each frame is one JSON object:
 | relay | `{"link": "<id>", "code": "sha256:…", "name", "key", "proof"}` | A client asks to link |
 | runx | `{"linked": "<id>", "client": "<client id>"}` or `{"refused": "<id>", "why": "…"}` | runx's answer |
 | relay | `{"open": "<session>", "client": "<client id>"}` | A client opened a session |
-| relay | `{"session": "<session>", "time", "signature", "message": {…}}` | A client's message, as it signed it |
+| relay | `{"session": "<session>", "signed_session": "<session or \"\">", "time", "signature", "body": "<the POST body, exactly as sent>"}` | A client's message: the bytes it signed, and the session it signed them under |
 | runx | `{"session": "<session>", "message": {…}}` | runx's response or notification |
 | either | `{"close": "<session>"}` | The session ended |
 
+The relay forwards a message's body as the bytes it received, never
+parsed and written again, so runx checks exactly what the client signed. A
+client signs its first message, `initialize`, before any session exists, so
+under the session `""`; the relay then opens the session and forwards it with
+`signed_session` empty. Every later message is signed under its session.
+
 runx serves each session its own MCP server, the same views and commands the
 always-on's port serves, as the client's person. It checks every message
-before serving it: the client is linked, its signature verifies, its time is
-within a minute of runx's clock, and the session hasn't sent that JSON-RPC id
-before. A message that fails is answered with an error saying which, and
-served nothing.
+before serving it: the client is linked; its signature verifies over
+`{time}\n{signed_session}\n{body}`; `signed_session` is the session, or empty
+for an `initialize`; its time is within a minute of runx's clock; and the
+session hasn't sent that JSON-RPC id before. A message that fails is answered
+with an error saying which, and served nothing.
 
 ## What a relay can and can't do
 
