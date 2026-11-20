@@ -173,13 +173,15 @@ steps:
 - The turn reads the entries after its `context.skills`, and before the
   context its run's caller supplied.
 - An agent turn receives its explicit inputs, `context.entries`,
-  `context.skills` and the skill's own instructions. Caller current and
-  historical context is excluded by default.
-- Set `context.inherit: true` when the turn deliberately continues its
-  caller's context, as a conversational session does. `false` or omitted
-  keeps the default. This controls what runx gives that agent turn; scripts
-  still read the run's context. `requires: [fresh_context]` separately asks
-  the host to start a fresh conversation from the supplied turn.
+  `context.skills`, the skill's own instructions, and what its run was given
+  to work from: a loop's brief and the events that woke it, or the context a
+  script handed its call. That is the run's own, so every turn of it reads
+  it.
+- The caller's history is ambient, and a turn takes it only when it says so:
+  set `context.inherit: true` when the turn deliberately continues its
+  caller's conversation, as a conversational session does. `false` or
+  omitted leaves it out. `requires: [fresh_context]` separately asks the host
+  to start a fresh conversation from the supplied turn.
 - An entry labelled `sharing: local_only` reaches a turn only when runx
   drives it with a model served from this machine, at a loopback
   endpoint. A turn its host works from outside is given no `local_only` entry,

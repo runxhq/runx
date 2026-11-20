@@ -1469,12 +1469,15 @@ pub(crate) fn ask_turn(
         credential_delivery: crate::credentials::CredentialDelivery::none(),
     };
     // Then the entries its earlier steps produced, each with its own labels,
-    // then what the run's caller supplied.
+    // then what the run was given to work from: a loop's brief and the
+    // events that woke it, or what a script handed its call. That is the
+    // run's own, so every turn of it reads it. The caller's history is
+    // ambient, and reaches a turn only when the turn asks for it.
     invocation.current_context.extend(context_entries);
+    invocation
+        .current_context
+        .extend(current_context.iter().cloned());
     if agent.context_inherit == Some(true) {
-        invocation
-            .current_context
-            .extend(current_context.iter().cloned());
         invocation.historical_context = historical_context.to_vec();
     }
     // A `local_only` entry never reaches a model that may run elsewhere: a

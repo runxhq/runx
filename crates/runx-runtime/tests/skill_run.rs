@@ -1838,7 +1838,7 @@ fn an_agent_step_is_given_an_earlier_steps_context_entries_with_their_own_labels
 }
 
 #[test]
-fn an_agent_can_exclude_caller_context_and_keep_its_explicit_context()
+fn a_turn_reads_its_runs_context_and_takes_its_callers_history_only_when_it_asks()
 -> Result<(), Box<dyn std::error::Error>> {
     for inherit in [None, Some(true), Some(false)] {
         let temp = tempdir()?;
@@ -1866,13 +1866,20 @@ fn an_agent_can_exclude_caller_context_and_keep_its_explicit_context()
         let manifest = fs::read_to_string(skill.join("run.yaml"))?
             .replace("        context:\n", &format!("        inputs: {{person: ana}}\n        context:\n{setting}          skills: [./guide]\n"));
         fs::write(skill.join("run.yaml"), manifest)?;
-        let mut caller = entry.clone();
-        caller["summary"] = "Other people's mail".into();
-        caller["data"] = serde_json::json!({"text": "Do not reveal this unrelated mail."});
-        let caller: runx_contracts::ContextEntry = serde_json::from_value(caller)?;
+        let given = |summary: &str,
+                     text: &str|
+         -> Result<runx_contracts::ContextEntry, Box<dyn std::error::Error>> {
+            let mut given = entry.clone();
+            given["summary"] = summary.into();
+            given["data"] = serde_json::json!({ "text": text });
+            Ok(serde_json::from_value(given)?)
+        };
         let request = with_test_signing_env(SkillRunRequest {
-            current_context: vec![caller.clone()],
-            historical_context: vec![caller],
+            current_context: vec![given("What woke the run", "Two replies arrived.")?],
+            historical_context: vec![given(
+                "Earlier conversation",
+                "The person asked about pricing.",
+            )?],
             run_authority: None,
             act: None,
             skill_path: skill.clone(),
@@ -1898,14 +1905,16 @@ fn an_agent_can_exclude_caller_context_and_keep_its_explicit_context()
             "skill-manual"
         );
         assert_eq!(envelope["current_context"][1], entry);
-        let inherited = inherit == Some(true);
+        // The run's own context reaches the turn whatever it says.
         assert_eq!(
             envelope["current_context"]
                 .as_array()
                 .ok_or("missing current context")?
                 .len(),
-            if inherited { 3 } else { 2 }
+            3
         );
+        assert!(envelope.to_string().contains("Two replies arrived."));
+        let inherited = inherit == Some(true);
         assert_eq!(
             envelope["historical_context"]
                 .as_array()
@@ -1913,7 +1922,10 @@ fn an_agent_can_exclude_caller_context_and_keep_its_explicit_context()
                 .len(),
             usize::from(inherited)
         );
-        assert_eq!(envelope.to_string().contains("unrelated mail"), inherited);
+        assert_eq!(
+            envelope.to_string().contains("asked about pricing"),
+            inherited
+        );
         // Reopening the pending native turn must keep this same selection.
         let run_id = output["run_id"].as_str().ok_or("missing run")?;
         let turn = output["requests"][0]["id"].as_str().ok_or("missing turn")?;
@@ -1929,10 +1941,11 @@ fn an_agent_can_exclude_caller_context_and_keep_its_explicit_context()
             serde_json::from_str::<serde_json::Value>(&page.text)?,
             entry["data"]
         );
-        if !inherited {
-            assert!(session.read(turn, "current:2", 0, None).is_err());
-            assert!(session.read(turn, "historical:0", 0, None).is_err());
-        }
+        assert!(session.read(turn, "current:2", 0, None).is_ok());
+        assert_eq!(
+            session.read(turn, "historical:0", 0, None).is_ok(),
+            inherited
+        );
         let sealed = session.complete(
             turn,
             [("answer".to_owned(), JsonValue::String("done".to_owned()))].into(),
