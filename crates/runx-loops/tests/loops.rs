@@ -1198,7 +1198,17 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     loops.start(&acme, &kam(), at("2026-11-17T00:00:00Z")?)?;
     loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
     assert!(!root.join("loops/acme.yaml").exists());
-    // Its record stays, stopped.
+    // Its record stays, stopped, and it leaves the listing; its name is free
+    // again.
     assert!(matches!(loops.state(&acme)?.status, Status::Stopped { .. }));
+    assert!(!loops.names()?.contains(&acme));
+    loops.create(
+        &acme,
+        "./skills/ticker#tick",
+        "Count again.",
+        inputs("acme")?,
+        vec![],
+    )?;
+    assert!(loops.names()?.contains(&acme));
     Ok(())
 }

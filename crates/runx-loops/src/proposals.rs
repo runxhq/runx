@@ -281,13 +281,9 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), S
 /// name no loop here has.
 pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), String> {
     let name = LoopName::new(&new.name).map_err(|error| error.to_string())?;
-    if name.path(loops.cwd()).exists()
-        || loops
-            .state(&name)
-            .map_err(|error| error.to_string())?
-            .version
-            > 0
-    {
+    // A loop the person removed leaves its name free; its record carries on.
+    let state = loops.state(&name).map_err(|error| error.to_string())?;
+    if name.path(loops.cwd()).exists() || (state.version > 0 && !state.removed) {
         return Err(format!("a loop named {name} exists"));
     }
     let file = LoopFile::parse(&new_loop_bytes(new, None)?).map_err(|error| error.to_string())?;

@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::file::digest;
 use crate::proposals::{NewLoop, check_new_loop, new_loop_bytes};
+use crate::records::RecordEvent;
 use crate::state::Status;
 use crate::{LoopError, LoopFile, LoopName, Loops};
 
@@ -135,15 +136,28 @@ impl Loops {
     ///
     /// Returns why it couldn't be stopped, or its file couldn't be deleted.
     pub fn remove(&self, name: &LoopName, by: &Actor, now: DateTime<Utc>) -> Result<(), LoopError> {
-        if self.state(name)?.status == Status::Running {
-            self.stop(name, by, "the person removed it", now)?;
+        let mut state = self.state(name)?;
+        if matches!(state.status, Status::Running | Status::Paused { .. }) {
+            state = self.stop(name, by, "the person removed it", now)?;
         }
         let path = name.path(self.cwd());
         match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(LoopError::io(format!("deleting {}", path.display()), error)),
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(LoopError::io(format!("deleting {}", path.display()), error));
+            }
         }
+        self.commit(
+            name,
+            &state,
+            &[RecordEvent::Removed {
+                by: by.clone(),
+                at: crate::pass::stamp(now),
+            }],
+            None,
+        )?;
+        Ok(())
     }
 
     /// Write loop `name`'s file, whole or not at all.

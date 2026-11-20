@@ -154,6 +154,13 @@ pub enum RecordEvent {
         why: String,
         at: String,
     },
+    /// The person removed the loop, deleting its file. Its record stays, so
+    /// its runs still read, and it leaves the loops listing until a file of
+    /// that name is written again.
+    Removed {
+        by: Actor,
+        at: String,
+    },
     /// The person resumed a paused loop on its revision: a retry of its
     /// batch, or after a skip. A pending revision still waits for a start.
     Resumed {

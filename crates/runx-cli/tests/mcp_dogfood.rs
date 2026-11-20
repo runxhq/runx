@@ -382,9 +382,14 @@ methods:
             server.close_stdin();
             assert!(server.wait_exit()?.success());
 
+            // The person answers at their terminal, from the runx home that
+            // knows them.
             let command = || {
                 let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-                command.current_dir(root).env("RUNX_CWD", root);
+                command
+                    .current_dir(root)
+                    .env("RUNX_CWD", root)
+                    .env("RUNX_HOME", root.join("home"));
                 command
             };
             let read = command().args(["history", run_id, "--json"]).output()?;
@@ -789,9 +794,14 @@ fn a_turns_script_saved_as_a_skill_gives_its_result_in_a_later_run()
         "minimum_runx: 0.12.0\nmethods:\n  answer:\n    inputs:\n      question: {type: string}\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          tools: [data.digest]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
     )?;
     let receipts = root.join("receipts");
+    // The person approves at their terminal, from the runx home that knows
+    // them.
     let runx = || {
         let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-        command.current_dir(root).env("RUNX_CWD", root);
+        command
+            .current_dir(root)
+            .env("RUNX_CWD", root)
+            .env("RUNX_HOME", root.join("home"));
         command
     };
     let started = runx()

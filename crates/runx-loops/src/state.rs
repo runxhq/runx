@@ -125,6 +125,8 @@ pub struct LoopState {
     /// The record's version this fold reached.
     pub version: u64,
     pub status: Status,
+    /// Whether the person removed it since it last ran.
+    pub removed: bool,
     /// Every revision of the loop's file, by digest: its bytes, and whether
     /// it widened the revision before it.
     pub revisions: BTreeMap<String, (String, bool)>,
@@ -226,6 +228,9 @@ impl LoopState {
                     why: why.clone(),
                     by: by.clone(),
                 };
+            }
+            RecordEvent::Removed { .. } => {
+                self.removed = true;
             }
             RecordEvent::Resumed { .. } => {
                 self.status = Status::Running;

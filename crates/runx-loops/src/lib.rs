@@ -168,7 +168,7 @@ impl Loops {
     }
 
     /// Every loop here: each file in `loops/`, and each loop with a record
-    /// whose file has gone, by name.
+    /// whose file has gone, unless the person removed it, by name.
     pub fn names(&self) -> Result<Vec<LoopName>, LoopError> {
         let mut names = std::collections::BTreeSet::new();
         let dir = self.cwd.join(LOOPS_DIR);
@@ -198,10 +198,14 @@ impl Loops {
             };
             after = Some(last.key.clone());
             for head in &heads {
+                // A loop whose file has gone still lists, its trouble shown,
+                // unless the person removed it.
                 if let Some(name) = head
                     .key
                     .strip_suffix("/record")
                     .and_then(|name| LoopName::new(name).ok())
+                    && !names.contains(&name)
+                    && !self.read(&name)?.removed
                 {
                     names.insert(name);
                 }

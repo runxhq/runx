@@ -112,7 +112,13 @@ pub fn loop_view(
             .as_ref()
             .map(|file| file_view(file, &state))
             .transpose()?,
-        written: loops.written_file(name)?.map(written_view),
+        // A file that isn't a document isn't edited here: the loop's why
+        // says what's wrong with it.
+        written: match loops.written_file(name) {
+            Ok(written) => written.map(written_view),
+            Err(LoopError::Invalid(_)) => None,
+            Err(error) => return Err(error),
+        },
         answered_through: state.position,
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
@@ -310,7 +316,7 @@ fn can(state: &LoopState, startable: bool) -> Vec<LoopAction> {
     if startable && (state.status != Status::Running || state.pending.is_some()) {
         can.push(LoopAction::Start);
     }
-    if state.version > 0 && !matches!(state.status, Status::Stopped { .. }) {
+    if matches!(state.status, Status::Running | Status::Paused { .. }) {
         can.push(LoopAction::Stop);
     }
     can.extend([LoopAction::RunNow, LoopAction::Message]);
