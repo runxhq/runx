@@ -276,8 +276,8 @@ where
     // that differs moves nothing it recorded (run-across-upgrades §3).
     let mut waiting = Vec::new();
     let mut open = Some(now()?);
-    // What going further settled, which the script is given with the rest
-    // of the pass that replayed it.
+    // The calls going further settled, which the script is given with the
+    // rest of the pass that replayed it, all in the order they settled.
     let mut advanced = Vec::new();
     let mut settled = settlements(ledger, ledger.recorded()?)?;
     settled.extend(clock_reads(ledger.clock()?));
@@ -303,6 +303,10 @@ where
         // A wait this drive reaches at or after its `until` settles.
         if let Some(due) = open.take() {
             replays_record(ledger, &passed.calls)?;
+            // Its open calls go further whatever the replay ended in: a call
+            // the script made again is the one its record holds, and an
+            // effect whose end isn't known settles before a script that
+            // threw fails its step.
             let still = ledger
                 .recorded()?
                 .iter()
@@ -310,16 +314,13 @@ where
                 .map(|call| call.index)
                 .collect::<Vec<_>>();
             waiting = further_open_calls(ledger, host, due)?;
-            advanced = {
-                let recorded = ledger.recorded()?;
-                settlements(
-                    ledger,
-                    still
-                        .iter()
-                        .filter_map(|position| at(recorded, *position))
-                        .filter(|call| self::settled(&call.outcome)),
-                )?
-            };
+            let recorded = ledger.recorded()?;
+            advanced = still
+                .into_iter()
+                .filter(|position| {
+                    at(recorded, *position).is_some_and(|call| self::settled(&call.outcome))
+                })
+                .collect();
         }
         // A clock read past the record is recorded at its position as the
         // script made it, before anything else the pass did.
@@ -409,7 +410,15 @@ where
             ScriptEnding::Waiting => {
                 if new.is_empty() && waits.is_empty() && reads.is_empty() {
                     if !advanced.is_empty() {
-                        passed = live.settle(std::mem::take(&mut advanced), now()?)?;
+                        let positions = std::mem::take(&mut advanced);
+                        let recorded = ledger.recorded()?;
+                        let fresh = settlements(
+                            ledger,
+                            positions
+                                .iter()
+                                .filter_map(|position| at(recorded, *position)),
+                        )?;
+                        passed = live.settle(fresh, now()?)?;
                         continue;
                     }
                     if let Some((position, requests)) = waiting.into_iter().next() {
@@ -426,12 +435,13 @@ where
                     .iter()
                     .chain(&new)
                     .map(|call| call.position)
+                    .chain(std::mem::take(&mut advanced))
                     .collect::<Vec<_>>();
                 match make_calls(ledger, host, new, concurrency)? {
                     Err(refusal) => break Err(refusal),
                     Ok(still) => waiting.extend(still),
                 }
-                let mut fresh = {
+                let fresh = {
                     let recorded = ledger.recorded()?;
                     settlements(
                         ledger,
@@ -440,7 +450,6 @@ where
                             .filter_map(|position| at(recorded, *position)),
                     )?
                 };
-                fresh.append(&mut advanced);
                 if fresh.is_empty() {
                     // Every new call waits, so nothing can go further.
                     if let Some((position, requests)) = waiting.into_iter().next() {
