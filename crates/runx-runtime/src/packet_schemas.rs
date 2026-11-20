@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use runx_contracts::PacketId;
 use runx_parser::{
@@ -350,7 +351,8 @@ pub(crate) enum PacketSchemaCatalogError {
 
 #[derive(Clone, Default)]
 pub(crate) struct PacketSchemaCatalog {
-    entries: BTreeMap<PacketId, PacketSchemaEntry>,
+    // A package extends the shared native catalog without copying any schema bytes.
+    entries: Arc<BTreeMap<PacketId, Arc<PacketSchemaEntry>>>,
     /// Where each requested id that resolved nowhere was looked for.
     searched: BTreeMap<PacketId, Vec<PathBuf>>,
 }
@@ -418,7 +420,7 @@ impl PacketSchemaCatalog {
     /// published definitions expanded: the inline schema its type emits.
     pub(crate) fn native_public() -> Result<Self, PacketSchemaCatalogError> {
         // The contracts are compiled in, so the catalog is the same for the
-        // whole process: built once, then copied for each caller to extend.
+        // whole process. Package additions copy only the index on first write.
         static NATIVE: std::sync::OnceLock<PacketSchemaCatalog> = std::sync::OnceLock::new();
         if let Some(catalog) = NATIVE.get() {
             return Ok(catalog.clone());
@@ -569,12 +571,12 @@ impl PacketSchemaCatalog {
             return Ok(());
         }
         self.searched.remove(packet_id);
-        self.entries.insert(packet_id.clone(), entry);
+        Arc::make_mut(&mut self.entries).insert(packet_id.clone(), Arc::new(entry));
         Ok(())
     }
 
     pub(crate) fn get(&self, packet_id: &PacketId) -> Option<&PacketSchemaEntry> {
-        self.entries.get(packet_id)
+        self.entries.get(packet_id).map(Arc::as_ref)
     }
 
     /// Why a requested id is not in the catalog.
@@ -864,6 +866,29 @@ mod tests {
             entry.schema.digest,
             runx_contracts::sha256_prefixed(published.as_bytes())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_package_extends_the_catalog_without_copying_core_schemas()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let core = PacketSchemaCatalog::native_public()?;
+        let mut package = PacketSchemaCatalog::native_public()?;
+        let id = PacketId::new("runx.context_entry.v1").ok_or("core id")?;
+        let extra = PacketId::new("acme/test.plan.v1").ok_or("package id")?;
+        package.insert(
+            packet_schema_entry(
+                PathBuf::from("plan.json"),
+                packet(extra.as_str(), "object")?,
+            )?
+            .ok_or("package schema missing")?,
+        )?;
+        assert!(core.get(&extra).is_none());
+        assert!(package.get(&extra).is_some());
+        assert!(std::ptr::eq(
+            core.get(&id).ok_or("core schema missing")?,
+            package.get(&id).ok_or("package lost the core schema")?,
+        ));
         Ok(())
     }
 
