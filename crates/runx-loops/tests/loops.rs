@@ -989,7 +989,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 loop_name: Some("acme".to_owned()),
                 feed: None,
                 run: None,
-                why: "its runner is gone".to_owned(),
+                why: "its host is gone".to_owned(),
                 since: "2026-11-17T00:00:00Z".to_owned(),
             },
         ],
@@ -1004,7 +1004,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
             .collect::<Vec<_>>(),
         [
             (FailingWhat::Feed, refused.to_string().as_str()),
-            (FailingWhat::Host, "its runner is gone")
+            (FailingWhat::Host, "its host is gone")
         ]
     );
     let version = loops.state(&acme)?.version;

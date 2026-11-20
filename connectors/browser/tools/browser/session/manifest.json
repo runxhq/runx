@@ -2,7 +2,7 @@
   "schema": "runx.tool.manifest.v1",
   "name": "browser.session",
   "version": "0.1.0",
-  "description": "Call the operation on the browser session bound by Runx.",
+  "description": "Call the operation on the browser session bound by runx.",
   "process": {
     "command": "node",
     "args": [

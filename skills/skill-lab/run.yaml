@@ -328,7 +328,7 @@ methods:
                     path: {type: string, minLength: 1}
                     line: {type: integer, minimum: 1}
                     old: {type: string, minLength: 1, description: "The smallest exact substring to replace on this line. Leave unchanged source out of the edit."}
-                    new: {type: string, description: "Replacement for old only. Unchanged text is kept by Runx."}
+                    new: {type: string, description: "Replacement for old only. Unchanged text is kept by runx."}
               writes:
                 type: array
                 items:

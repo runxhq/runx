@@ -64,7 +64,7 @@ operations:
     result_fields: [url, snapshot, page, next_offset]
     implementation: {process: {tool: browser.session}}
   page.prepare:
-    description: Read the exact destination and values of a rendered HTML submit control so Runx can approve them.
+    description: Read the exact destination and values of a rendered HTML submit control so runx can approve them.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]

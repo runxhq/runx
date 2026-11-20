@@ -1,4 +1,4 @@
-// A trusted Runx process operation. The caller cannot choose a socket, CDP
+// A trusted runx process operation. The caller cannot choose a socket, CDP
 // endpoint or browser profile. The native host_browser binding names the profile.
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { request } from "node:http";

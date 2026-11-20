@@ -46,7 +46,7 @@ export async function browserSession(context, policy, existingTab) {
     return policy.origins.has(url.origin);
   }
 
-  // The runner also enforces its network boundary outside the browser.
+  // The host also enforces its network boundary outside the browser.
   // Page scripts may fetch the managed document's ordinary assets while it
   // loads. Exploration clicks never get a general network allowance.
   await context.routeWebSocket("**/*", socket => socket.close());
@@ -180,7 +180,7 @@ export async function browserSession(context, policy, existingTab) {
       await navigate(page, href);
     } else if (input.action === "click") {
       const submits = await target.evaluate(el => Boolean(el.form && el.type === "submit"));
-      requireThat(!submits, "Prepare the form before asking Runx to submit it.");
+      requireThat(!submits, "Prepare the form before asking runx to submit it.");
       await target.click();
     } else if (input.action === "fill") {
       requireThat(typeof input.value === "string", "Fill needs a value.");
@@ -210,7 +210,7 @@ export async function browserSession(context, policy, existingTab) {
   }
 
   async function release(input) {
-    requireThat(input.phase === "perform", "Runx must perform this native write.");
+    requireThat(input.phase === "perform", "runx must perform this native write.");
     const view = await current(input);
     const identity = await principal();
     requireThat(input.session_account === identity.login, "The browser account changed.");
