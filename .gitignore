@@ -41,6 +41,8 @@ packages/cli/*.tgz
 .runx/
 # but the stored runs each store version keeps, which every build resumes
 !crates/runx-cli/tests/corpus/store-*/*/.runx/
+crates/runx-cli/tests/corpus/**/*.sqlite-wal
+crates/runx-cli/tests/corpus/**/*.sqlite-shm
 /knowledge/
 /runx-receipts/
 /runx-output/
