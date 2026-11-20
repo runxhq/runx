@@ -54,7 +54,7 @@ impl RuntimeHttpTransport for BodyPages {
         assert_eq!(request.method, HttpMethod::Post);
         assert_eq!(request.url, "https://api.example.test/query");
         let body: serde_json::Value =
-            serde_json::from_str(request.body.as_deref().expect("POST body")).expect("JSON body");
+            serde_json::from_str(request.body_text().expect("POST body")).expect("JSON body");
         self.requests
             .lock()
             .expect("requests lock")
@@ -271,7 +271,7 @@ struct Settling {
 impl RuntimeHttpTransport for Settling {
     fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
         let body: serde_json::Value =
-            serde_json::from_str(request.body.as_deref().expect("POST body")).expect("JSON body");
+            serde_json::from_str(request.body_text().expect("POST body")).expect("JSON body");
         let name = body["name"].as_str().unwrap_or_default().to_owned();
         let token = body.get("page_token").cloned();
         self.requests.lock().expect("requests lock").push(format!(

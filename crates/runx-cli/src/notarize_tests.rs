@@ -309,8 +309,7 @@ fn notarize_error_explains_receipt_scope_mismatch() {
 
 fn request_json_body(request: &HttpRequest) -> Result<JsonValue, String> {
     let body = request
-        .body
-        .as_deref()
+        .body_text()
         .ok_or_else(|| "request should include a body".to_owned())?;
     serde_json::from_str(body).map_err(stringify)
 }

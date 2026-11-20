@@ -149,7 +149,7 @@ fn successful_skill_response(status: &str, publish_status: &str) -> RuntimeHttpR
 }
 
 fn request_body(request: &RuntimeHttpRequest) -> Result<serde_json::Value, serde_json::Error> {
-    serde_json::from_str(request.body.as_deref().unwrap_or_default())
+    serde_json::from_str(request.body_text().unwrap_or_default())
 }
 
 struct StubTransport {

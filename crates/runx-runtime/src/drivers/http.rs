@@ -800,7 +800,7 @@ fn render_request(
         method,
         url: url.to_string(),
         headers,
-        body,
+        body: body.map(Into::into),
     })
 }
 
@@ -1377,9 +1377,8 @@ mod tests {
             None,
             None,
         )?;
-        let body: serde_json::Value =
-            serde_json::from_str(request.body.as_deref().ok_or("a body")?)
-                .map_err(|error| error.to_string())?;
+        let body: serde_json::Value = serde_json::from_str(request.body_text().ok_or("a body")?)
+            .map_err(|error| error.to_string())?;
         assert_eq!(
             body,
             serde_json::json!({"host": "example.test", "key": "site-key-1", "urlList": ["https://example.test/a"]})
@@ -1508,8 +1507,7 @@ mod tests {
                     })
                     .collect::<serde_json::Map<_, _>>();
                 let body = rendered
-                    .body
-                    .as_deref()
+                    .body_text()
                     .map(|body| {
                         if rendered.headers.iter().any(|header| {
                             header.name.eq_ignore_ascii_case("content-type")
@@ -1556,8 +1554,7 @@ mod tests {
                     .render(request, None, responses.as_ref(), None)
                     .map_err(|error| format!("{name}: through Connect: {error}"))?;
                 let body = checked
-                    .body
-                    .as_deref()
+                    .body_text()
                     .map(serde_json::from_str::<serde_json::Value>)
                     .transpose()
                     .map_err(|error| error.to_string())?;

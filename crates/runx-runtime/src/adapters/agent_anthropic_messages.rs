@@ -243,7 +243,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for AnthropicMessagesCaller<T> {
                     RuntimeHttpHeader::new("anthropic-version", MESSAGES_VERSION),
                     RuntimeHttpHeader::new("content-type", "application/json"),
                 ],
-                body: Some(request_body),
+                body: Some(request_body.into()),
             })
             .map_err(|source| {
                 timed_out(&source).unwrap_or_else(|| {
@@ -364,7 +364,7 @@ mod tests {
         let sent = stub.requests.borrow();
         let body: WireValue = serde_json::from_str(
             sent.first()
-                .and_then(|request| request.body.as_deref())
+                .and_then(|request| request.body_text())
                 .unwrap_or_default(),
         )
         .map_err(|error| format!("drive request body should be JSON: {error}"))?;
@@ -375,11 +375,11 @@ mod tests {
         assert_eq!(body["messages"][0]["content"][0]["text"], "buy a quota");
         assert!(
             sent.len() == 1
-                && sent[0].body.as_deref().is_some_and(|body| {
+                && sent[0].body_text().is_some_and(|body| {
                     body.contains("\"model\":\"claude\"") && body.contains("buy a quota")
                 }),
             "request body should carry the model and prompt; got: {:?}",
-            sent.first().and_then(|request| request.body.as_deref())
+            sent.first().and_then(|request| request.body_text())
         );
         Ok(())
     }
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(uses[0].name, "acme.post");
         // The tool was offered to Anthropic without a dot (the API rejects dots).
         let sent = stub.requests.borrow();
-        let body = sent[0].body.as_deref().unwrap_or_default();
+        let body = sent[0].body_text().unwrap_or_default();
         let request: WireValue = serde_json::from_str(body).map_err(|error| error.to_string())?;
         assert_eq!(
             request["tool_choice"],

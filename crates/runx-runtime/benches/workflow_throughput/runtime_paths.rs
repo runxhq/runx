@@ -724,8 +724,7 @@ impl RuntimeHttpTransport for ProviderBenchmarkTransport {
             .operation_attempts
             .fetch_add(1, Ordering::Relaxed);
         let body = request
-            .body
-            .as_deref()
+            .body_text()
             .ok_or_else(|| benchmark_transport_error("provider request body is missing"))?;
         let request: JsonObject = serde_json::from_str(body)
             .map_err(|error| benchmark_transport_error(format!("invalid request JSON: {error}")))?;

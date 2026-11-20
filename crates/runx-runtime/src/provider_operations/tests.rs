@@ -166,8 +166,7 @@ fn provider_operation_authenticates_and_returns_bounded_readback() {
     );
     let request_body: JsonValue = serde_json::from_str(
         transport.requests.borrow()[1]
-            .body
-            .as_deref()
+            .body_text()
             .expect("provider operation body"),
     )
     .expect("provider operation JSON");

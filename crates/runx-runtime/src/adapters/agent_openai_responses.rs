@@ -199,7 +199,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for OpenAiResponsesCaller<T> {
                         format!("Bearer {}", self.api_key.expose()),
                     ),
                 ],
-                body: Some(body),
+                body: Some(body.into()),
             })
             .map_err(|error| {
                 timed_out(&error).unwrap_or_else(|| {
@@ -324,7 +324,7 @@ mod tests {
         let sent = stub.requests.borrow();
         let body: WireValue = serde_json::from_str(
             sent.first()
-                .and_then(|request| request.body.as_deref())
+                .and_then(|request| request.body_text())
                 .unwrap_or_default(),
         )
         .map_err(|error| error.to_string())?;

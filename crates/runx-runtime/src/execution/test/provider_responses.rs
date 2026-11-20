@@ -85,17 +85,17 @@ impl RuntimeHttpTransport for TestTransport {
             (HttpMethod::Post, url)
                 if url == format!("{TEST_PROVIDER_BASE_URL}/v1/provider-operations") =>
             {
-                self.provider_operation(fixture, request.body.as_deref())
+                self.provider_operation(fixture, request.body_text())
             }
             (HttpMethod::Post, url)
                 if url == format!("{TEST_PROVIDER_BASE_URL}/v1/provider-requests") =>
             {
-                self.provider_request(fixture, request.body.as_deref())
+                self.provider_request(fixture, request.body_text())
             }
             (HttpMethod::Post, url)
                 if url == format!("{TEST_PROVIDER_BASE_URL}/v1/artifact-operations") =>
             {
-                self.artifact_operation(fixture, request.body.as_deref())
+                self.artifact_operation(fixture, request.body_text())
             }
             _ => Err(transport_error(format!(
                 "the test provider fixture has no response for {} {}",

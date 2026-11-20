@@ -177,8 +177,8 @@ pub use hosted_api::{
 };
 pub use http::RuntimeHttpError;
 pub use http::{
-    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, RuntimeHttpHeader,
-    RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
+    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, RuntimeHttpBody,
+    RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
 };
 pub use install::{InstallStateError, installation_id};
 pub use kernel::authority::{

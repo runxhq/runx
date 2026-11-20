@@ -74,8 +74,7 @@ impl crate::http::RuntimeHttpTransport for Connect {
             .unwrap_or_default()
             .to_owned();
         let body = request
-            .body
-            .as_deref()
+            .body_text()
             .map_or(Value::Null, |body| serde_json::from_str(body).unwrap());
         self.sent.lock().unwrap().push((path.clone(), body));
         let answer = match (request.method, path.as_str()) {

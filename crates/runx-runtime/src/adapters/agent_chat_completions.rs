@@ -233,7 +233,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
                 method: HttpMethod::Post,
                 url: self.endpoint.clone(),
                 headers,
-                body: Some(body),
+                body: Some(body.into()),
             })
             .map_err(|error| {
                 timed_out(&error).unwrap_or_else(|| {

@@ -74,7 +74,7 @@ pub(crate) fn exchange(
         method,
         url: format!("{}{}", base_url.trim_end_matches('/'), path),
         headers,
-        body,
+        body: body.map(Into::into),
     };
     if resendable {
         transport.send_idempotent(request)
@@ -108,7 +108,7 @@ fn send_json_with<T: DeserializeOwned>(
         method,
         url: format!("{}{}", base_url.trim_end_matches('/'), path),
         headers,
-        body,
+        body: body.map(Into::into),
     };
     let response = if idempotent {
         transport.send_idempotent(request)

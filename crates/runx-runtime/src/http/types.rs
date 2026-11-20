@@ -77,7 +77,59 @@ pub struct RuntimeHttpRequest {
     pub method: HttpMethod,
     pub url: String,
     pub headers: Vec<RuntimeHttpHeader>,
-    pub body: Option<String>,
+    /// What's sent, as bytes: text for most protocols, an encrypted message
+    /// for some. `None` sends no body, which isn't an empty one.
+    pub body: Option<RuntimeHttpBody>,
+}
+
+impl RuntimeHttpRequest {
+    /// Its body as text, when it has one whose bytes are UTF-8.
+    #[must_use]
+    pub fn body_text(&self) -> Option<&str> {
+        self.body.as_ref().and_then(RuntimeHttpBody::as_text)
+    }
+}
+
+/// A request's body, the bytes sent. Text reads back as text; bytes that
+/// aren't UTF-8 don't.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RuntimeHttpBody(Vec<u8>);
+
+impl RuntimeHttpBody {
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The body as text, when its bytes are UTF-8.
+    #[must_use]
+    pub fn as_text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.0).ok()
+    }
+}
+
+impl From<String> for RuntimeHttpBody {
+    fn from(text: String) -> Self {
+        Self(text.into_bytes())
+    }
+}
+
+impl From<&str> for RuntimeHttpBody {
+    fn from(text: &str) -> Self {
+        Self(text.as_bytes().to_vec())
+    }
+}
+
+impl From<Vec<u8>> for RuntimeHttpBody {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl fmt::Debug for RuntimeHttpBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "[redacted body of {} bytes]", self.0.len())
+    }
 }
 
 impl fmt::Debug for RuntimeHttpRequest {
@@ -87,10 +139,8 @@ impl fmt::Debug for RuntimeHttpRequest {
             .field("method", &self.method)
             .field("url", &self.url)
             .field("headers", &self.headers)
-            .field(
-                "body",
-                &self.body.as_ref().map(|_| "[redacted body present]"),
-            )
+            // The body's own `Debug` is redacted: its length, never its bytes.
+            .field("body", &self.body)
             .finish()
     }
 }

@@ -77,7 +77,7 @@ pub(super) fn authorization(
                     RuntimeHttpHeader::new("content-type", "application/x-www-form-urlencoded"),
                     RuntimeHttpHeader::new("accept", "application/json"),
                 ],
-                body: Some(form.finish()),
+                body: Some(form.finish().into()),
             })
             .map_err(|_| unavailable())?;
         if !(200..300).contains(&response.status) {
@@ -270,7 +270,7 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].method.as_str(), corpus["request"]["method"]);
             assert_eq!(sent[0].url, corpus["request"]["url"]);
-            assert_eq!(sent[0].body.as_deref().unwrap(), corpus["request"]["body"]);
+            assert_eq!(sent[0].body_text().unwrap(), corpus["request"]["body"]);
             let basic = sent[0]
                 .headers
                 .iter()

@@ -186,7 +186,7 @@ impl<T: Transport> RegistryClient<T> {
             method: HttpMethod::Post,
             url: format!("{}{}", self.base_url, route),
             headers: vec![RuntimeHttpHeader::new("content-type", "application/json")],
-            body: Some(body),
+            body: Some(body.into()),
         })?;
         ensure_success(&route, response.status)?;
         parse_acquire(&route, &response.body)

@@ -247,7 +247,7 @@ fn acquire_requires_installation_id_and_posts_default_channel()
     );
     assert_eq!(acquired.package_files[0].path, "run.mjs");
     assert_eq!(acquired.package_files[0].content, "console.log('echo');\n");
-    assert!(transport.requests()[0].body.as_ref().is_some_and(|body| {
+    assert!(transport.requests()[0].body_text().is_some_and(|body| {
         body.contains("\"installation_id\":\"inst_1\"") && body.contains("\"channel\":\"cli\"")
     }));
     assert_eq!(transport.requests()[0].method, HttpMethod::Post);

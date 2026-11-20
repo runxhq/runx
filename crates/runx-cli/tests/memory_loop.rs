@@ -163,7 +163,7 @@ fn relay() -> TestResult<impl FnMut(&Value) -> Value + Send + 'static> {
                 method: HttpMethod::Post,
                 url: endpoint.clone(),
                 headers: vec![RuntimeHttpHeader::new("content-type", "application/json")],
-                body: Some(request.to_string()),
+                body: Some(request.to_string().into()),
             })
             .ok()
             .and_then(|response| serde_json::from_str(&response.body).ok())

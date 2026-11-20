@@ -309,7 +309,7 @@ fn a_provider_token_login_rejects_a_noncanonical_principal()
 }
 
 fn request_json_body(request: &HttpRequest) -> Result<serde_json::Value, serde_json::Error> {
-    serde_json::from_str(request.body.as_deref().unwrap_or_default())
+    serde_json::from_str(request.body_text().unwrap_or_default())
 }
 
 fn home_paths(home: &std::path::Path) -> runx_runtime::RunxPaths {

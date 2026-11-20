@@ -20,8 +20,8 @@ use url::Url;
 pub(crate) use self::types::RuntimeTestHttpExchange;
 pub(crate) use self::types::RuntimeTestHttpRequestBody;
 pub use self::types::{
-    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, RuntimeHttpHeader,
-    RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
+    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, RuntimeHttpBody,
+    RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
 };
 
 const DEFAULT_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -334,7 +334,7 @@ impl TestExchanges {
             .filter(|(_, exchange)| {
                 exchange.method == request.method
                     && exchange.url == request.url
-                    && test_request_body_matches(&exchange.body, request.body.as_deref())
+                    && test_request_body_matches(&exchange.body, request.body.as_ref())
             })
             .collect::<Vec<_>>();
         let Some(&last) = matching.last() else {
@@ -388,13 +388,22 @@ impl TestExchanges {
     }
 }
 
-fn test_request_body_matches(expected: &RuntimeTestHttpRequestBody, actual: Option<&str>) -> bool {
+/// Whether a request's body is the one a case declares: none for none, the
+/// exact bytes for text, and the same value for JSON.
+fn test_request_body_matches(
+    expected: &RuntimeTestHttpRequestBody,
+    actual: Option<&RuntimeHttpBody>,
+) -> bool {
     match expected {
         RuntimeTestHttpRequestBody::None => actual.is_none(),
         RuntimeTestHttpRequestBody::Json(expected) => actual
-            .and_then(|body| serde_json::from_str::<runx_contracts::JsonValue>(body).ok())
+            .and_then(|body| {
+                serde_json::from_slice::<runx_contracts::JsonValue>(body.as_bytes()).ok()
+            })
             .is_some_and(|actual| actual == *expected),
-        RuntimeTestHttpRequestBody::Text(expected) => actual == Some(expected.as_str()),
+        RuntimeTestHttpRequestBody::Text(expected) => {
+            actual.map(RuntimeHttpBody::as_bytes) == Some(expected.as_bytes())
+        }
     }
 }
 
@@ -555,7 +564,7 @@ async fn send_reqwest(
             .headers(headers.clone())
             .timeout(request_timeout);
         if let Some(body) = &request.body {
-            builder = builder.body(body.clone());
+            builder = builder.body(body.as_bytes().to_vec());
         }
         crate::work_counts::count(crate::work_counts::Work::NetworkRequest);
         let response = builder.send().await.map_err(|error| {
@@ -1094,7 +1103,7 @@ mod tests {
             method: HttpMethod::Post,
             url: url.to_owned(),
             headers: Vec::new(),
-            body: Some("{}".to_owned()),
+            body: Some("{}".into()),
         });
         assert!(matches!(mutation, Err(RuntimeHttpError::Transport { .. })));
 
@@ -1102,7 +1111,7 @@ mod tests {
             method: HttpMethod::Post,
             url: url.to_owned(),
             headers: Vec::new(),
-            body: Some("{}".to_owned()),
+            body: Some("{}".into()),
         });
         assert!(matches!(query, Err(RuntimeHttpError::Transport { .. })));
 
@@ -1162,7 +1171,7 @@ mod tests {
                         method: HttpMethod::Post,
                         url: url.to_owned(),
                         headers: Vec::new(),
-                        body: changed.map(str::to_owned)
+                        body: changed.map(Into::into)
                     })
                     .is_err()
             );
@@ -1173,7 +1182,7 @@ mod tests {
                     method: HttpMethod::Post,
                     url: url.to_owned(),
                     headers: Vec::new(),
-                    body: Some(body.to_owned())
+                    body: Some(body.into())
                 })?
                 .body,
             "confirmed"
@@ -1215,14 +1224,14 @@ mod tests {
             method: HttpMethod::Post,
             url: url.to_owned(),
             headers: Vec::new(),
-            body: Some(r#"{"operation":"checkout"}"#.to_owned()),
+            body: Some(r#"{"operation":"checkout"}"#.into()),
         })?;
         assert_eq!(exact_mutation.body, "exact checkout");
         let wrong_mutation = exact_transport.send(RuntimeHttpRequest {
             method: HttpMethod::Post,
             url: url.to_owned(),
             headers: Vec::new(),
-            body: Some(r#"{"operation":"status"}"#.to_owned()),
+            body: Some(r#"{"operation":"status"}"#.into()),
         });
         assert!(matches!(
             wrong_mutation,
@@ -1239,7 +1248,7 @@ mod tests {
             method: HttpMethod::Delete,
             url: url.to_owned(),
             headers: Vec::new(),
-            body: Some("null".to_owned()),
+            body: Some("null".into()),
         })?;
         assert_eq!(json_null.body, "json null");
         Ok(())
@@ -1255,7 +1264,7 @@ mod tests {
                 RuntimeHttpHeader::new("x-runx-token", "SECRET_HEADER_TOKEN"),
                 RuntimeHttpHeader::new("accept", "application/json"),
             ],
-            body: Some("SECRET_BODY".to_owned()),
+            body: Some("SECRET_BODY".into()),
         };
 
         let debug = format!("{request:?}");
@@ -1654,7 +1663,7 @@ mod tests {
                 method,
                 url: format!("http://{address}/once"),
                 headers: Vec::new(),
-                body: body.map(str::to_owned),
+                body: body.map(Into::into),
             })?;
             let request = server
                 .join()
@@ -1665,6 +1674,53 @@ mod tests {
             assert_eq!(response.status, 503);
             assert!(request.starts_with(method.as_str()));
         }
+        Ok(())
+    }
+
+    /// A body that isn't text, such as an encrypted message, reaches the wire
+    /// byte for byte; it has no text, and its `Debug` says only its length.
+    #[test]
+    fn reqwest_transport_sends_a_body_that_isnt_text_byte_for_byte()
+    -> Result<(), RuntimeHttpTestError> {
+        let sent: Vec<u8> = vec![0xff, 0x00, 0xc3, 0x28, 0x80, 0xfe];
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let length = sent.len();
+        let server = std::thread::spawn(move || -> Result<Vec<u8>, std::io::Error> {
+            let (mut stream, _) = listener.accept()?;
+            let mut received = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let bytes_read = stream.read(&mut buffer)?;
+                received.extend_from_slice(&buffer[..bytes_read]);
+                if let Some(end) = received.windows(4).position(|window| window == b"\r\n\r\n")
+                    && received.len() >= end + 4 + length
+                {
+                    stream.write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )?;
+                    return Ok(received[end + 4..].to_vec());
+                }
+                if bytes_read == 0 {
+                    return Ok(Vec::new());
+                }
+            }
+        });
+        let request = RuntimeHttpRequest {
+            method: HttpMethod::Post,
+            url: format!("http://{address}/push"),
+            headers: vec![RuntimeHttpHeader::new("content-encoding", "aes128gcm")],
+            body: Some(sent.clone().into()),
+        };
+        assert_eq!(request.body_text(), None);
+        assert!(format!("{request:?}").contains("[redacted body of 6 bytes]"));
+        let transport = ReqwestHttpTransport::with_private_network_access_for_tests()?;
+        let response = transport.send(request)?;
+        let received = server
+            .join()
+            .map_err(|_| RuntimeHttpTestError::ServerThread)??;
+        assert_eq!(response.status, 201);
+        assert_eq!(received, sent);
         Ok(())
     }
 
@@ -1697,7 +1753,7 @@ mod tests {
             method: HttpMethod::Post,
             url: format!("http://{address}/query"),
             headers: vec![RuntimeHttpHeader::new("content-type", "application/json")],
-            body: Some("{}".to_owned()),
+            body: Some("{}".into()),
         })?;
         let requests = server
             .join()

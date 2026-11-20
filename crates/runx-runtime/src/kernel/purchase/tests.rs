@@ -174,7 +174,7 @@ impl Runx {
             .filter(|request| request.method == HttpMethod::Post && request.url == ROUTE)
             .map(|request| {
                 let body: Value =
-                    serde_json::from_str(request.body.as_deref().unwrap_or("{}")).unwrap();
+                    serde_json::from_str(request.body_text().unwrap_or("{}")).unwrap();
                 let key = request
                     .headers
                     .iter()
@@ -198,7 +198,7 @@ impl RuntimeHttpTransport for Runx {
             ),
             (HttpMethod::Post, ROUTE) => {
                 let sent: Value =
-                    serde_json::from_str(request.body.as_deref().unwrap_or("{}")).unwrap();
+                    serde_json::from_str(request.body_text().unwrap_or("{}")).unwrap();
                 if sent.get("account_payment").is_none() {
                     assert_eq!(
                         request

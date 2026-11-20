@@ -257,12 +257,11 @@ impl crate::http::RuntimeHttpTransport for Provider {
                 },
             );
         }
-        let body: JsonObject =
-            serde_json::from_str(request.body.as_deref().unwrap_or("{}")).unwrap();
+        let body: JsonObject = serde_json::from_str(request.body_text().unwrap_or("{}")).unwrap();
         self.calls.lock().unwrap().push(body.clone());
         if request.url == format!("{BASE_URL}/v1/artifact-operations") {
             let sent: serde_json::Value =
-                serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+                serde_json::from_str(request.body_text().unwrap()).unwrap();
             return Ok(RuntimeHttpResponse::new(
                 200,
                 self.artifact(&sent).to_string(),
@@ -271,7 +270,7 @@ impl crate::http::RuntimeHttpTransport for Provider {
         if request.url == format!("{BASE_URL}/v1/provider-requests") {
             // The issue as the forge answers both the write and its readback.
             let sent: serde_json::Value =
-                serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+                serde_json::from_str(request.body_text().unwrap()).unwrap();
             let number = sent["input"]["updates"][0]["number"].as_u64().unwrap_or(7);
             let issue = serde_json::json!({"number": number, "title": "ready", "body": null, "state": "open"});
             let answer = serde_json::json!({"status": 200, "body": issue.to_string()});

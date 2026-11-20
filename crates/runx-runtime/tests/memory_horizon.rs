@@ -681,7 +681,7 @@ fn relay(replies: Arc<Mutex<Replies>>) -> TestResult<impl FnMut(&Value) -> Value
             method: HttpMethod::Post,
             url: endpoint.clone(),
             headers: vec![RuntimeHttpHeader::new("content-type", "application/json")],
-            body: Some(request.to_string()),
+            body: Some(request.to_string().into()),
         });
         let reply = sent
             .ok()
