@@ -65,6 +65,28 @@ methods:
           kinds: {type: array, items: {type: string}}
           brief: {type: string}
           late: {type: object, optional: true}
+  tick_then_fail:
+    inputs:
+      label: {type: string}
+    steps:
+      - id: tick
+        script: {module: tick.mjs, export: tick}
+        inputs: {label: $input.label}
+        calls:
+          operations: [store/key.inspect, store/events.append]
+        max_calls: 20
+        outputs:
+          loop: {type: object}
+          count: {type: integer}
+          kinds: {type: array, items: {type: string}}
+          brief: {type: string}
+          late: {type: object, optional: true}
+      - id: fail
+        script: {module: tick.mjs, export: tick}
+        inputs: {label: $input.label, fail: true}
+        max_calls: 1
+        outputs:
+          loop: {type: object}
 "#,
     )?;
     std::fs::write(
@@ -730,6 +752,38 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     // Both of the person's wakes are answered.
     assert_eq!(loops.state(&acme)?.position, 2);
     assert!(failing(start + Duration::hours(2))?.is_empty());
+    Ok(())
+}
+
+/// Only a run that answered proposes. One whose first step returned a wake
+/// and a notice and whose next step failed has no answer: the loop enacts
+/// neither, and tries it again on its ladder (Codex, upgrade review,
+/// finding 13).
+#[test]
+fn a_run_that_failed_after_a_step_returned_its_loop_result_proposes_nothing() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick_then_fail\nbrief: Count, then fail.\ninputs: {label: acme}\npolicy: {retry: [1m]}\n",
+    )?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    let failed = loops.pass(&acme, start)?;
+    assert!(
+        matches!(failed.settled.as_slice(), [(_, Ending::Failed { .. })]),
+        "{failed:?}"
+    );
+    let state = loops.state(&acme)?;
+    assert!(state.notices.is_empty(), "{:?}", state.notices);
+    assert!(state.wakes.is_empty(), "{:?}", state.wakes);
+    assert!(state.proposals.is_empty());
+    assert!(state.retry_at.is_some(), "it's tried again on its ladder");
     Ok(())
 }
 
