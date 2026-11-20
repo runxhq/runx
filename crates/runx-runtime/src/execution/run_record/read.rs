@@ -10,7 +10,7 @@
 //! waits on are read after the events, so they are never older than the last
 //! event returned.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -160,12 +160,10 @@ pub fn changes(
     // Each claim where it was made, its stream, step and attempt, and a
     // call's index: true once it settled done, false while it may have run.
     // A claim that settled as nothing done is dropped.
+    // A claim settles on what its own attempt shows, never on how the run
+    // ended: a step claims only once it's past its gate, so a run the person
+    // closed or declined may still have changed what its claims say.
     let mut claims = BTreeMap::<(String, String, u32, Option<u32>), bool>::new();
-    // The claims made while their step waited at its approval gate, which
-    // nothing has dispatched: the person's no at that gate stops them there.
-    let mut at_gate = BTreeSet::<(String, String, u32, Option<u32>)>::new();
-    // The steps waiting at an approval gate now, by stream.
-    let mut gated = BTreeSet::<(String, String)>::new();
     let settle = |claims: &mut BTreeMap<_, bool>, at, done: Option<bool>| {
         if claims.get(&at) == Some(&false) {
             match done {
@@ -190,7 +188,6 @@ pub fn changes(
             let key = event.key;
             match event.recorded.event {
                 RunEvent::Suspended(suspended) => {
-                    let step = (key.clone(), suspended.step_id.clone());
                     let at = (key, suspended.step_id, suspended.attempt, None);
                     match suspended.hold {
                         HoldEvent::Claimed {
@@ -198,9 +195,6 @@ pub fn changes(
                             own_state: false,
                             ..
                         } => {
-                            if gated.contains(&step) {
-                                at_gate.insert(at.clone());
-                            }
                             claims.insert(at, false);
                         }
                         // The step went to its approval gate: what it claimed
@@ -213,30 +207,12 @@ pub fn changes(
                                 ResolutionRequest::Approval { .. }
                             ) {
                                 settle(&mut claims, at, Some(false));
-                                gated.insert(step);
-                            } else {
-                                // Past its gate: a retry is an act sent with
-                                // its end unknown, so no claim of the step is
-                                // at its gate any more.
-                                at_gate.retain(|claim| claim.0 != step.0 || claim.1 != step.1);
-                                gated.remove(&step);
                             }
                         }
                         _ => {}
                     }
                 }
-                // A run the person declined at a gate stopped there: only
-                // what was claimed while its step waited at that gate never
-                // ran. A claim on an act already sent, whose end is unknown,
-                // stays unknown whoever closes the run.
-                RunEvent::Sealed(sealed)
-                    if sealed.outcome == runx_contracts::RunOutcome::Declined =>
-                {
-                    claims.retain(|at, done| at.0 != key || *done || !at_gate.contains(at));
-                }
                 RunEvent::Step(step) => {
-                    at_gate.retain(|claim| claim.0 != key || claim.1 != step.step_id);
-                    gated.remove(&(key.clone(), step.step_id.clone()));
                     let at = (key, step.step_id.clone(), step.attempt, None);
                     if claims.get(&at) == Some(&false) {
                         let (outcome, _) = step_status(&store, &step.record, &step.receipt)?;

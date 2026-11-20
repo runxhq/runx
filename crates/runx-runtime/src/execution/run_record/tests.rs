@@ -1761,10 +1761,10 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
             unknown: 0
         }
     );
-    // Sent with its end unknown, a retry waits on the person; another step
-    // claimed while it waited at its approval gate. The person closes the
-    // run: only the claim at the gate is stopped there, and the send whose
-    // end is unknown stays unknown.
+    // Sent with its end unknown, a retry waits on the person. Another step
+    // asked its approval, and its claim came after: a step claims only once
+    // it's past its gate, so it was approved and may have sent before the
+    // process died.
     let retry_of = |step_id: &str| {
         crate::execution::engine::unsettled_retry(
             log.address(&format!("{step_id}/retry")),
@@ -1788,8 +1788,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
     log.record_request("post", 1, &approval("post.approval"))
         .unwrap();
     claim("post");
-    // Approved at its gate, sent, and its end unknown: a retry waits. Its
-    // claim was made at the gate, and it's past it now (Codex, fix check 3).
+    // Approved at its gate, sent, and its end unknown: a retry waits.
     log.record_request("ship", 1, &approval("ship.approval"))
         .unwrap();
     claim("ship");
@@ -1854,13 +1853,16 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
         signature().signature_policy(),
     )
     .unwrap();
+    // The person closes the run. How it ended settles none of its claims:
+    // each that may have reached the world stays unknown (Codex, upgrade
+    // review, finding 12).
     receipt.seal.outcome = runx_contracts::RunOutcome::Declined;
     log.record_sealed(&receipt, None, None, None, None).unwrap();
     assert_eq!(
         read(),
         RunChanges {
             done: 1,
-            unknown: 4
+            unknown: 5
         }
     );
 }
