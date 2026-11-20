@@ -1347,3 +1347,83 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     assert!(loops.names()?.contains(&acme));
     Ok(())
 }
+
+/// A home serving `workspaces`, each opened as these tests open loops.
+struct Serving(
+    Vec<(String, runx_runtime::WorkspaceEnv)>,
+    BTreeMap<String, String>,
+);
+
+impl runx_loops::home::Home for Serving {
+    fn env(&self) -> &BTreeMap<String, String> {
+        &self.1
+    }
+
+    fn served(&self) -> Result<Vec<(String, runx_runtime::WorkspaceEnv)>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn loops(&self, workspace: &runx_runtime::WorkspaceEnv) -> Result<Loops, String> {
+        let root = workspace.cwd();
+        Loops::open(
+            env(root),
+            root,
+            orchestrator().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn host(&self, _: &runx_runtime::WorkspaceEnv) -> Host {
+        off()
+    }
+
+    fn seen(
+        &self,
+        _: &runx_runtime::WorkspaceEnv,
+        _: &runx_contracts::Actor,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        Ok(None)
+    }
+}
+
+/// A served workspace whose store runx can't read is Not ready in the
+/// person's day, by its id and why, and every other workspace's day is read
+/// as before.
+#[test]
+fn a_workspace_whose_store_cant_be_read_is_not_ready_and_the_rest_of_the_day_reads() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let (work, broken) = (temp.path().join("work"), temp.path().join("broken"));
+    write_skill(&work)?;
+    std::fs::create_dir_all(broken.join(".runx"))?;
+    std::fs::write(broken.join(".runx/kernel-v2.sqlite"), "no store")?;
+    let served = |root: &Path| {
+        runx_runtime::WorkspaceEnv::load_located(&runx_runtime::WorkspaceLocation {
+            workspace: root.to_path_buf(),
+            project: None,
+            receipts: None,
+        })
+    };
+    let home = Serving(
+        vec![
+            ("broken".to_owned(), served(&broken)?),
+            ("work".to_owned(), served(&work)?),
+        ],
+        env(&work),
+    );
+    let now = at("2026-11-17T00:00:00Z")?;
+    let today = runx_loops::home::today(&home, None, runx_loops::home::day_of(now), now)?;
+    let unready: Vec<_> = today
+        .unready
+        .iter()
+        .map(|unready| (unready.what, unready.name.as_str(), unready.loops.len()))
+        .collect();
+    assert_eq!(
+        unready,
+        [(runx_contracts::views::UnreadyWhat::Store, "broken", 0)],
+        "{today:?}"
+    );
+    assert!(!today.unready[0].why.is_empty());
+    assert_eq!(today.tally.unready, 1);
+    assert_eq!(today.at.len(), 1, "the readable workspace's day is read");
+    Ok(())
+}

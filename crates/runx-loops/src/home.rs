@@ -12,7 +12,7 @@ use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
     DayTally, InstalledSkill, MemoryView, MemoryViewSchema, Position, RegistryView,
     RegistryViewSchema, ScheduleView, ScheduleViewSchema, SkillLoop, SkillsView, SkillsViewSchema,
-    TodayView, TodayViewSchema, UnreadMemory,
+    TodayView, TodayViewSchema, UnreadMemory, Unready, UnreadyWhat,
 };
 use runx_runtime::WorkspaceEnv;
 use serde_json::Value;
@@ -212,7 +212,8 @@ pub fn workspace_of(home: &dyn Home, id: &str) -> Result<WorkspaceEnv, String> {
 ///
 /// # Errors
 ///
-/// Returns why a workspace's day couldn't be read.
+/// Returns why the served workspaces couldn't be listed. A workspace whose
+/// own day can't be read is Not ready in it, and the rest are read.
 pub fn today(
     home: &dyn Home,
     person: Option<&Actor>,
@@ -235,13 +236,14 @@ pub fn today(
         tally: DayTally::default(),
     };
     for (id, workspace) in home.served()? {
-        let seen = match person {
-            Some(person) => home.seen(&workspace, person)?,
-            None => None,
+        let part = match workspace_today(home, &id, &workspace, person, day, now) {
+            Ok(part) => part,
+            Err(why) => {
+                today.unready.push(unreadable(&id, why, now));
+                today.tally.unready += 1;
+                continue;
+            }
         };
-        let loops = home.loops(&workspace)?;
-        let part = today_part(&loops, &id, &home.host(&workspace), day, seen, now)
-            .map_err(|error| error.to_string())?;
         today.at.extend(part.at);
         today.seen_through = match (today.seen_through.take(), part.seen_through) {
             (Some(left), Some(right)) => Some(left.max(right)),
@@ -272,6 +274,36 @@ pub fn today(
     today.changed.sort_by(|left, right| right.at.cmp(&left.at));
     today.next.sort_by(|left, right| left.at.cmp(&right.at));
     Ok(today)
+}
+
+/// The part of the day the served workspace `id` holds.
+fn workspace_today(
+    home: &dyn Home,
+    id: &str,
+    workspace: &WorkspaceEnv,
+    person: Option<&Actor>,
+    day: Range,
+    now: DateTime<Utc>,
+) -> Result<TodayView, String> {
+    let seen = match person {
+        Some(person) => home.seen(workspace, person)?,
+        None => None,
+    };
+    let loops = home.loops(workspace)?;
+    today_part(&loops, id, &home.host(workspace), day, seen, now).map_err(|error| error.to_string())
+}
+
+/// A served workspace whose store this read couldn't read, as that
+/// workspace's trouble alone: its loops are in that store, so none is
+/// named, and the day goes on with every other workspace.
+fn unreadable(id: &str, why: String, now: DateTime<Utc>) -> Unready {
+    Unready {
+        what: UnreadyWhat::Store,
+        name: id.into(),
+        why: why.into(),
+        since: stamp(now).into(),
+        loops: Vec::new(),
+    }
 }
 
 /// The UTC day of `now`, as Today reads it unless asked for another.

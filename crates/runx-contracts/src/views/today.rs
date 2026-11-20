@@ -122,11 +122,15 @@ pub struct WaitingProposal {
 #[serde(deny_unknown_fields)]
 pub struct Unready {
     pub what: UnreadyWhat,
-    /// The model, or the connection, `<connector>/<instance>`.
+    /// The model; the connection, `<connector>/<instance>`; or the
+    /// workspace, by its id.
     pub name: NonEmptyString,
     pub why: NonEmptyString,
+    /// Since the loops it stops last found it so; for a store, the read
+    /// that found it, since what it would say is in the store.
     pub since: NonEmptyString,
-    /// The loops it stops, `<workspace>/<loop>` each.
+    /// The loops it stops, `<workspace>/<loop>` each; none for a store,
+    /// whose loops are in it.
     pub loops: Vec<NonEmptyString>,
 }
 
@@ -135,6 +139,9 @@ pub struct Unready {
 pub enum UnreadyWhat {
     Model,
     Connection,
+    /// A served workspace's store, which runx couldn't read: that
+    /// workspace's day alone is missing from Today.
+    Store,
 }
 
 /// A loop whose wakes fail, or that couldn't run, or that runx paused for
