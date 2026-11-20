@@ -1382,6 +1382,27 @@ export type FileWriteContract = {
   readonly path: string;
 };
 
+/** Something in how a run spent its model worth a person's look. */
+export type FindingContract = {
+  /** Its bytes in the largest round. */
+  readonly bytes: number;
+  readonly kind: "repeated";
+  readonly of: number;
+  /** `policy`, `instructions`, `manuals`, `context`, `calls` or `tools`. */
+  readonly part: string;
+  readonly rounds: number;
+  /** Its share of every byte the step sent, in hundredths of a percent. */
+  readonly share_bp: number;
+  readonly step: string;
+} | {
+  readonly address: string;
+  /** What the round sent the model. */
+  readonly bytes: number;
+  readonly kind: "one_read";
+  readonly round: number;
+  readonly step: string;
+};
+
 export type GitBlobDigestContract = {
   readonly algorithm: string;
   readonly bytes: number;
@@ -3182,6 +3203,28 @@ export type ReuseDecisionContract = {
   readonly reason: RecomputeReasonContract;
 };
 
+/** An answer the run admitted. */
+export type RunAnswerContract = {
+  readonly address: string;
+  readonly at: string;
+  readonly by: ActorContract;
+  readonly said: string;
+};
+
+/** One call, as it stands now, with how long it took. */
+export type RunCallContract = {
+  /** `<step>/<index>`. */
+  readonly address: string;
+  /** Whether it reached the world: claimed before it ran. */
+  readonly claimed: boolean;
+  /** When it settled; absent while it runs or waits. */
+  readonly ended?: string;
+  readonly outcome: RunCallOutcomeContract;
+  /** When it began: its claim, or a read's start, else the event before it. */
+  readonly started: string;
+  readonly target: CallTargetContract;
+};
+
 /** How a call stood when this event recorded it. */
 export type RunCallOutcomeContract = {
   /** The call's output its record holds: every field but those `outputs` names. */
@@ -3464,10 +3507,57 @@ export type RunReadSummaryContract = {
   readonly why?: string;
 };
 
+/** One round at the model: the call that made it, and the calls its reply asked for. */
+export type RunRoundContract = {
+  readonly calls: readonly RunCallContract[];
+  /** Each call to the model in the round: a reply asked for again is a second one. */
+  readonly model_calls: readonly ModelCallContract[];
+  readonly round: number;
+};
+
 /** Where a run stands, from its latest event alone. */
 export type RunStateContract = "running" | "paused" | "sealed";
 
+/** One attempt at one step. */
+export type RunStepContract = {
+  readonly attempt: number;
+  /** The calls a step that makes calls outside any round made: a script's. */
+  readonly calls?: readonly RunCallContract[];
+  /** How it ended; absent while it runs or waits. */
+  readonly ended?: StepEndContract;
+  /** An agent step's rounds at its model, in order. */
+  readonly rounds?: readonly RunRoundContract[];
+  /** When its first event committed. */
+  readonly started: string;
+  readonly step: string;
+};
+
 export type RuntimeSealPendingContract = "pending_parent_receipt";
+
+/** `runx://runs/<id>`: one run in full, folded from its whole record. */
+export type RunViewContract = {
+  /** Its answers, oldest first. */
+  readonly answers?: readonly RunAnswerContract[];
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** What its model calls cost, in micro-USD; absent when none was priced. */
+  readonly cost_micro_usd?: number;
+  /** What's worth a look in how it spent its model, worst first. */
+  readonly findings?: readonly FindingContract[];
+  readonly run: RunReadSummaryContract;
+  readonly schema: RunViewSchemaContract;
+  /** Its steps, each attempt in the order it began. */
+  readonly steps: readonly RunStepContract[];
+  /** What its model calls used, summed; absent when it made none. */
+  readonly usage?: WakeUsageContract;
+  /** The spans it waited on the person and was answered. */
+  readonly waited?: readonly SpanContract[];
+  /** Every request it waits on, in full. */
+  readonly waiting: readonly WaitedRequestContract[];
+};
+
+export type RunViewSchemaContract = "runx.run.v1";
 
 export type RunxListItemContract = {
   /** A skill's description, from the frontmatter of its own `SKILL.md`. */
@@ -3995,6 +4085,12 @@ export type StandingEditsContract = {
 export type StandingOperationsContract = {
   /** Connector operations as `<connector>/<operation>`, or every operation of exactly one connector as `<connector>/*`. */
   readonly names: readonly string[];
+};
+
+export type StepEndContract = {
+  readonly at: string;
+  readonly reason?: string;
+  readonly succeeded: boolean;
 };
 
 /** An append that committed or replayed. */

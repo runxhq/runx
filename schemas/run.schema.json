@@ -1,0 +1,79 @@
+{
+  "$id": "https://schemas.runx.ai/runx/run/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://runs/<id>`: one run in full, folded from its whole record.",
+  "properties": {
+    "answers": {
+      "description": "Its answers, oldest first.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunAnswer"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "cost_micro_usd": {
+      "description": "What its model calls cost, in micro-USD; absent when none was priced.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings": {
+      "description": "What's worth a look in how it spent its model, worst first.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Finding"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "run": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunViewSchema"
+    },
+    "steps": {
+      "description": "Its steps, each attempt in the order it began.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunStep"
+      },
+      "type": "array"
+    },
+    "usage": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeUsage",
+      "description": "What its model calls used, summed; absent when it made none."
+    },
+    "waited": {
+      "description": "The spans it waited on the person and was answered.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Span"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "waiting": {
+      "description": "Every request it waits on, in full.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "run",
+    "waiting",
+    "steps"
+  ],
+  "title": "RunView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.run.v1"
+}

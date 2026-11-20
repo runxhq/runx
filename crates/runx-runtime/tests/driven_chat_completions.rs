@@ -809,6 +809,70 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         .ok_or_else(|| format!("the run reads its load back: {output}"))?;
     assert_eq!(own_load["loaded"], load["loaded"], "{own_load}");
     assert_eq!(own["run"]["run_id"], run_id, "{own}");
+
+    // A person reads the same run as its steps: the turn's two rounds, the
+    // load its first reply asked for in the first, timed from the reply that
+    // asked for it, and the tool step after.
+    let view = runx_runtime::run_record::run_view(&env, temp.path(), run_id)?;
+    let steps: Vec<_> = view
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                step.step.as_str(),
+                step.rounds.len(),
+                step.ended.as_ref().map(|end| end.succeeded),
+            )
+        })
+        .collect();
+    assert_eq!(steps, [("work", 2, Some(true)), ("record", 0, Some(true))]);
+    let rounds = &view.steps[0].rounds;
+    assert_eq!(
+        rounds.iter().map(|round| round.round).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let [load_call] = rounds[0].calls.as_slice() else {
+        return Err(format!("the first round holds the load: {:?}", rounds[0].calls).into());
+    };
+    assert!(matches!(
+        load_call.target,
+        runx_contracts::CallTarget::Load { .. }
+    ));
+    assert!(!load_call.claimed);
+    assert_eq!(
+        load_call.started.as_str(),
+        rounds[0].model_calls[0].ended_at.as_str(),
+        "a load that records no start of its own began when the reply asking for it ended"
+    );
+    assert!(load_call.ended.is_some());
+    assert!(rounds[1].calls.is_empty());
+    let usage = view.usage.ok_or("the run's model use is summed")?;
+    assert_eq!(
+        (
+            usage.calls,
+            usage.tokens.input_tokens,
+            usage.tokens.output_tokens
+        ),
+        (2, 3100, 29)
+    );
+    // What went to the model in both rounds is worth a look only when it was
+    // a large share of what the turn sent; a load is no read.
+    for finding in &view.findings {
+        match finding {
+            runx_contracts::views::Finding::Repeated {
+                rounds,
+                of,
+                share_bp,
+                ..
+            } => {
+                assert_eq!((*rounds, *of), (2, 2), "{finding:?}");
+                assert!(*share_bp >= 2_500, "{finding:?}");
+            }
+            runx_contracts::views::Finding::OneRead { .. } => {
+                return Err(format!("a load is no read: {finding:?}").into());
+            }
+        }
+    }
     Ok(())
 }
 

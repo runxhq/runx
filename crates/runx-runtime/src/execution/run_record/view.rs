@@ -1,0 +1,301 @@
+//! One run as a person reads it (`runx.run.v1`, control §6): a fold of its
+//! whole run read, at the store's position, read first. Each step attempt in
+//! the order it began; an agent step's rounds, each a call at the model and
+//! the calls its reply asked for; how long each call took, from its claim or
+//! a read's start; and what's worth a look in how it spent its model.
+
+use std::collections::BTreeMap;
+
+use runx_contracts::views::{
+    Finding, Position, RunAnswer, RunCall, RunRound, RunStep, RunView, RunViewSchema, Span,
+    StepEnd, WakeUsage,
+};
+use runx_contracts::{ModelCallSent, RunCallOutcome, RunEventFact, RunRead};
+
+use super::{RunRecordError, glance, read_run};
+use crate::kernel::store::KernelStore;
+use crate::paths::RunxPaths;
+
+/// A part of what the model read is worth a look when it went again in at
+/// least this many rounds of a step.
+const REPEATED_ROUNDS: u32 = 2;
+/// And when it was at least this share of every byte the step sent, in
+/// hundredths of a percent.
+const REPEATED_SHARE_BP: u32 = 2_500;
+
+/// Run `run_id` of the workspace at `cwd`, in full.
+///
+/// # Errors
+///
+/// Returns that there's no such run, or why its record couldn't be read.
+pub fn run_view(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<RunView, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let at: Position = BTreeMap::from([(store.path().display().to_string(), store.position()?)]);
+    let mut read = read_run(env, cwd, run_id, None)?;
+    let mut events = std::mem::take(&mut read.events);
+    while read.more {
+        let next = read_run(env, cwd, run_id, Some(read.cursor.as_str()))?;
+        read = next;
+        events.append(&mut read.events);
+    }
+    let RunRead { run, waiting, .. } = read;
+    let glance = glance(env, cwd, run_id)?;
+    let mut fold = Fold::default();
+    for record in events {
+        fold.event(record.committed_at.as_str(), record.event);
+    }
+    let steps = fold.steps.into_values().collect::<Vec<_>>();
+    let findings = findings(&steps);
+    Ok(RunView {
+        schema: RunViewSchema::V1,
+        at,
+        run,
+        waiting,
+        usage: (glance.model_calls > 0).then_some(WakeUsage {
+            calls: glance.model_calls,
+            tokens: glance.usage,
+        }),
+        cost_micro_usd: fold.cost,
+        answers: glance
+            .answers
+            .into_iter()
+            .map(|answer| RunAnswer {
+                address: answer.address.into(),
+                at: answer.at.into(),
+                by: answer.by,
+                said: answer.said.label().into(),
+            })
+            .collect(),
+        waited: glance
+            .waited
+            .into_iter()
+            .map(|(from, until)| Span {
+                from: from.into(),
+                until: until.into(),
+            })
+            .collect(),
+        steps,
+        findings,
+    })
+}
+
+/// The run's steps as its events fold, keyed by the order each attempt
+/// began.
+#[derive(Default)]
+struct Fold {
+    steps: BTreeMap<usize, RunStep>,
+    /// Each step attempt's key in `steps`, by `<step>@<attempt>`.
+    order: BTreeMap<String, usize>,
+    /// The latest event's time in each step attempt: the start of a call
+    /// that records none of its own.
+    latest: BTreeMap<String, String>,
+    /// Each call's start, by address, from its claim or a read's start.
+    begun: BTreeMap<String, (String, bool)>,
+    cost: Option<u64>,
+}
+
+impl Fold {
+    fn step(&mut self, step_id: &str, attempt: u32, at: &str) -> &mut RunStep {
+        let key = format!("{step_id}@{attempt}");
+        let next = self.order.len();
+        let index = *self.order.entry(key).or_insert(next);
+        self.steps.entry(index).or_insert_with(|| RunStep {
+            step: step_id.into(),
+            attempt,
+            started: at.into(),
+            ended: None,
+            rounds: Vec::new(),
+            calls: Vec::new(),
+        })
+    }
+
+    fn event(&mut self, at: &str, event: RunEventFact) {
+        match event {
+            RunEventFact::ModelCall {
+                step_id,
+                attempt,
+                call,
+            } => {
+                if let Some(cost) = call.cost_micro_usd {
+                    self.cost = Some(self.cost.unwrap_or_default() + cost);
+                }
+                self.latest
+                    .insert(format!("{step_id}@{attempt}"), call.ended_at.to_string());
+                let step = self.step(&step_id, attempt, call.started_at.as_str());
+                match step.rounds.last_mut() {
+                    Some(round) if round.round == call.round => round.model_calls.push(*call),
+                    _ => step.rounds.push(RunRound {
+                        round: call.round,
+                        model_calls: vec![*call],
+                        calls: Vec::new(),
+                    }),
+                }
+            }
+            RunEventFact::Call {
+                step_id,
+                attempt,
+                index,
+                target,
+                outcome,
+                ..
+            } => {
+                let key = format!("{step_id}@{attempt}");
+                let address = format!("{step_id}/{index}");
+                let before = self.latest.insert(key, at.to_owned());
+                let starting = matches!(
+                    *outcome,
+                    RunCallOutcome::Claimed { .. } | RunCallOutcome::Executing
+                );
+                if starting {
+                    self.begun.entry(address.clone()).or_insert((
+                        at.to_owned(),
+                        matches!(*outcome, RunCallOutcome::Claimed { .. }),
+                    ));
+                }
+                let (started, claimed) = self
+                    .begun
+                    .get(&address)
+                    .cloned()
+                    .unwrap_or_else(|| (before.unwrap_or_else(|| at.to_owned()), false));
+                let settled = !matches!(
+                    *outcome,
+                    RunCallOutcome::Claimed { .. }
+                        | RunCallOutcome::Executing
+                        | RunCallOutcome::Pending { .. }
+                        | RunCallOutcome::Child { .. }
+                );
+                let call = RunCall {
+                    address: address.as_str().into(),
+                    target,
+                    started: started.into(),
+                    ended: settled.then(|| at.into()),
+                    outcome: *outcome,
+                    claimed,
+                };
+                let step = self.step(&step_id, attempt, at);
+                let calls = match step.rounds.last_mut() {
+                    Some(round) => &mut round.calls,
+                    None => &mut step.calls,
+                };
+                // A call's later event replaces its earlier one: it stands
+                // as it settled.
+                match calls
+                    .iter_mut()
+                    .find(|existing| existing.address.as_str() == address)
+                {
+                    Some(existing) => *existing = call,
+                    None => calls.push(call),
+                }
+            }
+            RunEventFact::Step {
+                step_id,
+                attempt,
+                succeeded,
+                reason,
+                ..
+            } => {
+                self.step(&step_id, attempt, at).ended = Some(StepEnd {
+                    at: at.into(),
+                    succeeded,
+                    reason,
+                });
+            }
+            RunEventFact::Suspended {
+                step_id, attempt, ..
+            } => {
+                self.step(&step_id, attempt, at);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What's worth a look in each step's rounds, worst first: a part that went
+/// again round after round and was a large share of what the step sent,
+/// then a round spent on one call that only read.
+fn findings(steps: &[RunStep]) -> Vec<Finding> {
+    let mut repeated = Vec::new();
+    let mut one_read = Vec::new();
+    for step in steps {
+        let sent = step
+            .rounds
+            .iter()
+            .filter_map(|round| round.model_calls.last()?.sent)
+            .collect::<Vec<_>>();
+        let total: u64 = sent.iter().map(ModelCallSent::total).sum();
+        if let Some(total) = std::num::NonZeroU64::new(total) {
+            for (part, take) in PARTS {
+                let sizes = sent.iter().map(take).filter(|bytes| *bytes > 0);
+                let rounds = u32::try_from(sizes.clone().count()).unwrap_or(u32::MAX);
+                let bytes: u64 = sizes.clone().sum();
+                let share_bp = u32::try_from(bytes.saturating_mul(10_000) / total).unwrap_or(0);
+                if rounds >= REPEATED_ROUNDS && share_bp >= REPEATED_SHARE_BP {
+                    repeated.push(Finding::Repeated {
+                        step: step.step.clone(),
+                        part: (*part).into(),
+                        bytes: sizes.max().unwrap_or_default(),
+                        rounds,
+                        of: u32::try_from(step.rounds.len()).unwrap_or(u32::MAX),
+                        share_bp,
+                    });
+                }
+            }
+        }
+        for round in &step.rounds {
+            if let [call] = round.calls.as_slice()
+                && !call.claimed
+                && matches!(
+                    call.outcome,
+                    RunCallOutcome::Completed {
+                        succeeded: true,
+                        ..
+                    }
+                )
+                && reads(&call.target)
+            {
+                one_read.push(Finding::OneRead {
+                    step: step.step.clone(),
+                    round: round.round,
+                    address: call.address.clone(),
+                    bytes: round
+                        .model_calls
+                        .last()
+                        .and_then(|call| call.sent.as_ref())
+                        .map_or(0, ModelCallSent::total),
+                });
+            }
+        }
+    }
+    repeated.sort_by_key(|finding| match finding {
+        Finding::Repeated { share_bp, .. } => std::cmp::Reverse(*share_bp),
+        Finding::OneRead { .. } => std::cmp::Reverse(0),
+    });
+    repeated.extend(one_read);
+    repeated
+}
+
+/// The parts of what a round sends that go again each round by design, as a
+/// round's transcript doesn't.
+type Part = fn(&ModelCallSent) -> u64;
+const PARTS: &[(&str, Part)] = &[
+    ("policy", |sent| sent.policy),
+    ("instructions", |sent| sent.instructions),
+    ("manuals", |sent| sent.manuals),
+    ("context", |sent| sent.context),
+    ("calls", |sent| sent.calls),
+    ("tools", |sent| sent.tools),
+];
+
+/// Whether a call that wasn't claimed only read: a native tool or an
+/// operation, as a skill's child run, an ask and a load aren't.
+const fn reads(target: &runx_contracts::CallTarget) -> bool {
+    matches!(
+        target,
+        runx_contracts::CallTarget::Tool { .. } | runx_contracts::CallTarget::Operation { .. }
+    )
+}

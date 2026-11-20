@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 
 mod loops;
+mod run;
 mod schedule;
 
 pub use loops::*;
+pub use run::*;
 pub use schedule::*;
 
 /// Where a view was read: for each store it read, by the store's path, the

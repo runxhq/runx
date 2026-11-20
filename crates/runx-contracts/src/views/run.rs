@@ -1,0 +1,139 @@
+//! One run as a person reads it: its steps in order, an agent step's rounds
+//! with what each sent its model and the calls it made, how long each call
+//! took, what it waits on, and what's worth a look.
+
+use serde::{Deserialize, Serialize};
+
+use super::{Position, Span, WakeUsage};
+use crate::schema::{NonEmptyString, RunxSchema};
+use crate::{Actor, CallTarget, ModelCall, RunCallOutcome, RunReadSummary, WaitedRequest};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum RunViewSchema {
+    #[serde(rename = "runx.run.v1")]
+    V1,
+}
+
+/// `runx://runs/<id>`: one run in full, folded from its whole record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+#[runx_schema(id = "runx.run.v1")]
+pub struct RunView {
+    pub schema: RunViewSchema,
+    pub at: Position,
+    pub run: RunReadSummary,
+    /// Every request it waits on, in full.
+    pub waiting: Vec<WaitedRequest>,
+    /// Its steps, each attempt in the order it began.
+    pub steps: Vec<RunStep>,
+    /// What its model calls used, summed; absent when it made none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<WakeUsage>,
+    /// What its model calls cost, in micro-USD; absent when none was priced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
+    /// Its answers, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<RunAnswer>,
+    /// The spans it waited on the person and was answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waited: Vec<Span>,
+    /// What's worth a look in how it spent its model, worst first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+}
+
+/// One attempt at one step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunStep {
+    pub step: NonEmptyString,
+    pub attempt: u32,
+    /// When its first event committed.
+    pub started: NonEmptyString,
+    /// How it ended; absent while it runs or waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<StepEnd>,
+    /// An agent step's rounds at its model, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<RunRound>,
+    /// The calls a step that makes calls outside any round made: a script's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<RunCall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepEnd {
+    pub at: NonEmptyString,
+    pub succeeded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<NonEmptyString>,
+}
+
+/// One round at the model: the call that made it, and the calls its reply
+/// asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunRound {
+    pub round: u32,
+    /// Each call to the model in the round: a reply asked for again is a
+    /// second one.
+    pub model_calls: Vec<ModelCall>,
+    pub calls: Vec<RunCall>,
+}
+
+/// One call, as it stands now, with how long it took.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunCall {
+    /// `<step>/<index>`.
+    pub address: NonEmptyString,
+    pub target: CallTarget,
+    /// When it began: its claim, or a read's start, else the event before it.
+    pub started: NonEmptyString,
+    /// When it settled; absent while it runs or waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<NonEmptyString>,
+    pub outcome: RunCallOutcome,
+    /// Whether it reached the world: claimed before it ran.
+    pub claimed: bool,
+}
+
+/// An answer the run admitted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunAnswer {
+    pub address: NonEmptyString,
+    pub at: NonEmptyString,
+    pub by: Actor,
+    pub said: NonEmptyString,
+}
+
+/// Something in how a run spent its model worth a person's look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Finding {
+    /// A part of what the model read went again in round after round, and
+    /// was a large share of all it read.
+    Repeated {
+        step: NonEmptyString,
+        /// `policy`, `instructions`, `manuals`, `context`, `calls` or
+        /// `tools`.
+        part: NonEmptyString,
+        /// Its bytes in the largest round.
+        bytes: u64,
+        rounds: u32,
+        of: u32,
+        /// Its share of every byte the step sent, in hundredths of a percent.
+        share_bp: u32,
+    },
+    /// A whole round at the model spent on one call that only read.
+    OneRead {
+        step: NonEmptyString,
+        round: u32,
+        address: NonEmptyString,
+        /// What the round sent the model.
+        bytes: u64,
+    },
+}

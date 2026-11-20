@@ -54,11 +54,13 @@ mod driver;
 mod glance;
 pub(crate) mod inbox;
 mod read;
+mod view;
 
 pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, glance};
 pub use read::{RunChanges, changes, read_call, read_run};
+pub use view::run_view;
 
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]

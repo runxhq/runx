@@ -4806,6 +4806,94 @@ export const runxSchemaArtifacts = {
         "title": "FileSearchMatch",
         "type": "object"
       },
+      "Finding": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "A part of what the model read went again in round after round, and was a large share of all it read.",
+            "properties": {
+              "bytes": {
+                "description": "Its bytes in the largest round.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "repeated",
+                "type": "string"
+              },
+              "of": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "part": {
+                "description": "`policy`, `instructions`, `manuals`, `context`, `calls` or `tools`.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "rounds": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "share_bp": {
+                "description": "Its share of every byte the step sent, in hundredths of a percent.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "step": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "step",
+              "part",
+              "bytes",
+              "rounds",
+              "of",
+              "share_bp"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A whole round at the model spent on one call that only read.",
+            "properties": {
+              "address": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "bytes": {
+                "description": "What the round sent the model.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "one_read",
+                "type": "string"
+              },
+              "round": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "step": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "step",
+              "round",
+              "address",
+              "bytes"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Something in how a run spent its model worth a person's look.",
+        "title": "Finding"
+      },
       "GitCommit": {
         "additionalProperties": false,
         "description": "One commit as `git.log` reports it.",
@@ -9641,6 +9729,75 @@ export const runxSchemaArtifacts = {
         "description": "Whether a call that asked to reuse a result reused one.",
         "title": "ReuseDecision"
       },
+      "RunAnswer": {
+        "additionalProperties": false,
+        "description": "An answer the run admitted.",
+        "properties": {
+          "address": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor"
+          },
+          "said": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "at",
+          "by",
+          "said"
+        ],
+        "title": "RunAnswer",
+        "type": "object"
+      },
+      "RunCall": {
+        "additionalProperties": false,
+        "description": "One call, as it stands now, with how long it took.",
+        "properties": {
+          "address": {
+            "description": "`<step>/<index>`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "claimed": {
+            "description": "Whether it reached the world: claimed before it ran.",
+            "type": "boolean"
+          },
+          "ended": {
+            "description": "When it settled; absent while it runs or waits.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCallOutcome"
+          },
+          "started": {
+            "description": "When it began: its claim, or a read's start, else the event before it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "target": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CallTarget"
+          }
+        },
+        "required": [
+          "address",
+          "target",
+          "started",
+          "outcome",
+          "claimed"
+        ],
+        "title": "RunCall",
+        "type": "object"
+      },
       "RunCallOutcome": {
         "anyOf": [
           {
@@ -10632,6 +10789,36 @@ export const runxSchemaArtifacts = {
         "title": "RunReadSummary",
         "type": "object"
       },
+      "RunRound": {
+        "additionalProperties": false,
+        "description": "One round at the model: the call that made it, and the calls its reply asked for.",
+        "properties": {
+          "calls": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCall"
+            },
+            "type": "array"
+          },
+          "model_calls": {
+            "description": "Each call to the model in the round: a reply asked for again is a second one.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCall"
+            },
+            "type": "array"
+          },
+          "round": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "round",
+          "model_calls",
+          "calls"
+        ],
+        "title": "RunRound",
+        "type": "object"
+      },
       "RunState": {
         "description": "Where a run stands, from its latest event alone.",
         "enum": [
@@ -10640,6 +10827,59 @@ export const runxSchemaArtifacts = {
           "sealed"
         ],
         "title": "RunState",
+        "type": "string"
+      },
+      "RunStep": {
+        "additionalProperties": false,
+        "description": "One attempt at one step.",
+        "properties": {
+          "attempt": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "calls": {
+            "description": "The calls a step that makes calls outside any round made: a script's.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCall"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "ended": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StepEnd",
+            "description": "How it ended; absent while it runs or waits."
+          },
+          "rounds": {
+            "description": "An agent step's rounds at its model, in order.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunRound"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "started": {
+            "description": "When its first event committed.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "step": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "attempt",
+          "started"
+        ],
+        "title": "RunStep",
+        "type": "object"
+      },
+      "RunViewSchema": {
+        "enum": [
+          "runx.run.v1"
+        ],
+        "title": "RunViewSchema",
         "type": "string"
       },
       "RuntimeSealPending": {
@@ -11631,6 +11871,28 @@ export const runxSchemaArtifacts = {
           "names"
         ],
         "title": "StandingOperations",
+        "type": "object"
+      },
+      "StepEnd": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "succeeded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "succeeded"
+        ],
+        "title": "StepEnd",
         "type": "object"
       },
       "StoreAppendOperation": {
@@ -15886,6 +16148,85 @@ export const runxSchemaArtifacts = {
     "type": "object",
     "x-runx-packet": true,
     "x-runx-schema": "runx.run_read.v1"
+  } as JsonSchema,
+  "run.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/run/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://runs/<id>`: one run in full, folded from its whole record.",
+    "properties": {
+      "answers": {
+        "description": "Its answers, oldest first.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunAnswer"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "cost_micro_usd": {
+        "description": "What its model calls cost, in micro-USD; absent when none was priced.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "findings": {
+        "description": "What's worth a look in how it spent its model, worst first.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Finding"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "run": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunViewSchema"
+      },
+      "steps": {
+        "description": "Its steps, each attempt in the order it began.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunStep"
+        },
+        "type": "array"
+      },
+      "usage": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeUsage",
+        "description": "What its model calls used, summed; absent when it made none."
+      },
+      "waited": {
+        "description": "The spans it waited on the person and was answered.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Span"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "waiting": {
+        "description": "Every request it waits on, in full.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "run",
+      "waiting",
+      "steps"
+    ],
+    "title": "RunView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.run.v1"
   } as JsonSchema,
   "runx-x402-purchase-extension-v1.schema.json": {
     "$id": "https://schemas.runx.ai/runx/x402/purchase-extension/v1.json",
