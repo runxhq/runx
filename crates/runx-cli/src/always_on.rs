@@ -409,6 +409,9 @@ struct Bell {
     /// Answered runs being driven on, each on its own thread: `off` and an
     /// upgrade wait for them as they do for a pass.
     driving: usize,
+    /// Going off or giving way to a new binary: no answered run starts being
+    /// driven, its answer kept in its inbox for the runx that comes next.
+    draining: bool,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
     troubles: BTreeMap<TroubleKey, Trouble>,
@@ -730,6 +733,7 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
             }
         }
         if off(&bell) {
+            drain(&bell);
             let deadline = std::time::Instant::now() + OFF_GRACE;
             while (in_pass(&served) || driving(&bell)) && std::time::Instant::now() < deadline {
                 std::thread::sleep(StdDuration::from_millis(100));
@@ -744,6 +748,9 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         // in hand, so nothing runs on a half-upgraded runx; waiting runs are
         // records it drives on.
         let upgrading = binary.changed();
+        if upgrading {
+            drain(&bell);
+        }
         if upgrading && !in_pass(&served) && !driving(&bell) {
             let _ = std::fs::remove_file(dir.join("state.json"));
             log("a new runx binary is in place: starting it");
@@ -1097,11 +1104,22 @@ fn pass_loop(
 struct Driving(Ringer);
 
 impl Driving {
-    fn start(bell: &Ringer) -> Self {
-        if let Ok(mut state) = bell.0.lock() {
-            state.driving += 1;
+    /// Count a drive in, unless runx is draining: then none starts, under
+    /// the same lock that counts them, so a drain that counted none has none.
+    fn start(bell: &Ringer) -> Option<Self> {
+        let mut state = bell.0.lock().ok()?;
+        if state.draining || state.off {
+            return None;
         }
-        Self(Arc::clone(bell))
+        state.driving += 1;
+        Some(Self(Arc::clone(bell)))
+    }
+}
+
+/// Stop answered runs starting to be driven, so what's in hand can drain.
+fn drain(bell: &Ringer) {
+    if let Ok(mut state) = bell.0.lock() {
+        state.draining = true;
     }
 }
 
@@ -1123,7 +1141,13 @@ fn driving(bell: &Ringer) -> bool {
 /// its own: a run that can't go on is the host's trouble until one does.
 fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest) {
     let bell = Arc::clone(bell);
-    let held = Driving::start(&bell);
+    let Some(held) = Driving::start(&bell) else {
+        log(&format!(
+            "{} was answered while runx gives way: the next runx drives it on",
+            resume.run_id
+        ));
+        return;
+    };
     std::thread::spawn(move || {
         let _held = held;
         let run = resume.run_id.clone();
