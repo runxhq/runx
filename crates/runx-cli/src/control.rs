@@ -368,6 +368,7 @@ fn today(
         now: runx_loops::stamp(now).into(),
         seen_through: None,
         waiting: Vec::new(),
+        stranded: Vec::new(),
         proposals: Vec::new(),
         unready: Vec::new(),
         failing: Vec::new(),
@@ -397,6 +398,7 @@ fn today(
             (left, right) => left.or(right),
         };
         today.waiting.extend(part.waiting);
+        today.stranded.extend(part.stranded);
         today.proposals.extend(part.proposals);
         today.unready.extend(part.unready);
         today.failing.extend(part.failing);

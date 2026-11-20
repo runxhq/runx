@@ -39,6 +39,9 @@ pub enum Waiting {
     /// The person answered: their answer waits in the run's inbox for a
     /// driver, which the pass is when nobody else drives it.
     Answered,
+    /// An earlier runx started it, and it goes on only under that runx:
+    /// nothing drives it, and only the person's close ends it.
+    Stranded,
     /// Its driver is working it.
     Driving,
     /// No driver, and it never suspended: its process died mid-run.
@@ -728,14 +731,23 @@ impl Loops {
     fn judge(&self, run: &str) -> Result<Judged, LoopError> {
         let read = runx_runtime::run_record::read_run(&self.env, &self.cwd, run, None)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
+        let stranded = || -> Result<bool, LoopError> {
+            Ok(
+                runx_runtime::run_record::stranded(&self.env, &self.cwd, run)
+                    .map_err(|error| LoopError::Runtime(error.to_string()))?
+                    .is_some(),
+            )
+        };
         match read.run.state {
-            RunState::Running => Ok(Judged::Open(if read.run.driven {
-                Waiting::Driving
+            RunState::Running if read.run.driven => Ok(Judged::Open(Waiting::Driving)),
+            RunState::Running => Ok(Judged::Open(if stranded()? {
+                Waiting::Stranded
             } else {
                 Waiting::Orphaned
             })),
             // A driver holds it: whatever it waits on, it's being worked.
             RunState::Paused if read.run.driven => Ok(Judged::Open(Waiting::Driving)),
+            RunState::Paused if stranded()? => Ok(Judged::Open(Waiting::Stranded)),
             // The person answered and nothing took it: a host that restarted
             // or replaced itself before its driver did leaves it so.
             RunState::Paused

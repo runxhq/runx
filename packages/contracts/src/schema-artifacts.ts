@@ -13695,6 +13695,58 @@ export const runxSchemaArtifacts = {
         "title": "StoreWriter",
         "type": "object"
       },
+      "StrandedRun": {
+        "additionalProperties": false,
+        "description": "A run an earlier runx started, which goes on only under that runx: the person closes it, and its loop wakes again.",
+        "properties": {
+          "loop": {
+            "description": "The loop it's a run of, when it's a loop's.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "method": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "since": {
+            "description": "When it last moved.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "skill": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "started_by": {
+            "description": "The runtime that started it, by its source digest.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "run",
+          "skill",
+          "method",
+          "started_by",
+          "why",
+          "since"
+        ],
+        "title": "StrandedRun",
+        "type": "object"
+      },
       "Subject": {
         "additionalProperties": false,
         "properties": {
@@ -14933,7 +14985,8 @@ export const runxSchemaArtifacts = {
           "time",
           "reconciliation",
           "turn",
-          "orphaned"
+          "orphaned",
+          "older_runx"
         ],
         "title": "WaitsOn",
         "type": "string"
@@ -18834,6 +18887,13 @@ export const runxSchemaArtifacts = {
         "description": "What the person has seen up to: what changed after it is new to them.",
         "type": "string"
       },
+      "stranded": {
+        "description": "Runs an earlier runx started, which this one can't go on with: each waits on the person to close it.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StrandedRun"
+        },
+        "type": "array"
+      },
       "tally": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DayTally"
       },
@@ -18857,6 +18917,7 @@ export const runxSchemaArtifacts = {
       "at",
       "now",
       "waiting",
+      "stranded",
       "proposals",
       "unready",
       "failing",

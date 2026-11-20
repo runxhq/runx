@@ -31,6 +31,7 @@ pub(crate) enum Command {
     ProposalAccept(AcceptArgs),
     ProposalDecline(DeclineArgs),
     Answer(AnswerArgs),
+    RunClose(CloseArgs),
     Seen(SeenArgs),
     SkillInstall(InstallArgs),
     SkillRemove(SkillArgs),
@@ -142,6 +143,14 @@ pub(crate) struct AnswerArgs {
     pub answers: ResumeDocument,
 }
 
+/// A run the person ends where it stands.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CloseArgs {
+    /// The run, as runx://today or a loop's view names it.
+    pub run: NonEmptyString,
+}
+
 /// The person has seen everything up to `through`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
@@ -230,6 +239,11 @@ pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
             AnswerArgs::accepted_schema(),
         ),
         (
+            "run_close",
+            "End an open run where it stands, as the person: one an earlier runx started, which only that runx goes on with, or any other they're done with. What it already changed stays changed, and its loop wakes again.",
+            CloseArgs::accepted_schema(),
+        ),
+        (
             "seen",
             "Mark everything up to a time as seen.",
             SeenArgs::accepted_schema(),
@@ -273,6 +287,7 @@ impl Command {
             Self::ProposalAccept(_) => "proposal_accept",
             Self::ProposalDecline(_) => "proposal_decline",
             Self::Answer(_) => "answer",
+            Self::RunClose(_) => "run_close",
             Self::Seen(_) => "seen",
             Self::SkillInstall(_) => "skill_install",
             Self::SkillRemove(_) => "skill_remove",
@@ -429,6 +444,11 @@ pub(crate) fn execute(
             drive = Some(answer(workspace, run, answers, by)?);
             format!("answered {run}")
         }
+        Command::RunClose(CloseArgs { run }) => {
+            person()?;
+            close(workspace, run.as_str(), by)?;
+            format!("closed {run}")
+        }
         Command::Seen(SeenArgs { through }) => {
             crate::seen::mark(workspace, &person()?, through)?;
             format!("seen through {through}")
@@ -493,6 +513,35 @@ fn answer(
         })
         .map_err(|error| error.to_string())?;
     drive_on(workspace, run)
+}
+
+/// End run `run` where it stands, as the person `by` vouches for: sealed
+/// from its record, with
+/// nothing bound and nothing driven, so a run an earlier runx started closes
+/// too. What it already changed stays changed.
+fn close(workspace: &WorkspaceEnv, run: &str, by: &Answerers) -> Result<(), String> {
+    crate::runtime::local_orchestrator(workspace.env())
+        .map_err(|error| error.to_string())?
+        .resume(&ResumeRequest {
+            run_id: run.to_owned(),
+            answers: runx_runtime::Answers {
+                document: ResumeDocument {
+                    close: Some(runx_contracts::RunClose {
+                        outcome: runx_contracts::CloseOutcome::Declined,
+                    }),
+                    ..ResumeDocument::default()
+                },
+                by: by.clone(),
+            },
+            receipt_dir: None,
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+            drive: DrivePolicy::HostDriven,
+            package_digest: None,
+            closure_digest: None,
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// The resume that takes run `run` on once its person answered, bringing
@@ -612,6 +661,7 @@ pub(crate) fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Com
         "proposal_accept" => Command::ProposalAccept(args(tool, arguments)?),
         "proposal_decline" => Command::ProposalDecline(args(tool, arguments)?),
         "answer" => Command::Answer(args(tool, arguments)?),
+        "run_close" => Command::RunClose(args(tool, arguments)?),
         "seen" => Command::Seen(args(tool, arguments)?),
         "skill_install" => Command::SkillInstall(args(tool, arguments)?),
         "skill_remove" => Command::SkillRemove(args(tool, arguments)?),

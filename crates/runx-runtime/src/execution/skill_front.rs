@@ -137,6 +137,7 @@ pub(crate) fn deliver_answers(
         .map_err(crate::execution::run_record::RunRecordError::from)?;
     let run_id = crate::execution::run_record::validate_run_id(run_id)?;
     let log = crate::execution::run_record::RunLog::open(store, run_id)?;
+    refuse_stranded(&log)?;
     let waiting = log.waiting()?;
     let mut delivered = resolution_answers::ResolutionAnswers::from_document(
         answers.document.clone(),
@@ -153,6 +154,17 @@ pub(crate) fn deliver_answers(
             .map_err(crate::execution::run_record::RunRecordError::from)?;
     }
     Ok(RunResult::accepted(run_id))
+}
+
+/// Refuse the run `log` holds when an earlier runx started it, before anything is
+/// bound, rolled back or delivered: it goes on only under the runx that
+/// started it, and only the person's close ends it.
+fn refuse_stranded(log: &crate::execution::run_record::RunLog) -> Result<(), SkillRunError> {
+    match log.stranded() {
+        Ok(Some(stranded)) => Err(invalid(format!("run {}: {}", log.run_id(), stranded.why))),
+        Ok(None) | Err(crate::execution::run_record::RunRecordError::UnknownRun { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// What run `log`'s inbox delivered after version `after` that answers what
@@ -640,6 +652,7 @@ pub(crate) fn bind_paused_run(
         store,
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
+    refuse_stranded(&log)?;
     let paused = match log.paused()? {
         Some(paused) => paused,
         None => return bind_sealed_run(continuation, log, effects),

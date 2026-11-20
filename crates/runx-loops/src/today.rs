@@ -10,8 +10,8 @@ use chrono::{DateTime, Duration, Utc};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
     Changed, DayTally, FailingLoop, LoopStateName, NextWake, Overdue, RunCall, RunRound, RunStep,
-    Through, TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest,
-    WaitingRun, WaitsOn,
+    StrandedRun, Through, TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal,
+    WaitingRequest, WaitingRun, WaitsOn,
 };
 use runx_contracts::{ResolutionRequest, RunCallOutcome, WaitedRequest};
 use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view};
@@ -143,7 +143,7 @@ pub fn today_part(
     }
     changed.sort_by(|left, right| right.at.cmp(&left.at));
     let unready = unready_model(loops, outages);
-    let waiting = waiting(loops, workspace, &runs_of)?;
+    let (waiting, stranded) = waiting(loops, workspace, &runs_of)?;
     // The day's wakes, and the week ahead's.
     let ahead = Range {
         from: day.from,
@@ -193,6 +193,7 @@ pub fn today_part(
         now: stamp(now).into(),
         seen_through: seen_through.map(stamp),
         waiting,
+        stranded,
         proposals,
         unready,
         failing,
@@ -260,6 +261,9 @@ pub fn answered_runs(loops: &Loops) -> Result<Vec<String>, LoopError> {
     for entry in listing.runs {
         let run = entry.run_id.to_string();
         if !owned.contains(&run)
+            && runx_runtime::run_record::stranded(&loops.env, &loops.cwd, &run)
+                .map_err(|error| runtime(error.to_string()))?
+                .is_none()
             && runx_runtime::run_record::answered(&loops.env, &loops.cwd, &run)
                 .map_err(|error| runtime(error.to_string()))?
         {
@@ -271,12 +275,13 @@ pub fn answered_runs(loops: &Loops) -> Result<Vec<String>, LoopError> {
 
 /// Every run of the workspace paused on the person, each with its requests
 /// in full, when it began waiting on each, what the model said asking, and
-/// the calls before it.
+/// the calls before it; and apart, each paused run an earlier runx started,
+/// which waits on the person only to close it.
 fn waiting(
     loops: &Loops,
     workspace: &str,
     runs_of: &BTreeMap<String, String>,
-) -> Result<Vec<WaitingRun>, LoopError> {
+) -> Result<(Vec<WaitingRun>, Vec<StrandedRun>), LoopError> {
     let runtime =
         |error: runx_runtime::run_record::RunRecordError| LoopError::Runtime(error.to_string());
     let listing = list_runs(
@@ -290,9 +295,25 @@ fn waiting(
     )
     .map_err(runtime)?;
     let mut waiting = Vec::new();
+    let mut stranded = Vec::new();
     for entry in listing.runs {
         let run_id = entry.run_id.to_string();
         let read = read_run(&loops.env, &loops.cwd, &run_id, None).map_err(runtime)?;
+        if let Some(older) =
+            runx_runtime::run_record::stranded(&loops.env, &loops.cwd, &run_id).map_err(runtime)?
+        {
+            stranded.push(StrandedRun {
+                workspace: workspace.into(),
+                loop_name: runs_of.get(&run_id).map(|name| name.clone().into()),
+                run: read.run.run_id,
+                skill: read.run.skill,
+                method: read.run.method,
+                started_by: older.started_by.into(),
+                why: older.why.into(),
+                since: read.run.updated_at,
+            });
+            continue;
+        }
         let asked = read
             .waiting
             .into_iter()
@@ -327,7 +348,8 @@ fn waiting(
         });
     }
     waiting.sort_by(|left, right| left.requests[0].since.cmp(&right.requests[0].since));
-    Ok(waiting)
+    stranded.sort_by(|left, right| left.since.cmp(&right.since));
+    Ok((waiting, stranded))
 }
 
 /// An item's notice: the digest of its kind and what makes it that item,

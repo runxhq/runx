@@ -1866,3 +1866,89 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
         }
     );
 }
+
+/// A run an earlier runx started is stranded: this runx says so from its
+/// record before anything moves, and refuses its answer before writing it,
+/// so nothing is delivered that no driver could take. A run this runx
+/// started isn't, and neither is one that has ended.
+#[test]
+fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let env = BTreeMap::from([
+        ("RUNX_CWD".to_owned(), root.path().display().to_string()),
+        (
+            "RUNX_HOME".to_owned(),
+            root.path().join("home").display().to_string(),
+        ),
+    ]);
+    let store =
+        KernelStore::for_project(&crate::RunxPaths::resolve(&env, root.path())).expect("store");
+    let older = RunLog::open(Arc::clone(&store), "run_older").expect("open");
+    start(&older, &JsonObject::new());
+    let asked = approval("write.approval");
+    older.record_request("write", 1, &asked).expect("request");
+    let found = stranded(&env, root.path(), "run_older")
+        .expect("read")
+        .expect("stranded");
+    assert_eq!(found.started_by, "sha256:runtime");
+
+    let answers = crate::execution::orchestrator::Answers {
+        document: runx_contracts::ResumeDocument {
+            approvals: BTreeMap::from([(
+                older.address("write.approval"),
+                runx_contracts::BoundApproval {
+                    request_digest: request_digest(&asked).expect("digest").into(),
+                    approved: Some(true),
+                    reason: None,
+                    choice: None,
+                    revise: None,
+                    value: None,
+                },
+            )]),
+            ..Default::default()
+        },
+        by: runx_contracts::Answerers {
+            person: Some(runx_contracts::Actor::person_at_terminal("kam".into())),
+            agent: runx_contracts::Actor::agent_at_terminal(),
+        },
+    };
+    let refused =
+        crate::execution::skill_front::deliver_answers("run_older", &env, root.path(), &answers)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+    assert!(refused.contains("an earlier runx started it"), "{refused}");
+    assert_eq!(
+        store
+            .version::<inbox::InboxEvent>("run_older")
+            .expect("inbox"),
+        0,
+        "nothing was delivered"
+    );
+
+    let current = RunLog::open(Arc::clone(&store), "run_current").expect("open");
+    current
+        .begin(StartRequest {
+            skill: "triage",
+            skill_path: "skills/triage",
+            method: "default",
+            package_digest: "sha256:package",
+            closure_digest: "sha256:closure",
+            inputs: &JsonObject::new(),
+            context: &CallerContext::default(),
+            run_authority: None,
+            act: None,
+            driver: RunDriver::Attached,
+            prepared: None,
+            purchase: None,
+            implementation: &crate::implementation::runtime_alone(),
+            stream_scope: None,
+            ran_on: runx_contracts::RanOn::Local,
+            created_at: "2026-10-09T00:00:00.000Z",
+        })
+        .expect("begin");
+    assert_eq!(
+        stranded(&env, root.path(), "run_current").expect("read"),
+        None
+    );
+}

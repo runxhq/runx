@@ -167,6 +167,20 @@ pub(crate) fn expected_worker() -> Option<&'static str> {
     option_env!("RUNX_JS_WORKER_SOURCE_DIGEST")
 }
 
+/// Why this runx can't go on with a run started under `started`, decided
+/// from its record alone: its runtime, and the worker it was built beside
+/// when the run ran JavaScript, are other than the ones that started it.
+pub(crate) fn continuing(started: &RunImplementation) -> Option<String> {
+    let current = implementation(
+        started
+            .worker
+            .as_ref()
+            .and(expected_worker())
+            .map(Into::into),
+    );
+    refusal(started, &current)
+}
+
 /// Why a run started under `started` can't go on under `current`: a run
 /// resumes only under the implementation that started it.
 pub(crate) fn refusal(started: &RunImplementation, current: &RunImplementation) -> Option<String> {

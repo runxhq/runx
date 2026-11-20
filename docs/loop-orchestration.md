@@ -133,6 +133,15 @@ registry install` verifies it, and `skill_remove` removes one, refused while a
 loop there calls it. `runx://skills` then shows the skill as runx reads it,
 its tier from the registry's signed statement.
 
+A run goes on only under the runx that started it. One an earlier runx
+started, before an upgrade, is **stranded**: runx says so from its record
+before anything moves, refuses its answers rather than taking them where no
+driver can, and drives nothing of it. Today lists it under `stranded`, not
+`waiting`, and its loop waits on an older runx. `run_close`, a person's,
+ends a run where it stands, this one or any other they're done with: what it
+already changed stays changed, nothing it proposed is enacted, and its loop
+wakes again.
+
 `runx://memory` reads the entries the memory runx bundles keeps, from the
 private store each served workspace's runs write to, as a call there would
 reach it. A store kept on a server, which only a run's call reaches with its

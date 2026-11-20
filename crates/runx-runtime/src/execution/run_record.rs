@@ -63,6 +63,59 @@ pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{RunChanges, changes, read_call, read_run};
 pub use view::run_view;
 
+/// A run this runx can't go on with: an earlier runx started it, and a run
+/// goes on only under the runx that started it. Only the person's close
+/// ends it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stranded {
+    /// The runtime that started it, by its source digest.
+    pub started_by: String,
+    /// Why, in runx's words.
+    pub why: String,
+}
+
+/// Whether this runx can go on with run `run_id` of the workspace at `cwd`,
+/// decided from its record before anything moves: none when it can, or
+/// when the run has ended.
+///
+/// # Errors
+///
+/// Returns that there's no such run, or why its record couldn't be read.
+pub fn stranded(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<Option<Stranded>, RunRecordError> {
+    let store = KernelStore::for_project(&crate::RunxPaths::resolve(env, cwd))?;
+    RunLog::open(store, validate_run_id(run_id)?)?.stranded()
+}
+
+impl RunLog {
+    /// Whether this runx can go on with the run, read from the record this
+    /// log holds, so a driver that asks reads it no more than it would.
+    pub(crate) fn stranded(&self) -> Result<Option<Stranded>, RunRecordError> {
+        let Some(record) = self.load()? else {
+            return Err(RunRecordError::UnknownRun {
+                run_id: self.0.run_id.clone(),
+            });
+        };
+        let Origin::Run(started) = &record.origin else {
+            return Ok(None);
+        };
+        if record.sealed.is_some() {
+            return Ok(None);
+        }
+        Ok(
+            crate::implementation::continuing(&started.implementation).map(|_| Stranded {
+                started_by: started.implementation.runtime.to_string(),
+                why: "an earlier runx started it, and a run goes on only under the runx that \
+                      started it: close it, and its loop wakes again"
+                    .to_owned(),
+            }),
+        )
+    }
+}
+
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]

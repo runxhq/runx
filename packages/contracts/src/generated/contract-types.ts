@@ -4677,6 +4677,21 @@ export type StoreWriterContract = {
   readonly package: string;
 };
 
+/** A run an earlier runx started, which goes on only under that runx: the person closes it, and its loop wakes again. */
+export type StrandedRunContract = {
+  /** The loop it's a run of, when it's a loop's. */
+  readonly loop?: string;
+  readonly method: string;
+  readonly run: string;
+  /** When it last moved. */
+  readonly since: string;
+  readonly skill: string;
+  /** The runtime that started it, by its source digest. */
+  readonly started_by: string;
+  readonly why: string;
+  readonly workspace: string;
+};
+
 export type SubjectContract = {
   readonly kind: SubjectKindContract;
   /** The digest of how the subject ended: its seal's outcome, the outputs it declared, and its direct children's receipt ids. The receipt commits to that; the produced content beyond its declared outputs is not part of it. */
@@ -4740,6 +4755,8 @@ export type TodayViewContract = {
   readonly schema: TodayViewSchemaContract;
   /** What the person has seen up to: what changed after it is new to them. */
   readonly seen_through?: string;
+  /** Runs an earlier runx started, which this one can't go on with: each waits on the person to close it. */
+  readonly stranded: readonly StrandedRunContract[];
   readonly tally: DayTallyContract;
   /** What a loop needs that isn't there: its model, a connection. */
   readonly unready: readonly UnreadyContract[];
@@ -5158,7 +5175,7 @@ export type WaitingRunContract = {
 };
 
 /** What a run waits on. */
-export type WaitsOnContract = "nothing" | "person" | "time" | "reconciliation" | "turn" | "orphaned";
+export type WaitsOnContract = "nothing" | "person" | "time" | "reconciliation" | "turn" | "orphaned" | "older_runx";
 
 export type WakeEndContract = {
   readonly at: string;

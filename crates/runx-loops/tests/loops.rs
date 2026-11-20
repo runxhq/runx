@@ -561,10 +561,16 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         closure_digest: None,
     })?;
     assert_eq!(
-        loop_view(&loops, "work", &asking, &off(), start + Duration::seconds(20))?
-            .summary
-            .live
-            .map(|live| live.waits_on),
+        loop_view(
+            &loops,
+            "work",
+            &asking,
+            &off(),
+            start + Duration::seconds(20)
+        )?
+        .summary
+        .live
+        .map(|live| live.waits_on),
         Some(WaitsOn::Nothing),
         "answered, it no longer waits on the person"
     );

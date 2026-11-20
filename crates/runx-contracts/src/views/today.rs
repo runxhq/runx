@@ -27,6 +27,9 @@ pub struct TodayView {
     pub seen_through: Option<String>,
     /// Each run that waits on the person, its requests together, oldest first.
     pub waiting: Vec<WaitingRun>,
+    /// Runs an earlier runx started, which this one can't go on with: each
+    /// waits on the person to close it.
+    pub stranded: Vec<StrandedRun>,
     /// Changes and new loops runs proposed, waiting on the person's answer.
     pub proposals: Vec<WaitingProposal>,
     /// What a loop needs that isn't there: its model, a connection.
@@ -53,6 +56,25 @@ pub struct WaitingRun {
     pub skill: NonEmptyString,
     pub method: NonEmptyString,
     pub requests: Vec<WaitingRequest>,
+}
+
+/// A run an earlier runx started, which goes on only under that runx: the
+/// person closes it, and its loop wakes again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StrandedRun {
+    pub workspace: NonEmptyString,
+    /// The loop it's a run of, when it's a loop's.
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    pub loop_name: Option<NonEmptyString>,
+    pub run: NonEmptyString,
+    pub skill: NonEmptyString,
+    pub method: NonEmptyString,
+    /// The runtime that started it, by its source digest.
+    pub started_by: NonEmptyString,
+    pub why: NonEmptyString,
+    /// When it last moved.
+    pub since: NonEmptyString,
 }
 
 /// One request a run waits on the person for, in full.

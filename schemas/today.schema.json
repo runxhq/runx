@@ -55,6 +55,13 @@
       "description": "What the person has seen up to: what changed after it is new to them.",
       "type": "string"
     },
+    "stranded": {
+      "description": "Runs an earlier runx started, which this one can't go on with: each waits on the person to close it.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StrandedRun"
+      },
+      "type": "array"
+    },
     "tally": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DayTally"
     },
@@ -78,6 +85,7 @@
     "at",
     "now",
     "waiting",
+    "stranded",
     "proposals",
     "unready",
     "failing",
