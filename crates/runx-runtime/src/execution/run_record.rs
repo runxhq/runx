@@ -2548,7 +2548,7 @@ pub fn mint_run_id(skill: &str) -> Result<String, RunRecordError> {
     ring::rand::SystemRandom::new()
         .fill(&mut random)
         .map_err(|_| RunRecordError::Entropy)?;
-    let millis = std::time::SystemTime::now()
+    let millis = crate::time::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis());
     let segment = skill

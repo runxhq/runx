@@ -9,6 +9,13 @@ use chrono_tz::Tz;
 
 use crate::file::Trigger;
 
+/// The time now as runx observes it: the wall clock, or in sim mode the due
+/// time its clock stands at (contracts/sim-mode.md).
+#[must_use]
+pub fn now() -> DateTime<Utc> {
+    runx_runtime::clock_now().into()
+}
+
 /// The most occurrences one catch-up counts. Past it, the count says "at
 /// least" this many.
 pub const COUNT_BOUND: u32 = 10_000;

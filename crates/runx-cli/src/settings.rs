@@ -4,7 +4,7 @@
 //! linked to this runx and its relay. Nothing here probes a provider: a
 //! connection is shown as runx keeps it.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration};
 use runx_contracts::views::{
     Connection, LastModelCall, ModelPrices, ModelServing, ModelSettings, Position, ServedWorkspace,
     SettingsView, SettingsViewSchema,
@@ -109,7 +109,7 @@ fn newest_model_wake(
     workspace: &WorkspaceEnv,
     id: &str,
 ) -> Result<Option<(String, String)>, String> {
-    let now = Utc::now();
+    let now = runx_loops::now();
     let loops = crate::loops::open(workspace)?;
     let (_, lanes) = runx_loops::schedule_lanes(
         &loops,

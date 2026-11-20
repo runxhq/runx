@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use clock::{Due, next_after};
+pub use clock::{Due, next_after, now};
 pub use edits::WrittenFile;
 pub use feeds::{Feed, Polled};
 pub use file::{

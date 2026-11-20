@@ -39,6 +39,9 @@ const MOST_WAIT: StdDuration = StdDuration::from_secs(60);
 
 /// The file it notes it's running in, at most once in each `MOST_WAIT`.
 const ALIVE: &str = "alive";
+/// Where sim mode says the instant runx's clock stands at, and what it
+/// holds for, for `runx status`, each runx of this home and stand-ins.
+const SIM: &str = "sim.json";
 
 /// How long since it last noted it was running before it wasn't: longer than
 /// any turn of its loop takes, so only a stop or a sleeping machine is one.
@@ -61,6 +64,9 @@ pub enum AlwaysOnPlan {
     On {
         foreground: bool,
         at_login: Option<bool>,
+        /// Sim mode (contracts/sim-mode.md): each due time runs at once, in
+        /// order, as now, holding while the person has something to answer.
+        sim: bool,
     },
     Off,
     Status,
@@ -71,29 +77,31 @@ pub fn parse_always_on_plan(args: &[OsString]) -> Result<AlwaysOnPlan, String> {
         .iter()
         .map(|arg| arg.to_str().ok_or("arguments must be UTF-8"))
         .collect::<Result<Vec<_>, _>>()?;
+    let usage = || {
+        "usage: runx on [--sim] [--foreground | --at-login | --not-at-login] | runx off | runx status"
+            .to_owned()
+    };
     match words.as_slice() {
-        ["on"] => Ok(AlwaysOnPlan::On {
-            foreground: false,
-            at_login: None,
-        }),
-        ["on", "--foreground"] => Ok(AlwaysOnPlan::On {
-            foreground: true,
-            at_login: None,
-        }),
-        ["on", "--at-login"] => Ok(AlwaysOnPlan::On {
-            foreground: false,
-            at_login: Some(true),
-        }),
-        ["on", "--not-at-login"] => Ok(AlwaysOnPlan::On {
-            foreground: false,
-            at_login: Some(false),
-        }),
+        ["on", flags @ ..] => {
+            let (mut foreground, mut at_login, mut sim) = (false, None, false);
+            for flag in flags {
+                match *flag {
+                    "--sim" if !sim => sim = true,
+                    "--foreground" if !foreground && at_login.is_none() => foreground = true,
+                    "--at-login" if !foreground && at_login.is_none() => at_login = Some(true),
+                    "--not-at-login" if !foreground && at_login.is_none() => at_login = Some(false),
+                    _ => return Err(usage()),
+                }
+            }
+            Ok(AlwaysOnPlan::On {
+                foreground,
+                at_login,
+                sim,
+            })
+        }
         ["off"] => Ok(AlwaysOnPlan::Off),
         ["status"] => Ok(AlwaysOnPlan::Status),
-        _ => Err(
-            "usage: runx on [--foreground | --at-login | --not-at-login] | runx off | runx status"
-                .to_owned(),
-        ),
+        _ => Err(usage()),
     }
 }
 
@@ -371,8 +379,21 @@ fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
                 Ok(served) => format!("serving {} workspace(s)", served.len()),
                 Err(why) => format!("serving what it can't tell: {why}"),
             };
+            let sim = sim_said(workspace)
+                .map(|said| {
+                    format!(
+                        ", in sim mode at {}{}",
+                        said.at,
+                        if said.holding {
+                            ", holding for your answer"
+                        } else {
+                            ""
+                        }
+                    )
+                })
+                .unwrap_or_default();
             format!(
-                "runx is on (process {}, since {}), {serving_what}{model}",
+                "runx is on (process {}, since {}), {serving_what}{sim}{model}",
                 serving.pid, serving.started_at,
             )
         }
@@ -397,12 +418,15 @@ fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
 pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> ExitCode {
     let result = match plan {
         AlwaysOnPlan::On {
-            foreground: true, ..
-        } => serve(workspace),
+            foreground: true,
+            sim,
+            ..
+        } => serve(workspace, sim),
         AlwaysOnPlan::On {
             foreground: false,
             at_login,
-        } => start(workspace, at_login),
+            sim,
+        } => start(workspace, at_login, sim),
         AlwaysOnPlan::Off => stop(workspace),
         AlwaysOnPlan::Status => status(workspace),
     };
@@ -414,7 +438,7 @@ pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> Exi
 
 /// Start the always-on runx in the background, its output in its log, after
 /// settling whether it comes on at login.
-fn start(workspace: &WorkspaceEnv, at_login: Option<bool>) -> Result<String, String> {
+fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<String, String> {
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let login = crate::at_login::settle(&dir, at_login, login_unit(workspace))?
@@ -432,6 +456,7 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>) -> Result<String, Str
     let mut command = std::process::Command::new(program);
     command
         .args(["on", "--foreground"])
+        .args(sim.then_some("--sim"))
         .current_dir(workspace.cwd())
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|error| error.to_string())?)
@@ -644,6 +669,10 @@ pub(crate) fn runx_status(workspace: &WorkspaceEnv) -> runx_contracts::views::Ru
             .or_else(|| kept_port(&dir)),
         since: serving.map(|serving| serving.started_at),
         at_login: crate::at_login::kept(&dir).unwrap_or(false),
+        sim: sim_said(workspace).map(|said| runx_contracts::views::SimClock {
+            at: said.at.into(),
+            holding: said.holding,
+        }),
     }
 }
 
@@ -655,7 +684,7 @@ pub(crate) fn model_serving(workspace: &WorkspaceEnv) -> Option<crate::local_mod
 /// Come on, if runx is off, so it holds the link; and take a new code now.
 pub(crate) fn start_for_link(workspace: &WorkspaceEnv) -> Result<(), String> {
     if !running(&dir(workspace)) {
-        start(workspace, None)?;
+        start(workspace, None, false)?;
     }
     ring(workspace);
     Ok(())
@@ -681,7 +710,7 @@ fn log(line: &str) {
 }
 
 /// Be the always-on runx, in this process, until asked to stop.
-fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
+fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let lock = std::fs::OpenOptions::new()
@@ -708,6 +737,10 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     ));
     // A host starting knows of no trouble until it meets one.
     let _ = std::fs::remove_file(dir.join(TROUBLES));
+    // In sim mode runx's clock starts at the wall clock's time and moves
+    // from one due time to the next; out of it, no instant is said.
+    let _ = std::fs::remove_file(dir.join(SIM));
+    let mut sim = sim.then(|| Sim::start(&dir));
     let bell = Arc::new((
         Mutex::new(Bell {
             home: dir.clone(),
@@ -749,12 +782,13 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     // Each feed being read, by its loop, and the word that stops it.
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
-    let (found, ended) = std::sync::mpsc::channel::<(Key, Option<DateTime<Utc>>)>();
+    let (found, ended) = std::sync::mpsc::channel::<(Key, PassEnd)>();
+    let simulating = sim.is_some();
     let take_ended = |served: &mut BTreeMap<Key, Served>| {
-        let now = Utc::now();
+        let now = runx_loops::now();
         for (key, next) in ended.try_iter() {
             if let Some(entry) = served.get_mut(&key) {
-                entry.ended(next, now);
+                entry.ended(next, now, simulating);
             }
         }
     };
@@ -819,6 +853,9 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
             if in_pass(&served) || driving(&bell) {
                 log("off: a run still being driven is left for recovery");
             }
+            if sim.take().is_some() {
+                Sim::end(&dir);
+            }
             break;
         }
         // A new runx binary takes over once no pass and no answered run is
@@ -836,10 +873,10 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
                 model.stop();
             }
             drop(lock);
-            return Err(binary.replace());
+            return Err(binary.replace(sim.is_some()));
         }
         if !upgrading && let Some(listed) = loops_listed(&dir, &bell) {
-            let now = Utc::now();
+            let now = runx_loops::now();
             served.retain(|key, entry| entry.in_pass || listed.contains_key(key));
             // Each feed a served loop takes events from is read on its own;
             // a feed no loop takes any longer stops after its read.
@@ -868,8 +905,47 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
                     in_pass: false,
                     next: now,
                 });
-                if !entry.in_pass && (rung || entry.next <= now) {
+                if sim.is_none() && !entry.in_pass && (rung || entry.next <= now) {
                     entry.in_pass = true;
+                    pass(key, Arc::clone(&bell), found.clone());
+                }
+            }
+            // In sim mode one due time runs at a time, in order, as now, once
+            // the last pass ended and the person has nothing to answer.
+            if let Some(sim) = sim.as_mut() {
+                // A ring, as a person's run or answer makes, has every loop
+                // passed at the instant the clock stands at, so what the
+                // person did settles before the clock moves on.
+                if rung {
+                    for entry in served.values_mut().filter(|entry| !entry.in_pass) {
+                        entry.next = entry.next.min(now);
+                    }
+                }
+                let held = sim.holding();
+                let holding = !in_pass(&served) && sim.holds(workspace, now);
+                // Whoever watches hears when the clock starts or stops holding.
+                if holding != held {
+                    port.changed();
+                }
+                sim.expect(
+                    served
+                        .values()
+                        .filter(|entry| !entry.in_pass && entry.next < DateTime::<Utc>::MAX_UTC)
+                        .map(|entry| entry.next)
+                        .min(),
+                );
+                if !in_pass(&served)
+                    && !holding
+                    && let Some((key, due)) = served
+                        .iter()
+                        .filter(|(_, entry)| entry.next < DateTime::<Utc>::MAX_UTC)
+                        .min_by_key(|(_, entry)| entry.next)
+                        .map(|(key, entry)| (key.clone(), entry.next))
+                {
+                    sim.advance(due);
+                    if let Some(entry) = served.get_mut(&key) {
+                        entry.in_pass = true;
+                    }
                     pass(key, Arc::clone(&bell), found.clone());
                 }
             }
@@ -879,10 +955,23 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
             .filter(|entry| !entry.in_pass)
             .map(|entry| entry.next)
             .min();
-        let wait = earliest
-            .map(|next| (next - Utc::now()).to_std().unwrap_or(StdDuration::ZERO))
-            .unwrap_or(MOST_WAIT)
-            .min(MOST_WAIT);
+        // In sim mode nothing waits on the wall clock: the next due time is
+        // taken at once, unless a pass is in hand, the person has something
+        // to answer, or nothing is due, when it waits for the bell.
+        let wait = match &sim {
+            Some(sim)
+                if !in_pass(&served)
+                    && !sim.holding()
+                    && earliest.is_some_and(|next| next < DateTime::<Utc>::MAX_UTC) =>
+            {
+                StdDuration::ZERO
+            }
+            Some(_) => MOST_WAIT,
+            None => earliest
+                .map(|next| (next - Utc::now()).to_std().unwrap_or(StdDuration::ZERO))
+                .unwrap_or(MOST_WAIT)
+                .min(MOST_WAIT),
+        };
         let (state, signal) = &*bell;
         let held = state.lock().map_err(|_| "its bell broke".to_owned())?;
         let mut held = signal
@@ -893,7 +982,7 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
             .0;
         rung = std::mem::take(&mut held.rung);
         held.ended = false;
-        let now = Utc::now();
+        let now = runx_loops::now();
         for key in std::mem::take(&mut held.due) {
             if let Some(entry) = served.get_mut(&key) {
                 entry.next = entry.next.min(now);
@@ -949,9 +1038,9 @@ impl Binary {
         }
     }
 
-    /// Run the new binary in this process's place, as `runx on --foreground`.
-    /// Returns only why it couldn't.
-    fn replace(&self) -> String {
+    /// Run the new binary in this process's place, as `runx on --foreground`,
+    /// in sim mode when this one is. Returns only why it couldn't.
+    fn replace(&self, sim: bool) -> String {
         let Some(path) = &self.path else {
             return "runx can't find its own binary to start the new one".to_owned();
         };
@@ -960,12 +1049,13 @@ impl Binary {
             use std::os::unix::process::CommandExt as _;
             let error = std::process::Command::new(path)
                 .args(["on", "--foreground"])
+                .args(sim.then_some("--sim"))
                 .exec();
             format!("starting the new runx: {error}")
         }
         #[cfg(not(unix))]
         {
-            let _ = path;
+            let _ = (path, sim);
             "runx can't take over in place here: run `runx off` and `runx on`".to_owned()
         }
     }
@@ -984,6 +1074,13 @@ fn off(bell: &Ringer) -> bool {
 /// A loop the host serves, by where its workspace lies and its name.
 type Key = (WorkspaceLocation, LoopName);
 
+/// How a pass ended: with when the loop is next due, if anything is, or
+/// failed, as one that met a record moving under it does.
+enum PassEnd {
+    Next(Option<DateTime<Utc>>),
+    Failed,
+}
+
 /// A loop the host serves: whether a pass of it is in hand, and when it's
 /// next due.
 struct Served {
@@ -992,13 +1089,153 @@ struct Served {
 }
 
 impl Served {
-    /// Its pass ended, finding `next`: when nothing is next, or the pass
-    /// failed, it's looked at again within the longest wait.
-    fn ended(&mut self, next: Option<DateTime<Utc>>, now: DateTime<Utc>) {
+    /// Its pass ended: a failed one, or one that found nothing next, is
+    /// looked at again within the longest wait. In sim mode, where time
+    /// moves only to what's due, one that found nothing next is due again
+    /// only when rung; a failed one is still tried again.
+    fn ended(&mut self, end: PassEnd, now: DateTime<Utc>, simulating: bool) {
         self.in_pass = false;
-        self.next = next.unwrap_or_else(|| {
-            now + chrono::Duration::from_std(MOST_WAIT).unwrap_or(chrono::Duration::MAX)
+        let again = now + chrono::Duration::from_std(MOST_WAIT).unwrap_or(chrono::Duration::MAX);
+        self.next = match end {
+            PassEnd::Next(Some(next)) => next,
+            PassEnd::Next(None) if simulating => DateTime::<Utc>::MAX_UTC,
+            PassEnd::Next(None) | PassEnd::Failed => again,
+        };
+    }
+}
+
+/// Sim mode (contracts/sim-mode.md): runx's clock, which starts at the
+/// wall clock's time and moves only to the next due time, and whether it
+/// holds for the person. Said in its file whenever either changes.
+struct Sim {
+    dir: PathBuf,
+    at: DateTime<Utc>,
+    holding: bool,
+    /// The earliest time anything served is next due; none when nothing is.
+    next: Option<DateTime<Utc>>,
+}
+
+/// What sim mode's file says.
+#[derive(Debug, Serialize, Deserialize)]
+struct SimSaid {
+    at: String,
+    millis: i64,
+    holding: bool,
+    /// The next due time, so a stand-in knows when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+}
+
+impl Sim {
+    fn start(dir: &Path) -> Self {
+        let sim = Self {
+            dir: dir.to_path_buf(),
+            at: Utc::now(),
+            holding: false,
+            next: None,
+        };
+        sim.say();
+        sim
+    }
+
+    /// Take `due` as now, never moving back.
+    fn advance(&mut self, due: DateTime<Utc>) {
+        self.at = self.at.max(due);
+        self.say();
+    }
+
+    /// Whether the person has something to answer or act on, which holds
+    /// the clock until they do: an open request, an unanswered proposal, or
+    /// a loop's latest notice with an action, until that loop runs again, as
+    /// the person's run of the action does; nothing else can wake it while
+    /// the clock holds. What can't be read holds it too, since what waits
+    /// can't be known.
+    fn holds(&mut self, home: &WorkspaceEnv, now: DateTime<Utc>) -> bool {
+        use runx_runtime::link::NoticeKind;
+        let answering = crate::control::attention(home, now).map_or(true, |waiting| {
+            waiting
+                .iter()
+                .any(|item| matches!(item.kind, NoticeKind::Waits | NoticeKind::Proposal))
         });
+        let holding = answering || acting(home).unwrap_or(true);
+        if holding != self.holding {
+            self.holding = holding;
+            self.say();
+        }
+        holding
+    }
+
+    fn holding(&self) -> bool {
+        self.holding
+    }
+
+    /// What's next due, said when it changes.
+    fn expect(&mut self, next: Option<DateTime<Utc>>) {
+        if next != self.next {
+            self.next = next;
+            self.say();
+        }
+    }
+
+    fn say(&self) {
+        let millis = self.at.timestamp_millis();
+        runx_runtime::stand_clock_at(Some(millis));
+        let said = SimSaid {
+            at: self.at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            millis,
+            holding: self.holding,
+            next: self
+                .next
+                .map(|next| next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&said) {
+            let _ = write_atomic(&self.dir.join(SIM), &bytes);
+        }
+    }
+
+    /// Sim mode ends with the always-on runx: its clock reads the wall again.
+    fn end(dir: &Path) {
+        runx_runtime::stand_clock_at(None);
+        let _ = std::fs::remove_file(dir.join(SIM));
+    }
+}
+
+/// Whether any loop served asks the person to act: its latest run ended
+/// with a notice that has an action, and no run of it has started since.
+fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
+    for workspace in served(home)? {
+        let loops = crate::loops::open(&workspace)?;
+        for name in loops.names().map_err(|error| error.to_string())? {
+            let state = loops.state(&name).map_err(|error| error.to_string())?;
+            let Some(last) = &state.last else { continue };
+            if state.live.is_none()
+                && state.people.is_empty()
+                && state
+                    .notices
+                    .iter()
+                    .any(|notice| notice.action.is_some() && notice.run == last.run)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// What sim mode says while the always-on runx serving `workspace` is in it.
+fn sim_said(workspace: &WorkspaceEnv) -> Option<SimSaid> {
+    let dir = dir(workspace);
+    running(&dir)
+        .then(|| std::fs::read(dir.join(SIM)).ok())
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// A runx of a home whose always-on runx is in sim mode reads the instant it
+/// stands at, so what the person does lands at that time too.
+pub fn follow_sim(workspace: &WorkspaceEnv) {
+    if let Some(said) = sim_said(workspace) {
+        runx_runtime::stand_clock_at(Some(said.millis));
     }
 }
 
@@ -1130,7 +1367,7 @@ fn pause(wait: StdDuration, stopped: &dyn Fn() -> bool) {
 
 /// One pass over one loop, on its own thread: what it found, its earliest
 /// next time, is sent, then the bell rung. Going off, it claims no new wake.
-fn pass(key: Key, bell: Ringer, found: std::sync::mpsc::Sender<(Key, Option<DateTime<Utc>>)>) {
+fn pass(key: Key, bell: Ringer, found: std::sync::mpsc::Sender<(Key, PassEnd)>) {
     std::thread::spawn(move || {
         let next = pass_loop(&key.0, &key.1, &bell);
         let _ = found.send((key, next));
@@ -1142,11 +1379,7 @@ fn pass(key: Key, bell: Ringer, found: std::sync::mpsc::Sender<(Key, Option<Date
     });
 }
 
-fn pass_loop(
-    location: &WorkspaceLocation,
-    name: &LoopName,
-    bell: &Ringer,
-) -> Option<DateTime<Utc>> {
+fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
     let going_off = {
         let bell = Arc::clone(bell);
         Arc::new(move || off(&bell))
@@ -1163,7 +1396,7 @@ fn pass_loop(
         });
     let passed = match loops {
         Ok(loops) => loops
-            .pass(name, Utc::now())
+            .pass(name, runx_loops::now())
             .map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
@@ -1179,12 +1412,12 @@ fn pass_loop(
             if let Some(why) = &passed.couldnt {
                 log(&format!("{name} couldn't run: {why}"));
             }
-            passed.next
+            PassEnd::Next(passed.next)
         }
         Err(error) => {
             log(&format!("{name}: {error}"));
             troubled(bell, &location.workspace, Some(name), None, Some(error));
-            None
+            PassEnd::Failed
         }
     }
 }

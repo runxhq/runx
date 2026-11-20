@@ -34,7 +34,7 @@ pub(crate) struct Host {
 
 impl ControlHost for Host {
     fn read(&self, by: &Answerers, uri: &str) -> Result<Vec<Value>, String> {
-        self.view(by, uri, Utc::now())
+        self.view(by, uri, runx_loops::now())
     }
 
     fn call(
@@ -85,7 +85,7 @@ impl Host {
                 let (mut said, mut at) = (Vec::new(), Position::new());
                 for (_, workspace) in home.served()? {
                     let command = commands::from_tool(tool, arguments.clone())?;
-                    let executed = commands::execute(&command, &workspace, by, Utc::now())?;
+                    let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
                     said.push(executed.said);
                     at.extend(executed.at);
                 }
@@ -99,7 +99,7 @@ impl Host {
             }
         };
         let command = commands::from_tool(tool, arguments)?;
-        let executed = commands::execute(&command, &workspace, by, Utc::now())?;
+        let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
         let answer = serde_json::json!({ "said": executed.said, "at": executed.at });
         (self.drive)(&workspace, executed);
         Ok(answer)

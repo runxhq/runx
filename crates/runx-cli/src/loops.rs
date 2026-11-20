@@ -204,7 +204,7 @@ fn name(text: &str) -> Result<LoopName, String> {
 fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     use crate::commands::{AcceptArgs, Command, DeclineArgs, LoopArgs, MessageArgs, StopArgs};
     let loops = open(workspace)?;
-    let now = Utc::now();
+    let now = runx_loops::now();
     let command = match &plan.action {
         LoopAction::List => None,
         LoopAction::New {
@@ -429,7 +429,7 @@ fn json<T: serde::Serialize>(view: &T) -> Result<String, String> {
 /// Every loop here, as `runx loops` prints it: the view itself with
 /// `--json`, else a few lines each.
 fn listing(loops: &Loops, workspace: &WorkspaceEnv, json_out: bool) -> Result<String, String> {
-    let now = Utc::now();
+    let now = runx_loops::now();
     let view = runx_loops::loops_view(
         loops,
         &crate::workspace::id(workspace)?,
@@ -469,7 +469,7 @@ fn show(
     workspace: &WorkspaceEnv,
     json_out: bool,
 ) -> Result<String, String> {
-    let now = Utc::now();
+    let now = runx_loops::now();
     let view = runx_loops::loop_view(
         loops,
         &crate::workspace::id(workspace)?,

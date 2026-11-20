@@ -4037,6 +4037,8 @@ export type RunxStatusContract = {
   readonly on: boolean;
   /** The port it listens on, once it has. */
   readonly port?: number;
+  /** In sim mode, where its clock stands and whether it holds for the person (contracts/sim-mode.md); absent on the wall clock. */
+  readonly sim?: SimClockContract;
   /** Since when it's been on. */
   readonly since?: string;
   readonly version: string;
@@ -4215,6 +4217,14 @@ export type SignalAuthenticityContract = {
 export type SignalTrustLevelContract = "unverified" | "observed" | "verified_delivery" | "verified_signature" | "operator_attested";
 
 export type SignatureAlgorithmContract = "Ed25519";
+
+/** Sim mode's clock as the person reads it. */
+export type SimClockContract = {
+  /** The time runx takes as now: the due time it last moved to. */
+  readonly at: string;
+  /** Whether it holds there until the person answers what waits on them. */
+  readonly holding: boolean;
+};
 
 /** One skill a loop can call. */
 export type SkillContract = {

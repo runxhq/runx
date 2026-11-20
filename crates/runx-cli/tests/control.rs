@@ -593,3 +593,218 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
     assert!(!root.join("told.txt").exists());
     Ok(())
 }
+
+/// A loop that ticks every hour, asking nothing of the person.
+fn write_ticking_loop(root: &Path) -> TestResult {
+    let skill = root.join("skills/ticker");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: ticker\ndescription: Digests a word.\n---\n\nTicks.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  tick:\n    steps:\n      - id: tick\n        tool: data.digest\n        inputs: {value: tick}\n",
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/hourly.yaml"),
+        "calls: ./skills/ticker#tick\nbrief: Tick.\non: [{every: 1h}]\n",
+    )?;
+    Ok(())
+}
+
+/// What sim mode says of the clock, while the always-on runx is in it.
+fn sim_said(root: &Path) -> TestResult<Option<Value>> {
+    match fs::read(root.join("home/always-on/sim.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Watch the always-on's day until `done` holds of what sim mode says.
+fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResult<Value> {
+    let dir = root.join("home/always-on");
+    let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
+    let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
+    let mut client = PortClient::connect(port.parse()?, &token)?;
+    let changed = client.watch()?;
+    client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
+    loop {
+        if let Some(said) = sim_said(root)?
+            && done(&said)
+        {
+            return Ok(said);
+        }
+        changed
+            .recv()
+            .map_err(|_| "the server stopped telling what changed")?;
+    }
+}
+
+/// In sim mode nothing waits on the clock: each due time runs at once, in
+/// order, as now, so an hourly loop passes hours in moments, and every runx
+/// of the home reads the same time (contracts/sim-mode.md).
+#[test]
+fn sim_mode_takes_each_due_time_as_now_without_waiting() -> TestResult {
+    let root = temp_root("runx-sim");
+    fs::create_dir_all(&root)?;
+    write_ticking_loop(&root)?;
+    let started = runx(&root, &["start", "hourly"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let on = runx(&root, &["on", "--sim", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let ran = (|| -> TestResult<(i64, Value, String)> {
+        let first = sim_said(&root)?.ok_or("sim mode says where its clock stands")?;
+        let from = first["millis"].as_i64().ok_or("an instant")?;
+        let hours = 3 * 3_600_000;
+        let later = watch_sim(&root, |said| {
+            said["millis"].as_i64().is_some_and(|at| at >= from + hours)
+        })?;
+        let status = runx(&root, &["status"]).output()?;
+        Ok((
+            from,
+            later,
+            String::from_utf8_lossy(&status.stdout).into_owned(),
+        ))
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    let (from, later, status) = ran?;
+    assert_eq!(later["holding"], false, "{later}");
+    assert!(status.contains("in sim mode at "), "{status}");
+    // The ticker's runs read the time each was due as now.
+    let loops: Value = serde_json::from_slice(&runx(&root, &["loops", "--json"]).output()?.stdout)?;
+    let last = loops["loops"][0]["last"]["at"]
+        .as_str()
+        .ok_or_else(|| format!("the loop ran: {loops}"))?;
+    let last = chrono::DateTime::parse_from_rfc3339(last)?.timestamp_millis();
+    assert!(last >= from + 3 * 3_600_000, "{loops}");
+    // Off, sim mode says nothing, and the clock reads the wall again.
+    assert_eq!(sim_said(&root)?, None);
+    Ok(())
+}
+
+/// Sim mode holds while the person has something to answer: the clock
+/// stays where the request was asked, and an hourly loop beside it waits
+/// with it, until they answer.
+#[test]
+fn sim_mode_holds_while_the_person_has_something_to_answer() -> TestResult {
+    let root = temp_root("runx-sim-hold");
+    fs::create_dir_all(&root)?;
+    write_asking_loop(&root)?;
+    write_ticking_loop(&root)?;
+    for name in ["asking", "hourly"] {
+        let started = runx(&root, &["start", name]).output()?;
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+    }
+    let on = runx(&root, &["on", "--sim", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let held = (|| -> TestResult<(Value, String, Value)> {
+        let held = watch_sim(&root, |said| said["holding"] == true)?;
+        let status = runx(&root, &["status"]).output()?;
+        let still = sim_said(&root)?.ok_or("still in sim mode")?;
+        Ok((
+            held,
+            String::from_utf8_lossy(&status.stdout).into_owned(),
+            still,
+        ))
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    let (held, status, still) = held?;
+    assert!(status.contains("holding for your answer"), "{status}");
+    // Holding, the hourly loop never moved the clock past the request.
+    assert_eq!(still["millis"], held["millis"], "{still}");
+    assert!(!root.join("told.txt").exists());
+    Ok(())
+}
+
+/// A loop whose hourly wake ends asking the person to review, by a notice
+/// whose action is its `review` method.
+fn write_noting_loop(root: &Path) -> TestResult {
+    let skill = root.join("skills/noter");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: noter\ndescription: Asks for a review.\n---\n\nNotes.\n",
+    )?;
+    fs::write(
+        skill.join("noter.mjs"),
+        "export const cycle = () => ({ loop: { changed: true, notices: [{ text: \"Drafts wait.\", action: { method: \"review\", label: \"Review\" } }] } });\nexport const review = () => ({ reviewed: true });\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  cycle:\n    steps:\n      - id: cycle\n        tool: {module: noter.mjs, export: cycle}\n        outputs:\n          loop: {type: object}\n  review:\n    steps:\n      - id: review\n        tool: {module: noter.mjs, export: review}\n        outputs:\n          reviewed: {type: boolean}\n",
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/noting.yaml"),
+        "calls: ./skills/noter#cycle\nbrief: Ask for a review.\non: [{every: 1h}]\n",
+    )?;
+    Ok(())
+}
+
+/// A loop's latest notice with an action holds sim mode until the person
+/// acts on it, by running that action, as they would on reading it.
+#[test]
+fn sim_mode_holds_on_a_notice_until_the_person_runs_its_action() -> TestResult {
+    let root = temp_root("runx-sim-notice");
+    fs::create_dir_all(&root)?;
+    write_noting_loop(&root)?;
+    let started = runx(&root, &["start", "noting"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let on = runx(&root, &["on", "--sim", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let acted = (|| -> TestResult<(Value, Value, Value)> {
+        let held = watch_sim(&root, |said| said["holding"] == true)?;
+        let still = sim_said(&root)?.ok_or("still in sim mode")?;
+        let reviewed = runx(&root, &["run", "noting", "review", "--json"]).output()?;
+        assert!(
+            reviewed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reviewed.stderr)
+        );
+        let from = held["millis"].as_i64().ok_or("an instant")?;
+        let moved = watch_sim(&root, |said| {
+            said["millis"].as_i64().is_some_and(|at| at > from)
+        })?;
+        Ok((held, still, moved))
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    let (held, still, moved) = acted?;
+    // Held, the clock stayed where the notice was given.
+    assert_eq!(still["millis"], held["millis"], "{still}");
+    // Acted on, it moved to the loop's next wake.
+    assert!(
+        moved["millis"].as_i64() > held["millis"].as_i64(),
+        "{moved}"
+    );
+    Ok(())
+}

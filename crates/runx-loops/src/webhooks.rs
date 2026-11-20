@@ -4,8 +4,6 @@
 //! webhook's token is kept by its digest alone, and rotating it replaces the
 //! one before, so only the newest address is answered.
 
-use chrono::Utc;
-
 use crate::file::{LoopFile, LoopName, Trigger, digest};
 use crate::pass::stamp;
 use crate::records::{InboxEvent, RecordEvent};
@@ -82,7 +80,7 @@ impl Loops {
         let token = RecordEvent::Token {
             name: webhook.clone(),
             digest: token_digest.to_owned(),
-            at: stamp(Utc::now()),
+            at: stamp(crate::now()),
         };
         self.commit(name, &state, std::slice::from_ref(&token), None)?;
         Ok(webhook)

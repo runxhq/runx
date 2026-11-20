@@ -703,7 +703,7 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             )
         });
     let usage = UsageLedger::new(Arc::clone(evaluation.store));
-    let now = std::time::SystemTime::now()
+    let now = crate::time::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
     // The bounded evidence uses the act's sequence `use_key` takes for the

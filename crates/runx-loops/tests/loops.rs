@@ -297,6 +297,14 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
         until: start + Duration::days(1),
     };
     let (_, lanes) = schedule_lanes(&loops, "work", day)?;
+    // A wake that ran within its pass ends after it starts, never at once.
+    assert!(
+        lanes.iter().flat_map(|lane| &lane.wakes).any(|wake| wake
+            .ended
+            .as_ref()
+            .is_some_and(|ended| ended.at.as_str() > wake.started.as_str())),
+        "{lanes:?}"
+    );
     let acme_lane = lanes
         .iter()
         .find(|lane| lane.name.as_str() == "acme")

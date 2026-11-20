@@ -27,6 +27,10 @@ fn main() -> ExitCode {
         Ok(workspace) => workspace,
         Err(exit_code) => return exit_code,
     };
+    // In sim mode, this runx's clock stands where the always-on runx's does.
+    if let Some(workspace) = workspace.as_ref() {
+        runx_cli::always_on::follow_sim(workspace);
+    }
     let action = match workspace.as_ref() {
         Some(workspace) => runx_cli::router::route_args_with_workspace(args, workspace),
         None => runx_cli::router::route_args(args),

@@ -48,6 +48,20 @@ pub struct RunxStatus {
     pub since: Option<String>,
     /// Whether it comes on when the person logs in.
     pub at_login: bool,
+    /// In sim mode, where its clock stands and whether it holds for the
+    /// person (contracts/sim-mode.md); absent on the wall clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sim: Option<SimClock>,
+}
+
+/// Sim mode's clock as the person reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SimClock {
+    /// The time runx takes as now: the due time it last moved to.
+    pub at: NonEmptyString,
+    /// Whether it holds there until the person answers what waits on them.
+    pub holding: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

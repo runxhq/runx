@@ -1,4 +1,38 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Where runx's clock stands in sim mode (contracts/sim-mode.md), in
+/// milliseconds since the epoch; `i64::MIN` while it reads the wall clock.
+static STANDS_AT: AtomicI64 = AtomicI64::new(i64::MIN);
+
+/// Stand runx's clock at `millis` since the epoch, as an instance in sim mode
+/// does at each due time; none returns it to the wall clock. Every time runx
+/// observes, a run's events, receipts, admission and a store's commits,
+/// then reads that instant. Elapsed time and timeouts stay on the real clock.
+pub fn stand_at(millis: Option<i64>) {
+    STANDS_AT.store(millis.unwrap_or(i64::MIN), Ordering::SeqCst);
+}
+
+/// The instant runx's clock stands at in sim mode, if it does.
+#[must_use]
+pub fn standing() -> Option<i64> {
+    let at = STANDS_AT.load(Ordering::SeqCst);
+    (at != i64::MIN).then_some(at)
+}
+
+/// The time now as runx observes it: the wall clock, or in sim mode the
+/// instant its clock stands at. A provider's signature or an HTTP wait needs
+/// the real time, and reads the wall clock itself.
+#[must_use]
+pub fn now() -> SystemTime {
+    match standing() {
+        Some(millis) => u64::try_from(millis)
+            .ok()
+            .and_then(|millis| UNIX_EPOCH.checked_add(Duration::from_millis(millis)))
+            .unwrap_or(UNIX_EPOCH),
+        None => SystemTime::now(),
+    }
+}
 
 /// Deterministic fixture timestamp for test and oracle callers that must
 /// keep receipt content stable. Live runtime paths should call [`now_iso8601`].
@@ -10,10 +44,12 @@ pub fn now_iso8601() -> String {
 
 /// The milliseconds since the epoch now.
 pub(crate) fn now_millis() -> i64 {
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+    standing().unwrap_or_else(|| {
+        let duration = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+    })
 }
 
 /// The milliseconds since the epoch an RFC 3339 time `at` names; none for

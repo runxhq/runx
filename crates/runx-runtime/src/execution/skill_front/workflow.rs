@@ -390,7 +390,7 @@ impl BoundRun {
                         retry_after_seconds: 300,
                         resend,
                     },
-                    std::time::SystemTime::now(),
+                    crate::time::now(),
                 )?;
                 self.paused(&log)
             }

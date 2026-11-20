@@ -230,15 +230,16 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "on",
-        top_level_usage: &["runx on [--at-login|--not-at-login]|off|status"],
+        top_level_usage: &["runx on [--sim] [--at-login|--not-at-login]|off|status"],
         usage: &[
-            "runx on [--at-login|--not-at-login]",
+            "runx on [--sim] [--at-login|--not-at-login]",
             "runx off",
             "runx status",
         ],
         notes: &[
             "`on` starts the always-on runx in the background: one per runx home, running every started loop's wakes as they come due, and nothing else while it sleeps. A sleeping or switched-off machine runs nothing; when it's back, what came due runs once, marked late. `off` stops it: no loop claims a wake after it, and a wake still running gets thirty seconds to reach its end, else it's taken up from its record when runx is next on. `status` says whether it's on.",
             "The first `on` at a terminal asks whether runx comes on when you log in, and keeps the answer. `--at-login` says yes outright: it writes a launchd agent on macOS, or an enabled systemd user unit on Linux, that starts this runx for this home at login and never restarts it, so `off` stays off until you next log in. `--not-at-login` takes it away.",
+            "`--sim` runs it in sim mode, to rehearse loops: nothing waits on the clock. It takes the earliest time anything is due as now, runs what's due then, and moves on to the next, one at a time and in order, and each run reads the time it was due as now. It holds while you have something to answer, a request or a proposal, and your answer releases it. Every runx of this home reads the same time while it's in sim mode, and `status` says where it stands. A loop that never asks you anything runs forward until `off`.",
             "While it's on, runx keeps the configured local model up when `runx config set serve \"<command>\"` names the command that serves it: it asks the model for one token on start and every five minutes, starts the command when nothing answers, and starts it again when its own process fails. A model another process serves is never runx's to restart; `status` says how it stands.",
         ],
         options: &[],

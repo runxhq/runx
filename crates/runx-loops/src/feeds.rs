@@ -7,7 +7,6 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use runx_contracts::JsonValue;
 use runx_runtime::FeedRead;
 
@@ -97,7 +96,7 @@ impl Loops {
     pub fn poll(&self, name: &LoopName, feed: &Feed, wait: Duration) -> Result<Polled, LoopError> {
         let polled = self.read_page(name, feed, wait);
         let key = feed.key();
-        let at = stamp(Utc::now());
+        let at = stamp(crate::now());
         let said = self.read(name).ok().and_then(|state| {
             state
                 .feeds_failing
@@ -136,7 +135,7 @@ impl Loops {
             .transpose()
             .map_err(|error| LoopError::json("a feed's cursor", &error))?;
         let authority = self
-            .authority(&file, 0, Utc::now())
+            .authority(&file, 0, crate::now())
             .map_err(LoopError::Refused)?;
         let page = self
             .orchestrator
@@ -198,7 +197,7 @@ impl Loops {
             RecordEvent::Cursor {
                 feed: key,
                 cursor,
-                at: stamp(Utc::now()),
+                at: stamp(crate::now()),
             },
         )
     }

@@ -68,6 +68,8 @@ pub use process::detached::{
     ProcessError, SUPERVISOR_FLAG, list_processes, read_process, stop_process, supervise_from_args,
 };
 pub use time::now_iso8601;
+/// runx's clock, which sim mode stands at each due time.
+pub use time::{now as clock_now, stand_at as stand_clock_at, standing as clock_standing};
 pub mod saved_authorities;
 /// A scripted model for the drive's tests and probes. Only tests and
 /// benches enable `scripted-model`, so no build that ships has it.

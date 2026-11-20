@@ -12314,6 +12314,10 @@ export const runxSchemaArtifacts = {
             "minimum": 0,
             "type": "integer"
           },
+          "sim": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SimClock",
+            "description": "In sim mode, where its clock stands and whether it holds for the person (contracts/sim-mode.md); absent on the wall clock."
+          },
           "since": {
             "description": "Since when it's been on.",
             "type": "string"
@@ -12761,6 +12765,27 @@ export const runxSchemaArtifacts = {
         ],
         "title": "SignatureAlgorithm",
         "type": "string"
+      },
+      "SimClock": {
+        "additionalProperties": false,
+        "description": "Sim mode's clock as the person reads it.",
+        "properties": {
+          "at": {
+            "description": "The time runx takes as now: the due time it last moved to.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "holding": {
+            "description": "Whether it holds there until the person answers what waits on them.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "holding"
+        ],
+        "title": "SimClock",
+        "type": "object"
       },
       "Skill": {
         "additionalProperties": false,

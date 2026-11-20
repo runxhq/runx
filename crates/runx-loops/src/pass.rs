@@ -117,7 +117,12 @@ impl Loops {
         let valid = self.take_revision(name, now)?;
         let mut state = self.read(name)?;
         // A stopped or paused loop still settles what its runs finish with.
-        self.settle_live(name, &mut state, now, &mut passed)?;
+        self.settle_live(
+            name,
+            &mut state,
+            (now, chrono::Duration::zero()),
+            &mut passed,
+        )?;
         self.settle_people(name, &mut state, now, &mut passed)?;
         // A file that doesn't validate starts nothing until it does: no wake
         // runs on the revision before it as if nothing were wrong.
@@ -483,9 +488,13 @@ impl Loops {
         };
         let scope = StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?;
         let version = state.version;
+        let began = std::time::Instant::now();
         let started =
             self.orchestrator
                 .run_claimed(&request, Some(&bound.method), (claim, Some(scope)));
+        // How long it ran, on the real clock, so a wake that ends in this
+        // pass ends when it did, not when the pass began.
+        let ran = chrono::Duration::from_std(began.elapsed()).unwrap_or(chrono::Duration::zero());
         *state = self.read(name)?;
         let ours = state.live.as_ref().is_some_and(|live| live.run == run);
         match started {
@@ -500,7 +509,7 @@ impl Loops {
             _ => {}
         }
         passed.woke = Some(run);
-        self.settle_live(name, state, now, passed)
+        self.settle_live(name, state, (now, ran), passed)
     }
 
     /// Record that the loop couldn't run, and when it's tried again.
@@ -533,11 +542,13 @@ impl Loops {
 
     /// Judge the live wake, drive it on when its time came, a model's turn
     /// waits or its process died, and settle it when it ended.
+    /// `now` is the pass's; `ran` how long a wake this pass started ran, so
+    /// its end is recorded when it was, and nothing else moves with it.
     fn settle_live(
         &self,
         name: &LoopName,
         state: &mut LoopState,
-        now: DateTime<Utc>,
+        (now, ran): (DateTime<Utc>, chrono::Duration),
         passed: &mut Passed,
     ) -> Result<(), LoopError> {
         let Some(live) = state.live.clone() else {
@@ -599,7 +610,7 @@ impl Loops {
                         }
                         _ => None,
                     },
-                    at: stamp(now),
+                    at: stamp(now + ran),
                 }];
                 let pause = match &ending {
                     Ending::Refused { reason, .. } => {
