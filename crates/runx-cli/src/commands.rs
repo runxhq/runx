@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 use runx_contracts::schema::RunxSchema;
 use runx_contracts::views::Position;
-use runx_contracts::{Actor, Answerers, ResumeDocument};
+use runx_contracts::{Actor, Answerers, JsonObject, JsonValue, ResumeDocument};
 use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest};
@@ -17,6 +17,9 @@ use serde_json::{Map, Value};
 /// One command, as its tool takes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Command {
+    LoopNew(NewArgs),
+    LoopEdit(EditArgs),
+    LoopRemove(LoopArgs),
     LoopStart(LoopArgs),
     LoopStop(StopArgs),
     LoopRunNow(LoopArgs),
@@ -76,6 +79,38 @@ pub(crate) struct DeclineArgs {
     pub why: Option<String>,
 }
 
+/// A new loop: its name, the method it calls, `<skill>#<method>`, its brief,
+/// its inputs, and what wakes it, each as a loop file writes it, such as
+/// `{every: 1d}`.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NewArgs {
+    #[serde(rename = "loop")]
+    pub name: String,
+    pub calls: String,
+    pub brief: String,
+    #[serde(default)]
+    pub inputs: JsonObject,
+    pub on: Vec<JsonValue>,
+}
+
+/// An edit of a loop's file as the person read it: its brief, inputs or
+/// wakes, each when given. `revision` is the file's as the loop view's
+/// `written` showed it.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditArgs {
+    #[serde(rename = "loop")]
+    pub name: String,
+    pub revision: String,
+    #[serde(default)]
+    pub brief: Option<String>,
+    #[serde(default)]
+    pub inputs: Option<JsonObject>,
+    #[serde(default)]
+    pub on: Option<Vec<JsonValue>>,
+}
+
 /// Answers to what a paused run waits on, as a resume document holds them:
 /// each bound to the digest of the request it answers.
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
@@ -95,6 +130,21 @@ pub(crate) struct SeenArgs {
 /// Each tool: its name, what it does, and the schema of its arguments.
 pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
     vec![
+        (
+            "loop_new",
+            "Make a loop: its file written, not started.",
+            NewArgs::accepted_schema(),
+        ),
+        (
+            "loop_edit",
+            "Edit a loop's brief, inputs or wakes, as its file was read.",
+            EditArgs::accepted_schema(),
+        ),
+        (
+            "loop_remove",
+            "Remove a loop: stopped, and its file deleted. Its record stays.",
+            LoopArgs::accepted_schema(),
+        ),
         (
             "loop_start",
             "Start a loop, on its file as written now.",
@@ -158,6 +208,9 @@ impl Command {
     /// The tool that gives it.
     pub(crate) const fn tool(&self) -> &'static str {
         match self {
+            Self::LoopNew(_) => "loop_new",
+            Self::LoopEdit(_) => "loop_edit",
+            Self::LoopRemove(_) => "loop_remove",
             Self::LoopStart(_) => "loop_start",
             Self::LoopStop(_) => "loop_stop",
             Self::LoopRunNow(_) => "loop_run_now",
@@ -192,6 +245,45 @@ pub(crate) fn execute(
     let fail = |error: runx_loops::LoopError| error.to_string();
     let mut drive = None;
     let said = match command {
+        Command::LoopNew(NewArgs {
+            name,
+            calls,
+            brief,
+            inputs,
+            on,
+        }) => {
+            person()?;
+            let name = loop_name(name)?;
+            loops
+                .create(&name, calls, brief, inputs.clone(), on.clone())
+                .map_err(fail)?;
+            format!("made {name}, not started")
+        }
+        Command::LoopEdit(EditArgs {
+            name,
+            revision,
+            brief,
+            inputs,
+            on,
+        }) => {
+            person()?;
+            let name = loop_name(name)?;
+            let revision = loops
+                .edit(
+                    &name,
+                    revision,
+                    brief.as_deref(),
+                    inputs.clone(),
+                    on.clone(),
+                )
+                .map_err(fail)?;
+            format!("edited {name}, now at {revision}")
+        }
+        Command::LoopRemove(LoopArgs { name }) => {
+            let name = loop_name(name)?;
+            loops.remove(&name, &person()?, now).map_err(fail)?;
+            format!("removed {name}; its record stays")
+        }
         Command::LoopStart(LoopArgs { name }) => {
             let name = loop_name(name)?;
             loops.start(&name, &person()?, now).map_err(fail)?;
@@ -325,6 +417,9 @@ pub(crate) fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Com
         serde_json::from_value(Value::Object(arguments)).map_err(|error| format!("{tool}: {error}"))
     }
     Ok(match tool {
+        "loop_new" => Command::LoopNew(args(tool, arguments)?),
+        "loop_edit" => Command::LoopEdit(args(tool, arguments)?),
+        "loop_remove" => Command::LoopRemove(args(tool, arguments)?),
         "loop_start" => Command::LoopStart(args(tool, arguments)?),
         "loop_stop" => Command::LoopStop(args(tool, arguments)?),
         "loop_run_now" => Command::LoopRunNow(args(tool, arguments)?),

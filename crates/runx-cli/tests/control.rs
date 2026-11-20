@@ -287,6 +287,17 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
             .await?,
     )?;
     assert_eq!(looped[0]["summary"]["live"]["run"], run.as_str());
+    // The loop's file as written, which an edit names by its revision.
+    assert_eq!(
+        looped[0]["written"]["calls"], "./skills/asker#write",
+        "{}",
+        looped[0]
+    );
+    assert!(
+        looped[0]["written"]["revision"].is_string(),
+        "{}",
+        looped[0]
+    );
     let ran = documents(
         &client
             .read_resource(ReadResourceRequestParams::new(format!(
@@ -429,6 +440,24 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
         format!("{refused:?}").contains("a person's to give"),
         "{refused:?}"
     );
+    // Making a loop is a person's act too.
+    let made = client
+        .call_tool(
+            CallToolRequestParams::new("loop_new").with_arguments(serde_json::from_value(json!({
+                "workspace": workspace,
+                "loop": "another",
+                "calls": "./skills/asker#write",
+                "brief": "Write it again.",
+                "on": [{"every": "1d"}],
+            }))?),
+        )
+        .await?;
+    assert_eq!(made.is_error, Some(true), "{made:?}");
+    assert!(
+        format!("{made:?}").contains("a person's to give"),
+        "{made:?}"
+    );
+    assert!(!root.join("loops/another.yaml").exists());
     let digest = waiting["requests"][0]["waited"]["request_digest"].clone();
     let address = waiting["requests"][0]["waited"]["address"]
         .as_str()

@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use runx_contracts::views::{
     Failing, FailingWhat, FeedRead, HostStatus, LastRun, LiveRun, LoopAction, LoopFileView,
     LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView,
-    LoopsViewSchema, OpenRun, Position, Trigger, WaitsOn, Webhook,
+    LoopsViewSchema, OpenRun, Position, Trigger, WaitsOn, Webhook, WrittenLoopFile,
 };
 use runx_contracts::{JsonObject, loops::Ending};
 use serde::{Deserialize, Serialize};
@@ -112,6 +112,7 @@ pub fn loop_view(
             .as_ref()
             .map(|file| file_view(file, &state))
             .transpose()?,
+        written: loops.written_file(name)?.map(written_view),
         answered_through: state.position,
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
@@ -384,4 +385,25 @@ pub(crate) fn run_line(
             .map_err(|error| LoopError::Runtime(error.to_string()))?
             .line(),
     )
+}
+
+/// A loop's file as written now, in its own words.
+fn written_view(written: crate::WrittenFile) -> WrittenLoopFile {
+    let field = |key: &str| written.document.get(key);
+    let text = |key: &str| {
+        field(key)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    };
+    WrittenLoopFile {
+        revision: written.revision.as_str().into(),
+        calls: text("calls"),
+        brief: text("brief"),
+        inputs: field("inputs")
+            .and_then(|inputs| serde_json::from_value(inputs.clone()).ok())
+            .unwrap_or_default(),
+        on: field("on")
+            .and_then(|on| serde_json::from_value(on.clone()).ok())
+            .unwrap_or_default(),
+    }
 }

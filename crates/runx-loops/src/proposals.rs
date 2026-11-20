@@ -64,15 +64,15 @@ struct Change {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewLoop {
-    calls: String,
-    name: String,
-    brief: String,
+pub(crate) struct NewLoop {
+    pub(crate) calls: String,
+    pub(crate) name: String,
+    pub(crate) brief: String,
     #[serde(default)]
-    inputs: JsonObject,
+    pub(crate) inputs: JsonObject,
     #[serde(default)]
-    on: Vec<JsonValue>,
-    why: String,
+    pub(crate) on: Vec<JsonValue>,
+    pub(crate) why: String,
 }
 
 const fn yes() -> bool {
@@ -279,7 +279,7 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), S
 
 /// A new loop's file validates, names no authority or policy, and takes a
 /// name no loop here has.
-fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), String> {
+pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), String> {
     let name = LoopName::new(&new.name).map_err(|error| error.to_string())?;
     if name.path(loops.cwd()).exists()
         || loops
@@ -296,7 +296,7 @@ fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), String> {
         .map_err(|why| format!("its inputs don't validate: {why}"))
 }
 
-fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<Vec<u8>, String> {
+pub(crate) fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<Vec<u8>, String> {
     let mut written = Map::new();
     written.insert("calls".to_owned(), Value::String(new.calls.clone()));
     written.insert("brief".to_owned(), Value::String(new.brief.clone()));

@@ -1973,6 +1973,8 @@ export type LoopViewContract = {
   readonly summary: LoopSummaryContract;
   /** The workspace's id, which runx minted for it. */
   readonly workspace: string;
+  /** Its file as written now, which an edit names by its revision; absent when it has none. */
+  readonly written?: WrittenLoopFileContract;
 };
 
 export type LoopViewSchemaContract = "runx.loop.v1";
@@ -5112,6 +5114,19 @@ export type WorkProposalContract = {
 
 /** Where the work stands after the run: done, waiting on a follow-up, or held. */
 export type WorkStateContract = "satisfied" | "follow_up" | "held";
+
+/** A loop's file as written now: what a person edits, in its own words. */
+export type WrittenLoopFileContract = {
+  readonly brief?: string;
+  readonly calls?: string;
+  readonly inputs?: {
+    readonly [key: string]: unknown;
+  };
+  /** What wakes it, each as the file writes it. */
+  readonly on?: readonly unknown[];
+  /** The digest of its bytes: an edit names it, and is refused once the file has changed. */
+  readonly revision: string;
+};
 
 export type X402PaymentPayloadContract = {
   readonly accepted: X402PaymentRequirementsContract;

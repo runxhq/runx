@@ -112,6 +112,14 @@ whether it can move money (it calls an operation that declares an amount).
 Reading it fetches nothing and writes nowhere: the skills runx bundles are
 weighed once a process, in a scratch home of runx's own.
 
+The tools are the same commands the CLI gives, plus three for a person who
+manages loops away from an editor: `loop_new` writes a new loop's file, not
+started, under the checks a proposed new loop meets; `loop_edit` changes a
+loop's brief, inputs or wakes, naming the revision of the file it read (the
+loop view's `written.revision`), and is refused once the file has changed;
+`loop_remove` stops a loop and deletes its file, and its record stays. Each
+is a person's to give.
+
 `runx://memory` reads the entries the memory runx bundles keeps, from the
 private store each served workspace's runs write to, as a call there would
 reach it. A store kept on a server, which only a run's call reaches with its

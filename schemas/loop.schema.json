@@ -43,6 +43,10 @@
       "description": "The workspace's id, which runx minted for it.",
       "minLength": 1,
       "type": "string"
+    },
+    "written": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WrittenLoopFile",
+      "description": "Its file as written now, which an edit names by its revision; absent when it has none."
     }
   },
   "required": [

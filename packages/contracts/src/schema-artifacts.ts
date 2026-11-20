@@ -14780,6 +14780,39 @@ export const runxSchemaArtifacts = {
         ],
         "title": "WorkState",
         "type": "string"
+      },
+      "WrittenLoopFile": {
+        "additionalProperties": false,
+        "description": "A loop's file as written now: what a person edits, in its own words.",
+        "properties": {
+          "brief": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {},
+            "minProperties": 1,
+            "type": "object"
+          },
+          "on": {
+            "description": "What wakes it, each as the file writes it.",
+            "items": {},
+            "minItems": 1,
+            "type": "array"
+          },
+          "revision": {
+            "description": "The digest of its bytes: an edit names it, and is refused once the file has changed.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "WrittenLoopFile",
+        "type": "object"
       }
     },
     "$id": "https://schemas.runx.ai/runx/definitions/v1.json",
@@ -15546,6 +15579,10 @@ export const runxSchemaArtifacts = {
         "description": "The workspace's id, which runx minted for it.",
         "minLength": 1,
         "type": "string"
+      },
+      "written": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WrittenLoopFile",
+        "description": "Its file as written now, which an edit names by its revision; absent when it has none."
       }
     },
     "required": [

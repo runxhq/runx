@@ -1,0 +1,163 @@
+//! A person's own changes to a loop's file, made through runx rather than in
+//! an editor: a new loop, an edit of its brief, inputs or wakes, and its
+//! removal. Each is the person's act, so only a person's channel gives it,
+//! and each writes the file whole or not at all. A run never changes its
+//! loop this way: it proposes.
+
+use chrono::{DateTime, Utc};
+use runx_contracts::{Actor, JsonObject, JsonValue};
+use serde_json::Value;
+
+use crate::file::digest;
+use crate::proposals::{NewLoop, check_new_loop, new_loop_bytes};
+use crate::state::Status;
+use crate::{LoopError, LoopFile, LoopName, Loops};
+
+/// A loop's file as written now: the revision an edit names, and the
+/// document it reads as.
+pub struct WrittenFile {
+    pub revision: String,
+    pub document: Value,
+}
+
+impl Loops {
+    /// Loop `name`'s file as written now, when it has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the file couldn't be read, or isn't a YAML document.
+    pub fn written_file(&self, name: &LoopName) -> Result<Option<WrittenFile>, LoopError> {
+        let path = name.path(self.cwd());
+        let bytes = match std::fs::read_to_string(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(LoopError::io(format!("reading {}", path.display()), error));
+            }
+        };
+        let document = runx_parser::parse_yaml_document(&bytes)
+            .map_err(|error| LoopError::Invalid(format!("the loop file: {error}")))?;
+        Ok(Some(WrittenFile {
+            revision: digest(bytes.as_bytes()),
+            document,
+        }))
+    }
+
+    /// A person makes loop `name`, calling `calls` on `on` with `inputs`, its
+    /// file written and the loop not started. The same checks hold as for a
+    /// new loop a run proposes: the name is free, the file reads, and the
+    /// inputs fit the method.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it was refused, or the file couldn't be written.
+    pub fn create(
+        &self,
+        name: &LoopName,
+        calls: &str,
+        brief: &str,
+        inputs: JsonObject,
+        on: Vec<JsonValue>,
+    ) -> Result<(), LoopError> {
+        let new = NewLoop {
+            calls: calls.to_owned(),
+            name: name.as_str().to_owned(),
+            brief: brief.to_owned(),
+            inputs,
+            on,
+            why: String::new(),
+        };
+        check_new_loop(self, &new).map_err(LoopError::Refused)?;
+        let bytes = new_loop_bytes(&new, None).map_err(LoopError::Invalid)?;
+        self.write_whole(name, &bytes)
+    }
+
+    /// A person edits loop `name`'s file as they read it at `revision`: its
+    /// brief, inputs or wakes, each when given. Whatever else the file says
+    /// stands. A file changed since they read it is refused, so no edit
+    /// undoes one they didn't see.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it was refused, or the file couldn't be written.
+    pub fn edit(
+        &self,
+        name: &LoopName,
+        revision: &str,
+        brief: Option<&str>,
+        inputs: Option<JsonObject>,
+        on: Option<Vec<JsonValue>>,
+    ) -> Result<String, LoopError> {
+        let Some(WrittenFile {
+            revision: current,
+            mut document,
+        }) = self.written_file(name)?
+        else {
+            return Err(LoopError::Refused(format!("loop {name} has no file")));
+        };
+        if current != revision {
+            return Err(LoopError::Refused(format!(
+                "loop {name}'s file changed since it was read: read it again, and edit it as it is"
+            )));
+        }
+        let Some(map) = document.as_object_mut() else {
+            return Err(LoopError::Invalid("the loop file isn't a map".to_owned()));
+        };
+        let mut set = |field: &str, value: Value| {
+            map.insert(field.to_owned(), value);
+        };
+        if let Some(brief) = brief {
+            set("brief", Value::String(brief.to_owned()));
+        }
+        if let Some(inputs) = inputs {
+            set("inputs", json(&inputs)?);
+        }
+        if let Some(on) = on {
+            set("on", json(&on)?);
+        }
+        let next = runx_parser::write_yaml_document(&document)
+            .map_err(|error| LoopError::Invalid(error.to_string()))?;
+        let file = LoopFile::parse(next.as_bytes())?;
+        let skill = self.skill_path(&file.calls).map_err(LoopError::Refused)?;
+        let inputs = serde_json::from_value::<JsonObject>(Value::Object(file.inputs.clone()))
+            .map_err(|_| LoopError::Invalid("inputs aren't a map".to_owned()))?;
+        runx_runtime::check_method_inputs(&skill, &file.calls.method, &inputs)
+            .map_err(|why| LoopError::Refused(format!("its inputs don't validate: {why}")))?;
+        self.write_whole(name, next.as_bytes())?;
+        Ok(digest(next.as_bytes()))
+    }
+
+    /// A person removes loop `name`: stopped first when it runs, then its
+    /// file deleted. Its record stays, so its runs and what they did can
+    /// still be read.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't be stopped, or its file couldn't be deleted.
+    pub fn remove(&self, name: &LoopName, by: &Actor, now: DateTime<Utc>) -> Result<(), LoopError> {
+        if self.state(name)?.status == Status::Running {
+            self.stop(name, by, "the person removed it", now)?;
+        }
+        let path = name.path(self.cwd());
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(LoopError::io(format!("deleting {}", path.display()), error)),
+        }
+    }
+
+    /// Write loop `name`'s file, whole or not at all.
+    fn write_whole(&self, name: &LoopName, bytes: &[u8]) -> Result<(), LoopError> {
+        let path = name.path(self.cwd());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| LoopError::io("making loops/", error))?;
+        }
+        runx_runtime::durable::replace_file(&path, bytes)
+            .map_err(|error| LoopError::io(format!("writing {}", path.display()), error))
+    }
+}
+
+fn json<T: serde::Serialize>(written: &T) -> Result<Value, LoopError> {
+    serde_json::to_value(written).map_err(|error| LoopError::Invalid(error.to_string()))
+}

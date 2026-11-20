@@ -49,6 +49,10 @@ pub struct LoopView {
     /// The file it runs; absent when it runs none that validates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<LoopFileView>,
+    /// Its file as written now, which an edit names by its revision; absent
+    /// when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<WrittenLoopFile>,
     /// The inbox position it has answered for.
     pub answered_through: u64,
     /// A revision of its file that widens what it may do, waiting for a
@@ -250,6 +254,24 @@ pub struct LoopFileView {
     /// The saved authority its runs act under, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
+}
+
+/// A loop's file as written now: what a person edits, in its own words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WrittenLoopFile {
+    /// The digest of its bytes: an edit names it, and is refused once the
+    /// file has changed.
+    pub revision: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: JsonObject,
+    /// What wakes it, each as the file writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<crate::JsonValue>,
 }
 
 /// One thing that wakes a loop, and how far its events are taken.

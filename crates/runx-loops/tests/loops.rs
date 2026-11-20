@@ -1143,3 +1143,62 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
     );
     Ok(())
 }
+
+#[test]
+fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_changed_is_refused()
+-> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let acme = LoopName::new("acme")?;
+    let inputs = |label: &str| -> TestResult<runx_contracts::JsonObject> {
+        Ok(serde_json::from_value(
+            serde_json::json!({ "label": label }),
+        )?)
+    };
+    let on = vec![serde_json::from_value(serde_json::json!({"every": "1d"}))?];
+    // Inputs the method doesn't take are refused before anything's written.
+    let unfit: runx_contracts::JsonObject =
+        serde_json::from_value(serde_json::json!({"colour": "red"}))?;
+    assert!(
+        loops
+            .create(
+                &acme,
+                "./skills/ticker#tick",
+                "Count Acme's ticks.",
+                unfit,
+                on.clone()
+            )
+            .is_err()
+    );
+    assert!(!root.join("loops/acme.yaml").exists());
+    loops.create(
+        &acme,
+        "./skills/ticker#tick",
+        "Count Acme's ticks.",
+        inputs("acme")?,
+        on.clone(),
+    )?;
+    assert!(
+        loops
+            .create(&acme, "./skills/ticker#tick", "Again.", inputs("acme")?, on)
+            .is_err(),
+        "a name already taken is refused"
+    );
+    let read = loops.written_file(&acme)?.ok_or("acme's file")?;
+    let edited = loops.edit(&acme, &read.revision, Some("Count every tick."), None, None)?;
+    let file = loops.written_file(&acme)?.ok_or("acme's file")?;
+    assert_eq!(file.revision, edited);
+    assert_eq!(file.document["brief"], "Count every tick.");
+    assert_eq!(file.document["inputs"]["label"], "acme");
+    // An edit of the file as it was before that one is refused.
+    let stale = loops.edit(&acme, &read.revision, Some("Count nothing."), None, None);
+    assert!(stale.is_err(), "{stale:?}");
+    loops.start(&acme, &kam(), at("2026-11-17T00:00:00Z")?)?;
+    loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
+    assert!(!root.join("loops/acme.yaml").exists());
+    // Its record stays, stopped.
+    assert!(matches!(loops.state(&acme)?.status, Status::Stopped { .. }));
+    Ok(())
+}
