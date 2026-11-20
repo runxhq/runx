@@ -266,6 +266,10 @@ pub enum KernelStoreError {
         "kernel store at {path} is from an earlier runx, which this one doesn't read; move it aside to start a new store"
     )]
     BeforeThisRunx { path: PathBuf },
+    #[error(
+        "kernel store at {path} is kept by a later runx, which this one can't read; run that runx, or move the store aside"
+    )]
+    AfterThisRunx { path: PathBuf },
     #[error("kernel store at {path} failed while {operation}: {source}")]
     Database {
         path: PathBuf,

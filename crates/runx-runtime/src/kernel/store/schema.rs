@@ -79,19 +79,8 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(database("reading the schema version"))?;
-    match (application_id, version) {
-        (APPLICATION_ID, SCHEMA_VERSION) => {}
-        (APPLICATION_ID, 1..=3) => {
-            return Err(KernelStoreError::BeforeThisRunx {
-                path: path.to_path_buf(),
-            });
-        }
-        (0, 0) => initialize(&mut connection, path)?,
-        _ => {
-            return Err(KernelStoreError::Foreign {
-                path: path.to_path_buf(),
-            });
-        }
+    if !marked(path, application_id, version)? {
+        initialize(&mut connection, path)?;
     }
     connection
         .pragma_update(None, "journal_mode", "WAL")
@@ -103,6 +92,20 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
         .map_err(database("requiring durable commits"))?;
     crate::durable::sync_in_full(&connection).map_err(database("syncing in full"))?;
     Ok(connection)
+}
+
+/// Whether the database at `path` is this runx's store, by its marks: true
+/// for one it reads, false for an empty database it initializes, and why it
+/// refuses any other.
+fn marked(path: &Path, application_id: i64, version: i64) -> Result<bool, KernelStoreError> {
+    let path = path.to_path_buf();
+    match (application_id, version) {
+        (APPLICATION_ID, SCHEMA_VERSION) => Ok(true),
+        (APPLICATION_ID, ..SCHEMA_VERSION) => Err(KernelStoreError::BeforeThisRunx { path }),
+        (APPLICATION_ID, _) => Err(KernelStoreError::AfterThisRunx { path }),
+        (0, 0) => Ok(false),
+        _ => Err(KernelStoreError::Foreign { path }),
+    }
 }
 
 fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStoreError> {
@@ -127,8 +130,13 @@ fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStor
     let application_id: i64 = transaction
         .pragma_query_value(None, "application_id", |row| row.get(0))
         .map_err(database("rechecking the application id"))?;
-    if application_id == APPLICATION_ID {
-        // Another process initialized it while this one waited for the lock.
+    if application_id != 0 {
+        // Another process initialized it while this one waited for the lock:
+        // this runx reads it only as it reads any store it opens.
+        let version: i64 = transaction
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(database("rechecking the schema version"))?;
+        marked(path, application_id, version)?;
         return transaction
             .commit()
             .map_err(database("closing initialization"));
@@ -170,4 +178,35 @@ fn restrict(path: &Path) -> Result<(), KernelStoreError> {
 #[cfg(not(unix))]
 fn restrict(_path: &Path) -> Result<(), KernelStoreError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// An opener that found the database empty and waited while another
+    /// runx initialized it reads that runx's marks before it goes on, and
+    /// refuses a store a later runx keeps.
+    #[test]
+    fn an_opener_that_waited_out_another_runxs_initialization_refuses_its_later_store() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite");
+        let mut late = Connection::open(&path).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch(SCHEMA).unwrap();
+        other
+            .pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        other
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(other);
+        let refused = initialize(&mut late, &path).unwrap_err();
+        assert!(
+            matches!(refused, KernelStoreError::AfterThisRunx { .. }),
+            "{refused}"
+        );
+    }
 }
