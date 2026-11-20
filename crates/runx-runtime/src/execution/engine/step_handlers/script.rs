@@ -256,14 +256,11 @@ where
     // array's item by item. It's given before any recorded call goes
     // further, since a call may name what it was given.
     let (given, references) = ledger.give(inputs)?;
-    // Calls that wait on a person, a child or a time, by position. A waiting
-    // call never stops the others: the step holds only once none can go
-    // further. A wait this drive reaches at or after its `until` settles.
-    let mut waiting = further_open_calls(ledger, host, now()?)?;
     // A pass that executes apart from the driver goes on only in the child
     // run its act is in: the script itself goes no further, and the step
     // stands as its record has it.
     if host.executes() {
+        let waiting = further_open_calls(ledger, host, now()?)?;
         let Some((position, requests)) = waiting.into_iter().next() else {
             return Err(RuntimeError::EngineInvariant {
                 context: "executing apart from the driver",
@@ -272,6 +269,16 @@ where
         };
         return Err(waiting_on(step_id, position, requests));
     }
+    // Calls that wait on a person, a child or a time, by position. A waiting
+    // call never stops the others: the step holds only once none can go
+    // further. The calls its record holds open go further only once the
+    // script, replayed against its record, has made each again, so a replay
+    // that differs moves nothing it recorded (run-across-upgrades §3).
+    let mut waiting = Vec::new();
+    let mut open = Some(now()?);
+    // What going further settled, which the script is given with the rest
+    // of the pass that replayed it.
+    let mut advanced = Vec::new();
     let mut settled = settlements(ledger, ledger.recorded()?)?;
     settled.extend(clock_reads(ledger.clock()?));
     let (mut live, mut passed) = runtime.javascript.start_script(
@@ -293,6 +300,27 @@ where
     let max = usize::try_from(max_calls).unwrap_or(usize::MAX);
     let ended = loop {
         matches_record(ledger, &passed.calls)?;
+        // A wait this drive reaches at or after its `until` settles.
+        if let Some(due) = open.take() {
+            replays_record(ledger, &passed.calls)?;
+            let still = ledger
+                .recorded()?
+                .iter()
+                .filter(|call| !self::settled(&call.outcome))
+                .map(|call| call.index)
+                .collect::<Vec<_>>();
+            waiting = further_open_calls(ledger, host, due)?;
+            advanced = {
+                let recorded = ledger.recorded()?;
+                settlements(
+                    ledger,
+                    still
+                        .iter()
+                        .filter_map(|position| at(recorded, *position))
+                        .filter(|call| self::settled(&call.outcome)),
+                )?
+            };
+        }
         // A clock read past the record is recorded at its position as the
         // script made it, before anything else the pass did.
         let read = passed
@@ -380,6 +408,10 @@ where
             }
             ScriptEnding::Waiting => {
                 if new.is_empty() && waits.is_empty() && reads.is_empty() {
+                    if !advanced.is_empty() {
+                        passed = live.settle(std::mem::take(&mut advanced), now()?)?;
+                        continue;
+                    }
                     if let Some((position, requests)) = waiting.into_iter().next() {
                         return Err(waiting_on(step_id, position, requests));
                     }
@@ -399,7 +431,7 @@ where
                     Err(refusal) => break Err(refusal),
                     Ok(still) => waiting.extend(still),
                 }
-                let fresh = {
+                let mut fresh = {
                     let recorded = ledger.recorded()?;
                     settlements(
                         ledger,
@@ -408,6 +440,7 @@ where
                             .filter_map(|position| at(recorded, *position)),
                     )?
                 };
+                fresh.append(&mut advanced);
                 if fresh.is_empty() {
                     // Every new call waits, so nothing can go further.
                     if let Some((position, requests)) = waiting.into_iter().next() {
@@ -965,6 +998,35 @@ where
         }
     }
     Ok(())
+}
+
+/// Whether the script, replayed against its record, made again every call
+/// and clock read the record holds, at its position: one it didn't make is
+/// a replay that differs, and nothing the record holds open goes further.
+fn replays_record<A>(ledger: &CallLedger<'_, A>, calls: &[ScriptCall]) -> Result<(), RuntimeError>
+where
+    A: SkillAdapter,
+{
+    let made = calls
+        .iter()
+        .map(|call| call.position)
+        .collect::<BTreeSet<_>>();
+    let step_id = ledger.scope().step_id;
+    let recorded = ledger.recorded()?;
+    let clock = ledger.clock()?;
+    match recorded
+        .iter()
+        .map(|call| call.index)
+        .chain(clock.keys().copied())
+        .find(|position| !made.contains(position))
+    {
+        Some(position) => Err(diverged(
+            step_id,
+            position,
+            "the script didn't make the call its record holds there",
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The first call the script made that the record doesn't show settled.
