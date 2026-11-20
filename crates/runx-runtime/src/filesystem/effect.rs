@@ -55,6 +55,11 @@ pub(crate) fn text_bundle_effect(
                 ));
             }
         };
+        // A file that would hold what it holds now isn't changed: it's no
+        // part of the effect, and a bundle that changes no file has none.
+        if before.as_deref() == after.map(str::as_bytes) {
+            continue;
+        }
         let mut file = JsonObject::from([("path".to_owned(), JsonValue::String(relative.clone()))]);
         if let Some(before) = &before {
             file.insert(
@@ -74,6 +79,9 @@ pub(crate) fn text_bundle_effect(
         );
         files.push(JsonValue::Object(file));
         paths.push(relative.clone());
+    }
+    if paths.is_empty() {
+        return Ok(None);
     }
     Ok(Some(LocalEffect {
         payload: JsonValue::Object(JsonObject::from([

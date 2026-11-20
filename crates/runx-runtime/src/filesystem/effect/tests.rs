@@ -106,3 +106,52 @@ fn an_edit_shows_each_file_it_changes_creates_and_deletes() -> TestResult {
     );
     Ok(())
 }
+
+/// A file that would hold what it holds now is no part of the effect, and a
+/// bundle that changes nothing has none, so the floor never asks the person
+/// to approve it. A delete of a file that isn't there changes nothing too.
+#[test]
+fn a_bundle_that_changes_nothing_has_no_effect() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    fs::write(root.join("same.md"), "told\n")?;
+    fs::write(root.join("other.md"), "before\n")?;
+    let unchanged = TextBundle {
+        writes: vec![TextFileWrite {
+            path: "same.md".to_owned(),
+            contents: "told\n".to_owned(),
+        }],
+        deletes: Vec::new(),
+        expected: Default::default(),
+    };
+    assert!(text_bundle_effect("fs.write", root, &unchanged, Reach::Workspace)?.is_none());
+
+    let one_changes = TextBundle {
+        writes: vec![
+            TextFileWrite {
+                path: "same.md".to_owned(),
+                contents: "told\n".to_owned(),
+            },
+            TextFileWrite {
+                path: "other.md".to_owned(),
+                contents: "after\n".to_owned(),
+            },
+        ],
+        deletes: Vec::new(),
+        expected: [
+            (
+                "same.md".to_owned(),
+                Expected::Digest(sha256_prefixed(b"told\n")),
+            ),
+            (
+                "other.md".to_owned(),
+                Expected::Digest(sha256_prefixed(b"before\n")),
+            ),
+        ]
+        .into(),
+    };
+    let effect = text_bundle_effect("fs.apply_bundle", root, &one_changes, Reach::Workspace)?
+        .ok_or("other.md changes")?;
+    assert_eq!(effect.paths, ["other.md"]);
+    Ok(())
+}
