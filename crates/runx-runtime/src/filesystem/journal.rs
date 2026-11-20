@@ -342,6 +342,13 @@ pub(crate) fn recover(
             let mut left = Vec::new();
             for file in begun.files.iter().rev() {
                 let path = root.join(&file.path);
+                // A path whose directories now lead outside the workspace,
+                // or that names a link, isn't the file the bundle wrote: it's
+                // left as it is, and named.
+                if !contained(&root, &path) {
+                    left.push(file.path.clone());
+                    continue;
+                }
                 let holds = holding(&path)?;
                 if holds == file.before {
                     continue;
@@ -369,6 +376,31 @@ pub(crate) fn recover(
         }
     }
     Ok(())
+}
+
+/// Whether `path` still lies in `root`: its directory, resolved, is in the
+/// resolved root, and the path itself is no link. A path whose directory is
+/// gone lies where it was written.
+fn contained(root: &Path, path: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let mut directory = path.parent();
+    while let Some(at) = directory {
+        match at.canonicalize() {
+            Ok(resolved) => {
+                if !resolved.starts_with(&root) {
+                    return false;
+                }
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                directory = at.parent();
+            }
+            Err(_) => return false,
+        }
+    }
+    !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
 /// The digest of what the file at `path` holds; none when there's none.

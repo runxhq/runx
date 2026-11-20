@@ -235,6 +235,11 @@ fn permissions_of(_mode: Option<u32>) -> Option<fs::Permissions> {
 /// hold something else now.
 pub(super) fn remove_created_directories(directories: &[PathBuf]) -> Result<(), RuntimeError> {
     for directory in directories.iter().rev() {
+        // Only the directory it made goes: something put in its place, a
+        // link among them, stays.
+        if !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.file_type().is_dir()) {
+            continue;
+        }
         match fs::remove_dir(directory) {
             Ok(()) => {}
             Err(error)

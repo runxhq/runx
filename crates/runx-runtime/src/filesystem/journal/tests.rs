@@ -136,3 +136,42 @@ fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult 
     ));
     Ok(())
 }
+
+/// A file whose directory became a link out of the workspace after the
+/// crash isn't the file the bundle wrote: the rollback leaves it, writes
+/// nothing outside, and names it.
+#[cfg(unix)]
+#[test]
+fn a_rollback_never_follows_a_directory_turned_link_out_of_the_workspace() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let root = workspace.path();
+    fs::write(root.join("kept.md"), "before\n")?;
+    fs::write(root.join("gone.md"), "gone\n")?;
+    let env = BTreeMap::from([
+        (RUNX_CWD_ENV.to_owned(), root.to_string_lossy().into_owned()),
+        (crate::RUNX_RUN_ID_ENV.to_owned(), "run_journal".to_owned()),
+    ]);
+    let journal = Journal::of_run(&env, root)?.ok_or("the run has a journal")?;
+    let admitted = admit_text_bundle("fs.apply_bundle", root, &bundle(), Reach::Workspace)?;
+    let snapshots = snapshot_paths(&admitted)?;
+    let created = missing_parent_directories(&admitted)?;
+    journal.begin(&admitted, &snapshots, &created)?;
+    apply_admitted_bundle(&admitted, &snapshots)?;
+
+    // The directory the bundle made is swapped for a link outside.
+    fs::write(outside.path().join("new.md"), "new\n")?;
+    fs::remove_dir_all(root.join("made"))?;
+    std::os::unix::fs::symlink(outside.path(), root.join("made"))?;
+
+    let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
+    recover(&store, "run_journal", || lock(&env, root))?;
+    assert_eq!(fs::read_to_string(outside.path().join("new.md"))?, "new\n");
+    let events = store.read::<BundleEvent>("run_journal")?;
+    assert!(matches!(
+        events.last().map(|recorded| &recorded.event),
+        Some(BundleEvent::Ended(ended)) if ended.left == ["made/new.md"]
+    ));
+    assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
+    Ok(())
+}
