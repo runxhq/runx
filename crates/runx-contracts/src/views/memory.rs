@@ -50,6 +50,9 @@ pub struct MemoryEntry {
     pub line: Option<String>,
     /// The words: the person's exactly, or what the agent found.
     pub text: String,
+    /// The version the words are: the handle's, unless the entry was
+    /// disabled after them.
+    pub version: u64,
     /// When it was true, as its writer dated it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,

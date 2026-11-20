@@ -6862,6 +6862,11 @@ export const runxSchemaArtifacts = {
             "description": "The last date it's true; past it, an index leaves it out.",
             "type": "string"
           },
+          "version": {
+            "description": "The version the words are: the handle's, unless the entry was disabled after them.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "workspace": {
             "description": "The workspace a workspace, project or brand entry belongs to.",
             "minLength": 1,
@@ -6874,6 +6879,7 @@ export const runxSchemaArtifacts = {
           "level",
           "purpose",
           "text",
+          "version",
           "kept"
         ],
         "title": "MemoryEntry",

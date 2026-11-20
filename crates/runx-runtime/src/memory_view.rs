@@ -88,6 +88,7 @@ fn entry(events: &[OwnedEvent]) -> Option<MemoryEntry> {
         .into(),
         line: text(data, "summary"),
         text: text(data, "text").unwrap_or_default(),
+        version: current.version,
         date: text(data, "date"),
         sources: data
             .get("sources")

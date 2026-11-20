@@ -342,6 +342,7 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
         "{memory}"
     );
     assert_eq!(entry["date"], "2026-11-18", "{memory}");
+    assert_eq!(entry["version"], 2, "{memory}");
     assert_eq!(entry["sources"], json!(["11 runs of outreach"]), "{memory}");
     assert_eq!(entry["history"][0]["version"], 1, "{memory}");
     assert_eq!(

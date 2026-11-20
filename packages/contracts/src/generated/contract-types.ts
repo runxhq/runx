@@ -2076,6 +2076,8 @@ export type MemoryEntryContract = {
   readonly text: string;
   /** The last date it's true; past it, an index leaves it out. */
   readonly valid_until?: string;
+  /** The version the words are: the handle's, unless the entry was disabled after them. */
+  readonly version: number;
   /** The workspace a workspace, project or brand entry belongs to. */
   readonly workspace?: string;
 };
