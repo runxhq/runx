@@ -859,12 +859,15 @@ impl Loops {
                     }
                     _ => Ending::Answered { outcome: label },
                 };
-                // Only a run that answered proposes: what a step returned
-                // before its run was closed, refused or failed is no answer,
-                // and enacting it could end the loop or wake it on a part.
-                let result = match ending {
-                    Ending::Answered { .. } => self.loop_output(run)?,
-                    _ => Value::Null,
+                // Only a run that completed proposes: what a step returned
+                // before its run was closed, refused, blocked or failed is no
+                // answer, and enacting it could end the loop or wake it on a
+                // part. Read from the seal, never from how the ending is
+                // classified.
+                let result = if outcome == RunOutcome::Completed {
+                    self.loop_output(run)?
+                } else {
+                    Value::Null
                 };
                 let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
                     .map_err(LoopError::Runtime)?;
