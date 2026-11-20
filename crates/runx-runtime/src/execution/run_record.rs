@@ -105,32 +105,22 @@ impl RunLog {
         if record.sealed.is_some() {
             return Ok(None);
         }
-        if crate::implementation::continuing(&started.implementation).is_none()
-            || !self.in_flight()?
-        {
-            return Ok(None);
+        // A run goes on under any runx that keeps the store version it
+        // started under (run-across-upgrades §1). One a store's migration
+        // carried from another version is this runx's only to close.
+        let current = crate::kernel::store::STORE_VERSION;
+        match started.store_version {
+            Some(version) if version != current => Ok(Some(Stranded {
+                started_by: started.implementation.runtime.to_string(),
+                why: format!(
+                    "a runx that keeps runs differently started it, at store version {version}, and \
+                     this one keeps version {current}: close it, and its loop wakes again"
+                ),
+            })),
+            _ => Ok(None),
         }
-        Ok(Some(Stranded {
-            started_by: started.implementation.runtime.to_string(),
-            why: IN_FLIGHT.to_owned(),
-        }))
-    }
-
-    /// Whether the run's tree holds an act in flight: one it claimed that
-    /// may have reached the world, whose end runx doesn't know. A run with
-    /// one goes on only under the runx that started it; any other goes on
-    /// under any runx that keeps its store's version (run-across-upgrades
-    /// §1), until stored runs prove an act in flight across builds too.
-    pub(crate) fn in_flight(&self) -> Result<bool, RunRecordError> {
-        Ok(read::claims(&self.0.store, crate::kernel::store::tree_of(&self.0.run_id))?.unknown > 0)
     }
 }
-
-/// Why a run an earlier runx started, with an act in flight, goes on only
-/// under that runx.
-const IN_FLIGHT: &str = "an earlier runx started it while an act of its was under way, and \
-    runx doesn't know how that act ended, so it goes on only under the runx that started it: \
-    close it, and its loop wakes again";
 
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]
@@ -223,9 +213,14 @@ pub(crate) struct Started {
     /// registry sells: the kernel buys it rather than run it (S10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchase: Option<String>,
-    /// What started it: the source-tree digest each of its binaries reports.
-    /// A resume under another is refused.
+    /// What started it: the source-tree digest each of its binaries reports,
+    /// as evidence and the pin for reuse.
     pub implementation: runx_contracts::RunImplementation,
+    /// The store version it started under: it goes on under any runx that
+    /// keeps that version. None for a run from before runs recorded theirs,
+    /// which is its store's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_version: Option<i64>,
     /// The run's scope for one package's streams, which a continuation keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_scope: Option<crate::identity::StreamScope>,
@@ -947,8 +942,6 @@ pub enum RunRecordError {
     Contended { run_id: String },
     #[error("run {run_id} already exists with a different {field}")]
     IdentityMismatch { run_id: String, field: &'static str },
-    #[error("run {run_id} cannot replace its original implementation: {reason}")]
-    Implementation { run_id: String, reason: String },
     #[error("run {run_id} has an invalid record: {reason}")]
     Invalid { run_id: String, reason: String },
     #[error(
@@ -1640,6 +1633,7 @@ impl RunLog {
             prepared: started.prepared.cloned(),
             purchase: started.purchase.map(str::to_owned),
             implementation: started.implementation.clone(),
+            store_version: Some(crate::kernel::store::STORE_VERSION),
             stream_scope: started.stream_scope.cloned(),
             ran_on: started.ran_on,
             created_at: started.created_at.to_owned(),
@@ -1697,7 +1691,6 @@ impl RunLog {
             inputs,
             act,
             implementation,
-            must_match,
             reach,
             created_at,
         } = started;
@@ -1714,16 +1707,6 @@ impl RunLog {
             }
             if recorded.act.as_ref() != act {
                 return Err(self.mismatch("act"));
-            }
-            if let Some(reason) = must_match
-                .then(|| crate::implementation::refusal(&recorded.implementation, implementation))
-                .flatten()
-                && self.in_flight()?
-            {
-                return Err(RunRecordError::Implementation {
-                    run_id: self.0.run_id.clone(),
-                    reason,
-                });
             }
             return Ok(Some(existing));
         }
@@ -2503,10 +2486,6 @@ pub(crate) struct ChildStart<'a> {
     /// The implementation it runs on, decided from its own method, which a
     /// new child records.
     pub implementation: &'a runx_contracts::RunImplementation,
-    /// Whether an existing child must still be on the implementation it
-    /// recorded: not when it runs nothing now, sealed already or refused as
-    /// it starts.
-    pub must_match: bool,
     /// Where its tools may go, which a new child records.
     pub reach: runx_contracts::Reach,
     pub created_at: &'a str,

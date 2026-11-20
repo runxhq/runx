@@ -39,9 +39,8 @@ pub enum Waiting {
     /// The person answered: their answer waits in the run's inbox for a
     /// driver, which the pass is when nobody else drives it.
     Answered,
-    /// An earlier runx started it with an act under way, and it goes on only
-    /// under that runx: nothing drives it, and only the person's close ends
-    /// it.
+    /// A runx that keeps runs differently started it, at another store
+    /// version: nothing drives it, and only the person's close ends it.
     Stranded,
     /// Its driver is working it.
     Driving,

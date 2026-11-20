@@ -156,8 +156,9 @@ pub enum WaitsOn {
     Turn,
     /// Its process stopped mid-run, and runx takes it up again.
     Orphaned,
-    /// An earlier runx started it while an act of its was under way, so it
-    /// goes on only under that runx: only the person's close ends it.
+    /// A runx that keeps runs differently started it, at another store
+    /// version, so this one can't go on with it: only the person's close
+    /// ends it.
     OlderRunx,
 }
 

@@ -240,7 +240,7 @@ pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "run_close",
-            "End an open run where it stands, as the person: one an earlier runx started with an act under way, which only that runx goes on with, or any other they're done with. What it already changed stays changed, and its loop wakes again.",
+            "End an open run where it stands, as the person: one a runx that keeps runs differently started, which this runx can't go on with, or any other they're done with. What it already changed stays changed, and its loop wakes again.",
             CloseArgs::accepted_schema(),
         ),
         (

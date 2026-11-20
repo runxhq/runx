@@ -27,8 +27,9 @@ pub struct TodayView {
     pub seen_through: Option<String>,
     /// Each run that waits on the person, its requests together, oldest first.
     pub waiting: Vec<WaitingRun>,
-    /// Runs an earlier runx started while an act of theirs was under way,
-    /// which this one can't go on with: each waits on the person to close it.
+    /// Runs a runx that keeps runs differently started, at another store
+    /// version, which this one can't go on with: each waits on the person to
+    /// close it.
     pub stranded: Vec<StrandedRun>,
     /// Changes and new loops runs proposed, waiting on the person's answer.
     pub proposals: Vec<WaitingProposal>,

@@ -627,7 +627,7 @@ fn live_line(live: &LiveRun, now: DateTime<Utc>) -> String {
             format!("its process stopped mid-run, and runx takes it up again: {run}")
         }
         WaitsOn::OlderRunx => format!(
-            "an earlier runx started it while an act of its was under way, so only that runx goes on with it: close it with `runx resume {run} -` and {{\"close\": {{\"outcome\": \"declined\"}}}}"
+            "a runx that keeps runs differently started it, so this one can't go on with it: close it with `runx resume {run} -` and {{\"close\": {{\"outcome\": \"declined\"}}}}"
         ),
         WaitsOn::Nothing => format!("working: {run} since {since}"),
     }

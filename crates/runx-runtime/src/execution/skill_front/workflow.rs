@@ -212,31 +212,14 @@ impl BoundRun {
         let workflow = self.workflow(&workflow_inputs, run_act.as_ref(), log.run_id())?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
         match started {
-            // A continuation with an act in flight runs only on the
-            // implementation the run started on, unless it's refused as it
-            // starts and runs nothing; any other goes on under this runx.
-            Some(started) => {
+            // A continuation goes on under this runx: the route refused it
+            // already if it's stranded.
+            Some(_) => {
                 if self.overrides.host_events.is_some() {
                     return Err(invalid(
                         "a run that already started takes no host's claim: only a start carries one"
                             .to_owned(),
                     ));
-                }
-                if let Some(reason) = start
-                    .refusal
-                    .is_none()
-                    .then(|| {
-                        crate::implementation::refusal(
-                            &started.implementation,
-                            &start.implementation,
-                        )
-                    })
-                    .flatten()
-                    && log.in_flight()?
-                {
-                    return Err(invalid(format!(
-                        "run identity cannot replace its original implementation: {reason}"
-                    )));
                 }
             }
             None => log.begin_with(

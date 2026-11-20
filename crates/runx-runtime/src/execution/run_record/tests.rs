@@ -313,7 +313,6 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
                 inputs: &JsonObject::new(),
                 act: None,
                 implementation: &implementation(),
-                must_match: true,
                 reach: runx_contracts::Reach::default(),
                 created_at: "2026-10-09T00:00:00.000Z",
             })
@@ -337,7 +336,6 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
             inputs: &JsonObject::new(),
             act: None,
             implementation: &implementation(),
-            must_match: true,
             reach: runx_contracts::Reach::default(),
             created_at: "2026-10-09T00:00:00.000Z",
         }),
@@ -361,7 +359,6 @@ fn a_child_records_the_reach_it_runs_under() {
             inputs: &JsonObject::new(),
             act: None,
             implementation: &implementation(),
-            must_match: true,
             reach: runx_contracts::Reach::Workspace,
             created_at: "2026-10-09T00:00:00.000Z",
         })
@@ -415,7 +412,6 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
             inputs: &JsonObject::new(),
             act: None,
             implementation: &implementation(),
-            must_match: true,
             reach: runx_contracts::Reach::default(),
             created_at: "2026-10-09T00:00:00.000Z",
         })
@@ -717,7 +713,6 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
             inputs: &JsonObject::new(),
             act: None,
             implementation: &implementation(),
-            must_match: true,
             reach: runx_contracts::Reach::default(),
             created_at: "2026-10-09T00:00:00.000Z",
         })
@@ -808,7 +803,6 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
             inputs: &JsonObject::new(),
             act: None,
             implementation: &implementation(),
-            must_match: true,
             reach: runx_contracts::Reach::default(),
             created_at: "2026-10-09T00:00:00.000Z",
         })
@@ -1120,7 +1114,6 @@ fn a_read_after_its_cursor_returns_only_new_events_in_every_stream() {
             inputs: &JsonObject::new(),
             act: None,
             implementation: &implementation(),
-            must_match: true,
             reach: runx_contracts::Reach::default(),
             created_at: "2026-10-09T00:00:00.000Z",
         })
@@ -1240,7 +1233,6 @@ fn a_poll_reads_what_changed_since_its_cursor_not_the_tree() {
                     inputs: &JsonObject::new(),
                     act: None,
                     implementation: &implementation(),
-                    must_match: true,
                     reach: runx_contracts::Reach::default(),
                     created_at: "2026-10-09T00:00:00.000Z",
                 })
@@ -1597,7 +1589,6 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
                 inputs: &JsonObject::new(),
                 act: None,
                 implementation: &implementation(),
-                must_match: false,
                 created_at: "2026-10-09T00:00:00.000Z",
                 reach: runx_contracts::Reach::default(),
             })
@@ -1867,15 +1858,15 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
     );
 }
 
-/// A run an earlier runx started goes on under this one, unless it has an
-/// act in flight whose end runx doesn't know. Then it's stranded: this runx
-/// says so from its record before anything moves, refuses its answer before
-/// writing it, so nothing is delivered that no driver could take, and refuses
-/// to start it again by its id before binding anything. A run this runx
-/// started isn't, and neither is one that has ended, whose answer is refused
-/// as ended.
+/// A run goes on under any runx that keeps the store version it started
+/// under, whatever build started it. One a store's migration carried from
+/// another version is stranded: this runx says so from its record before
+/// anything moves, refuses its answer before writing it, so nothing is
+/// delivered that no driver could take, and refuses to start it again by its
+/// id before binding anything. One that has ended has its answer refused as
+/// ended.
 #[test]
-fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answer_refused() {
+fn a_run_from_another_store_version_is_stranded_and_its_answer_refused() {
     let root = tempfile::tempdir().expect("tempdir");
     let env = BTreeMap::from([
         ("RUNX_CWD".to_owned(), root.path().display().to_string()),
@@ -1886,31 +1877,50 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
     ]);
     let store =
         KernelStore::for_project(&crate::RunxPaths::resolve(&env, root.path())).expect("store");
-    let older = RunLog::open(Arc::clone(&store), "run_older").expect("open");
-    start(&older, &JsonObject::new());
-    let asked = approval("write.approval");
-    older.record_request("write", 1, &asked).expect("request");
-    // Waiting at a gate with nothing under way, it goes on under this runx.
+    // Another build started this one, at this store version: it goes on.
+    let built = RunLog::open(Arc::clone(&store), "run_built").expect("open");
+    start(&built, &JsonObject::new());
+    built
+        .record_request("write", 1, &approval("write.approval"))
+        .expect("request");
     assert_eq!(
-        stranded(&env, root.path(), "run_older").expect("read"),
+        stranded(&env, root.path(), "run_built").expect("read"),
         None
     );
-    // An act it sent, whose end runx doesn't know, holds it to its own runx.
-    let retry = crate::execution::engine::unsettled_retry(
-        older.address("send/retry"),
-        "step send",
-        runx_contracts::RetryResend::Unsafe,
-    );
-    older
-        .record_claim(
-            "send",
-            1,
-            &retry,
-            &[],
-            crate::kernel::store::Durability::Durable,
-            Leaves::World,
-        )
-        .expect("claim");
+    // A migration carried this one from the version before.
+    let inputs = crate::kernel::store::Blob::json(&JsonObject::new()).expect("inputs");
+    store
+        .append(vec![
+            crate::kernel::store::Append::kernel(
+                "run_older",
+                Expected::Absent,
+                &RunEvent::Started(Box::new(Started {
+                    skill: "triage".to_owned(),
+                    skill_path: "skills/triage".to_owned(),
+                    method: "default".to_owned(),
+                    package_digest: "sha256:package".to_owned(),
+                    closure_digest: "sha256:closure".to_owned(),
+                    inputs: inputs.digest().to_owned(),
+                    context: None,
+                    run_authority: None,
+                    act: None,
+                    driver: RunDriver::Attached,
+                    prepared: None,
+                    purchase: None,
+                    implementation: implementation(),
+                    store_version: Some(crate::kernel::store::STORE_VERSION - 1),
+                    stream_scope: None,
+                    ran_on: runx_contracts::RanOn::Local,
+                    created_at: "2026-10-09T00:00:00.000Z".to_owned(),
+                })),
+            )
+            .expect("started")
+            .with_blobs([inputs]),
+        ])
+        .expect("append");
+    let older = RunLog::open(Arc::clone(&store), "run_older").expect("open");
+    let asked = approval("write.approval");
+    older.record_request("write", 1, &asked).expect("request");
     let found = stranded(&env, root.path(), "run_older")
         .expect("read")
         .expect("stranded");
@@ -1945,7 +1955,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
     .err()
     .map(|error| error.to_string())
     .unwrap_or_default();
-    assert!(refused.contains("an act of its was under way"), "{refused}");
+    assert!(refused.contains("keeps runs differently"), "{refused}");
     assert_eq!(
         store
             .version::<inbox::InboxEvent>("run_older")
@@ -1977,7 +1987,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
     .err()
     .map(|error| error.to_string())
     .unwrap_or_default();
-    assert!(again.contains("an act of its was under way"), "{again}");
+    assert!(again.contains("keeps runs differently"), "{again}");
 
     let current = RunLog::open(Arc::clone(&store), "run_current").expect("open");
     current

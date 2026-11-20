@@ -4756,7 +4756,7 @@ export type TodayViewContract = {
   readonly schema: TodayViewSchemaContract;
   /** What the person has seen up to: what changed after it is new to them. */
   readonly seen_through?: string;
-  /** Runs an earlier runx started while an act of theirs was under way, which this one can't go on with: each waits on the person to close it. */
+  /** Runs a runx that keeps runs differently started, at another store version, which this one can't go on with: each waits on the person to close it. */
   readonly stranded: readonly StrandedRunContract[];
   readonly tally: DayTallyContract;
   /** What a loop needs that isn't there: its model, a connection. */

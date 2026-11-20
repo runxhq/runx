@@ -185,7 +185,7 @@ fn status(output: &Output) -> TestResult<serde_json::Value> {
     })
 }
 
-fn crashed(output: &Output) {
+pub(crate) fn crashed(output: &Output) {
     assert!(
         !output.status.success() && output.stdout.is_empty(),
         "the run aborted at its crash point: status={:?} stdout={}",
@@ -1073,7 +1073,7 @@ printf '{"job_ref":"%s","status":"%s","output_available":%s,"failure_reason":""}
 "#;
 
 /// The object every job here runs on.
-const STORED_OBJECT: &str = "compute://account/306607894404/object/audio-9999";
+pub(crate) const STORED_OBJECT: &str = "compute://account/306607894404/object/audio-9999";
 
 const COMPUTE_START_TOOL: &str = r#"{
   "schema": "runx.tool.manifest.v1",
@@ -1103,7 +1103,7 @@ const COMPUTE_INSPECT_TOOL: &str = r#"{
 "#;
 
 /// A project holding `fixtures/skills/compute-job` and [`LOCAL_COMPUTE`].
-fn compute_project(root: &Path) -> TestResult<PathBuf> {
+pub(crate) fn compute_project(root: &Path) -> TestResult<PathBuf> {
     let connector = root.join("connectors/fixture/compute");
     for (tool, manifest, script) in [
         ("start", COMPUTE_START_TOOL, COMPUTE_START),
@@ -1180,7 +1180,7 @@ fn drive(root: &Path) -> TestResult<serde_json::Value> {
 }
 
 /// The lines the local compute fixture appended to `name`.
-fn provider_lines(root: &Path, name: &str) -> TestResult<Vec<String>> {
+pub(crate) fn provider_lines(root: &Path, name: &str) -> TestResult<Vec<String>> {
     match fs::read_to_string(root.join("compute").join(name)) {
         Ok(lines) => Ok(lines.lines().map(str::to_owned).collect()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),

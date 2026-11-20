@@ -15,53 +15,67 @@ use crate::support::{copy_dir, temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// A stored run: the skills its workspace holds, how it started, and how it
-/// ends once the person has answered every wait.
+/// A stored run: how its workspace is made and its run started, left where
+/// it waits, and how it ends once every wait is answered.
 struct Stored {
     name: &'static str,
-    skills: &'static [(&'static str, &'static str)],
-    skill: &'static str,
-    /// Its first answer reached its inbox while a driver held it, so the
-    /// store holds an answer nothing has applied.
-    answered_in_inbox: bool,
-    ended: fn(&Value) -> TestResult,
+    /// Make the workspace at `root` and start run `run` there.
+    make: fn(&Path, &str) -> TestResult,
+    /// What first takes it further: an answer to what it waits on, a resume
+    /// that brings nothing to an answer already in its inbox, or, for a run
+    /// a crash left under way, starting it again by its id.
+    first: fn(&Path, &str) -> TestResult<Value>,
+    ended: fn(&Path, &Value) -> TestResult,
 }
 
 const STORED: &[Stored] = &[
     Stored {
         name: "gate",
-        skills: GATE,
-        skill: "skills/gate",
-        answered_in_inbox: false,
+        make: |root, run| started(root, run, GATE, "skills/gate"),
+        first: answer,
         ended: digested,
     },
     Stored {
         name: "turn",
-        skills: TURN,
-        skill: "skills/intake",
-        answered_in_inbox: false,
+        make: |root, run| started(root, run, TURN, "skills/intake"),
+        first: answer,
         ended: reported,
     },
     Stored {
         name: "child_step",
-        skills: CHILD_STEP,
-        skill: "skills/parent",
-        answered_in_inbox: false,
+        make: |root, run| started(root, run, CHILD_STEP, "skills/parent"),
+        first: answer,
         ended: digested,
     },
     Stored {
         name: "script_call",
-        skills: SCRIPT_CALL,
-        skill: "skills/caller",
-        answered_in_inbox: false,
+        make: |root, run| started(root, run, SCRIPT_CALL, "skills/caller"),
+        first: answer,
         ended: confirmed,
     },
     Stored {
         name: "answer_in_inbox",
-        skills: GATE,
-        skill: "skills/gate",
-        answered_in_inbox: true,
+        make: answered_in_inbox,
+        first: resume_with_nothing,
         ended: digested,
+    },
+    Stored {
+        name: "act_claimed",
+        make: |root, run| job_killed(root, run, "before_admission"),
+        first: job_again,
+        ended: one_job,
+    },
+    Stored {
+        name: "act_admitted",
+        make: |root, run| job_killed(root, run, "after_admission"),
+        first: job_again,
+        ended: one_job,
+    },
+    Stored {
+        name: "act_sent",
+        make: |root, run| job_killed(root, run, "after_execution"),
+        first: job_again,
+        ended: one_job,
     },
 ];
 
@@ -82,7 +96,7 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
         copy_dir(&corpus.join(stored.name), &root)?;
         let ended = finish(stored, &root)
             .map_err(|error| format!("the stored run {}: {error}", stored.name))?;
-        (stored.ended)(&ended).map_err(|error| {
+        (stored.ended)(&root, &ended).map_err(|error| {
             format!(
                 "the stored run {} ended otherwise than it did: {error}\n{ended:#}",
                 stored.name
@@ -92,9 +106,9 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
     Ok(())
 }
 
-/// Take the runs of a new store version, each paused where it waits, into
-/// the corpus. A run stored already is never taken again: the version's
-/// stores only grow.
+/// Take the runs of a new store version, each where it waits, into the
+/// corpus. A run stored already is never taken again: the version's stores
+/// only grow.
 #[test]
 #[ignore = "takes the stored runs of a new store version: run it once, with --ignored, after STORE_VERSION moves"]
 fn take() -> TestResult {
@@ -104,63 +118,112 @@ fn take() -> TestResult {
             continue;
         }
         let root = temp_root(&format!("runx-corpus-take-{}", stored.name));
-        for (path, contents) in stored.skills {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().ok_or("a skill file has no directory")?)?;
-            fs::write(path, contents)?;
-        }
-        let started = runx(&root)
-            .args(["skill", stored.skill, "-i", "value=stored", "--run-id"])
-            .arg(run_id(stored))
-            .arg("--json")
-            .output()?;
-        assert_eq!(
-            started.status.code(),
-            Some(2),
-            "{} didn't pause: {}",
-            stored.name,
-            String::from_utf8_lossy(&started.stdout)
-        );
-        if stored.answered_in_inbox {
-            // A driver holds the run, so the answer is delivered to its inbox.
-            let lock = root.join(".runx/drivers").join(format!(
-                "{}.lock",
-                &runx_contracts::sha256_hex(run_id(stored).as_bytes())[..32]
-            ));
-            fs::create_dir_all(lock.parent().ok_or("the driver lock has no directory")?)?;
-            let held = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&lock)?;
-            held.lock()?;
-            let answered = answer(stored, &root)?;
-            assert_eq!(answered["status"], "accepted", "{answered}");
-            fs::remove_file(root.join("answer.json"))?;
-        }
+        (stored.make)(&root, &run_id(stored))?;
         copy_dir(&root, &at)?;
     }
     Ok(())
 }
 
-/// The most times a stored run waits on the person.
-const MOST_WAITS: usize = 4;
+/// Write `skills` into `root` and start `skill` there as run `run`, which
+/// pauses where it first waits.
+fn started(root: &Path, run: &str, skills: &[(&str, &str)], skill: &str) -> TestResult {
+    for (path, contents) in skills {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().ok_or("a skill file has no directory")?)?;
+        fs::write(path, contents)?;
+    }
+    let started = runx(root)
+        .args([
+            "skill",
+            skill,
+            "-i",
+            "value=stored",
+            "--run-id",
+            run,
+            "--json",
+        ])
+        .output()?;
+    if started.status.code() == Some(2) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{run} didn't pause: {}",
+            String::from_utf8_lossy(&started.stdout)
+        )
+        .into())
+    }
+}
+
+/// The gate's run, whose approval reached its inbox while a driver held it.
+fn answered_in_inbox(root: &Path, run: &str) -> TestResult {
+    started(root, run, GATE, "skills/gate")?;
+    let lock = root.join(".runx/drivers").join(format!(
+        "{}.lock",
+        &runx_contracts::sha256_hex(run.as_bytes())[..32]
+    ));
+    fs::create_dir_all(lock.parent().ok_or("the driver lock has no directory")?)?;
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)?;
+    held.lock()?;
+    let answered = answer(root, run)?;
+    fs::remove_file(root.join("answer.json"))?;
+    if answered["status"] == "accepted" {
+        Ok(())
+    } else {
+        Err(format!("its answer wasn't delivered: {answered}").into())
+    }
+}
+
+/// The compute fixture's job, its run killed at `boundary` of its start.
+fn job_killed(root: &Path, run: &str, boundary: &str) -> TestResult {
+    crate::crash_points::compute_project(root)?;
+    let killed = job(root, run)
+        .env("RUNX_CRASH_AT", format!("{boundary}@job/0"))
+        .output()?;
+    crate::crash_points::crashed(&killed);
+    Ok(())
+}
+
+/// The compute job's run started again by its id, as a crash's recovery
+/// starts it.
+fn job_again(root: &Path, run: &str) -> TestResult<Value> {
+    let again = job(root, run).output()?;
+    Ok(serde_json::from_slice(&again.stdout)
+        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&again.stdout)))?)
+}
+
+fn job(root: &Path, run: &str) -> std::process::Command {
+    let mut command = runx(root);
+    command.args([
+        "skill",
+        "skills/compute-job#run",
+        "-i",
+        &format!("target={}", crate::crash_points::STORED_OBJECT),
+        "-i",
+        "interval_seconds=0",
+        "--run-id",
+        run,
+        "--json",
+    ]);
+    command
+}
+
+/// The most times a stored run waits.
+const MOST_WAITS: usize = 6;
 
 /// Drive the stored run in `root` to its end, answering every wait as the
 /// person would: approving each approval and reporting each turn.
 fn finish(stored: &Stored, root: &Path) -> TestResult<Value> {
-    let mut last = if stored.answered_in_inbox {
-        // The answer the store holds is applied, and the run goes on.
-        fs::write(root.join("inbox.json"), "{}")?;
-        resume(stored, root, &root.join("inbox.json"))?
-    } else {
-        answer(stored, root)?
-    };
+    let run = run_id(stored);
+    let mut last = (stored.first)(root, &run)?;
     for _ in 0..MOST_WAITS {
         if last["status"] == "sealed" {
             return Ok(last);
         }
-        last = answer(stored, root)?;
+        last = answer(root, &run)?;
     }
     if last["status"] == "sealed" {
         Ok(last)
@@ -169,11 +232,9 @@ fn finish(stored: &Stored, root: &Path) -> TestResult<Value> {
     }
 }
 
-/// Answer everything the run waits on and resume it.
-fn answer(stored: &Stored, root: &Path) -> TestResult<Value> {
-    let history = runx(root)
-        .args(["history", &run_id(stored), "--json"])
-        .output()?;
+/// Answer everything run `run` waits on, a wait by nothing, and resume it.
+fn answer(root: &Path, run: &str) -> TestResult<Value> {
+    let history = runx(root).args(["history", run, "--json"]).output()?;
     let history: Value = serde_json::from_slice(&history.stdout)?;
     let mut approvals = serde_json::Map::new();
     let mut answers = serde_json::Map::new();
@@ -192,8 +253,12 @@ fn answer(stored: &Stored, root: &Path) -> TestResult<Value> {
                     json!({"intake_report": {"answer": "stored"}}),
                 );
             }
+            Some("wait") => {}
             kind => return Err(format!("the corpus answers no {kind:?} request").into()),
         }
+    }
+    if approvals.is_empty() && answers.is_empty() {
+        return resume_with_nothing(root, run);
     }
     let bound = crate::support::bind_resume(
         &history,
@@ -201,12 +266,18 @@ fn answer(stored: &Stored, root: &Path) -> TestResult<Value> {
     )?;
     let at = root.join("answer.json");
     fs::write(&at, bound.to_string())?;
-    resume(stored, root, &at)
+    resume(root, run, &at)
 }
 
-fn resume(stored: &Stored, root: &Path, answers: &Path) -> TestResult<Value> {
+fn resume_with_nothing(root: &Path, run: &str) -> TestResult<Value> {
+    let nothing = root.join("nothing.json");
+    fs::write(&nothing, "{}")?;
+    resume(root, run, &nothing)
+}
+
+fn resume(root: &Path, run: &str, answers: &Path) -> TestResult<Value> {
     let resumed = runx(root)
-        .args(["resume", &run_id(stored)])
+        .args(["resume", run])
         .arg(answers)
         .arg("--json")
         .output()?;
@@ -220,10 +291,13 @@ fn resume(stored: &Stored, root: &Path, answers: &Path) -> TestResult<Value> {
 }
 
 /// runx in the stored workspace, signing with the repository's fixture key,
-/// so no store keeps a key of its own.
+/// so no store keeps a key of its own, and holding the compute fixture's
+/// credential.
 fn runx(root: &Path) -> std::process::Command {
     let mut command = unsigned_runx_command_at(root);
-    command.env("RUNX_CWD", root);
+    command
+        .env("RUNX_CWD", root)
+        .env("COMPUTE_TOKEN", "local-compute-token");
     crate::support::apply_fixture_signing(&mut command, "corpus");
     command
 }
@@ -247,7 +321,7 @@ fn completed(ended: &Value) -> TestResult {
 }
 
 /// It digested the value the person let through.
-fn digested(ended: &Value) -> TestResult {
+fn digested(_root: &Path, ended: &Value) -> TestResult {
     completed(ended)?;
     let digest = &ended["result"]["digest_result"]["digest"];
     if *digest == runx_contracts::sha256_prefixed(b"stored") {
@@ -257,8 +331,20 @@ fn digested(ended: &Value) -> TestResult {
     }
 }
 
+/// Its job started once, whatever its crash left, and it ended with that
+/// job.
+fn one_job(root: &Path, ended: &Value) -> TestResult {
+    if ended["result"]["job"]["job_ref"] != "compute://job/1" {
+        return Err(format!("it ended with {}", ended["result"]).into());
+    }
+    match crate::crash_points::provider_lines(root, "starts")?.len() {
+        1 => Ok(()),
+        starts => Err(format!("the provider started {starts} jobs").into()),
+    }
+}
+
 /// Its turn returned the report the person gave.
-fn reported(ended: &Value) -> TestResult {
+fn reported(_root: &Path, ended: &Value) -> TestResult {
     completed(ended)?;
     if ended["result"]["intake_report"]["answer"] == "stored" {
         Ok(())
@@ -268,7 +354,7 @@ fn reported(ended: &Value) -> TestResult {
 }
 
 /// Its script returned what the child it called digested.
-fn confirmed(ended: &Value) -> TestResult {
+fn confirmed(_root: &Path, ended: &Value) -> TestResult {
     completed(ended)?;
     if ended["result"]["confirmed"] == runx_contracts::sha256_prefixed(b"stored") {
         Ok(())

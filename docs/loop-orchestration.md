@@ -133,16 +133,16 @@ registry install` verifies it, and `skill_remove` removes one, refused while a
 loop there calls it. `runx://skills` then shows the skill as runx reads it,
 its tier from the registry's signed statement.
 
-A run goes on under any runx that keeps its store's version, so an upgrade
-or a rebuild leaves every waiting run answerable. The stored runs under
-`crates/runx-cli/tests/corpus` hold every build to that: each must resume
-and end as it did when it was stored. One exception remains, until stored
-runs cover it: a run an earlier runx started while one of its acts was under
-way, whose end runx doesn't know, goes on only under that runx. It is
-**stranded**: runx says so from its record before anything moves, refuses
-its answers rather than taking them where no driver can, and drives nothing
-of it. Today lists it under `stranded`, not `waiting`, and its loop waits on
-an older runx. `run_close`, a person's,
+A run goes on under any runx that keeps the store version it started
+under, so an upgrade or a rebuild leaves every waiting run answerable, an
+act in flight included. The stored runs under `crates/runx-cli/tests/corpus`
+hold every build to that: each must resume and end as it did when it was
+stored, and an act a crash left under way is read back, never sent again. A
+release that changes how runs are kept moves the store version, and a run a
+store's migration carried from the version before is **stranded**: runx says
+so from its record before anything moves, refuses its answers rather than
+taking them where no driver can, and drives nothing of it. Today lists it
+under `stranded`, not `waiting`, and its loop waits on an older runx. `run_close`, a person's,
 ends a run where it stands, this one or any other they're done with: what it
 already changed stays changed, nothing it proposed is enacted, and its loop
 wakes again.
