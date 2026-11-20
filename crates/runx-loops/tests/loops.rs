@@ -633,6 +633,77 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         ),
         "{after:?}"
     );
+    // They close their own run where it stands, and that is in their day
+    // too, before any pass settles it.
+    orchestrator()?.resume(&runx_runtime::orchestrator::ResumeRequest {
+        run_id: person_run.clone(),
+        answers: runx_runtime::orchestrator::Answers {
+            document: runx_contracts::ResumeDocument {
+                close: Some(runx_contracts::RunClose {
+                    outcome: runx_contracts::CloseOutcome::Declined,
+                }),
+                ..Default::default()
+            },
+            by: runx_contracts::Answerers {
+                person: Some(kam()),
+                agent: runx_contracts::Actor::agent_at_terminal(),
+            },
+        },
+        receipt_dir: None,
+        env: env(root),
+        cwd: root.to_path_buf(),
+        drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    let today = today_part(&loops, "work", &off(), day, None, Utc::now())?;
+    let closed = today
+        .decided
+        .iter()
+        .filter_map(|decided| match &decided.what {
+            runx_contracts::views::DecidedWhat::Close { run, outcome, .. } => {
+                Some((run.as_str(), *outcome, &decided.by))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        closed,
+        [(
+            person_run.as_str(),
+            runx_contracts::RunOutcome::Declined,
+            &kam()
+        )]
+    );
+    assert_eq!(today.decided.len(), 2, "{:?}", today.decided);
+    Ok(())
+}
+
+/// A change that would leave the loop's file as it is isn't put to the
+/// person: only one that changes it waits on them.
+#[test]
+fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count acme's ticks, 1 so far.\ninputs: {label: acme, propose: true}\n",
+    )?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::hours(1))?;
+    assert!(
+        loops.state(&acme)?.proposals.is_empty(),
+        "the brief it proposes is the file's"
+    );
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::hours(2))?;
+    assert_eq!(loops.state(&acme)?.proposals.len(), 1);
     Ok(())
 }
 

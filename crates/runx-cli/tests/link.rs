@@ -497,6 +497,54 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     }
     // Answered, nothing waits, and the relay hears so.
     heard(&mut socket, &json!([]))?;
+
+    // What they decided stays in their day, as they answered it, and the
+    // run's own view says what was asked and what they said.
+    let now = chrono::Utc::now();
+    let day = format!(
+        "runx://today?from={}&until={}",
+        (now - chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        (now + chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    );
+    let run_view = format!(
+        "runx://runs/{}/{}",
+        waiting["workspace"].as_str().ok_or("a workspace")?,
+        waiting["run"].as_str().ok_or("a run")?
+    );
+    let mut read = |uri: &str| -> TestResult<Value> {
+        request += 1;
+        send(
+            &mut socket,
+            client.frame(
+                "s1",
+                "s1",
+                &json!({"jsonrpc": "2.0", "id": request,
+                    "method": "resources/read", "params": {"uri": uri}}),
+            )?,
+        )?;
+        let read = answer(&mut socket, request)?;
+        Ok(serde_json::from_str(
+            read["result"]["contents"][0]["text"]
+                .as_str()
+                .ok_or_else(|| format!("{uri}: {read}"))?,
+        )?)
+    };
+    let today = read(&day)?;
+    let decided = &today["decided"][0]["what"];
+    assert_eq!(decided["kind"], "answer", "{today}");
+    assert_eq!(decided["said"], "approved", "{today}");
+    assert_eq!(
+        decided["value"],
+        json!({"approved": true, "reason": "write it"})
+    );
+    assert_eq!(decided["waited"]["request"], asked["request"], "{today}");
+    assert_eq!(decided["after"]["as"], "ended", "{today}");
+    let run = read(&run_view)?;
+    assert_eq!(run["answers"][0]["request"], asked["request"], "{run}");
+    assert_eq!(
+        run["answers"][0]["value"],
+        json!({"approved": true, "reason": "write it"})
+    );
     Ok(())
 }
 

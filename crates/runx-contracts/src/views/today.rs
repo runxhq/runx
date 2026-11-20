@@ -143,6 +143,15 @@ pub enum DecidedWhat {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
     },
+    /// A run they closed where it stood: nothing more of it ran, and what
+    /// it had changed stays changed.
+    Close {
+        run: NonEmptyString,
+        skill: NonEmptyString,
+        method: NonEmptyString,
+        /// How it's sealed: `declined`, or `superseded` by a new attempt.
+        outcome: RunOutcome,
+    },
 }
 
 /// How a run stands after the person answered it.

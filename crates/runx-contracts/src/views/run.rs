@@ -129,13 +129,22 @@ pub struct RunWake {
 }
 
 /// An answer the run admitted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunAnswer {
     pub address: NonEmptyString,
     pub at: NonEmptyString,
     pub by: Actor,
+    /// What it said, in a word: `approved`, `declined`, `answered`, `sent
+    /// again` or `not sent again`.
     pub said: NonEmptyString,
+    /// The request it answered, as the run asked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<crate::ResolutionRequest>,
+    /// The answer as given: a decision with its reason and what the person
+    /// revised, a question's answers by its question ids, or a claimed
+    /// call's retry.
+    pub value: crate::JsonValue,
 }
 
 /// Something in how a run spent its model worth a person's look.

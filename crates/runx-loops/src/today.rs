@@ -13,7 +13,7 @@ use runx_contracts::views::{
     Overdue, RunAfter, RunCall, RunRound, RunStep, ScheduleLane, StrandedRun, Through, TodayView,
     TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun, WaitsOn,
 };
-use runx_contracts::{ResolutionRequest, RunCallOutcome, RunState, WaitedRequest};
+use runx_contracts::{ResolutionRequest, RunCallOutcome, RunOutcome, RunState, WaitedRequest};
 use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view};
 
 use crate::pass::stamp;
@@ -208,9 +208,10 @@ pub fn today_part(
 }
 
 /// What the person decided in `day`, newest first: each answer a run of the
-/// workspace took from them, with how that run stands since, and each
-/// answer to a change or a new loop a run proposed. `lanes` are the loops'
-/// wakes over the day, whose runs they name.
+/// workspace took from them, with how that run stands since, each run they
+/// closed where it stood, and each answer to a change or a new loop a run
+/// proposed. `lanes` are the loops' wakes over the day, whose runs they
+/// name.
 fn decided(
     loops: &Loops,
     workspace: &str,
@@ -222,6 +223,8 @@ fn decided(
     let in_day = |at: &str| instant(at).is_some_and(|at| day.holds(at));
     // Each run a loop's wake started, with its loop and its line there.
     let mut of_loops = BTreeMap::new();
+    // The runs the person may have decided in the day: those they answered
+    // or closed in it.
     let mut answered = BTreeSet::new();
     for lane in lanes {
         for wake in &lane.wakes {
@@ -234,8 +237,9 @@ fn decided(
                 .filter_map(|answer| answer.run.as_ref().map(ToString::to_string)),
         );
     }
-    // A run outside any loop that moved in the day may have been answered
-    // in it.
+    // A run that moved in the day may have been decided in it: one outside
+    // any loop answered, and any run closed, which seals it as declined or
+    // superseded.
     let moved = list_runs(
         &loops.env,
         &loops.cwd,
@@ -250,8 +254,14 @@ fn decided(
         moved
             .runs
             .iter()
-            .map(|run| run.run_id.to_string())
-            .filter(|run| !of_loops.contains_key(run)),
+            .filter(|run| {
+                !of_loops.contains_key(run.run_id.as_str())
+                    || matches!(
+                        run.outcome,
+                        Some(RunOutcome::Declined | RunOutcome::Superseded)
+                    )
+            })
+            .map(|run| run.run_id.to_string()),
     );
     let mut decided = Vec::new();
     for run_id in &answered {
@@ -261,13 +271,31 @@ fn decided(
             .iter()
             .filter(|answer| answer.by.is_person() && in_day(&answer.at))
             .collect::<Vec<_>>();
-        if given.is_empty() {
+        let closed = glance
+            .closed
+            .as_ref()
+            .filter(|(at, by)| by.is_person() && in_day(at));
+        if given.is_empty() && closed.is_none() {
             continue;
         }
         let read = read_run(&loops.env, &loops.cwd, run_id, None).map_err(runtime)?;
         let (loop_name, told) = of_loops.get(run_id).map_or((None, None), |(name, line)| {
             (Some((*name).clone()), line.cloned())
         });
+        if let (Some((at, by)), Some(outcome)) = (closed, read.run.outcome) {
+            decided.push(Decided {
+                workspace: workspace.into(),
+                loop_name: loop_name.clone(),
+                at: at.clone().into(),
+                by: by.clone(),
+                what: DecidedWhat::Close {
+                    run: read.run.run_id.clone(),
+                    skill: read.run.skill.clone(),
+                    method: read.run.method.clone(),
+                    outcome,
+                },
+            });
+        }
         let after = match (read.run.state, read.run.outcome) {
             (RunState::Sealed, Some(outcome)) => RunAfter::Ended {
                 at: read.run.updated_at.clone(),

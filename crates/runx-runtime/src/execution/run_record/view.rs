@@ -81,6 +81,8 @@ pub fn run_view(
                 at: answer.at.into(),
                 by: answer.by,
                 said: answer.said.label().into(),
+                request: answer.request,
+                value: answer.value,
             })
             .collect(),
         waited: glance

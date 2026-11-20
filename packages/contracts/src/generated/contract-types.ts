@@ -1024,6 +1024,13 @@ export type DecidedWhatContract = {
   readonly proposal: LoopProposalContract;
   /** The person's words with it. */
   readonly words?: string;
+} | {
+  readonly kind: "close";
+  readonly method: string;
+  /** How it's sealed: `declined`, or `superseded` by a new attempt. */
+  readonly outcome: RunOutcomeContract;
+  readonly run: string;
+  readonly skill: string;
 };
 
 export type DecisionContract = {
@@ -3559,7 +3566,12 @@ export type RunAnswerContract = {
   readonly address: string;
   readonly at: string;
   readonly by: ActorContract;
+  /** The request it answered, as the run asked it. */
+  readonly request?: ResolutionRequestContract;
+  /** What it said, in a word: `approved`, `declined`, `answered`, `sent again` or `not sent again`. */
   readonly said: string;
+  /** The answer as given: a decision with its reason and what the person revised, a question's answers by its question ids, or a claimed call's retry. */
+  readonly value: unknown;
 };
 
 /** One call, as it stands now, with how long it took. */

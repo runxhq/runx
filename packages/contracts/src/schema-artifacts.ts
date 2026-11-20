@@ -3866,6 +3866,40 @@ export const runxSchemaArtifacts = {
               "accepted"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A run they closed where it stood: nothing more of it ran, and what it had changed stays changed.",
+            "properties": {
+              "kind": {
+                "const": "close",
+                "type": "string"
+              },
+              "method": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunOutcome",
+                "description": "How it's sealed: `declined`, or `superseded` by a new attempt."
+              },
+              "run": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "skill": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "run",
+              "skill",
+              "method",
+              "outcome"
+            ],
+            "type": "object"
           }
         ],
         "title": "DecidedWhat"
@@ -10865,16 +10899,25 @@ export const runxSchemaArtifacts = {
           "by": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor"
           },
+          "request": {
+            "$ref": "https://schemas.runx.ai/runx/resolution-request/v1.json",
+            "description": "The request it answered, as the run asked it."
+          },
           "said": {
+            "description": "What it said, in a word: `approved`, `declined`, `answered`, `sent again` or `not sent again`.",
             "minLength": 1,
             "type": "string"
+          },
+          "value": {
+            "description": "The answer as given: a decision with its reason and what the person revised, a question's answers by its question ids, or a claimed call's retry."
           }
         },
         "required": [
           "address",
           "at",
           "by",
-          "said"
+          "said",
+          "value"
         ],
         "title": "RunAnswer",
         "type": "object"

@@ -258,8 +258,10 @@ fn check_action(loops: &Loops, file: &LoopFile, action: &Action) -> Result<(), S
         .map_err(|why| format!("its action's inputs don't validate: {why}"))
 }
 
-/// A change touches only the brief and the inputs, and the inputs it gives
-/// are what the loop's method takes.
+/// A change touches only the brief and the inputs, the inputs it gives are
+/// what the loop's method takes, and it leaves the loop's file other than
+/// it is: one that would write what the file already holds is nothing for
+/// the person to decide.
 fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), String> {
     if change
         .brief
@@ -268,8 +270,15 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), S
     {
         return Err("its brief is empty".to_owned());
     }
-    if change.brief.is_none() && change.inputs.is_none() {
-        return Err("it changes nothing".to_owned());
+    let same_brief = change
+        .brief
+        .as_deref()
+        .is_none_or(|brief| brief.trim() == file.brief.trim());
+    let same_inputs = change.inputs.as_ref().is_none_or(|inputs| {
+        serde_json::to_value(inputs).ok() == Some(Value::Object(file.inputs.clone()))
+    });
+    if same_brief && same_inputs {
+        return Err("it changes nothing: the loop's file already has it".to_owned());
     }
     if let Some(inputs) = &change.inputs {
         let skill = loops.skill_path(&file.calls)?;

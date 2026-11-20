@@ -31,6 +31,8 @@ pub struct RunGlance {
     pub last_words: Option<String>,
     /// Why it stopped short of completing, as the deciding layer said it.
     pub stopped: Option<String>,
+    /// When its host closed it where it stood, and who did.
+    pub closed: Option<(String, Actor)>,
 }
 
 /// The most characters a run's line holds.
@@ -164,6 +166,7 @@ pub fn glance(
                         .stop
                         .as_ref()
                         .and_then(|stop| first_line(&stop.reason));
+                    glance.closed = sealed.closed_by.map(|by| (at, by));
                 }
                 _ => {}
             }
