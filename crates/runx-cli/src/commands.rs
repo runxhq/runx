@@ -268,7 +268,8 @@ pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
 pub(crate) struct Executed {
     pub said: String,
     pub at: Position,
-    pub drive: Option<ResumeRequest>,
+    /// The run the command answered, which its host drives on.
+    pub drive: Option<String>,
 }
 
 impl Command {
@@ -441,7 +442,8 @@ pub(crate) fn execute(
             format!("declined {proposal}")
         }
         Command::Answer(AnswerArgs { run, answers }) => {
-            drive = Some(answer(workspace, run, answers, by)?);
+            answer(workspace, run, answers, by)?;
+            drive = Some(run.clone());
             format!("answered {run}")
         }
         Command::RunClose(CloseArgs { run }) => {
@@ -494,7 +496,7 @@ fn answer(
     run: &str,
     answers: &ResumeDocument,
     by: &Answerers,
-) -> Result<ResumeRequest, String> {
+) -> Result<(), String> {
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
     orchestrator
@@ -511,8 +513,8 @@ fn answer(
             package_digest: None,
             closure_digest: None,
         })
-        .map_err(|error| error.to_string())?;
-    drive_on(workspace, run)
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 /// End run `run` where it stands, as the person `by` vouches for: sealed

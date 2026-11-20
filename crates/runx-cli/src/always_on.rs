@@ -1170,6 +1170,21 @@ fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest)
     });
 }
 
+/// Drive run `run` on, now that its person answered, with its own drive: a
+/// run whose record can't be read for it is the host's trouble, and its
+/// answer stays taken.
+fn drive_on(bell: &Ringer, workspace: &WorkspaceEnv, run: &str) {
+    match crate::commands::drive_on(workspace, run) {
+        Ok(resume) => drive_answered(bell, workspace.clone(), resume),
+        Err(why) => run_troubled(
+            bell,
+            workspace.cwd(),
+            run,
+            Some(format!("run {run} can't go on: {why}")),
+        ),
+    }
+}
+
 /// Drive on every run of `home`'s served workspaces whose person answered
 /// while nothing took the answer, which no loop drives: the runx before this
 /// one stopped, or replaced itself, before its driver did. A loop's own runs
@@ -1182,15 +1197,7 @@ fn drive_what_was_answered(home: &WorkspaceEnv, bell: &Ringer) {
             Ok(runs) => {
                 for run in runs {
                     log(&format!("{run} was answered: driving it on"));
-                    match crate::commands::drive_on(&workspace, &run) {
-                        Ok(resume) => drive_answered(bell, workspace.clone(), resume),
-                        Err(why) => run_troubled(
-                            bell,
-                            workspace.cwd(),
-                            &run,
-                            Some(format!("run {run} can't go on: {why}")),
-                        ),
-                    }
+                    drive_on(bell, &workspace, &run);
                 }
             }
             Err(why) => log(&format!(
@@ -1216,10 +1223,9 @@ fn serve_port(
     let token = token(dir)?;
     let drives = Arc::clone(bell);
     let drive: crate::control::Drive = Arc::new(move |workspace, executed| {
-        let Some(resume) = executed.drive else {
-            return;
-        };
-        drive_answered(&drives, workspace.clone(), resume);
+        if let Some(run) = executed.drive {
+            drive_on(&drives, workspace, &run);
+        }
     });
     let control = runx_runtime::adapters::mcp::Control::new(
         crate::control::catalog(),
