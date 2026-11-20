@@ -1,0 +1,163 @@
+//! What runx keeps for the person as a view (`runx.memory.v1`, control §6):
+//! the entries the memory runx bundles keeps in the private store a
+//! workspace's runs write to, each as its newest version stands, with its
+//! earlier versions. runx reads them as its own, through no call, from the
+//! store a call there would reach.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use runx_contracts::JsonObject;
+use runx_contracts::views::{
+    MemoryAnswer, MemoryDisabled, MemoryEntry, MemoryKind, MemoryLevel, MemoryVersion,
+};
+
+use crate::drivers::store::{OwnedEvent, private_events};
+use crate::kernel::connectors::ConnectorScope;
+use crate::{Instances, KernelStore, RunxPaths};
+
+/// The package whose streams hold memory: the one runx bundles.
+const MEMORY: &str = "runx/memory";
+const DISABLED: &str = "memory.disabled";
+
+/// The memory the runs of the workspace at `cwd` keep: the store they keep
+/// it in, by path, its position, and its entries, newest kept first.
+///
+/// # Errors
+///
+/// Returns why the store couldn't be found or read.
+pub fn workspace_memory(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+) -> Result<(String, u64, Vec<MemoryEntry>), String> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let private = ConnectorScope::runtime_capabilities()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|connector| connector.name.as_str() == "private")
+        .ok_or("runx carries no private connector")?;
+    let instance =
+        Instances::new(KernelStore::for_project(&paths).map_err(|error| error.to_string())?)
+            .resolve(&private, env)
+            .map_err(|error| error.to_string())?;
+    let (path, position, events) =
+        private_events(env, &instance.parameters, MEMORY).map_err(|error| error.to_string())?;
+    let mut entries = Vec::new();
+    let mut events = events.into_iter().peekable();
+    while let Some(first) = events.next() {
+        let mut history = vec![first];
+        while let Some(next) =
+            events.next_if(|next| next.stream == history[0].stream && next.key == history[0].key)
+        {
+            history.push(next);
+        }
+        entries.extend(entry(&history));
+    }
+    entries.sort_by(|left, right| right.kept.cmp(&left.kept));
+    Ok((path.display().to_string(), position, entries))
+}
+
+/// One key's events, in version order, as the entry it is now: none when
+/// its stream is none of memory's, or it holds no words.
+fn entry(events: &[OwnedEvent]) -> Option<MemoryEntry> {
+    let newest = events.last()?;
+    let place = Place::of(&newest.stream)?;
+    let mut kept = events
+        .iter()
+        .rev()
+        .filter(|event| event.event_type != DISABLED);
+    let current = kept.next()?;
+    let text = |data: &JsonObject, field: &str| {
+        data.get(field)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    };
+    let data = &current.data;
+    Some(MemoryEntry {
+        handle: format!("memory:{}#{}@{}", newest.stream, newest.key, newest.version).into(),
+        kind: place.kind,
+        level: place.level,
+        workspace: place.workspace.map(Into::into),
+        name: place.name.map(Into::into),
+        purpose: match place.kind {
+            MemoryKind::Said => {
+                text(data, "purpose").unwrap_or_else(|| "confirmed_memory".to_owned())
+            }
+            MemoryKind::Observed => "observation".to_owned(),
+        }
+        .into(),
+        line: text(data, "summary"),
+        text: text(data, "text").unwrap_or_default(),
+        date: text(data, "date"),
+        sources: data
+            .get("sources")
+            .and_then(|sources| sources.as_array())
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter_map(|source| source.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        valid_until: current.valid_until.clone(),
+        answers: data
+            .get("answers")
+            .and_then(|answers| answers.as_object())
+            .and_then(|answers| {
+                Some(MemoryAnswer {
+                    asked_by: text(answers, "asked_by")?,
+                    question: text(answers, "question")?,
+                })
+            }),
+        kept: current.committed_at.as_str().into(),
+        disabled: (newest.event_type == DISABLED).then(|| MemoryDisabled {
+            at: newest.committed_at.as_str().into(),
+            reason: text(&newest.data, "reason").unwrap_or_default(),
+        }),
+        history: kept
+            .map(|earlier| MemoryVersion {
+                version: earlier.version,
+                kept: earlier.committed_at.as_str().into(),
+                text: text(&earlier.data, "text").unwrap_or_default(),
+                date: text(&earlier.data, "date"),
+            })
+            .collect(),
+    })
+}
+
+/// Where a memory stream keeps its entries, as memory names its streams:
+/// `<kind>:personal`, `<kind>:workspace:<id>`, and `<kind>:project:<id>:<name>`
+/// or `<kind>:brand:<id>:<name>`.
+struct Place<'a> {
+    kind: MemoryKind,
+    level: MemoryLevel,
+    workspace: Option<&'a str>,
+    name: Option<&'a str>,
+}
+
+impl<'a> Place<'a> {
+    fn of(stream: &'a str) -> Option<Self> {
+        let parts = stream.split(':').collect::<Vec<_>>();
+        let kind = match *parts.first()? {
+            "said" => MemoryKind::Said,
+            "observed" => MemoryKind::Observed,
+            _ => return None,
+        };
+        let (level, workspace, name) = match parts[1..] {
+            ["personal"] => (MemoryLevel::Personal, None, None),
+            ["workspace", workspace] => (MemoryLevel::Workspace, Some(workspace), None),
+            ["project", workspace, name] => (MemoryLevel::Project, Some(workspace), Some(name)),
+            ["brand", workspace, name] => (MemoryLevel::Brand, Some(workspace), Some(name)),
+            _ => return None,
+        };
+        if workspace.is_some_and(str::is_empty) || name.is_some_and(str::is_empty) {
+            return None;
+        }
+        Some(Self {
+            kind,
+            level,
+            workspace,
+            name,
+        })
+    }
+}

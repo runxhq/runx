@@ -20,8 +20,8 @@ use rmcp::service::{Peer, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use runx_contracts::Answerers;
 use runx_contracts::views::{
-    Position, ScheduleView, ScheduleViewSchema, SkillLoop, SkillsView, SkillsViewSchema, TodayView,
-    TodayViewSchema,
+    MemoryView, MemoryViewSchema, Position, ScheduleView, ScheduleViewSchema, SkillLoop,
+    SkillsView, SkillsViewSchema, TodayView, TodayViewSchema, UnreadMemory,
 };
 use runx_loops::{LoopName, Range, loop_view, loops_view, schedule_lanes, today_part};
 use runx_runtime::WorkspaceEnv;
@@ -167,6 +167,7 @@ impl Control {
                 crate::settings::settings_view(&self.home)?,
             ))?]),
             ["skills"] => Ok(vec![json(serde_json::to_value(self.skills()?))?]),
+            ["memory"] => Ok(vec![json(serde_json::to_value(self.memory()?))?]),
             ["runs", workspace, run] => {
                 let at = self.workspace(workspace)?;
                 let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
@@ -322,6 +323,34 @@ impl Control {
         })
     }
 
+    /// What runx keeps for the person, from each store a served workspace's
+    /// runs keep memory in, each store read once; one that can't be read is
+    /// named with why.
+    fn memory(&self) -> Result<MemoryView, String> {
+        let mut view = MemoryView {
+            schema: MemoryViewSchema::V1,
+            at: Position::new(),
+            entries: Vec::new(),
+            unread: Vec::new(),
+        };
+        for (id, workspace) in self.workspaces()? {
+            match runx_runtime::workspace_memory(workspace.env(), workspace.cwd()) {
+                Ok((store, position, entries)) => {
+                    if view.at.insert(store, position).is_none() {
+                        view.entries.extend(entries);
+                    }
+                }
+                Err(why) => view.unread.push(UnreadMemory {
+                    workspace: id.as_str().into(),
+                    why: why.into(),
+                }),
+            }
+        }
+        view.entries
+            .sort_by(|left, right| right.kept.cmp(&left.kept));
+        Ok(view)
+    }
+
     /// Give a tool's command in the workspace its arguments name.
     pub(crate) fn call(
         &self,
@@ -397,6 +426,11 @@ const VIEWS: &[(&str, &str, &str)] = &[
         "runx://settings",
         "settings",
         "Whether runx is on, its model, its connections, the clients linked to it and its relay.",
+    ),
+    (
+        "runx://memory",
+        "memory",
+        "What runx keeps for the person: their own words, kept once they confirmed them, and what agents found, by level, with each entry's date, sources and earlier versions.",
     ),
     (
         "runx://skills",

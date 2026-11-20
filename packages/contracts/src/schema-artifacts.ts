@@ -6758,6 +6758,179 @@ export const runxSchemaArtifacts = {
         "description": "The MCP server a connector's local `mcp` implementations call.",
         "title": "McpServer"
       },
+      "MemoryAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "asked_by": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked_by",
+          "question"
+        ],
+        "title": "MemoryAnswer",
+        "type": "object"
+      },
+      "MemoryDisabled": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "title": "MemoryDisabled",
+        "type": "object"
+      },
+      "MemoryEntry": {
+        "additionalProperties": false,
+        "description": "One entry, as its newest version stands.",
+        "properties": {
+          "answers": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryAnswer",
+            "description": "What the person's words answered."
+          },
+          "date": {
+            "description": "When it was true, as its writer dated it.",
+            "type": "string"
+          },
+          "disabled": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryDisabled",
+            "description": "Why it stopped applying, when it did."
+          },
+          "handle": {
+            "description": "`memory:<stream>#<key>@<version>`, as a turn names it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "history": {
+            "description": "Its earlier versions, newest first: corrections of the person's words, or observations it superseded.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryVersion"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "kept": {
+            "description": "When this version was kept: for the person's words, once they confirmed them.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryKind"
+          },
+          "level": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryLevel"
+          },
+          "line": {
+            "description": "The line an index shows for it.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The project's or brand's name.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "purpose": {
+            "description": "`mandate` or `procedure`, which stand as rules, `confirmed_memory`, something the person said, or `observation`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "text": {
+            "description": "The words: the person's exactly, or what the agent found.",
+            "type": "string"
+          },
+          "valid_until": {
+            "description": "The last date it's true; past it, an index leaves it out.",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace a workspace, project or brand entry belongs to.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle",
+          "kind",
+          "level",
+          "purpose",
+          "text",
+          "kept"
+        ],
+        "title": "MemoryEntry",
+        "type": "object"
+      },
+      "MemoryKind": {
+        "enum": [
+          "said",
+          "observed"
+        ],
+        "title": "MemoryKind",
+        "type": "string"
+      },
+      "MemoryLevel": {
+        "enum": [
+          "personal",
+          "workspace",
+          "project",
+          "brand"
+        ],
+        "title": "MemoryLevel",
+        "type": "string"
+      },
+      "MemoryVersion": {
+        "additionalProperties": false,
+        "description": "An earlier version of an entry.",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "kept": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "kept",
+          "text"
+        ],
+        "title": "MemoryVersion",
+        "type": "object"
+      },
+      "MemoryViewSchema": {
+        "enum": [
+          "runx.memory.v1"
+        ],
+        "title": "MemoryViewSchema",
+        "type": "string"
+      },
       "MethodInput": {
         "additionalProperties": false,
         "properties": {
@@ -14104,6 +14277,27 @@ export const runxSchemaArtifacts = {
         "title": "TurnViewEnvelope",
         "type": "object"
       },
+      "UnreadMemory": {
+        "additionalProperties": false,
+        "description": "A store memory is kept in that couldn't be read here.",
+        "properties": {
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace whose runs keep memory there.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "why"
+        ],
+        "title": "UnreadMemory",
+        "type": "object"
+      },
       "UnreadableRun": {
         "additionalProperties": false,
         "description": "A run the listing found and couldn't read, such as one another runx version recorded: listed by its id, so one record never hides the rest.",
@@ -15355,6 +15549,48 @@ export const runxSchemaArtifacts = {
     "title": "Maturity",
     "type": "object",
     "x-runx-schema": "runx.maturity.v1"
+  } as JsonSchema,
+  "memory.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/memory/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://memory`.",
+    "properties": {
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "entries": {
+        "description": "Every entry, newest kept first.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryEntry"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryViewSchema"
+      },
+      "unread": {
+        "description": "A store a served workspace keeps memory in that this view couldn't read, and why.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/UnreadMemory"
+        },
+        "minItems": 1,
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "entries"
+    ],
+    "title": "MemoryView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.memory.v1"
   } as JsonSchema,
   "offer-version-binding.schema.json": {
     "$id": "https://schemas.runx.ai/runx/payment/offer-version-binding/v1.json",

@@ -367,6 +367,59 @@ pub(crate) fn forget_private_streams(path: &Path, id: &str) -> Result<Vec<String
     sqlite::Sqlite::open(path, Kind::Private)?.forget_streams_naming(id)
 }
 
+/// One event a package's `private` stream holds, as a view reads it.
+pub(crate) struct OwnedEvent {
+    /// The stream as its package names it, without the package.
+    pub(crate) stream: String,
+    pub(crate) key: String,
+    pub(crate) version: u64,
+    pub(crate) event_type: String,
+    pub(crate) data: JsonObject,
+    pub(crate) committed_at: String,
+    pub(crate) valid_until: Option<String>,
+}
+
+/// Every event of the `private` streams `owner` keeps, in the store
+/// `parameters` names for `env`, by stream, key and version, with the store's
+/// path and position: what a view of the person's own data reads, through no
+/// call, as runx reading its own. A file not made yet holds none. Only a
+/// SQLite store is read here.
+pub(crate) fn private_events(
+    env: &std::collections::BTreeMap<String, String>,
+    parameters: &JsonObject,
+    owner: &str,
+) -> Result<(PathBuf, u64, Vec<OwnedEvent>), StoreError> {
+    let location = Location::of(Kind::Private, parameters, env)?;
+    #[cfg(feature = "store")]
+    let Location::Sqlite(path) = location else {
+        return Err(StoreError::unavailable(
+            "a view reads memory from a SQLite store, and this one is on a server, which only a run's call reaches with its password",
+        ));
+    };
+    #[cfg(not(feature = "store"))]
+    let Location::Sqlite(path) = location;
+    if !path.exists() {
+        return Ok((path, 0, Vec::new()));
+    }
+    let (position, events) = sqlite::Sqlite::open(&path, Kind::Private)?.owned_events(owner)?;
+    let prefix = format!("{owner}/");
+    let events = events
+        .into_iter()
+        .filter_map(|(stream, key, record)| {
+            Some(OwnedEvent {
+                stream: stream.strip_prefix(&prefix)?.to_owned(),
+                key,
+                version: record.version,
+                event_type: record.event_type,
+                data: record.data,
+                committed_at: record.committed_at,
+                valid_until: record.valid_until,
+            })
+        })
+        .collect();
+    Ok((path, position, events))
+}
+
 /// One event of a history a probe lays down: on a stream as it's stored,
 /// under its package, written by `writer_package`.
 #[cfg(feature = "probe-fixtures")]

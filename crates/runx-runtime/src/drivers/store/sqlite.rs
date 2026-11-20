@@ -30,6 +30,9 @@ const PRIVATE_APPLICATION_ID: i64 = 0x5255_4e50;
 /// to open, and a released runx refuses a store whose version isn't its own
 /// rather than misreading a changed event.
 const SCHEMA_VERSION: i64 = 3;
+
+/// An event with the stream and key it's on.
+pub(super) type KeyedEvent = (String, String, EventRecord);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = r#"
@@ -197,6 +200,32 @@ impl Sqlite {
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .map_err(|error| database("checkpointing the log", &error))?;
         Ok(streams)
+    }
+
+    /// Every event of every stream `owner` keeps, by stream, key and
+    /// version, and the store's position: the highest event row it holds.
+    pub(super) fn owned_events(&self, owner: &str) -> Result<(u64, Vec<KeyedEvent>), StoreError> {
+        let position = self
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(rowid), 0) FROM store_events",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| database("reading the store's position", &error))?;
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT stream, key, {EVENT_COLUMNS} FROM store_events WHERE substr(stream, 1, length(?1)) = ?1 ORDER BY stream, key, version"
+            ))
+            .map_err(|error| database("reading a package's streams", &error))?;
+        let events = statement
+            .query_map(params![format!("{owner}/")], |row| {
+                Ok((row.get(0)?, row.get(1)?, record_at(row, 2)?))
+            })
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|error| database("reading a package's streams", &error))?;
+        Ok((u64::try_from(position).unwrap_or_default(), events))
     }
 
     /// The value of `pragma` on this store's connection.

@@ -89,6 +89,49 @@ fn write_paying_skill(root: &Path) -> TestResult {
     Ok(())
 }
 
+/// What an agent found about the person, kept through the memory runx
+/// bundles and then superseded: the handle of what stands.
+fn observe_twice(root: &Path) -> TestResult<String> {
+    let authority = json!({"delegations": [{"connector": "private", "terms": [{
+        "verbs": ["read", "write"],
+        "bounds": {
+            "operations": ["private/*"],
+            "scopes": ["store.read", "store.append"],
+            "targets": ["runx/memory/observed:*"],
+            "packages": ["runx/memory"],
+        },
+    }]}]})
+    .to_string();
+    let mut handle: Option<String> = None;
+    for (text, date) in [
+        ("Replies come from ops@ addresses, 3 of 4.", "2026-11-04"),
+        ("Replies come from ops@ addresses, 7 of 11.", "2026-11-18"),
+    ] {
+        let mut inputs = json!({"level": "personal", "text": text, "summary": text, "date": date, "sources": ["11 runs of outreach"]});
+        if let Some(handle) = &handle {
+            inputs["supersedes"] = json!(handle);
+        }
+        fs::write(root.join("observe.json"), inputs.to_string())?;
+        let ran = runx(
+            root,
+            &[
+                "skill",
+                "runx/memory#observe",
+                "--inputs",
+                "observe.json",
+                "--run-authority",
+                &authority,
+                "--json",
+            ],
+        )
+        .output()?;
+        let ran: Value = serde_json::from_slice(&ran.stdout)?;
+        assert_eq!(ran["outcome"], "completed", "{ran}");
+        handle = ran["result"]["handle"].as_str().map(str::to_owned);
+    }
+    handle.ok_or_else(|| "an observation's handle".into())
+}
+
 fn documents(read: &rmcp::model::ReadResourceResult) -> TestResult<Vec<Value>> {
     read.contents
         .iter()
@@ -105,6 +148,7 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     write_paying_skill(&root)?;
+    let observed = observe_twice(&root)?;
     let started = runx(&root, &["start", "asking"]).output()?;
     assert!(
         started.status.success(),
@@ -127,13 +171,13 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
     let served = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(exercise(&root));
+        .block_on(exercise(&root, &observed));
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     served
 }
 
-async fn exercise(root: &Path) -> TestResult {
+async fn exercise(root: &Path, observed: &str) -> TestResult {
     // runx's HTTP client is built with no crypto provider of its own: the
     // runtime installs ring, and so does this client.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -277,6 +321,34 @@ async fn exercise(root: &Path) -> TestResult {
         "{payer}"
     );
     assert!(payer.get("loops").is_none(), "{payer}");
+
+    // What runx keeps for the person: the observation as it stands now,
+    // with the one it superseded.
+    let memory = documents(
+        &client
+            .read_resource(ReadResourceRequestParams::new("runx://memory"))
+            .await?,
+    )?
+    .remove(0);
+    let entries = memory["entries"].as_array().ok_or("entries")?;
+    assert_eq!(entries.len(), 1, "{memory}");
+    let entry = &entries[0];
+    assert_eq!(entry["handle"], observed, "{memory}");
+    assert_eq!(entry["kind"], "observed", "{memory}");
+    assert_eq!(entry["level"], "personal", "{memory}");
+    assert_eq!(entry["purpose"], "observation", "{memory}");
+    assert_eq!(
+        entry["text"], "Replies come from ops@ addresses, 7 of 11.",
+        "{memory}"
+    );
+    assert_eq!(entry["date"], "2026-11-18", "{memory}");
+    assert_eq!(entry["sources"], json!(["11 runs of outreach"]), "{memory}");
+    assert_eq!(entry["history"][0]["version"], 1, "{memory}");
+    assert_eq!(
+        entry["history"][0]["text"], "Replies come from ops@ addresses, 3 of 4.",
+        "{memory}"
+    );
+    assert!(memory.get("unread").is_none(), "{memory}");
 
     // An agent is refused what's a person's, by the channel, never by the
     // command's own words.

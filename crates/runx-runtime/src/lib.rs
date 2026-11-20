@@ -51,6 +51,7 @@ mod path_util;
 pub mod paths;
 mod private_file;
 pub use private_file::{DirectoryProblem, PrivateFileFault};
+mod memory_view;
 mod process;
 pub mod process_invocation;
 mod provider_operations;
@@ -192,6 +193,7 @@ pub use list::{
     RunxListItem, RunxListItemKind, RunxListOptions, RunxListRequestedKind, RunxListStatus,
     list_authoring_primitives, list_authoring_primitives_with_effects,
 };
+pub use memory_view::workspace_memory;
 pub use observations::Observations;
 pub use orchestrator::{
     Answers, DrivePolicy, LocalOrchestrator, OrchestratorError, PackageTestRequest, ResumeRequest,

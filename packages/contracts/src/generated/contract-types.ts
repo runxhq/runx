@@ -2039,6 +2039,73 @@ export type McpServerContract = {
   readonly transport: "stdio";
 };
 
+export type MemoryAnswerContract = {
+  readonly asked_by: string;
+  readonly question: string;
+};
+
+export type MemoryDisabledContract = {
+  readonly at: string;
+  readonly reason: string;
+};
+
+/** One entry, as its newest version stands. */
+export type MemoryEntryContract = {
+  /** What the person's words answered. */
+  readonly answers?: MemoryAnswerContract;
+  /** When it was true, as its writer dated it. */
+  readonly date?: string;
+  /** Why it stopped applying, when it did. */
+  readonly disabled?: MemoryDisabledContract;
+  /** `memory:<stream>#<key>@<version>`, as a turn names it. */
+  readonly handle: string;
+  /** Its earlier versions, newest first: corrections of the person's words, or observations it superseded. */
+  readonly history?: readonly MemoryVersionContract[];
+  /** When this version was kept: for the person's words, once they confirmed them. */
+  readonly kept: string;
+  readonly kind: MemoryKindContract;
+  readonly level: MemoryLevelContract;
+  /** The line an index shows for it. */
+  readonly line?: string;
+  /** The project's or brand's name. */
+  readonly name?: string;
+  /** `mandate` or `procedure`, which stand as rules, `confirmed_memory`, something the person said, or `observation`. */
+  readonly purpose: string;
+  readonly sources?: readonly string[];
+  /** The words: the person's exactly, or what the agent found. */
+  readonly text: string;
+  /** The last date it's true; past it, an index leaves it out. */
+  readonly valid_until?: string;
+  /** The workspace a workspace, project or brand entry belongs to. */
+  readonly workspace?: string;
+};
+
+export type MemoryKindContract = "said" | "observed";
+
+export type MemoryLevelContract = "personal" | "workspace" | "project" | "brand";
+
+/** An earlier version of an entry. */
+export type MemoryVersionContract = {
+  readonly date?: string;
+  readonly kept: string;
+  readonly text: string;
+  readonly version: number;
+};
+
+/** `runx://memory`. */
+export type MemoryViewContract = {
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** Every entry, newest kept first. */
+  readonly entries: readonly MemoryEntryContract[];
+  readonly schema: MemoryViewSchemaContract;
+  /** A store a served workspace keeps memory in that this view couldn't read, and why. */
+  readonly unread?: readonly UnreadMemoryContract[];
+};
+
+export type MemoryViewSchemaContract = "runx.memory.v1";
+
 export type MethodInputContract = {
   readonly name: string;
   readonly required: boolean;
@@ -4863,6 +4930,13 @@ export type UnreadableRunContract = {
   readonly run_id: string;
   /** When the run last moved. */
   readonly updated_at: string;
+};
+
+/** A store memory is kept in that couldn't be read here. */
+export type UnreadMemoryContract = {
+  readonly why: string;
+  /** The workspace whose runs keep memory there. */
+  readonly workspace: string;
 };
 
 /** Something loops need that isn't there. */

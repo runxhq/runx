@@ -1,0 +1,42 @@
+{
+  "$id": "https://schemas.runx.ai/runx/memory/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://memory`.",
+  "properties": {
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "entries": {
+      "description": "Every entry, newest kept first.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryEntry"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryViewSchema"
+    },
+    "unread": {
+      "description": "A store a served workspace keeps memory in that this view couldn't read, and why.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/UnreadMemory"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "entries"
+  ],
+  "title": "MemoryView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.memory.v1"
+}
