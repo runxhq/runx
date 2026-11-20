@@ -386,6 +386,14 @@ export type BoundClosureContract = {
   readonly package_digest: string;
 };
 
+/** A package in a workspace that doesn't load. */
+export type BrokenSkillContract = {
+  /** Its directory, from the workspace. */
+  readonly path: string;
+  readonly why: string;
+  readonly workspace: string;
+};
+
 export type CallActContract = {
   /** The decision the call carries out. */
   readonly decision?: DecisionChoiceContract;
@@ -2029,6 +2037,11 @@ export type McpServerContract = {
   readonly args?: readonly string[];
   readonly command: string;
   readonly transport: "stdio";
+};
+
+export type MethodInputContract = {
+  readonly name: string;
+  readonly required: boolean;
 };
 
 /** One method as a caller reads it: what it takes, what it returns, and what it needs. */
@@ -3931,6 +3944,26 @@ export type SignalTrustLevelContract = "unverified" | "observed" | "verified_del
 
 export type SignatureAlgorithmContract = "Ed25519";
 
+/** One skill a loop can call. */
+export type SkillContract = {
+  readonly description?: string;
+  /** The loops that call it. */
+  readonly loops?: readonly SkillLoopContract[];
+  /** Its `mark.svg`, as the package admitted it: geometry and paint only. */
+  readonly mark?: string;
+  readonly methods: readonly SkillMethodContract[];
+  readonly name: string;
+  /** Who it is: `runx/<name>` for one runx bundles, `<publisher>/<name>` for one a registry signed, `project:<name>` for a workspace's own. */
+  readonly package: string;
+  /** Whether it ships a loop to start from. */
+  readonly template: boolean;
+  /** How far the registry vouches for its publisher, as a decision here reads it now: `first_party` for one runx bundles, and for a signed one the statement kept in the home while it holds, else `community`. Absent for a workspace's own. */
+  readonly tier?: TrustTierContract;
+  readonly version?: string;
+  /** The workspace that holds it; absent for one runx bundles, which every workspace can call. */
+  readonly workspace?: string;
+};
+
 /** One entry of an allowance's `skills`: a child skill by name, or a catalog rule, which admits the skills and connectors a `load` call finds. */
 export type SkillAllowanceContract = string | CatalogRuleContract;
 
@@ -4070,11 +4103,29 @@ export type SkillInspectionSchemaContract = "runx.skill.inspect.v1";
 
 export type SkillInspectionStatusContract = "ok";
 
+/** A loop that calls a skill. */
+export type SkillLoopContract = {
+  readonly loop: string;
+  readonly workspace: string;
+};
+
 /** A skill's manual: its `SKILL.md` exactly as its package holds it, the skill's operating guidance. A host gives it to its model as guidance, below the host's own instructions and runx's governance, which it never widens, and never as a tool result's data. */
 export type SkillManualContract = {
   readonly content: string;
   /** `sha256:` over `content`'s bytes. */
   readonly digest: string;
+};
+
+/** One method of a skill, and what a run of it can do, its child skills' calls included. */
+export type SkillMethodContract = {
+  readonly inputs: readonly MethodInputContract[];
+  readonly name: string;
+  /** Whether a run can stop and wait on a person: it asks, or its writes wait on an approval. */
+  readonly pauses: boolean;
+  /** What it does, in its package's words. */
+  readonly purpose?: string;
+  /** Whether a run can move money. */
+  readonly spends: boolean;
 };
 
 export type SkillOutputContract = {
@@ -4141,6 +4192,20 @@ export type SkillPackageMetricsContract = {
   readonly production_lines: number;
   readonly test_lines: number;
 };
+
+/** `runx://skills`. */
+export type SkillsViewContract = {
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** The packages in a workspace that don't load, and why. */
+  readonly broken?: readonly BrokenSkillContract[];
+  readonly schema: SkillsViewSchemaContract;
+  /** The skills runx bundles, then each workspace's own and those a registry added to it, by name. */
+  readonly skills: readonly SkillContract[];
+};
+
+export type SkillsViewSchemaContract = "runx.skills.v1";
 
 /** What `runx.skill.validate` returns: one package's inspection and test outcome. A failed validation names its failure in both. */
 export type SkillValidationContract = {

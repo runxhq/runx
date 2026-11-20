@@ -1,0 +1,357 @@
+//! The skills a workspace can call, as a person weighs them before a loop
+//! runs one (`runx.skills.v1`): those runx bundles, its own, and those a
+//! registry added to it, each with who it is, how far the registry vouches
+//! for it, and what a run of each method can do over its whole closure.
+//!
+//! Reading them fetches nothing and writes nowhere a person keeps. runx
+//! weighs the skills it bundles once a process, in a scratch home of its own,
+//! since their bytes are the binary's; a workspace's skills name a bundled
+//! child by `runx/<name>`, and take what it can do from that weighing.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use runx_contracts::TrustTier;
+use runx_contracts::schema::NonEmptyString;
+use runx_contracts::views::{BrokenSkill, MethodInput, Skill, SkillMethod};
+
+use super::LoadedSkillPackage;
+use super::inspection::weigh_method;
+use crate::identity::PackageIdentity;
+use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RunxPaths};
+
+/// A skill as a workspace holds it, and whether it's offered to a person:
+/// its catalog offers it, or it ships a loop to start. One that isn't is
+/// shown only when a loop calls it.
+#[derive(Clone, Debug)]
+pub struct HeldSkill {
+    pub skill: Skill,
+    pub offered: bool,
+}
+
+/// The skills runx bundles, by name.
+///
+/// # Errors
+///
+/// Returns why the bundle runx carries couldn't be weighed.
+pub fn bundled_skills() -> Result<Vec<HeldSkill>, String> {
+    Ok(bundled()?
+        .iter()
+        .map(|weighed| HeldSkill {
+            skill: weighed.skill.clone(),
+            offered: offered(weighed.public, &weighed.skill),
+        })
+        .collect())
+}
+
+/// The skills the workspace at `cwd`, named `workspace`, holds itself: its
+/// own and those a registry added to it, by package directory, and each
+/// package of its own that doesn't load.
+///
+/// # Errors
+///
+/// Returns why its directories couldn't be read, or the bundle runx carries
+/// couldn't be weighed.
+pub fn workspace_skills(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    workspace: &NonEmptyString,
+) -> Result<(Vec<HeldSkill>, Vec<BrokenSkill>), String> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let mut directories = super::discover_workspace_skill_package_dirs(paths.workspace())
+        .map_err(|error| error.to_string())?;
+    directories.extend(added_skill_dirs(&paths.added_skills())?);
+    let mut skills = Vec::new();
+    let mut broken = Vec::new();
+    for directory in directories {
+        let held = super::load_validated_skill_package(&directory)
+            .map_err(|error| error.to_string())
+            .and_then(|loaded| held_skill(Arc::new(loaded), env, &paths, workspace));
+        match held {
+            Ok(Some(skill)) => skills.push(skill),
+            Ok(None) => {}
+            Err(why) => broken.push(BrokenSkill {
+                workspace: workspace.clone(),
+                path: crate::path_util::project_path(paths.workspace(), &directory).into(),
+                why: why.into(),
+            }),
+        }
+    }
+    Ok((skills, broken))
+}
+
+/// Who the skill a loop's `calls` names is, from what is here, as a run
+/// resolves it: a path's package by its identity, `runx/<name>` for one runx
+/// bundles, else a registry ref's `<publisher>/<name>`. Nothing is fetched,
+/// so a ref the project doesn't hold yet still names who it will be.
+#[must_use]
+pub fn package_named(env: &BTreeMap<String, String>, cwd: &Path, skill: &str) -> Option<String> {
+    let local = RunxPaths::resolve(env, cwd).existing_input(skill);
+    if local.exists() {
+        let loaded = super::load_validated_skill_package(&local).ok()?;
+        return crate::identity::skill_identity(&loaded, env)
+            .ok()
+            .map(|identity| identity.name());
+    }
+    if crate::registry::is_bundled_reference(skill) {
+        return Some(skill.to_owned());
+    }
+    let reference = runx_parser::registry_ref(skill).unwrap_or(skill);
+    Some(crate::registry::parse_registry_ref(reference).skill_id)
+}
+
+/// A bundled skill as weighed: its view, whether it's offered, and what its
+/// default method is, for a child step that names none.
+struct WeighedBundled {
+    skill: Skill,
+    public: bool,
+    default_method: Option<String>,
+}
+
+/// The bundle as weighed, kept once it is: a weighing that failed is tried
+/// again by the next read, so a passing trouble, such as a full temporary
+/// directory, lasts no longer than itself.
+fn bundled() -> Result<Arc<Vec<WeighedBundled>>, String> {
+    static BUNDLED: Mutex<Option<Arc<Vec<WeighedBundled>>>> = Mutex::new(None);
+    let mut kept = BUNDLED
+        .lock()
+        .map_err(|_| "a weighing of the bundle panicked".to_owned())?;
+    if let Some(weighed) = kept.as_ref() {
+        return Ok(Arc::clone(weighed));
+    }
+    let weighed = Arc::new(weigh_bundled()?);
+    *kept = Some(Arc::clone(&weighed));
+    Ok(weighed)
+}
+
+/// Each bundled skill materialized into a scratch home and weighed there, its
+/// bundled children walked with it, then the scratch home removed.
+fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
+    let scratch = Scratch::new()?;
+    let workspace = scratch.0.join("workspace");
+    std::fs::create_dir_all(&workspace)
+        .map_err(|error| format!("making a scratch workspace: {error}"))?;
+    let env = BTreeMap::from([
+        (
+            RUNX_HOME_ENV.to_owned(),
+            scratch.0.join("home").display().to_string(),
+        ),
+        (RUNX_CWD_ENV.to_owned(), workspace.display().to_string()),
+    ]);
+    let paths = RunxPaths::resolve(&env, &workspace);
+    let mut weighed = Vec::new();
+    for bundled in crate::registry::bundled_skills()? {
+        let package = bundled
+            .validated_package()
+            .map_err(|error| format!("{}: {error}", bundled.skill_id))?;
+        // The orientation manual has no profile, and so nothing to run.
+        let Some(manifest) = package.root_manifest() else {
+            continue;
+        };
+        let installed =
+            crate::registry::materialize_bundled_skill(&bundled.skill_id, &paths, None)?
+                .ok_or_else(|| format!("{} is not in the bundle", bundled.skill_id))?;
+        let loaded = Arc::new(
+            super::load_validated_skill_package(&installed.destination)
+                .map_err(|error| format!("{}: {error}", bundled.skill_id))?,
+        );
+        let methods = methods(&loaded, &env, false)?;
+        weighed.push(WeighedBundled {
+            skill: Skill {
+                name: manifest.skill.as_str().into(),
+                package: bundled.skill_id.as_str().into(),
+                workspace: None,
+                version: manifest.version.as_deref().map(Into::into),
+                tier: Some(TrustTier::FirstParty),
+                description: package.skill.description.clone(),
+                mark: mark(&loaded),
+                template: loaded.package.loop_template.is_some(),
+                methods,
+                loops: Vec::new(),
+            },
+            public: public(manifest),
+            default_method: manifest.default_method().map(|method| method.name.clone()),
+        });
+    }
+    weighed.sort_by(|left, right| left.skill.name.cmp(&right.skill.name));
+    Ok(weighed)
+}
+
+/// The skill `loaded` is, held in `workspace`: none when it has no profile
+/// to run.
+fn held_skill(
+    loaded: Arc<LoadedSkillPackage>,
+    env: &BTreeMap<String, String>,
+    paths: &RunxPaths,
+    workspace: &NonEmptyString,
+) -> Result<Option<HeldSkill>, String> {
+    let Some(manifest) = loaded.manifest() else {
+        return Ok(None);
+    };
+    let identity = crate::identity::skill_identity(&loaded, env)?;
+    let (version, tier) = match &identity {
+        PackageIdentity::Signed(signed) => (
+            Some(signed.version.as_str().into()),
+            Some(crate::registry::tiers::kept_tier(signed, env, paths)),
+        ),
+        PackageIdentity::Bundled { .. } => (
+            manifest.version.as_deref().map(Into::into),
+            Some(TrustTier::FirstParty),
+        ),
+        PackageIdentity::Project { .. } => (manifest.version.as_deref().map(Into::into), None),
+    };
+    let skill = Skill {
+        name: manifest.skill.as_str().into(),
+        package: identity.name().into(),
+        workspace: Some(workspace.clone()),
+        version,
+        tier,
+        description: loaded.package.skill.description.clone(),
+        mark: mark(&loaded),
+        template: loaded.package.loop_template.is_some(),
+        methods: methods(&loaded, env, true)?,
+        loops: Vec::new(),
+    };
+    Ok(Some(HeldSkill {
+        offered: offered(public(manifest), &skill),
+        skill,
+    }))
+}
+
+const fn offered(public: bool, skill: &Skill) -> bool {
+    public || skill.template
+}
+
+/// Each method of `loaded`, weighed over its closure. With `bundled_apart`,
+/// a bundled child adds what its own weighing found.
+fn methods(
+    loaded: &Arc<LoadedSkillPackage>,
+    env: &BTreeMap<String, String>,
+    bundled_apart: bool,
+) -> Result<Vec<SkillMethod>, String> {
+    let Some(manifest) = loaded.manifest() else {
+        return Ok(Vec::new());
+    };
+    manifest
+        .methods
+        .values()
+        .map(|method| {
+            let weighed = weigh_method(Arc::clone(loaded), &method.name, env, bundled_apart)
+                .map_err(|error| format!("{}#{}: {error}", manifest.skill, method.name))?;
+            let (mut pauses, mut spends) = (weighed.asks, weighed.spends);
+            for (child_pauses, child_spends) in bundled_children(&weighed.bundled_children)? {
+                pauses |= child_pauses;
+                spends |= child_spends;
+            }
+            Ok(SkillMethod {
+                name: method.name.as_str().into(),
+                purpose: method.description.clone(),
+                inputs: method
+                    .inputs
+                    .iter()
+                    .map(|(name, input)| MethodInput {
+                        name: name.as_str().into(),
+                        required: input.required,
+                    })
+                    .collect(),
+                pauses,
+                spends,
+            })
+        })
+        .collect()
+}
+
+/// Whether the bundled methods a closure calls, as runx weighed them, can
+/// pause and spend: each named method, or its skill's default.
+fn bundled_children(
+    children: &BTreeSet<(String, Option<String>)>,
+) -> Result<Vec<(bool, bool)>, String> {
+    // Weighing the bundle itself walks its children, so it asks for none.
+    if children.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bundled = bundled()?;
+    children
+        .iter()
+        .map(|(skill, method)| {
+            let weighed = bundled
+                .iter()
+                .find(|weighed| weighed.skill.package.as_str() == skill)
+                .ok_or_else(|| format!("{skill} is not a skill runx bundles"))?;
+            let method = method
+                .as_deref()
+                .or(weighed.default_method.as_deref())
+                .ok_or_else(|| format!("{skill} has several methods and the call names none"))?;
+            weighed
+                .skill
+                .methods
+                .iter()
+                .find(|weighed| weighed.name.as_str() == method)
+                .map(|weighed| (weighed.pauses, weighed.spends))
+                .ok_or_else(|| format!("{skill} has no method {method}"))
+        })
+        .collect()
+}
+
+fn public(manifest: &runx_parser::SkillMethodManifest) -> bool {
+    manifest
+        .catalog
+        .as_ref()
+        .is_none_or(|catalog| catalog.visibility == runx_parser::CatalogVisibility::Public)
+}
+
+fn mark(loaded: &LoadedSkillPackage) -> Option<String> {
+    loaded
+        .package
+        .file_text(runx_parser::mark::MARK_FILE)
+        .map(str::to_owned)
+}
+
+/// Every version a registry added, at `<publisher>/<name>/<version>/`.
+fn added_skill_dirs(added: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut directories = Vec::new();
+    for publisher in children(added)? {
+        for name in children(&publisher)? {
+            for version in children(&name)? {
+                if version.join("SKILL.md").is_file() {
+                    directories.push(version);
+                }
+            }
+        }
+    }
+    Ok(directories)
+}
+
+fn children(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(crate::filesystem::read_dir_sorted(directory)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|entry| entry.is_dir)
+        .map(|entry| entry.path)
+        .collect())
+}
+
+/// A directory of runx's own for one weighing, removed when it's done.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let directory =
+            std::env::temp_dir().join(format!("runx-weigh-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("making {}: {error}", directory.display()))?;
+        Ok(Self(directory))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A scratch directory left behind costs only its space in the
+        // system's temporary directory, which the system clears.
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}

@@ -97,10 +97,16 @@ once its inputs are what the method takes.
 The always-on runx serves the same views and commands over MCP on its port,
 at `http://127.0.0.1:<port>/mcp`, to a client holding the token in
 `<home>/always-on/token`: each view a resource (`runx://today`,
-`runx://loops`, `runx://schedule`, `runx://loops/<workspace>/<loop>`,
-`runx://runs/<workspace>/<run>`), read as a fold of the records at their
-store's position and announced again when a store moves, and each command a
-tool. A client there is an agent on this machine: it reads every view and
+`runx://loops`, `runx://schedule`, `runx://skills`, `runx://settings`,
+`runx://loops/<workspace>/<loop>`, `runx://runs/<workspace>/<run>`), read as
+a fold of the records at their store's position and announced again when a
+store moves, and each command a tool. `runx://skills` weighs each skill's
+methods over their whole closure, child skills included: whether a run can
+stop and wait on the person (it asks, its writes wait on an approval, or it
+calls an operation that needs one) and whether it can move money (it calls
+an operation that declares an amount). Reading it fetches nothing and writes
+nowhere: the skills runx bundles are weighed once a process, in a scratch
+home of runx's own. A client there is an agent on this machine: it reads every view and
 works turns, and what only a person gives, a loop act or a decision, it's
 refused.
 

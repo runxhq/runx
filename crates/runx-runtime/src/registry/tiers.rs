@@ -98,6 +98,41 @@ pub(crate) fn stated_tier(
     }
 }
 
+/// The tier a person is shown for `signed` now: its statement kept in the
+/// home while it holds, else `community`. Unlike a decision's, it never asks
+/// a registry again.
+#[must_use]
+pub(crate) fn kept_tier(
+    signed: &SignedPackage,
+    env: &BTreeMap<String, String>,
+    paths: &RunxPaths,
+) -> TrustTier {
+    registry_keys(env, paths)
+        .ok()
+        .and_then(|keys| kept_tier_under(signed, &keys, paths))
+        .unwrap_or(TrustTier::Community)
+}
+
+/// The tier `signed`'s statement kept in the home states, while it holds
+/// under `keys`.
+fn kept_tier_under(
+    signed: &SignedPackage,
+    keys: &[RegistryKey],
+    paths: &RunxPaths,
+) -> Option<TrustTier> {
+    let subject = RegistrySubject {
+        kind: signed.kind,
+        name: signed.name.clone(),
+    };
+    let package = StatedPackage {
+        subject: &subject,
+        version: &signed.version,
+        content_digest: &signed.content_digest,
+    };
+    let statement = kept(&tier_cache(paths)?, signed.content_digest.as_str())?;
+    verified_tier(&statement, package, keys, None, &crate::time::now_iso8601())
+}
+
 /// [`stated_tier`] under the key set `keys`.
 #[must_use]
 pub(crate) fn stated_tier_under(
@@ -106,6 +141,9 @@ pub(crate) fn stated_tier_under(
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,
 ) -> TrustTier {
+    if let Some(tier) = kept_tier_under(signed, keys, paths) {
+        return tier;
+    }
     let subject = RegistrySubject {
         kind: signed.kind,
         name: signed.name.clone(),
@@ -116,14 +154,6 @@ pub(crate) fn stated_tier_under(
         content_digest: &signed.content_digest,
     };
     let tiers = tier_cache(paths);
-    let now = crate::time::now_iso8601();
-    if let Some(tier) = tiers
-        .as_deref()
-        .and_then(|tiers| kept(tiers, signed.content_digest.as_str()))
-        .and_then(|statement| verified_tier(&statement, package, keys, None, &now))
-    {
-        return tier;
-    }
     let Some(registry_url) = keys
         .iter()
         .find(|key| key.key_id == signed.key_id)

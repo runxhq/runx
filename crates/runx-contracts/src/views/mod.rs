@@ -8,12 +8,14 @@ mod loops;
 mod run;
 mod schedule;
 mod settings;
+mod skills;
 mod today;
 
 pub use loops::*;
 pub use run::*;
 pub use schedule::*;
 pub use settings::*;
+pub use skills::*;
 pub use today::*;
 
 /// Where a view was read: for each store it read, by the store's path, the

@@ -239,10 +239,13 @@ pub use services::{
     read_workspace_text,
 };
 pub use skill_package::{
+    HeldSkill, bundled_skills, inspect_connector_readiness, package_named,
+    resolve_local_skill_reference, workspace_skills,
+};
+pub use skill_package::{
     LoadedSkillPackage, SkillInspectionError, inspect_skill_package, inspect_skill_readiness,
     load_validated_skill_package, unheld_registry_refs_at,
 };
-pub use skill_package::{inspect_connector_readiness, resolve_local_skill_reference};
 pub use test::{
     PackageTestCase, PackageTestReport, TestExpectedStatus, TestFixtureError, TestOptions,
     TestProcesses, TestReplayError, TestReplayOutput, load_test_fixture, replay_test_fixture,

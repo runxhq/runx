@@ -834,10 +834,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     let [load_call] = rounds[0].calls.as_slice() else {
         return Err(format!("the first round holds the load: {:?}", rounds[0].calls).into());
     };
-    assert!(matches!(
-        load_call.target,
-        runx_contracts::CallTarget::Load { .. }
-    ));
+    assert!(matches!(load_call.target, runx_contracts::CallTarget::Load));
     assert!(!load_call.claimed);
     assert_eq!(
         load_call.started.as_str(),

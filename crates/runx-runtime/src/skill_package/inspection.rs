@@ -15,6 +15,7 @@ use runx_parser::{CatalogMetadata, StepKind, ToolTarget};
 use super::LoadedSkillPackage;
 use closure::inspect_local_closure;
 use closure::unheld_registry_refs;
+pub(super) use closure::weigh_method;
 pub(crate) use closure::{CaseClosureTarget, LocalClosure};
 use closure::{UnheldRegistryRefs, inspect_closures, inspect_method_closure};
 use method::{fixture_examples, inspect_method};

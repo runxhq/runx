@@ -20,7 +20,8 @@ use rmcp::service::{Peer, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use runx_contracts::Answerers;
 use runx_contracts::views::{
-    Position, ScheduleView, ScheduleViewSchema, TodayView, TodayViewSchema,
+    Position, ScheduleView, ScheduleViewSchema, SkillLoop, SkillsView, SkillsViewSchema, TodayView,
+    TodayViewSchema,
 };
 use runx_loops::{LoopName, Range, loop_view, loops_view, schedule_lanes, today_part};
 use runx_runtime::WorkspaceEnv;
@@ -165,6 +166,7 @@ impl Control {
             ["settings"] => Ok(vec![json(serde_json::to_value(
                 crate::settings::settings_view(&self.home)?,
             ))?]),
+            ["skills"] => Ok(vec![json(serde_json::to_value(self.skills()?))?]),
             ["runs", workspace, run] => {
                 let at = self.workspace(workspace)?;
                 let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
@@ -260,6 +262,66 @@ impl Control {
         Ok(view)
     }
 
+    /// Every skill a served workspace can call that a person is offered or a
+    /// loop calls, with the loops that call it: those runx bundles once, then
+    /// each workspace's own.
+    fn skills(&self) -> Result<SkillsView, String> {
+        let mut at = Position::new();
+        let mut held = runx_runtime::bundled_skills()?;
+        let mut broken = Vec::new();
+        for (id, workspace) in self.workspaces()? {
+            let (mut own, unread) = runx_runtime::workspace_skills(
+                workspace.env(),
+                workspace.cwd(),
+                &id.as_str().into(),
+            )?;
+            own.sort_by(|left, right| left.skill.name.cmp(&right.skill.name));
+            held.extend(own);
+            broken.extend(unread);
+            let loops = crate::loops::open(&workspace)?;
+            let (store, sequence) = loops.position().map_err(|error| error.to_string())?;
+            at.insert(store, sequence);
+            for name in loops.names().map_err(|error| error.to_string())? {
+                let state = loops.state(&name).map_err(|error| error.to_string())?;
+                // A loop whose file doesn't read calls nothing yet; its own
+                // view says why.
+                let Ok(Some(file)) = loops.file(&name, &state) else {
+                    continue;
+                };
+                let Some(package) = runx_runtime::package_named(
+                    workspace.env(),
+                    workspace.cwd(),
+                    &file.calls.skill,
+                ) else {
+                    continue;
+                };
+                if let Some(called) = held.iter_mut().find(|held| {
+                    held.skill.package.as_str() == package
+                        && held
+                            .skill
+                            .workspace
+                            .as_ref()
+                            .is_none_or(|holder| holder.as_str() == id)
+                }) {
+                    called.skill.loops.push(SkillLoop {
+                        workspace: id.as_str().into(),
+                        loop_name: name.as_str().into(),
+                    });
+                }
+            }
+        }
+        Ok(SkillsView {
+            schema: SkillsViewSchema::V1,
+            at,
+            skills: held
+                .into_iter()
+                .filter(|held| held.offered || !held.skill.loops.is_empty())
+                .map(|held| held.skill)
+                .collect(),
+            broken,
+        })
+    }
+
     /// Give a tool's command in the workspace its arguments name.
     pub(crate) fn call(
         &self,
@@ -335,6 +397,11 @@ const VIEWS: &[(&str, &str, &str)] = &[
         "runx://settings",
         "settings",
         "Whether runx is on, its model, its connections, the clients linked to it and its relay.",
+    ),
+    (
+        "runx://skills",
+        "skills",
+        "Every skill a loop here can call: who made it, how far the registry vouches for it, each method's inputs, whether a run can stop for the person or move money, and the loops that call it.",
     ),
 ];
 const TEMPLATES: &[(&str, &str, &str)] = &[

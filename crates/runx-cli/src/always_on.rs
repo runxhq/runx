@@ -646,6 +646,12 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     // The link: the relay's connection, held while runx is on, and a server
     // for each linked client's session.
     let link = crate::link::hold(&port.handle, workspace.clone(), dir.join(LINK), maker);
+    // runx weighs the skills it bundles once a process; doing it now spares
+    // the first read of runx://skills the wait. A failure here is the view's
+    // to say when it's read.
+    std::thread::spawn(|| {
+        let _weighed = runx_runtime::bundled_skills();
+    });
     let binary = Binary::now();
     let mut served: BTreeMap<Key, Served> = BTreeMap::new();
     // Each feed being read, by its loop, and the word that stops it.

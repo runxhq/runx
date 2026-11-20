@@ -2207,6 +2207,32 @@ export const runxSchemaArtifacts = {
         "title": "BoundClosure",
         "type": "object"
       },
+      "BrokenSkill": {
+        "additionalProperties": false,
+        "description": "A package in a workspace that doesn't load.",
+        "properties": {
+          "path": {
+            "description": "Its directory, from the workspace.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "path",
+          "why"
+        ],
+        "title": "BrokenSkill",
+        "type": "object"
+      },
       "CallAct": {
         "additionalProperties": false,
         "properties": {
@@ -6731,6 +6757,24 @@ export const runxSchemaArtifacts = {
         ],
         "description": "The MCP server a connector's local `mcp` implementations call.",
         "title": "McpServer"
+      },
+      "MethodInput": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "required"
+        ],
+        "title": "MethodInput",
+        "type": "object"
       },
       "MethodInspection": {
         "additionalProperties": false,
@@ -11886,6 +11930,67 @@ export const runxSchemaArtifacts = {
         "title": "SignatureAlgorithm",
         "type": "string"
       },
+      "Skill": {
+        "additionalProperties": false,
+        "description": "One skill a loop can call.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "loops": {
+            "description": "The loops that call it.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillLoop"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "mark": {
+            "description": "Its `mark.svg`, as the package admitted it: geometry and paint only.",
+            "type": "string"
+          },
+          "methods": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillMethod"
+            },
+            "type": "array"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "package": {
+            "description": "Who it is: `runx/<name>` for one runx bundles, `<publisher>/<name>` for one a registry signed, `project:<name>` for a workspace's own.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "template": {
+            "description": "Whether it ships a loop to start from.",
+            "type": "boolean"
+          },
+          "tier": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier",
+            "description": "How far the registry vouches for its publisher, as a decision here reads it now: `first_party` for one runx bundles, and for a signed one the statement kept in the home while it holds, else `community`. Absent for a workspace's own."
+          },
+          "version": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace that holds it; absent for one runx bundles, which every workspace can call.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "package",
+          "template",
+          "methods"
+        ],
+        "title": "Skill",
+        "type": "object"
+      },
       "SkillAllowance": {
         "anyOf": [
           {
@@ -12038,6 +12143,26 @@ export const runxSchemaArtifacts = {
         "title": "SkillInspectionStatus",
         "type": "string"
       },
+      "SkillLoop": {
+        "additionalProperties": false,
+        "description": "A loop that calls a skill.",
+        "properties": {
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop"
+        ],
+        "title": "SkillLoop",
+        "type": "object"
+      },
       "SkillManual": {
         "additionalProperties": false,
         "description": "A skill's manual: its `SKILL.md` exactly as its package holds it, the skill's operating guidance. A host gives it to its model as guidance, below the host's own instructions and runx's governance, which it never widens, and never as a tool result's data.",
@@ -12056,6 +12181,42 @@ export const runxSchemaArtifacts = {
           "content"
         ],
         "title": "SkillManual",
+        "type": "object"
+      },
+      "SkillMethod": {
+        "additionalProperties": false,
+        "description": "One method of a skill, and what a run of it can do, its child skills' calls included.",
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MethodInput"
+            },
+            "type": "array"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "pauses": {
+            "description": "Whether a run can stop and wait on a person: it asks, or its writes wait on an approval.",
+            "type": "boolean"
+          },
+          "purpose": {
+            "description": "What it does, in its package's words.",
+            "type": "string"
+          },
+          "spends": {
+            "description": "Whether a run can move money.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "inputs",
+          "pauses",
+          "spends"
+        ],
+        "title": "SkillMethod",
         "type": "object"
       },
       "SkillOutputSchema": {
@@ -12231,6 +12392,13 @@ export const runxSchemaArtifacts = {
           "validation_failed"
         ],
         "title": "SkillValidationVerdict",
+        "type": "string"
+      },
+      "SkillsViewSchema": {
+        "enum": [
+          "runx.skills.v1"
+        ],
+        "title": "SkillsViewSchema",
         "type": "string"
       },
       "SourcePacketSchema": {
@@ -17622,6 +17790,48 @@ export const runxSchemaArtifacts = {
     "type": "object",
     "x-runx-packet": true,
     "x-runx-schema": "runx.skill.validation.v1"
+  } as JsonSchema,
+  "skills.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/skills/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://skills`.",
+    "properties": {
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "broken": {
+        "description": "The packages in a workspace that don't load, and why.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/BrokenSkill"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillsViewSchema"
+      },
+      "skills": {
+        "description": "The skills runx bundles, then each workspace's own and those a registry added to it, by name.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Skill"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "skills"
+    ],
+    "title": "SkillsView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.skills.v1"
   } as JsonSchema,
   "source-packet.schema.json": {
     "$id": "https://schemas.runx.ai/runx/source-packet/v1.json",

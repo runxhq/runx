@@ -56,6 +56,18 @@ struct ClosureAccumulator {
     /// name, and the directory that is it: its streams live at
     /// `<carrier>/<name>/...`, so one name is one directory.
     incorporated_roots: BTreeMap<(PathBuf, String), PathBuf>,
+    /// Whether a run can stop and wait on a person: a step asks, a turn or
+    /// script may ask, or a method or step's writes wait on an approval.
+    asks: bool,
+    /// Each operation a step, turn or script may call, by the directory of
+    /// the method that names it and the requirement it names.
+    operations: BTreeSet<(PathBuf, String, String)>,
+    /// The connectors each requirement binds, by the directory of the method
+    /// whose package declares it.
+    requirement_connectors: BTreeMap<(PathBuf, String), Vec<ConnectorName>>,
+    /// The bundled skills the closure calls, by `runx/<name>` and the method
+    /// named, when a walk weighs them apart rather than walking them.
+    bundled_children: BTreeSet<(String, Option<String>)>,
 }
 
 /// Who a bound package is, and whether that is its own identity or the one
@@ -305,6 +317,69 @@ pub(super) fn case_closure_connectors(
     Ok(closure.connector_bindings.into_values().collect())
 }
 
+/// What a run of a method can do that a person weighs before letting it run.
+pub(crate) struct Weighed {
+    /// It can stop and wait on a person: it asks, its writes wait on an
+    /// approval, or it calls an operation that needs one.
+    pub(crate) asks: bool,
+    /// It can call an operation that moves money.
+    pub(crate) spends: bool,
+    /// The bundled skills it calls, by `runx/<name>` and the method named,
+    /// when they were weighed apart rather than walked.
+    pub(crate) bundled_children: BTreeSet<(String, Option<String>)>,
+}
+
+/// Weighs `loaded`'s method `method_name` over its whole closure, its child
+/// skills' steps included. A registry child the project doesn't hold is left
+/// out, as nothing is fetched; with `bundled_apart`, a bundled child is named
+/// rather than walked, so nothing is materialized either.
+pub(crate) fn weigh_method(
+    loaded: Arc<LoadedSkillPackage>,
+    method_name: &str,
+    env: &BTreeMap<String, String>,
+    bundled_apart: bool,
+) -> Result<Weighed, SkillInspectionError> {
+    let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
+    inspector.bundled_apart = bundled_apart;
+    let closure = inspector.inspect_root_method_accumulator(method_name)?;
+    // Each operation the closure may call, as the connectors its requirement
+    // binds declare it.
+    let mut declared = Vec::new();
+    for (directory, requirement, operation) in &closure.operations {
+        let Some(connectors) = closure
+            .requirement_connectors
+            .get(&(directory.clone(), requirement.clone()))
+        else {
+            continue;
+        };
+        for (binding, loaded) in &closure.connector_bindings {
+            if !connectors.contains(&binding.connector) {
+                continue;
+            }
+            declared.extend(
+                loaded
+                    .manifest
+                    .operations
+                    .iter()
+                    .filter(|(name, _)| name.as_str() == operation)
+                    .map(|(_, declared)| declared),
+            );
+        }
+    }
+    let asks = closure.asks
+        || declared.iter().any(|operation| {
+            operation.approval == runx_contracts::connector::ApprovalFloor::Required
+        });
+    let spends = declared
+        .iter()
+        .any(|operation| operation.amount.requires_amount());
+    Ok(Weighed {
+        asks,
+        spends,
+        bundled_children: closure.bundled_children,
+    })
+}
+
 /// The fixture packages a package's tests run, each once.
 fn fixture_packages(loaded: &LoadedSkillPackage) -> BTreeSet<String> {
     loaded
@@ -421,6 +496,9 @@ struct ClosureInspector<'a> {
     /// The packages a kept closure gives, which its child skills are read
     /// from instead of disk, so a continuation binds what its run admitted.
     kept: Option<&'a crate::skill_package::AdmittedPackages>,
+    /// Whether a bundled child skill is recorded rather than walked: what it
+    /// can do is weighed apart, so a walk here never materializes one.
+    bundled_apart: bool,
 }
 
 impl<'a> ClosureInspector<'a> {
@@ -461,6 +539,7 @@ impl<'a> ClosureInspector<'a> {
             connector_scopes: BTreeMap::new(),
             identify: false,
             kept: None,
+            bundled_apart: false,
         })
     }
 
@@ -714,6 +793,11 @@ impl<'a> ClosureInspector<'a> {
                     }
                 };
                 bound += 1;
+                walk.closure
+                    .requirement_connectors
+                    .entry((skill_directory.clone(), key.clone()))
+                    .or_default()
+                    .push(connector.name.clone());
                 let binding = ExecutionConnectorBinding {
                     connector: connector.name.clone(),
                     manifest_digest: connector.manifest_digest.clone(),
@@ -744,6 +828,9 @@ impl<'a> ClosureInspector<'a> {
                 path: loaded.directory.clone(),
                 method: method_name.clone(),
             })?;
+        if method.workflow.effects == Some(runx_contracts::Effects::Ask) {
+            walk.closure.asks = true;
+        }
         let mut input_packet_ids = crate::packet_schemas::declared_input_packet_ids(&method.inputs);
         for package_tool in loaded.package.tools.values() {
             input_packet_ids.extend(crate::packet_schemas::declared_input_packet_ids(
@@ -851,6 +938,10 @@ impl<'a> ClosureInspector<'a> {
                     }
                 }
             }
+            if step.effects == Some(runx_contracts::Effects::Ask) {
+                walk.closure.asks = true;
+            }
+            record_reach(context.directory, &step.kind, walk.closure);
             match &step.kind {
                 StepKind::Tool(ToolTarget::Catalog(tool)) => {
                     walk.closure.components.insert(format!("tool:{tool}"));
@@ -910,6 +1001,15 @@ impl<'a> ClosureInspector<'a> {
             }
             for child in crate::execution::workflow::child_skill_steps(step) {
                 let step = child.as_ref();
+                if self.bundled_apart
+                    && let Some(target) = step.skill()
+                    && crate::registry::is_bundled_reference(&target.skill)
+                {
+                    walk.closure
+                        .bundled_children
+                        .insert((target.skill.clone(), target.method.clone()));
+                    continue;
+                }
                 let Some(resolved) =
                     self.resolve_step_skill(context.directory, context.profile_path, step)?
                 else {
@@ -1124,6 +1224,49 @@ struct ResolvedNestedSkill {
     method_name: String,
     /// What a registry child's verified signature says it is.
     signed: Option<SignedPackage>,
+}
+
+/// What a step can do that a person weighs: ask them, and the operations it
+/// may call, by the directory of the method that names them.
+fn record_reach(directory: &Path, kind: &StepKind, closure: &mut ClosureAccumulator) {
+    let named: Vec<(&str, &str)> = match kind {
+        StepKind::Ask(_) => {
+            closure.asks = true;
+            Vec::new()
+        }
+        StepKind::Agent(agent) => {
+            closure.asks |= agent.allowance.asks;
+            agent
+                .allowance
+                .operations
+                .iter()
+                .map(|allowed| (allowed.requirement.as_str(), allowed.operation.as_str()))
+                .collect()
+        }
+        StepKind::Script(script) => {
+            closure.asks |= script.allowance.asks;
+            script
+                .allowance
+                .operations
+                .iter()
+                .map(|allowed| (allowed.requirement.as_str(), allowed.operation.as_str()))
+                .collect()
+        }
+        StepKind::Operation(target) => target
+            .operation
+            .iter()
+            .chain(&target.from)
+            .map(|operation| (target.requirement.as_str(), operation.as_str()))
+            .collect(),
+        StepKind::Tool(_) | StepKind::Skill(_) | StepKind::Load(_) => Vec::new(),
+    };
+    for (requirement, operation) in named {
+        closure.operations.insert((
+            directory.to_path_buf(),
+            requirement.to_owned(),
+            operation.to_owned(),
+        ));
+    }
 }
 
 fn record_direct_external_skill_edge(

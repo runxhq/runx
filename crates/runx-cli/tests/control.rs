@@ -68,6 +68,27 @@ fn write_asking_loop(root: &Path) -> TestResult {
     Ok(())
 }
 
+/// A skill that pays through a connector of the workspace's own, and keeps
+/// the person's words through the memory runx bundles, which no loop calls.
+fn write_paying_skill(root: &Path) -> TestResult {
+    let wallet = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/plugins/kernel/connectors/fixture/wallet/connector.yaml");
+    let connector = root.join("connectors/fixture/wallet");
+    fs::create_dir_all(&connector)?;
+    fs::copy(wallet, connector.join("connector.yaml"))?;
+    let skill = root.join("skills/payer");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: payer\ndescription: Pays one resource.\n---\n\nPays.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  pay:\n    description: Pay for one resource.\n    inputs:\n      url: {type: string}\n      note: {type: string, optional: true}\n    steps:\n      - id: pay\n        operation: fixture/wallet/payment.x402\n        idempotency_key: pay-1\n        inputs: {payment_signal: {resource: {url: $input.url}}}\n  keep:\n    steps:\n      - id: keep\n        skill: runx/memory#remember\n",
+    )?;
+    Ok(())
+}
+
 fn documents(read: &rmcp::model::ReadResourceResult) -> TestResult<Vec<Value>> {
     read.contents
         .iter()
@@ -83,6 +104,7 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
     let root = temp_root("runx-control");
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
+    write_paying_skill(&root)?;
     let started = runx(&root, &["start", "asking"]).output()?;
     assert!(
         started.status.success(),
@@ -201,6 +223,60 @@ async fn exercise(root: &Path) -> TestResult {
     assert_eq!(settings["model"]["model"], "local-model", "{settings}");
     assert_eq!(settings["clients"], json!([]), "{settings}");
     assert!(settings.get("link").is_none(), "{settings}");
+
+    // The skills a loop here can call: runx's own, vouched for as its own,
+    // and the workspace's, each method weighed and joined to its loops.
+    let skills = documents(
+        &client
+            .read_resource(ReadResourceRequestParams::new("runx://skills"))
+            .await?,
+    )?
+    .remove(0);
+    let skill = |package: &str| {
+        skills["skills"]
+            .as_array()
+            .and_then(|skills| skills.iter().find(|skill| skill["package"] == package))
+            .cloned()
+            .ok_or(format!("no {package} in {skills}"))
+    };
+    // runx's own reflection is offered by the loop it ships; its revert is
+    // neither offered nor called here.
+    let reflect = skill("runx/reflect")?;
+    assert_eq!(reflect["tier"], "first_party", "{reflect}");
+    assert_eq!(reflect["template"], true, "{reflect}");
+    assert!(reflect.get("workspace").is_none(), "{reflect}");
+    assert!(skill("runx/revert").is_err(), "{skills}");
+    let asker = skill("project:asker")?;
+    assert_eq!(asker["workspace"], workspace.as_str(), "{asker}");
+    assert!(asker.get("tier").is_none(), "{asker}");
+    assert_eq!(
+        asker["methods"],
+        json!([{"name": "write", "inputs": [], "pauses": true, "spends": false}]),
+        "{asker}"
+    );
+    assert_eq!(
+        asker["loops"],
+        json!([{"workspace": workspace, "loop": "asking"}]),
+        "{asker}"
+    );
+    let payer = skill("project:payer")?;
+    assert_eq!(
+        payer["methods"],
+        json!([{
+            "name": "keep",
+            "inputs": [],
+            "pauses": true,
+            "spends": false,
+        }, {
+            "name": "pay",
+            "purpose": "Pay for one resource.",
+            "inputs": [{"name": "note", "required": false}, {"name": "url", "required": true}],
+            "pauses": true,
+            "spends": true,
+        }]),
+        "{payer}"
+    );
+    assert!(payer.get("loops").is_none(), "{payer}");
 
     // An agent is refused what's a person's, by the channel, never by the
     // command's own words.

@@ -14,9 +14,12 @@ use runx_parser::{
 use crate::RuntimeError;
 use crate::filesystem::{DirectoryEntry, read_dir_sorted};
 
+mod held;
 mod inspection;
 pub(crate) mod kept;
 mod resolve;
+
+pub use held::{HeldSkill, bundled_skills, package_named, workspace_skills};
 
 pub use inspection::inspect_connector_readiness;
 pub(crate) use inspection::{

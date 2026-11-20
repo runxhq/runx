@@ -1,0 +1,42 @@
+{
+  "$id": "https://schemas.runx.ai/runx/skills/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://skills`.",
+  "properties": {
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "broken": {
+      "description": "The packages in a workspace that don't load, and why.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/BrokenSkill"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillsViewSchema"
+    },
+    "skills": {
+      "description": "The skills runx bundles, then each workspace's own and those a registry added to it, by name.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Skill"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "skills"
+  ],
+  "title": "SkillsView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.skills.v1"
+}
