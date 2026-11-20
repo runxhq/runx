@@ -134,20 +134,56 @@ fn running(dir: &Path) -> bool {
     }
 }
 
-/// The workspaces it serves, each where it lies.
-fn workspaces(dir: &Path) -> Vec<WorkspaceLocation> {
-    std::fs::read(dir.join("workspaces.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// The workspaces it serves, each where it lies: none before the first
+/// starts a loop.
+///
+/// # Errors
+///
+/// Returns why the list is there but can't be read, which no one reads as
+/// none, so nothing writes over it.
+fn workspaces(dir: &Path) -> Result<Vec<WorkspaceLocation>, String> {
+    let path = dir.join("workspaces.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("the workspaces runx serves, {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!(
+            "reading the workspaces runx serves, {}: {error}",
+            path.display()
+        )),
+    }
 }
 
+/// A workspace the always-on serves: where it lies, and it loaded there or
+/// why it can't be.
+pub(crate) type Listed = (PathBuf, Result<WorkspaceEnv, String>);
+
 /// Every workspace the always-on runx of `workspace`'s home serves.
-pub(crate) fn served(workspace: &WorkspaceEnv) -> Vec<WorkspaceEnv> {
-    workspaces(&dir(workspace))
-        .iter()
-        .filter_map(|location| WorkspaceEnv::load_located(location).ok())
-        .collect()
+///
+/// # Errors
+///
+/// Returns why the list of them can't be read.
+pub(crate) fn listed(workspace: &WorkspaceEnv) -> Result<Vec<Listed>, String> {
+    Ok(workspaces(&dir(workspace))?
+        .into_iter()
+        .map(|location| {
+            let loaded = WorkspaceEnv::load_located(&location).map_err(|error| error.to_string());
+            (location.workspace, loaded)
+        })
+        .collect())
+}
+
+/// Every workspace the always-on runx of `workspace`'s home serves that
+/// loads: one that doesn't is the trouble its loops' listing names.
+///
+/// # Errors
+///
+/// Returns why the list of them can't be read.
+pub(crate) fn served(workspace: &WorkspaceEnv) -> Result<Vec<WorkspaceEnv>, String> {
+    Ok(listed(workspace)?
+        .into_iter()
+        .filter_map(|(_, loaded)| loaded.ok())
+        .collect())
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -180,7 +216,7 @@ pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
         .map_err(|error| format!("opening the workspaces' lock: {error}"))?;
     lock.lock_exclusive()
         .map_err(|error| format!("taking the workspaces' lock: {error}"))?;
-    let mut served = workspaces(&dir);
+    let mut served = workspaces(&dir)?;
     if !served.contains(&location) {
         served.push(location);
         let bytes = serde_json::to_vec_pretty(&served).map_err(|error| error.to_string())?;
@@ -295,11 +331,13 @@ pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
                 .and_then(|state| crate::local_model::status_line(&state))
                 .map(|line| format!("\n{line}"))
                 .unwrap_or_default();
+            let serving_what = match workspaces(&dir) {
+                Ok(served) => format!("serving {} workspace(s)", served.len()),
+                Err(why) => format!("serving what it can't tell: {why}"),
+            };
             format!(
-                "runx is on (process {}, since {}), serving {} workspace(s){model}",
-                serving.pid,
-                serving.started_at,
-                workspaces(&dir).len()
+                "runx is on (process {}, since {}), {serving_what}{model}",
+                serving.pid, serving.started_at,
             )
         }
         None => "runx is off: `runx on` runs your loops while this machine is awake".to_owned(),
@@ -619,21 +657,14 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     if lock.try_lock_exclusive().is_err() {
         return Ok(status_line(workspace) + "\n");
     }
+    // runx says it's on once its port serves, token and all: what a runx
+    // that ended without going off left says nothing until then.
+    let _ = std::fs::remove_file(dir.join("state.json"));
     let listener = listen(&dir)?;
-    let port = listener
+    let port_number = listener
         .local_addr()
         .map_err(|error| error.to_string())?
         .port();
-    let serving = Serving {
-        pid: std::process::id(),
-        port,
-        started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    };
-    write_atomic(
-        &dir.join("state.json"),
-        &serde_json::to_vec_pretty(&serving).map_err(|error| error.to_string())?,
-    )?;
-    log(&format!("on, process {}, port {port}", serving.pid));
     let mut model = Some(crate::local_model::Keeper::start(
         &dir,
         workspace.env().clone(),
@@ -649,6 +680,16 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         Condvar::new(),
     ));
     let port = serve_port(workspace, listener, &bell, &dir)?;
+    let serving = Serving {
+        pid: std::process::id(),
+        port: port_number,
+        started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    };
+    write_atomic(
+        &dir.join("state.json"),
+        &serde_json::to_vec_pretty(&serving).map_err(|error| error.to_string())?,
+    )?;
+    log(&format!("on, process {}, port {port_number}", serving.pid));
     drive_what_was_answered(workspace, &bell);
     // The link: the relay's connection, held while runx is on, and a session
     // of the port's control server for each linked client's.
@@ -761,9 +802,8 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
             drop(lock);
             return Err(binary.replace());
         }
-        if !upgrading {
+        if !upgrading && let Some(listed) = loops_listed(&dir, &bell) {
             let now = Utc::now();
-            let listed = listed(&dir, &bell);
             served.retain(|key, entry| entry.in_pass || listed.contains_key(key));
             // Each feed a served loop takes events from is read on its own;
             // a feed no loop takes any longer stops after its read.
@@ -927,10 +967,23 @@ impl Served {
 }
 
 /// Every loop of every workspace served, by where it lies, with the feeds
-/// it takes events from.
-fn listed(dir: &Path, bell: &Ringer) -> BTreeMap<Key, Vec<Feed>> {
+/// it takes events from; none listed while the list of workspaces can't be
+/// read, which is the home's trouble.
+fn loops_listed(dir: &Path, bell: &Ringer) -> Option<BTreeMap<Key, Vec<Feed>>> {
+    let list = dir.join("workspaces.json");
+    let locations = match workspaces(dir) {
+        Ok(locations) => {
+            troubled(bell, &list, None, None, None);
+            locations
+        }
+        Err(error) => {
+            log(&error);
+            troubled(bell, &list, None, None, Some(error));
+            return None;
+        }
+    };
     let mut listed = BTreeMap::new();
-    for location in workspaces(dir) {
+    for location in locations {
         let loops = WorkspaceEnv::load_located(&location)
             .map_err(|error| error.to_string())
             .and_then(|workspace| crate::loops::open(&workspace));
@@ -956,7 +1009,7 @@ fn listed(dir: &Path, bell: &Ringer) -> BTreeMap<Key, Vec<Feed>> {
             }
         }
     }
-    listed
+    Some(listed)
 }
 
 /// Read one loop's feed on its own thread until `stop` or `off`: each page
@@ -1190,7 +1243,14 @@ fn drive_on(bell: &Ringer, workspace: &WorkspaceEnv, run: &str) {
 /// one stopped, or replaced itself, before its driver did. A loop's own runs
 /// its pass drives.
 fn drive_what_was_answered(home: &WorkspaceEnv, bell: &Ringer) {
-    for workspace in served(home) {
+    let served = match served(home) {
+        Ok(served) => served,
+        Err(why) => {
+            log(&format!("finding what was answered: {why}"));
+            return;
+        }
+    };
+    for workspace in served {
         let answered = crate::loops::open(&workspace)
             .and_then(|loops| runx_loops::answered_runs(&loops).map_err(|error| error.to_string()));
         match answered {
@@ -1303,35 +1363,54 @@ fn route(
         return (404, "nothing here\n".to_owned());
     };
     let token_digest = runx_loops::digest(token.as_bytes());
-    for location in workspaces(dir) {
-        let taken = WorkspaceEnv::load_located(&location)
+    let locations = match workspaces(dir) {
+        Ok(locations) => locations,
+        Err(why) => return (503, format!("{why}\n")),
+    };
+    // A workspace that can't be read is its own trouble: the token may be
+    // another's, so it's looked for there, and only if none takes it is the
+    // request refused for what couldn't be read.
+    let mut unread = Vec::new();
+    for location in locations {
+        let found = WorkspaceEnv::load_located(&location)
             .map_err(|error| error.to_string())
             .and_then(|workspace| crate::loops::open(&workspace))
             .and_then(|loops| {
-                let Some((name, webhook)) = loops
+                let found = loops
                     .webhook_of(&token_digest)
-                    .map_err(|error| error.to_string())?
-                else {
-                    return Ok(None);
-                };
-                let new = loops
-                    .take_webhook(&name, &webhook, headers, body)
                     .map_err(|error| error.to_string())?;
-                Ok(Some((name, webhook, new)))
+                Ok(found.map(|found| (loops, found)))
             });
-        match taken {
-            Ok(Some((name, webhook, true))) => {
+        let (loops, (name, webhook)) = match found {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(why) => {
+                log(&format!("{}: {why}", location.workspace.display()));
+                unread.push(format!("{}: {why}", location.workspace.display()));
+                continue;
+            }
+        };
+        return match loops.take_webhook(&name, &webhook, headers, body) {
+            Ok(true) => {
                 log(&format!("{name}: a request on webhook {webhook}"));
                 if let Ok(mut state) = state.lock() {
                     state.due.insert((location, name));
                 }
                 signal.notify_all();
-                return (202, "taken\n".to_owned());
+                (202, "taken\n".to_owned())
             }
-            Ok(Some((_, _, false))) => return (200, "taken before\n".to_owned()),
-            Ok(None) => {}
-            Err(why) => return (400, format!("{why}\n")),
-        }
+            Ok(false) => (200, "taken before\n".to_owned()),
+            Err(why) => (400, format!("{why}\n")),
+        };
+    }
+    if !unread.is_empty() {
+        return (
+            503,
+            format!(
+                "no workspace runx could read takes requests with that token, and it couldn't read {}\n",
+                unread.join("; ")
+            ),
+        );
     }
     (
         404,

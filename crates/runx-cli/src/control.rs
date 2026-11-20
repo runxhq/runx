@@ -117,10 +117,17 @@ impl Home for Served<'_> {
     }
 
     fn served(&self) -> Result<Vec<(String, WorkspaceEnv)>, String> {
-        crate::always_on::served(self.0)
+        Ok(read_served(self.0)?
             .into_iter()
-            .map(|workspace| Ok((crate::workspace::id(&workspace)?, workspace)))
-            .collect()
+            .filter_map(Result::ok)
+            .collect())
+    }
+
+    fn unread(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(read_served(self.0)?
+            .into_iter()
+            .filter_map(Result::err)
+            .collect())
     }
 
     fn loops(&self, workspace: &WorkspaceEnv) -> Result<Loops, String> {
@@ -138,6 +145,23 @@ impl Home for Served<'_> {
     ) -> Result<Option<DateTime<Utc>>, String> {
         crate::seen::through(workspace, person)
     }
+}
+
+/// A workspace `home` serves, by its id, or where it lies and why runx
+/// can't read it as a workspace there: one moved or removed, or whose
+/// environment doesn't load.
+type ServedRead = Result<(String, WorkspaceEnv), (String, String)>;
+
+/// Each workspace `home` serves.
+fn read_served(home: &WorkspaceEnv) -> Result<Vec<ServedRead>, String> {
+    Ok(crate::always_on::listed(home)?
+        .into_iter()
+        .map(|(location, loaded)| {
+            loaded
+                .and_then(|workspace| Ok((crate::workspace::id(&workspace)?, workspace)))
+                .map_err(|why| (location.display().to_string(), why))
+        })
+        .collect())
 }
 
 /// What waits on the person across every workspace `home` serves, as the

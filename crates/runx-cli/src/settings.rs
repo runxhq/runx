@@ -21,7 +21,7 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
     let mut workspaces = Vec::new();
     let mut connections = Vec::new();
     let mut newest_wake: Option<(String, String, WorkspaceEnv)> = None;
-    for workspace in crate::always_on::served(home) {
+    for workspace in crate::always_on::served(home)? {
         let id = crate::workspace::id(&workspace)?;
         workspaces.push(ServedWorkspace {
             id: id.as_str().into(),

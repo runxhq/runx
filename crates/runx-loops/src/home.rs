@@ -36,6 +36,14 @@ pub trait Home {
     /// Returns why the served workspaces couldn't be read.
     fn served(&self) -> Result<Vec<(String, WorkspaceEnv)>, String>;
 
+    /// Each workspace the home serves that it can't read as a workspace,
+    /// so isn't served: where it lies, and why.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the served workspaces couldn't be read.
+    fn unread(&self) -> Result<Vec<(String, String)>, String>;
+
     /// The loops of `workspace`.
     ///
     /// # Errors
@@ -265,6 +273,10 @@ pub fn today(
         sum.overdue += add.overdue;
         sum.ran += add.ran;
     }
+    for (location, why) in home.unread()? {
+        today.unready.push(unreadable(&location, why, now));
+        today.tally.unready += 1;
+    }
     today
         .waiting
         .sort_by(|left, right| left.requests[0].since.cmp(&right.requests[0].since));
@@ -293,13 +305,13 @@ fn workspace_today(
     today_part(&loops, id, &home.host(workspace), day, seen, now).map_err(|error| error.to_string())
 }
 
-/// A served workspace whose store this read couldn't read, as that
-/// workspace's trouble alone: its loops are in that store, so none is
-/// named, and the day goes on with every other workspace.
-fn unreadable(id: &str, why: String, now: DateTime<Utc>) -> Unready {
+/// A served workspace this read couldn't read, by its id or where it lies,
+/// as that workspace's trouble alone: its loops are in its store, so none
+/// is named, and the day goes on with every other workspace.
+fn unreadable(name: &str, why: String, now: DateTime<Utc>) -> Unready {
     Unready {
         what: UnreadyWhat::Store,
-        name: id.into(),
+        name: name.into(),
         why: why.into(),
         since: stamp(now).into(),
         loops: Vec::new(),

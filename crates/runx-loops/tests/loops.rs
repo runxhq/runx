@@ -1363,6 +1363,10 @@ impl runx_loops::home::Home for Serving {
         Ok(self.0.clone())
     }
 
+    fn unread(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(Vec::new())
+    }
+
     fn loops(&self, workspace: &runx_runtime::WorkspaceEnv) -> Result<Loops, String> {
         let root = workspace.cwd();
         Loops::open(

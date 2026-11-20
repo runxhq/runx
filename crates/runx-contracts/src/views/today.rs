@@ -123,7 +123,8 @@ pub struct WaitingProposal {
 pub struct Unready {
     pub what: UnreadyWhat,
     /// The model; the connection, `<connector>/<instance>`; or the
-    /// workspace, by its id.
+    /// workspace, by its id, or where it lies when runx can't read it as a
+    /// workspace there.
     pub name: NonEmptyString,
     pub why: NonEmptyString,
     /// Since the loops it stops last found it so; for a store, the read
@@ -139,8 +140,9 @@ pub struct Unready {
 pub enum UnreadyWhat {
     Model,
     Connection,
-    /// A served workspace's store, which runx couldn't read: that
-    /// workspace's day alone is missing from Today.
+    /// A served workspace runx couldn't read: its store, or the workspace
+    /// itself, moved or removed. That workspace's day alone is missing from
+    /// Today.
     Store,
 }
 

@@ -14764,7 +14764,7 @@ export const runxSchemaArtifacts = {
             "type": "array"
           },
           "name": {
-            "description": "The model; the connection, `<connector>/<instance>`; or the workspace, by its id.",
+            "description": "The model; the connection, `<connector>/<instance>`; or the workspace, by its id, or where it lies when runx can't read it as a workspace there.",
             "minLength": 1,
             "type": "string"
           },

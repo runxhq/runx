@@ -5088,7 +5088,7 @@ export type UnreadMemoryContract = {
 export type UnreadyContract = {
   /** The loops it stops, `<workspace>/<loop>` each; none for a store, whose loops are in it. */
   readonly loops: readonly string[];
-  /** The model; the connection, `<connector>/<instance>`; or the workspace, by its id. */
+  /** The model; the connection, `<connector>/<instance>`; or the workspace, by its id, or where it lies when runx can't read it as a workspace there. */
   readonly name: string;
   /** Since the loops it stops last found it so; for a store, the read that found it, since what it would say is in the store. */
   readonly since: string;

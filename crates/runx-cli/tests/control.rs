@@ -289,6 +289,96 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
     Ok(())
 }
 
+/// A served workspace runx can't read, one removed or whose store doesn't
+/// read, is Not ready in the person's day, and every other workspace's day
+/// is read as before; and a list of the served workspaces that can't be
+/// read is refused, never written over.
+#[test]
+fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads() -> TestResult {
+    let root = temp_root("runx-unread");
+    let (work, gone, broken) = (root.join("work"), root.join("gone"), root.join("broken"));
+    // One home serving three workspaces, each keeping its own store.
+    let runx_in = |workspace: &Path, args: &[&str]| {
+        let mut command = runx(workspace, args);
+        command
+            .env("RUNX_HOME", root.join("home"))
+            .env("RUNX_PROJECT_DIR", workspace.join(".runx"));
+        command
+    };
+    for workspace in [&work, &gone, &broken] {
+        write_asking_loop(workspace)?;
+        let started = runx_in(workspace, &["start", "asking"]).output()?;
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+    }
+    let gone_at = gone.canonicalize()?.display().to_string();
+    fs::remove_dir_all(&gone).map_err(|error| format!("removing gone: {error}"))?;
+    for file in ["kernel-v2.sqlite-wal", "kernel-v2.sqlite-shm"] {
+        let _ = fs::remove_file(broken.join(".runx").join(file));
+    }
+    fs::write(broken.join(".runx/kernel-v2.sqlite"), "no store")
+        .map_err(|error| format!("breaking the store: {error}"))?;
+
+    let on = runx_in(&work, &["on", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let read = (|| -> TestResult<Value> {
+        let dir = root.join("home/always-on");
+        let port = fs::read_to_string(dir.join("port"))
+            .map_err(|error| format!("its port: {error}"))?
+            .trim()
+            .to_owned();
+        let token = fs::read_to_string(dir.join("token"))
+            .map_err(|error| format!("its token: {error}"))?
+            .trim()
+            .to_owned();
+        Ok(PortClient::connect(port.parse()?, &token)?
+            .read("runx://today")?
+            .remove(0))
+    })();
+    let off = runx_in(&work, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    let today = read?;
+    let unready = today["unready"].as_array().ok_or("unready")?;
+    assert_eq!(unready.len(), 2, "{today}");
+    assert!(
+        unready
+            .iter()
+            .all(|unready| unready["what"] == "store" && unready["loops"] == json!([])),
+        "{today}"
+    );
+    assert!(
+        unready
+            .iter()
+            .any(|unready| unready["name"] == gone_at.as_str()),
+        "the removed workspace, where it lay: {today}"
+    );
+    assert_eq!(today["tally"]["unready"], 2, "{today}");
+    assert_eq!(
+        today["at"].as_object().map(serde_json::Map::len),
+        Some(1),
+        "the readable workspace's day is read: {today}"
+    );
+
+    let list = root.join("home/always-on/workspaces.json");
+    fs::write(&list, "not a list")?;
+    let refused = runx_in(&work, &["start", "asking"]).output()?;
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("the workspaces runx serves"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(fs::read_to_string(&list)?, "not a list");
+    Ok(())
+}
+
 fn exercise(root: &Path, observed: &str) -> TestResult {
     let dir = root.join("home/always-on");
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
