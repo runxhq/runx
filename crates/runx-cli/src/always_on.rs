@@ -30,6 +30,7 @@ use std::time::Duration as StdDuration;
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
 use runx_loops::{Feed, LoopName, Trouble};
+use runx_runtime::link::LinkStanding;
 use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 use serde::{Deserialize, Serialize};
 
@@ -267,8 +268,6 @@ fn login_unit(workspace: &WorkspaceEnv) -> Option<crate::at_login::Unit> {
     ))
 }
 
-/// A line saying whether runx is on, and when it is, how the local model it
-/// keeps up stands; then whether it comes on at login.
 /// The always-on runx as a view of `workspace` reads it: whether it's on,
 /// in its own words, and what it can't do for the workspace.
 pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
@@ -286,6 +285,8 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
     }
 }
 
+/// A line saying whether runx is on, and when it is, how the local model it
+/// keeps up stands; then whether it comes on at login.
 pub(crate) fn status_line(workspace: &WorkspaceEnv) -> String {
     let dir = dir(workspace);
     let on = match read_serving(&dir).filter(|_| running(&dir)) {
@@ -522,11 +523,11 @@ pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
         return "runx is off, so nothing reaches it: `runx on`".to_owned();
     }
     match Some(link_standing(workspace)) {
-        Some(crate::link::Standing {
+        Some(LinkStanding {
             connected_since: Some(since),
             ..
         }) => format!("connected to its relay since {since}"),
-        Some(crate::link::Standing { why: Some(why), .. }) => {
+        Some(LinkStanding { why: Some(why), .. }) => {
             format!("not connected to its relay: {why}")
         }
         _ => "connecting to its relay".to_owned(),
@@ -535,10 +536,10 @@ pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
 
 /// How the link stands, as the always-on runx last said; nothing while it's
 /// off.
-pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> crate::link::Standing {
+pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
     let dir = dir(workspace);
     if !running(&dir) {
-        return crate::link::Standing {
+        return LinkStanding {
             connected_since: None,
             why: Some("runx is off".to_owned()),
         };
@@ -641,11 +642,18 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         }),
         Condvar::new(),
     ));
-    let subscribers = crate::control::Subscribers::default();
-    let (port, maker) = serve_port(workspace, listener, &bell, &dir, &subscribers)?;
-    // The link: the relay's connection, held while runx is on, and a server
-    // for each linked client's session.
-    let link = crate::link::hold(&port.handle, workspace.clone(), dir.join(LINK), maker);
+    let port = serve_port(workspace, listener, &bell, &dir)?;
+    // The link: the relay's connection, held while runx is on, and a session
+    // of the port's control server for each linked client's.
+    let link = {
+        let home = workspace.clone();
+        runx_runtime::link::hold(
+            &port,
+            workspace.clone(),
+            dir.join(LINK),
+            Arc::new(move || crate::person::actor(&home)),
+        )
+    };
     // runx weighs the skills it bundles once a process; doing it now spares
     // the first read of runx://skills the wait. A failure here is the view's
     // to say when it's read.
@@ -695,9 +703,8 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         take_ended(&mut served);
         // A pass that ended or a ring moved a store: whoever watches a view
         // reads it again.
-        let subscribed = subscribers.clone();
-        port.handle.spawn(async move { subscribed.changed().await });
-        link.kick.notify_one();
+        port.changed();
+        link.kick();
         if off(&bell) {
             let deadline = std::time::Instant::now() + OFF_GRACE;
             while in_pass(&served) && std::time::Instant::now() < deadline {
@@ -1064,9 +1071,6 @@ fn pass_loop(
 /// The most a request to the always-on runx may carry.
 const BODY_MOST: usize = 1 << 20;
 
-/// One request on the always-on runx's port: `ring` and `off` from a command
-/// here, or a webhook's payload, put in its loop's inbox before it's
-/// answered. Anything else is answered 404.
 /// Serve the always-on's one port: runx's views and commands over MCP at
 /// `/mcp`, to a client holding the home's token, which runx knows as an
 /// agent on this machine; and its rings and loops' webhooks beside them.
@@ -1075,16 +1079,8 @@ fn serve_port(
     listener: TcpListener,
     bell: &Ringer,
     dir: &Path,
-    subscribers: &crate::control::Subscribers,
-) -> Result<
-    (
-        runx_runtime::adapters::mcp::PortServer,
-        crate::control::Maker,
-    ),
-    String,
-> {
+) -> Result<runx_runtime::adapters::mcp::ControlPort, String> {
     let token = token(dir)?;
-    let (home, held) = (workspace.clone(), subscribers.clone());
     let drives = Arc::clone(bell);
     let drive: crate::control::Drive = Arc::new(move |workspace, executed| {
         let Some(resume) = executed.drive else {
@@ -1113,16 +1109,10 @@ fn serve_port(
             ring(&workspace);
         });
     });
-    let maker: crate::control::Maker = Arc::new(move |by| {
-        crate::control::Control::new(home.clone(), by, held.clone(), Arc::clone(&drive))
-    });
-    let agents = Arc::clone(&maker);
-    let serve = move || {
-        Ok(agents(runx_contracts::Answerers {
-            person: None,
-            agent: runx_contracts::Actor::mcp_agent(),
-        }))
-    };
+    let control = runx_runtime::adapters::mcp::Control::new(
+        crate::control::catalog(),
+        Arc::new(crate::control::Host::new(workspace.clone(), drive)),
+    );
     let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
     let routes: runx_runtime::adapters::mcp::PlainRoutes = Arc::new(move |request| {
         let (status, body) = route(
@@ -1135,9 +1125,15 @@ fn serve_port(
         );
         runx_runtime::adapters::mcp::PlainResponse { status, body }
     });
-    runx_runtime::adapters::mcp::serve_port(listener, serve, token, routes, BODY_MOST)
-        .map(|port| (port, maker))
-        .map_err(|error| error.to_string())
+    // A client holding the home's token is an agent on this machine.
+    let agent = runx_contracts::Answerers {
+        person: None,
+        agent: runx_contracts::Actor::mcp_agent(),
+    };
+    runx_runtime::adapters::mcp::serve_control_port(
+        listener, control, agent, token, routes, BODY_MOST,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// The token a client on this machine reaches `/mcp` with, kept in the home
@@ -1159,6 +1155,9 @@ fn token(dir: &Path) -> Result<String, String> {
     Ok(token)
 }
 
+/// One request on the always-on runx's port: `ring` and `off` from a command
+/// here, or a webhook's payload, put in its loop's inbox before it's
+/// answered. Anything else is answered 404.
 fn route(
     method: &str,
     path: &str,
@@ -1318,13 +1317,7 @@ mod tests {
         })?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
-        super::serve_port(
-            &workspace,
-            listener,
-            bell,
-            dir,
-            &crate::control::Subscribers::default(),
-        )?;
+        super::serve_port(&workspace, listener, bell, dir)?;
         Ok(port)
     }
 

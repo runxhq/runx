@@ -1,23 +1,13 @@
-//! runx's views and commands as one MCP server (control §6 and §7): each
-//! view a resource, read as a fold at its store's position, each command a
-//! tool. Every client reaches the same server, whatever carries it: the
-//! always-on's port for an agent on this machine, the link for the app. Who
-//! acts is the channel's to say, so each session's server is made with whom
-//! its channel vouches for.
+//! What runx's views and commands mean (control §6 and §7): each view a
+//! fold read at its store's position, each command given as whom a
+//! session's channel vouches for. The runtime's control server carries them
+//! to every client, whatever carries it: the always-on's port for an agent
+//! on this machine, the link for the app.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveTime, Utc};
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ResourceTemplate, ResourceUpdatedNotificationParam, ServerCapabilities,
-    ServerConfig, SubscribeRequestParams, Tool, UnsubscribeRequestParams,
-};
-use rmcp::service::{Peer, RequestContext};
-use rmcp::{ErrorData, RoleServer, ServerHandler};
 use runx_contracts::Answerers;
 use runx_contracts::views::{
     MemoryView, MemoryViewSchema, Position, ScheduleView, ScheduleViewSchema, SkillLoop,
@@ -25,94 +15,39 @@ use runx_contracts::views::{
 };
 use runx_loops::{LoopName, Range, loop_view, loops_view, schedule_lanes, today_part};
 use runx_runtime::WorkspaceEnv;
+use runx_runtime::adapters::mcp::{ControlCatalog, ControlCommand, ControlHost, ControlView};
 use serde_json::{Map, Value};
 
 use crate::commands::{self, Executed};
 
-/// Who's subscribed to which view, across every session: when a store moves,
-/// each hears that the views it watches changed.
-#[derive(Clone, Default)]
-pub(crate) struct Subscribers(Arc<Mutex<BTreeMap<u64, Subscribed>>>);
-
-/// A session's peer, and the views it watches.
-type Subscribed = (Peer<RoleServer>, BTreeSet<String>);
-
 /// What a host does with a command's answered run: drives it on apart.
 pub(crate) type Drive = Arc<dyn Fn(&WorkspaceEnv, Executed) + Send + Sync>;
 
-/// Makes a session's server for whom its channel vouches.
-pub(crate) type Maker = Arc<dyn Fn(Answerers) -> Control + Send + Sync>;
-
-impl Subscribers {
-    fn add(&self, session: u64, peer: Peer<RoleServer>, uri: String) {
-        if let Ok(mut held) = self.0.lock() {
-            held.entry(session)
-                .or_insert_with(|| (peer, BTreeSet::new()))
-                .1
-                .insert(uri);
-        }
-    }
-
-    fn remove(&self, session: u64, uri: &str) {
-        if let Ok(mut held) = self.0.lock()
-            && let Some((_, uris)) = held.get_mut(&session)
-        {
-            uris.remove(uri);
-        }
-    }
-
-    /// Tell every subscriber the views it watches changed: each reads them
-    /// again at the store's new position. A session that's gone is dropped.
-    pub(crate) async fn changed(&self) {
-        let held = self.0.lock().map(|held| held.clone()).unwrap_or_default();
-        let mut gone = Vec::new();
-        for (session, (peer, uris)) in held {
-            for uri in uris {
-                if peer
-                    .notify_resource_updated(ResourceUpdatedNotificationParam::new(uri))
-                    .await
-                    .is_err()
-                {
-                    gone.push(session);
-                    break;
-                }
-            }
-        }
-        if let Ok(mut held) = self.0.lock() {
-            held.retain(|session, _| !gone.contains(session));
-        }
-    }
-}
-
-/// The next session's id.
-static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// One session's server: the home whose served workspaces it shows, and
-/// whom its channel vouches for.
-#[derive(Clone)]
-pub(crate) struct Control {
-    session: u64,
+/// What the always-on runx serves its clients: the home whose served
+/// workspaces it shows, and what it does with a command's answered run.
+pub(crate) struct Host {
     home: WorkspaceEnv,
-    by: Answerers,
-    subscribers: Subscribers,
-    /// What its host does with a command's answered run: drives it on apart.
     drive: Drive,
 }
 
-impl Control {
-    pub(crate) fn new(
-        home: WorkspaceEnv,
-        by: Answerers,
-        subscribers: Subscribers,
-        drive: Drive,
-    ) -> Self {
-        Self {
-            session: SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            home,
-            by,
-            subscribers,
-            drive,
-        }
+impl ControlHost for Host {
+    fn read(&self, by: &Answerers, uri: &str) -> Result<Vec<Value>, String> {
+        self.view(by, uri, Utc::now())
+    }
+
+    fn call(
+        &self,
+        by: &Answerers,
+        tool: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<Value, String> {
+        self.command(by, tool, arguments)
+    }
+}
+
+impl Host {
+    pub(crate) fn new(home: WorkspaceEnv, drive: Drive) -> Self {
+        Self { home, drive }
     }
 
     /// Each served workspace, by its id.
@@ -131,7 +66,7 @@ impl Control {
     }
 
     /// The view at `uri`, one JSON document for each workspace it spans.
-    pub(crate) fn read(&self, uri: &str, now: DateTime<Utc>) -> Result<Vec<Value>, String> {
+    fn view(&self, by: &Answerers, uri: &str, now: DateTime<Utc>) -> Result<Vec<Value>, String> {
         let rest = uri
             .strip_prefix("runx://")
             .ok_or_else(|| format!("{uri} isn't a runx view: they're runx://<view>"))?;
@@ -141,7 +76,9 @@ impl Control {
         let json =
             |value: Result<Value, serde_json::Error>| value.map_err(|error| error.to_string());
         match parts.as_slice() {
-            ["today"] => Ok(vec![json(serde_json::to_value(self.today(&query, now)?))?]),
+            ["today"] => Ok(vec![json(serde_json::to_value(
+                self.today(by, &query, now)?,
+            ))?]),
             ["schedule"] => Ok(vec![json(serde_json::to_value(
                 self.schedule(range(&query, now)?, now)?,
             ))?]),
@@ -190,6 +127,7 @@ impl Control {
     /// The person's day across every served workspace, merged.
     fn today(
         &self,
+        by: &Answerers,
         query: &BTreeMap<String, String>,
         now: DateTime<Utc>,
     ) -> Result<TodayView, String> {
@@ -209,7 +147,7 @@ impl Control {
             tally: runx_contracts::views::DayTally::default(),
         };
         for (id, workspace) in self.workspaces()? {
-            let seen = match &self.by.person {
+            let seen = match &by.person {
                 Some(person) => crate::seen::through(&workspace, person)?,
                 None => None,
             };
@@ -359,8 +297,9 @@ impl Control {
     }
 
     /// Give a tool's command in the workspace its arguments name.
-    pub(crate) fn call(
+    fn command(
         &self,
+        by: &Answerers,
         tool: &str,
         mut arguments: Map<String, Value>,
     ) -> Result<Value, String> {
@@ -371,14 +310,14 @@ impl Control {
                 let mut said = Vec::new();
                 for (_, workspace) in self.workspaces()? {
                     let command = commands::from_tool(tool, arguments.clone())?;
-                    said.push(commands::execute(&command, &workspace, &self.by, Utc::now())?.said);
+                    said.push(commands::execute(&command, &workspace, by, Utc::now())?.said);
                 }
                 return Ok(serde_json::json!({ "said": said.join("; ") }));
             }
             _ => return Err(format!("{tool} names the workspace it acts in, by its id")),
         };
         let command = commands::from_tool(tool, arguments)?;
-        let executed = commands::execute(&command, &workspace, &self.by, Utc::now())?;
+        let executed = commands::execute(&command, &workspace, by, Utc::now())?;
         let answer = serde_json::json!({ "said": executed.said, "at": executed.at });
         (self.drive)(&workspace, executed);
         Ok(answer)
@@ -412,184 +351,68 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// What the always-on runx lists: the views a client reads, the ones it
+/// reads by name, and the commands, each in the workspace it acts in.
+pub(crate) fn catalog() -> ControlCatalog {
+    ControlCatalog {
+        views: VIEWS.to_vec(),
+        templates: TEMPLATES.to_vec(),
+        commands: commands::tools()
+            .into_iter()
+            .map(|(name, description, schema)| ControlCommand {
+                name,
+                description,
+                arguments: in_workspace(schema),
+            })
+            .collect(),
+    }
+}
+
 /// The views a client can read, and the ones it reads by name.
-const VIEWS: &[(&str, &str, &str)] = &[
-    (
-        "runx://today",
-        "today",
-        "The person's day: what waits on them, what's failing or overdue, what changed and what's next. Takes ?from=&until= for their day.",
-    ),
-    (
-        "runx://loops",
-        "loops",
-        "Every loop of every served workspace, one document a workspace.",
-    ),
-    (
-        "runx://schedule",
-        "schedule",
-        "Each loop's wakes over ?from=&until=: as they ran and as they'll come.",
-    ),
-    (
-        "runx://settings",
-        "settings",
-        "Whether runx is on, its model, its connections, the clients linked to it and its relay.",
-    ),
-    (
-        "runx://memory",
-        "memory",
-        "What runx keeps for the person: their own words, kept once they confirmed them, and what agents found, by level, with each entry's date, sources and earlier versions.",
-    ),
-    (
-        "runx://skills",
-        "skills",
-        "Every skill a loop here can call: who made it, how far the registry vouches for it, each method's inputs, whether a run can stop for the person or move money, and the loops that call it.",
-    ),
+const VIEWS: &[ControlView] = &[
+    ControlView {
+        uri: "runx://today",
+        name: "today",
+        description: "The person's day: what waits on them, what's failing or overdue, what changed and what's next. Takes ?from=&until= for their day.",
+    },
+    ControlView {
+        uri: "runx://loops",
+        name: "loops",
+        description: "Every loop of every served workspace, one document a workspace.",
+    },
+    ControlView {
+        uri: "runx://schedule",
+        name: "schedule",
+        description: "Each loop's wakes over ?from=&until=: as they ran and as they'll come.",
+    },
+    ControlView {
+        uri: "runx://settings",
+        name: "settings",
+        description: "Whether runx is on, its model, its connections, the clients linked to it and its relay.",
+    },
+    ControlView {
+        uri: "runx://memory",
+        name: "memory",
+        description: "What runx keeps for the person: their own words, kept once they confirmed them, and what agents found, by level, with each entry's date, sources and earlier versions.",
+    },
+    ControlView {
+        uri: "runx://skills",
+        name: "skills",
+        description: "Every skill a loop here can call: who made it, how far the registry vouches for it, each method's inputs, whether a run can stop for the person or move money, and the loops that call it.",
+    },
 ];
-const TEMPLATES: &[(&str, &str, &str)] = &[
-    (
-        "runx://loops/{workspace}/{loop}",
-        "loop",
-        "One loop in full.",
-    ),
-    (
-        "runx://runs/{workspace}/{run}",
-        "run",
-        "One run: its steps, rounds and calls.",
-    ),
+const TEMPLATES: &[ControlView] = &[
+    ControlView {
+        uri: "runx://loops/{workspace}/{loop}",
+        name: "loop",
+        description: "One loop in full.",
+    },
+    ControlView {
+        uri: "runx://runs/{workspace}/{run}",
+        name: "run",
+        description: "One run: its steps, rounds and calls.",
+    },
 ];
-
-fn failed(why: String) -> ErrorData {
-    ErrorData::invalid_params(why, None)
-}
-
-#[allow(deprecated)]
-impl ServerHandler for Control {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_resources()
-                .enable_resources_subscribe()
-                .enable_tools()
-                .build(),
-        )
-        .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_06_18)
-        .with_server_info(rmcp::model::Implementation::new(
-            "runx",
-            env!("CARGO_PKG_VERSION"),
-        ))
-    }
-
-    async fn list_resources(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListResourcesResult, ErrorData> {
-        Ok(ListResourcesResult::with_all_items(
-            VIEWS
-                .iter()
-                .map(|(uri, name, description)| {
-                    Resource::new(*uri, *name)
-                        .with_description(*description)
-                        .with_mime_type("application/json")
-                })
-                .collect(),
-        ))
-    }
-
-    async fn list_resource_templates(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        Ok(ListResourceTemplatesResult::with_all_items(
-            TEMPLATES
-                .iter()
-                .map(|(uri, name, description)| {
-                    ResourceTemplate::new(*uri, *name)
-                        .with_description(*description)
-                        .with_mime_type("application/json")
-                })
-                .collect(),
-        ))
-    }
-
-    async fn read_resource(
-        &self,
-        request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResponse, ErrorData> {
-        let control = self.clone();
-        let uri = request.uri.clone();
-        let documents = tokio::task::spawn_blocking(move || control.read(&uri, Utc::now()))
-            .await
-            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
-            .map_err(failed)?;
-        Ok(ReadResourceResponse::from(ReadResourceResult::new(
-            documents
-                .into_iter()
-                .map(|document| ResourceContents::TextResourceContents {
-                    uri: request.uri.clone(),
-                    mime_type: Some("application/json".to_owned()),
-                    text: document.to_string(),
-                    meta: None,
-                })
-                .collect(),
-        )))
-    }
-
-    async fn subscribe(
-        &self,
-        request: SubscribeRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<(), ErrorData> {
-        self.subscribers
-            .add(self.session, context.peer, request.uri);
-        Ok(())
-    }
-
-    async fn unsubscribe(
-        &self,
-        request: UnsubscribeRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<(), ErrorData> {
-        self.subscribers.remove(self.session, &request.uri);
-        Ok(())
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
-            commands::tools()
-                .into_iter()
-                .map(|(name, description, schema)| {
-                    Tool::new(name, description, Arc::new(in_workspace(schema)))
-                })
-                .collect(),
-        ))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let control = self.clone();
-        let arguments = request.arguments.unwrap_or_default();
-        let tool = request.name.to_string();
-        let called = tokio::task::spawn_blocking(move || control.call(&tool, arguments))
-            .await
-            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-        // A refusal is the tool's answer, said where the person looks, not a
-        // protocol failure.
-        Ok(CallToolResponse::from(match called {
-            Ok(done) => CallToolResult::structured(done),
-            Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
-        }))
-    }
-}
 
 /// A command's argument schema, with the workspace it acts in.
 fn in_workspace(schema: Value) -> Map<String, Value> {

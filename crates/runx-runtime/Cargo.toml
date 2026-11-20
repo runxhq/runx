@@ -46,6 +46,17 @@ mcp-http-server = [
     "dep:hyper-util",
     "dep:tower-service",
 ]
+# The link: the always-on runx dials its relay, holds one WebSocket open,
+# and serves each linked client's session its control server.
+link = [
+    "mcp-http-server",
+    "rmcp/transport-async-rw",
+    "dep:futures-util",
+    "dep:tokio-tungstenite",
+    "tokio/io-util",
+    "tokio/macros",
+    "tokio/sync",
+]
 agent = []
 # The store connector's Postgres and Redis backends; SQLite is always present.
 store = ["dep:postgres", "dep:tokio-postgres-rustls", "dep:redis"]
@@ -98,6 +109,9 @@ webpki-root-certs = "1.0.9"
 # `pty` and `termios`: the terminal a detached `tty` process runs in.
 rustix = { version = "1.1.4", features = ["fs", "process", "pty", "termios"] }
 rmcp = { version = "=3.9.0", default-features = false, features = ["client", "server"], optional = true }
+# The link's one WebSocket to its relay.
+futures-util = { version = "0.3.33", default-features = false, features = ["sink"], optional = true }
+tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["connect", "rustls-tls-native-roots"], optional = true }
 # Parse a remote MCP server's bounded SSE body into rmcp's event stream; the same
 # version rmcp's client uses.
 sse-stream = { version = "=0.2.5", optional = true }

@@ -98,7 +98,7 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
         model,
         workspaces,
         connections,
-        clients: crate::link::linked_clients(home)?,
+        clients: runx_runtime::link::linked_clients(home)?,
         link: crate::link::link_status(home)?,
     })
 }

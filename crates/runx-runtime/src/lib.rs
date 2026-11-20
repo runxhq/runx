@@ -42,6 +42,8 @@ mod install;
 pub mod interrupt;
 pub mod kernel;
 mod lifecycle;
+#[cfg(feature = "link")]
+pub mod link;
 pub mod list;
 mod observations;
 mod output_contract;

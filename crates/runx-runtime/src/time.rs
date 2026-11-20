@@ -5,13 +5,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) const DEFAULT_CREATED_AT: &str = "2026-05-18T00:00:00Z";
 
 pub fn now_iso8601() -> String {
+    iso8601_from_unix_millis(now_millis())
+}
+
+/// The milliseconds since the epoch now.
+pub(crate) fn now_millis() -> i64 {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let seconds = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
-    let millis = duration.subsec_millis();
-    let (year, month, day, hour, minute, second) = civil_from_unix_seconds(seconds);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The milliseconds since the epoch an RFC 3339 time `at` names; none for

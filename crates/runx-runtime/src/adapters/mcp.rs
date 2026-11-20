@@ -8,7 +8,11 @@
 //! - `server_skill`: server-side skill and workflow execution.
 //! - `server_turn`: an open agent turn served as MCP tools.
 //! - `http_server`: the server over streamable HTTP.
+//! - `control`: runx's views and commands, served to every client of the
+//!   always-on runx.
 
+#[cfg(feature = "mcp-http-server")]
+mod control;
 #[cfg(feature = "mcp-http-server")]
 mod http_server;
 mod server;
@@ -18,10 +22,14 @@ mod stdio_transport;
 mod types;
 
 #[cfg(feature = "mcp-http-server")]
+pub use control::{
+    Control, ControlCatalog, ControlCommand, ControlHost, ControlPort, ControlView,
+    serve_control_port,
+};
+#[cfg(feature = "mcp-http-server")]
 pub use http_server::{
     DEFAULT_MCP_HTTP_LISTEN_ADDR, McpHttpServerSecurity, PlainRequest, PlainResponse, PlainRoutes,
-    PortServer, generate_mcp_http_bearer_token, serve_mcp_http_server,
-    serve_mcp_http_server_blocking, serve_port,
+    generate_mcp_http_bearer_token, serve_mcp_http_server, serve_mcp_http_server_blocking,
 };
 pub use server::{mcp_tool_result_from_run_result, serve_mcp_json_rpc};
 pub(crate) use stdio_transport::{StdioJsonRpcTransport, TransportErrorState};

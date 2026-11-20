@@ -145,8 +145,8 @@ pub type PlainRoutes = Arc<dyn Fn(PlainRequest) -> PlainResponse + Send + Sync>;
 
 /// A port being served on a runtime of its own. Its handle runs what its
 /// host gives it there, such as telling subscribers a view changed.
-pub struct PortServer {
-    pub handle: tokio::runtime::Handle,
+pub(crate) struct PortServer {
+    pub(crate) handle: tokio::runtime::Handle,
 }
 
 /// Serve one port: MCP at `/mcp`, each session a fresh server `serve` makes,
@@ -156,7 +156,7 @@ pub struct PortServer {
 /// # Errors
 ///
 /// Returns why the listener or the port's runtime couldn't be taken.
-pub fn serve_port<S, F>(
+pub(crate) fn serve_port<S, F>(
     listener: std::net::TcpListener,
     serve: F,
     bearer_token: String,

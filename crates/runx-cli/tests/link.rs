@@ -4,22 +4,20 @@
 //! sign, or sent before, is refused.
 
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 
 use base64::Engine as _;
-use futures_util::{SinkExt as _, StreamExt as _};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 use crate::support::{temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-type Socket = WebSocketStream<TcpStream>;
+type Socket = WebSocket<TcpStream>;
 
 const SPKI_PREFIX: [u8; 26] = [
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
@@ -67,57 +65,48 @@ fn write_asking_loop(root: &Path) -> TestResult {
 }
 
 /// The relay's side: one registration, then runx's socket.
-async fn relay(listener: TcpListener) -> Result<Socket, String> {
-    serve_relay(listener)
-        .await
-        .map_err(|error| error.to_string())
+fn relay(listener: &TcpListener) -> Result<Socket, String> {
+    serve_relay(listener).map_err(|error| error.to_string())
 }
 
 // The handshake's callback returns tungstenite's own error response, large by
 // its design, not by anything here.
 #[allow(clippy::result_large_err)]
-async fn serve_relay(listener: TcpListener) -> TestResult<Socket> {
+fn serve_relay(listener: &TcpListener) -> TestResult<Socket> {
     loop {
-        let (mut stream, _) = listener.accept().await?;
+        let (mut stream, _) = listener.accept()?;
         let mut head = [0_u8; 4];
-        stream.peek(&mut head).await?;
+        stream.peek(&mut head)?;
         if &head == b"POST" {
             let mut request = vec![0_u8; 4096];
-            let read = stream.read(&mut request).await?;
+            let read = stream.read(&mut request)?;
             assert!(String::from_utf8_lossy(&request[..read]).starts_with("POST /link/homes "));
             let body = json!({"home": "home-1", "secret": "secret-1"}).to_string();
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
+            stream.write_all(
+                format!(
+                    "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
                 )
-                .await?;
+                .as_bytes(),
+            )?;
             continue;
         }
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let held = std::sync::Arc::clone(&asked);
-        let socket = tokio_tungstenite::accept_hdr_async(
+        let mut asked = None;
+        let socket = tungstenite::accept_hdr(
             stream,
-            move |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                  response| {
-                if let Ok(mut held) = held.lock() {
-                    *held = Some((
-                        request.uri().path().to_owned(),
-                        request
-                            .headers()
-                            .get("authorization")
-                            .and_then(|value| value.to_str().ok())
-                            .map(str::to_owned),
-                    ));
-                }
+            |request: &tungstenite::handshake::server::Request, response| {
+                asked = Some((
+                    request.uri().path().to_owned(),
+                    request
+                        .headers()
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                ));
                 Ok(response)
             },
         )
-        .await?;
-        let asked = asked.lock().map_err(|_| "the request")?.clone();
+        .map_err(|error| error.to_string())?;
         assert_eq!(
             asked,
             Some((
@@ -129,16 +118,16 @@ async fn serve_relay(listener: TcpListener) -> TestResult<Socket> {
     }
 }
 
-async fn next(socket: &mut Socket) -> TestResult<Value> {
+fn next(socket: &mut Socket) -> TestResult<Value> {
     loop {
-        if let Message::Text(text) = socket.next().await.ok_or("runx closed the link")?? {
+        if let Message::Text(text) = socket.read()? {
             return Ok(serde_json::from_str(&text)?);
         }
     }
 }
 
-async fn send(socket: &mut Socket, frame: Value) -> TestResult {
-    socket.send(Message::text(frame.to_string())).await?;
+fn send(socket: &mut Socket, frame: Value) -> TestResult {
+    socket.send(Message::text(frame.to_string()))?;
     Ok(())
 }
 
@@ -179,9 +168,9 @@ impl Client {
 
 /// runx's answer to request `id` in `session`, passing over what else it
 /// sends; each notification of the day's change is counted.
-async fn answer(socket: &mut Socket, id: u64) -> TestResult<Value> {
+fn answer(socket: &mut Socket, id: u64) -> TestResult<Value> {
     loop {
-        let frame = next(socket).await?;
+        let frame = next(socket)?;
         if frame["message"]["id"] == id {
             return Ok(frame["message"].clone());
         }
@@ -201,12 +190,9 @@ fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> Tes
             String::from_utf8_lossy(&done.stderr)
         );
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0"))?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = format!("http://{}", listener.local_addr()?);
-    let relayed = runtime.spawn(relay(listener));
+    let relayed = std::thread::spawn(move || relay(&listener));
     let linked = runx(&root, &["link", &address]).output()?;
     let said = String::from_utf8_lossy(&linked.stdout).into_owned();
     assert!(
@@ -219,25 +205,24 @@ fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> Tes
         .nth(1)
         .ok_or("a code")?
         .replace('-', "");
-    let exercised = runtime.block_on(async {
-        let socket = relayed
-            .await?
-            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-        exercise(socket, &code, &root).await
-    });
+    let exercised = relayed
+        .join()
+        .map_err(|_| "the relay failed")?
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+        .and_then(|socket| exercise(socket, &code, &root));
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     exercised
 }
 
-async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
+fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     let digest = format!(
         "sha256:{}",
         runx_contracts::hex_lower(
             ring::digest::digest(&ring::digest::SHA256, code.as_bytes()).as_ref()
         )
     );
-    let told = next(&mut socket).await?;
+    let told = next(&mut socket)?;
     assert_eq!(
         told["code"],
         digest.as_str(),
@@ -258,29 +243,27 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
         &mut socket,
         json!({"link": "l1", "code": digest, "name": "the test",
         "key": b64(&client.spki), "proof": proof(b"not the code")}),
-    )
-    .await?;
-    let refused = next(&mut socket).await?;
+    )?;
+    let refused = next(&mut socket)?;
     assert_eq!(refused["refused"], "l1", "{refused}");
     send(
         &mut socket,
         json!({"link": "l2", "code": digest, "name": "the test",
         "key": b64(&client.spki), "proof": proof(code.as_bytes())}),
-    )
-    .await?;
-    let linked = next(&mut socket).await?;
+    )?;
+    let linked = next(&mut socket)?;
     let id = linked["client"]
         .as_str()
         .ok_or_else(|| format!("linked: {linked}"))?
         .to_owned();
 
     // A session: initialize, signed before the session existed.
-    send(&mut socket, json!({"open": "s1", "client": id})).await?;
+    send(&mut socket, json!({"open": "s1", "client": id}))?;
     let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "the test", "version": "0"}}});
-    send(&mut socket, client.frame("s1", "", &initialize)?).await?;
-    let initialized = answer(&mut socket, 1).await?;
+    send(&mut socket, client.frame("s1", "", &initialize)?)?;
+    let initialized = answer(&mut socket, 1)?;
     assert_eq!(
         initialized["result"]["serverInfo"]["name"], "runx",
         "{initialized}"
@@ -292,8 +275,7 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
             "s1",
             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         )?,
-    )
-    .await?;
+    )?;
     send(
         &mut socket,
         client.frame(
@@ -302,9 +284,8 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
             &json!({"jsonrpc": "2.0", "id": 2,
         "method": "resources/subscribe", "params": {"uri": "runx://today"}}),
         )?,
-    )
-    .await?;
-    answer(&mut socket, 2).await?;
+    )?;
+    answer(&mut socket, 2)?;
 
     // The day, read until the loop's wake waits on the person.
     let mut request = 3;
@@ -317,9 +298,8 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
                 &json!({"jsonrpc": "2.0", "id": request,
             "method": "resources/read", "params": {"uri": "runx://today"}}),
             )?,
-        )
-        .await?;
-        let read = answer(&mut socket, request).await?;
+        )?;
+        let read = answer(&mut socket, request)?;
         request += 1;
         let today: Value = serde_json::from_str(
             read["result"]["contents"][0]["text"]
@@ -330,7 +310,7 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
             break today;
         }
         // Until the day changes.
-        while next(&mut socket).await?["message"]["method"] != "notifications/resources/updated" {}
+        while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
     };
     let waiting = &today["waiting"][0];
     let asked = &waiting["requests"][0]["waited"];
@@ -346,8 +326,8 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
         "params": {"name": "loop_stop", "arguments": {"workspace": waiting["workspace"], "loop": "asking"}}})
         .to_string()
         .into();
-    send(&mut socket, forged).await?;
-    let refused = answer(&mut socket, request).await?;
+    send(&mut socket, forged)?;
+    let refused = answer(&mut socket, request)?;
     assert!(
         refused["error"]["message"]
             .as_str()
@@ -362,9 +342,8 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
             &json!({"jsonrpc": "2.0", "id": 2,
         "method": "resources/read", "params": {"uri": "runx://loops"}}),
         )?,
-    )
-    .await?;
-    let replayed = answer(&mut socket, 2).await?;
+    )?;
+    let replayed = answer(&mut socket, 2)?;
     assert!(
         replayed["error"]["message"]
             .as_str()
@@ -378,14 +357,14 @@ async fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
         "method": "tools/call", "params": {"name": "answer", "arguments": {
             "workspace": waiting["workspace"], "run": waiting["run"],
             "answers": {"approvals": {asked["address"].as_str().ok_or("an address")?: {
-                "request_digest": asked["request_digest"], "approved": true, "reason": "write it"}}}}}}))?).await?;
-    let approved = answer(&mut socket, request).await?;
+                "request_digest": asked["request_digest"], "approved": true, "reason": "write it"}}}}}}))?)?;
+    let approved = answer(&mut socket, request)?;
     assert!(
         approved.get("error").is_none() && approved["result"]["isError"] != json!(true),
         "{approved}"
     );
     while !root.join("told.txt").exists() {
-        while next(&mut socket).await?["message"]["method"] != "notifications/resources/updated" {}
+        while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
     }
     Ok(())
 }

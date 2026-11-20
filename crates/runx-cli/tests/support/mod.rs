@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const FIXTURE_SIGNING_SEED: &str = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
 static NEXT_TEMP_ROOT: AtomicU64 = AtomicU64::new(0);
 
+pub mod port_client;
 #[cfg(unix)]
 pub mod rendezvous;
 

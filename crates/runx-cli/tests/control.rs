@@ -5,31 +5,12 @@
 use std::fs;
 use std::path::Path;
 
-use rmcp::model::{
-    CallToolRequestParams, ReadResourceRequestParams, ResourceContents,
-    ResourceUpdatedNotificationParam, SubscribeRequestParams,
-};
-use rmcp::service::{NotificationContext, RoleClient, ServiceExt};
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
+use crate::support::port_client::PortClient;
 use crate::support::{temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// Whatever the server says changed, sent on.
-struct Watching(tokio::sync::mpsc::UnboundedSender<String>);
-
-impl rmcp::ClientHandler for Watching {
-    async fn on_resource_updated(
-        &self,
-        params: ResourceUpdatedNotificationParam,
-        _context: NotificationContext<RoleClient>,
-    ) {
-        let _ = self.0.send(params.uri);
-    }
-}
 
 fn runx(root: &Path, args: &[&str]) -> std::process::Command {
     let mut command = unsigned_runx_command_at(root);
@@ -176,16 +157,6 @@ fn observe_twice(root: &Path) -> TestResult<String> {
     handle.ok_or_else(|| "an observation's handle".into())
 }
 
-fn documents(read: &rmcp::model::ReadResourceResult) -> TestResult<Vec<Value>> {
-    read.contents
-        .iter()
-        .map(|content| match content {
-            ResourceContents::TextResourceContents { text, .. } => Ok(serde_json::from_str(text)?),
-            _ => Err("a view is text".into()),
-        })
-        .collect()
-}
-
 #[test]
 fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestResult {
     let root = temp_root("runx-control");
@@ -213,48 +184,31 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
         "{}",
         String::from_utf8_lossy(&on.stderr)
     );
-    let served = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(exercise(&root, &observed));
+    let served = exercise(&root, &observed);
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     served
 }
 
-async fn exercise(root: &Path, observed: &str) -> TestResult {
-    // runx's HTTP client is built with no crypto provider of its own: the
-    // runtime installs ring, and so does this client.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+fn exercise(root: &Path, observed: &str) -> TestResult {
     let dir = root.join("home/always-on");
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
     let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
-            .auth_header(token),
-    );
-    let (changes, mut changed) = tokio::sync::mpsc::unbounded_channel();
-    let client = Watching(changes).serve(transport).await?;
+    let mut client = PortClient::connect(port.parse()?, &token)?;
+    let changed = client.watch()?;
     // The server speaks 2025-06-18, whose subscription is resources/subscribe.
-    #[allow(deprecated)]
-    client
-        .subscribe(SubscribeRequestParams::new("runx://today"))
-        .await?;
+    client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
 
     // The person's day, read again each time a store moves, until the
     // loop's wake waits on them.
     let today = loop {
-        let read = client
-            .read_resource(ReadResourceRequestParams::new("runx://today"))
-            .await?;
-        let today = documents(&read)?.remove(0);
+        let today = client.read("runx://today")?.remove(0);
         if today["tally"]["waiting"] == 1 {
             break today;
         }
         changed
             .recv()
-            .await
-            .ok_or("the server stopped telling what changed")?;
+            .map_err(|_| "the server stopped telling what changed")?;
     };
     let waiting = &today["waiting"][0];
     assert_eq!(waiting["loop"], "asking", "{today}");
@@ -269,23 +223,13 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
     let run = waiting["run"].as_str().ok_or("a run")?.to_owned();
 
     // The loops, one document a workspace, and the loop and its run in full.
-    let loops = documents(
-        &client
-            .read_resource(ReadResourceRequestParams::new("runx://loops"))
-            .await?,
-    )?;
+    let loops = client.read("runx://loops")?;
     assert_eq!(loops.len(), 1);
     assert_eq!(loops[0]["workspace"], workspace.as_str());
     assert_eq!(loops[0]["loops"][0]["name"], "asking");
     assert_eq!(loops[0]["loops"][0]["waiting"], 1);
     assert_eq!(loops[0]["loops"][0]["wakes_on"], json!(["every 1d"]));
-    let looped = documents(
-        &client
-            .read_resource(ReadResourceRequestParams::new(format!(
-                "runx://loops/{workspace}/asking"
-            )))
-            .await?,
-    )?;
+    let looped = client.read(&format!("runx://loops/{workspace}/asking"))?;
     assert_eq!(looped[0]["summary"]["live"]["run"], run.as_str());
     // The loop's file as written, which an edit names by its revision.
     assert_eq!(
@@ -298,13 +242,7 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
         "{}",
         looped[0]
     );
-    let ran = documents(
-        &client
-            .read_resource(ReadResourceRequestParams::new(format!(
-                "runx://runs/{workspace}/{run}"
-            )))
-            .await?,
-    )?;
+    let ran = client.read(&format!("runx://runs/{workspace}/{run}"))?;
     assert_eq!(ran[0]["run"]["state"], "paused");
     // The run knows the loop wake it is, and since when it waits on the person.
     assert_eq!(ran[0]["wake"]["loop"], "asking", "{}", ran[0]);
@@ -312,12 +250,7 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
     assert!(ran[0]["waiting_since"].is_string(), "{}", ran[0]);
 
     // runx's own settings: on, on its port, its model, and nothing linked.
-    let settings = documents(
-        &client
-            .read_resource(ReadResourceRequestParams::new("runx://settings"))
-            .await?,
-    )?
-    .remove(0);
+    let settings = client.read("runx://settings")?.remove(0);
     assert_eq!(settings["runx"]["on"], true, "{settings}");
     assert_eq!(settings["runx"]["port"].to_string(), port, "{settings}");
     assert_eq!(settings["model"]["model"], "local-model", "{settings}");
@@ -347,12 +280,7 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
 
     // The skills a loop here can call: runx's own, vouched for as its own,
     // and the workspace's, each method weighed and joined to its loops.
-    let skills = documents(
-        &client
-            .read_resource(ReadResourceRequestParams::new("runx://skills"))
-            .await?,
-    )?
-    .remove(0);
+    let skills = client.read("runx://skills")?.remove(0);
     let skill = |package: &str| {
         skills["skills"]
             .as_array()
@@ -412,12 +340,7 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
 
     // What runx keeps for the person: the observation as it stands now,
     // with the one it superseded.
-    let memory = documents(
-        &client
-            .read_resource(ReadResourceRequestParams::new("runx://memory"))
-            .await?,
-    )?
-    .remove(0);
+    let memory = client.read("runx://memory")?.remove(0);
     let entries = memory["entries"].as_array().ok_or("entries")?;
     assert_eq!(entries.len(), 1, "{memory}");
     let entry = &entries[0];
@@ -441,50 +364,43 @@ async fn exercise(root: &Path, observed: &str) -> TestResult {
 
     // An agent is refused what's a person's, by the channel, never by the
     // command's own words.
-    let refused = client
-        .call_tool(CallToolRequestParams::new("loop_run_now").with_arguments(
-            serde_json::from_value(json!({"workspace": workspace, "loop": "asking"}))?,
-        ))
-        .await?;
-    assert_eq!(refused.is_error, Some(true), "{refused:?}");
+    let refused = client.call(
+        "loop_run_now",
+        json!({"workspace": workspace, "loop": "asking"}),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
     assert!(
-        format!("{refused:?}").contains("a person's to give"),
-        "{refused:?}"
+        refused.to_string().contains("a person's to give"),
+        "{refused}"
     );
     // Making a loop is a person's act too.
-    let made = client
-        .call_tool(
-            CallToolRequestParams::new("loop_new").with_arguments(serde_json::from_value(json!({
-                "workspace": workspace,
-                "loop": "another",
-                "calls": "./skills/asker#write",
-                "brief": "Write it again.",
-                "on": [{"every": "1d"}],
-            }))?),
-        )
-        .await?;
-    assert_eq!(made.is_error, Some(true), "{made:?}");
-    assert!(
-        format!("{made:?}").contains("a person's to give"),
-        "{made:?}"
-    );
+    let made = client.call(
+        "loop_new",
+        json!({
+            "workspace": workspace,
+            "loop": "another",
+            "calls": "./skills/asker#write",
+            "brief": "Write it again.",
+            "on": [{"every": "1d"}],
+        }),
+    )?;
+    assert_eq!(made["isError"], true, "{made}");
+    assert!(made.to_string().contains("a person's to give"), "{made}");
     assert!(!root.join("loops/another.yaml").exists());
     let digest = waiting["requests"][0]["waited"]["request_digest"].clone();
     let address = waiting["requests"][0]["waited"]["address"]
         .as_str()
         .ok_or("an address")?
         .to_owned();
-    let approval = client
-        .call_tool(
-            CallToolRequestParams::new("answer").with_arguments(serde_json::from_value(json!({
-                "workspace": workspace,
-                "run": run,
-                "answers": {"approvals": {address: {"request_digest": digest, "approved": true}}},
-            }))?),
-        )
-        .await?;
-    assert_eq!(approval.is_error, Some(true), "{approval:?}");
+    let approval = client.call(
+        "answer",
+        json!({
+            "workspace": workspace,
+            "run": run,
+            "answers": {"approvals": {address: {"request_digest": digest, "approved": true}}},
+        }),
+    )?;
+    assert_eq!(approval["isError"], true, "{approval}");
     assert!(!root.join("told.txt").exists());
-    client.cancel().await?;
     Ok(())
 }
