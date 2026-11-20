@@ -343,9 +343,10 @@ pub(crate) fn recover(
             for file in begun.files.iter().rev() {
                 let path = root.join(&file.path);
                 // A path whose directories now lead outside the workspace,
-                // or that names a link, isn't the file the bundle wrote: it's
-                // left as it is, and named.
-                if !contained(&root, &path) {
+                // or that names a link, a directory or anything else that's
+                // no file, isn't the file the bundle wrote: it's left as it
+                // is, and named.
+                if !written_there(&root, &path) {
                     left.push(file.path.clone());
                     continue;
                 }
@@ -378,10 +379,12 @@ pub(crate) fn recover(
     Ok(())
 }
 
-/// Whether `path` still lies in `root`: its directory, resolved, is in the
-/// resolved root, and the path itself is no link. A path whose directory is
-/// gone lies where it was written.
-fn contained(root: &Path, path: &Path) -> bool {
+/// Whether `path` is still where the bundle wrote it: its directory,
+/// resolved, is in the resolved root, and the path itself names a file or
+/// nothing, never a link, a directory, a pipe or anything else a read could
+/// follow, fail on or wait at. A path whose directory is gone lies where it
+/// was written.
+fn written_there(root: &Path, path: &Path) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;
     };
@@ -400,7 +403,10 @@ fn contained(root: &Path, path: &Path) -> bool {
             Err(_) => return false,
         }
     }
-    !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.file_type().is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The digest of what the file at `path` holds; none when there's none.

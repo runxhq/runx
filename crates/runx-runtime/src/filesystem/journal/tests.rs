@@ -97,9 +97,10 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
 }
 
 /// A file something else changed after the crash holds neither what the
-/// bundle wrote nor what it held before: the rollback leaves it as it is,
-/// so that later change survives, and the record names it; the files that
-/// still hold the bundle's writes are restored.
+/// bundle wrote nor what it held before, and a directory that took a
+/// removed file's place is no file at all: the rollback leaves each as it
+/// is, so that later change survives, and the record names them; the files
+/// that still hold the bundle's writes are restored.
 #[test]
 fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult {
     let workspace = tempfile::tempdir()?;
@@ -117,8 +118,10 @@ fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult 
     journal.begin(&admitted, &snapshots, &created)?;
     apply_admitted_bundle(&admitted, &snapshots)?;
 
-    // Another run writes the file after the crash, before any driver.
+    // Another run writes the file after the crash, before any driver, and
+    // makes a directory where the bundle removed one.
     fs::write(root.join("kept.md"), "the person's later edit\n")?;
+    fs::create_dir(root.join("gone.md"))?;
 
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
     recover(&store, "run_journal", || lock(&env, root))?;
@@ -126,13 +129,13 @@ fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult 
         fs::read_to_string(root.join("kept.md"))?,
         "the person's later edit\n"
     );
-    assert_eq!(fs::read_to_string(root.join("gone.md"))?, "gone\n");
+    assert!(root.join("gone.md").is_dir());
     assert!(!root.join("made/new.md").exists());
     let events = store.read::<BundleEvent>("run_journal")?;
     assert!(matches!(
         events.last().map(|recorded| &recorded.event),
         Some(BundleEvent::Ended(ended))
-            if ended.outcome == Outcome::RolledBack && ended.left == ["kept.md"]
+            if ended.outcome == Outcome::RolledBack && ended.left == ["kept.md", "gone.md"]
     ));
     Ok(())
 }
