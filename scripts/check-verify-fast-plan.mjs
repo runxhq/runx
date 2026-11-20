@@ -31,7 +31,6 @@ for (const required of [
   'step("rustfmt"',
   'step("runtime architecture"',
   'step("deterministic module engine decision"',
-  'step("core skill version drift"',
   'step("docs:api:check"',
   'step("test:skills"',
   'step("test:product"',
@@ -44,7 +43,12 @@ for (const required of [
   }
 }
 
-console.log("verify:fast plan keeps release drift checks early and Rust-heavy checks serialized.");
+const builtChecks = sliceBetween(source, "if (rustBuild.status === 0)", "} else {");
+if (!builtChecks.includes('["scripts/check-skill-version-drift.mjs", "--core-only"]')) {
+  throw new Error("verify:fast must check the core skill catalog with the built binary");
+}
+
+console.log("verify:fast checks the core skill catalog after the build and serializes Rust-heavy checks.");
 
 function sliceBetween(contents, start, end) {
   const startIndex = contents.indexOf(start);
