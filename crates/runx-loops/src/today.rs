@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 use runx_contracts::views::{
     Changed, DayTally, FailingLoop, LoopStateName, NextWake, Overdue, RunCall, RunRound, RunStep,
-    TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun,
-    WaitsOn,
+    Through, TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest,
+    WaitingRun, WaitsOn,
 };
 use runx_contracts::{ResolutionRequest, RunCallOutcome, WaitedRequest};
 use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view};
@@ -82,7 +82,13 @@ pub fn today_part(
                     .clone()
                     .unwrap_or_else(|| "it failed".to_owned())
                     .into(),
-                in_a_row: state.failures.max(state.couldnts),
+                since: state
+                    .troubled_since
+                    .clone()
+                    .or_else(|| state.last.as_ref().map(|last| last.at.clone()))
+                    .unwrap_or_else(|| stamp(now))
+                    .into(),
+                in_a_row: state.failures.max(state.couldnts).max(state.outages),
                 retry_at: summary.retry_at.clone(),
             });
         }
@@ -277,7 +283,7 @@ fn request(
     updated_at: &str,
 ) -> WaitingRequest {
     let address = waited.address.to_string();
-    let (said, trail) = asked_by(steps, &address);
+    let (said, trail, asking) = asked_by(steps, &address);
     WaitingRequest {
         since: since
             .get(&address)
@@ -287,12 +293,23 @@ fn request(
         waited,
         said,
         trail,
+        through: asking.and_then(|call| match call.target {
+            runx_contracts::CallTarget::Operation {
+                requirement,
+                operation,
+            } => Some(Through {
+                connector: requirement,
+                operation,
+            }),
+            _ => None,
+        }),
     }
 }
 
-/// What the model wrote in the round whose call waits at `address`, and the
-/// calls before that call in its round, or in its step when no round asked.
-fn asked_by(steps: &[RunStep], address: &str) -> (Option<String>, Vec<RunCall>) {
+/// What the model wrote in the round whose call waits at `address`, the
+/// calls before that call in its round, or in its step when no round asked,
+/// and the call itself.
+fn asked_by(steps: &[RunStep], address: &str) -> (Option<String>, Vec<RunCall>, Option<RunCall>) {
     let waits_here = |call: &RunCall| {
         matches!(&call.outcome,
             RunCallOutcome::Pending { address: at, .. } | RunCallOutcome::Claimed { address: at, .. }
@@ -301,14 +318,22 @@ fn asked_by(steps: &[RunStep], address: &str) -> (Option<String>, Vec<RunCall>) 
     for step in steps.iter().rev() {
         for round in step.rounds.iter().rev() {
             if let Some(index) = round.calls.iter().position(waits_here) {
-                return (said(round), round.calls[..index].to_vec());
+                return (
+                    said(round),
+                    round.calls[..index].to_vec(),
+                    Some(round.calls[index].clone()),
+                );
             }
         }
         if let Some(index) = step.calls.iter().position(waits_here) {
-            return (None, step.calls[..index].to_vec());
+            return (
+                None,
+                step.calls[..index].to_vec(),
+                Some(step.calls[index].clone()),
+            );
         }
     }
-    (None, Vec::new())
+    (None, Vec::new(), None)
 }
 
 fn said(round: &RunRound) -> Option<String> {

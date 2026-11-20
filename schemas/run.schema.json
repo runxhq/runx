@@ -63,6 +63,14 @@
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
       },
       "type": "array"
+    },
+    "waiting_since": {
+      "description": "Since when it has waited on the person, while it does.",
+      "type": "string"
+    },
+    "wake": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunWake",
+      "description": "The loop wake it is, when it's one."
     }
   },
   "required": [

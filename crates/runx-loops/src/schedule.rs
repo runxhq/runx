@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use runx_contracts::Actor;
 use runx_contracts::views::{
-    AnswerMark, ComingWake, CouldntRun, Late, LoopMessage, Position, ScheduleLane, ScheduledWake,
-    Span, WakeEnd, WakeKind, WakeUsage, WokenBy,
+    AnswerMark, ComingWake, CouldntRun, Late, LoopMessage, Position, RunWake, ScheduleLane,
+    ScheduledWake, Span, WakeEnd, WakeKind, WakeUsage, WokenBy,
 };
 
 use crate::pass::stamp;
@@ -249,6 +249,61 @@ fn lane(
         answers,
         messages,
     })
+}
+
+/// The loop wake run `run` of the workspace `loops` keeps is, shown as
+/// `workspace`; none for a run outside every loop.
+///
+/// # Errors
+///
+/// Returns why a loop's record or its inbox couldn't be read.
+pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWake>, LoopError> {
+    for name in loops.names()? {
+        let mut found = None;
+        loops.each_fact(&name, |_, event| match event {
+            RecordEvent::Woke {
+                run: woke,
+                from,
+                through,
+                at,
+                ..
+            } if woke == run => {
+                found = Some(Woke {
+                    run: woke,
+                    started: at,
+                    batch: Some((from, through)),
+                    person: None,
+                    ended: None,
+                });
+            }
+            RecordEvent::Ran {
+                run: ran,
+                method,
+                by,
+                at,
+                ..
+            } if ran == run => {
+                found = Some(Woke {
+                    run: ran,
+                    started: at,
+                    batch: None,
+                    person: Some((method, by)),
+                    ended: None,
+                });
+            }
+            _ => {}
+        })?;
+        if let Some(woke) = found {
+            let (woken_by, late) = woken_by(loops, &name, &woke)?;
+            return Ok(Some(RunWake {
+                workspace: workspace.into(),
+                loop_name: name.as_str().into(),
+                woken_by,
+                late,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// The occurrences of clock `trigger` after `after` and before `until`.

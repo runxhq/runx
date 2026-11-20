@@ -1239,6 +1239,8 @@ export type FailingLoopContract = {
   readonly loop: string;
   /** When it's tried again. */
   readonly retry_at?: string;
+  /** Since the first of them. */
+  readonly since: string;
   readonly why: string;
   readonly workspace: string;
 };
@@ -1887,6 +1889,8 @@ export type LoopSummaryContract = {
   readonly state: LoopStateNameContract;
   /** How many of its runs wait on the person. */
   readonly waiting: number;
+  /** What wakes it, each trigger as its file writes it. */
+  readonly wakes_on?: readonly string[];
   /** Why it's paused, stopped, failing, couldn't run or isn't ready. */
   readonly why?: string;
 };
@@ -3279,8 +3283,12 @@ export type RunCallContract = {
   /** When it settled; absent while it runs or waits. */
   readonly ended?: string;
   readonly outcome: RunCallOutcomeContract;
+  /** How it came out, in a line: why it failed, or what it returned. */
+  readonly result?: string;
   /** When it began: its claim, or a read's start, else the event before it. */
   readonly started: string;
+  /** What it acted on, from its input: a path, an address, an id. */
+  readonly subject?: string;
   readonly target: CallTargetContract;
 };
 
@@ -3614,9 +3622,21 @@ export type RunViewContract = {
   readonly waited?: readonly SpanContract[];
   /** Every request it waits on, in full. */
   readonly waiting: readonly WaitedRequestContract[];
+  /** Since when it has waited on the person, while it does. */
+  readonly waiting_since?: string;
+  /** The loop wake it is, when it's one. */
+  readonly wake?: RunWakeContract;
 };
 
 export type RunViewSchemaContract = "runx.run.v1";
+
+/** The loop wake a run is. */
+export type RunWakeContract = {
+  readonly late?: LateContract;
+  readonly loop: string;
+  readonly woken_by: WokenByContract;
+  readonly workspace: string;
+};
 
 export type RunxListItemContract = {
   /** A skill's description, from the frontmatter of its own `SKILL.md`. */
@@ -4358,6 +4378,13 @@ export type TestBasisContract = {
 /** Who ran a version's tests. */
 export type TestedByContract = "registry" | "publisher";
 
+/** The connector operation a request gates. */
+export type ThroughContract = {
+  /** The connector requirement it calls through, as its step names it. */
+  readonly connector: string;
+  readonly operation: string;
+};
+
 /** `runx://today`: the person's day, at `now`. */
 export type TodayViewContract = {
   readonly at: {
@@ -4763,6 +4790,8 @@ export type WaitingRequestContract = {
   readonly said?: string;
   /** When the run began waiting on it. */
   readonly since: string;
+  /** The connector operation it would call, when it gates one. */
+  readonly through?: ThroughContract;
   /** The calls before it in its round or its step, oldest first. */
   readonly trail?: readonly RunCallContract[];
   readonly waited: WaitedRequestContract;

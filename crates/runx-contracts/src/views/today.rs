@@ -68,6 +68,18 @@ pub struct WaitingRequest {
     /// The calls before it in its round or its step, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trail: Vec<RunCall>,
+    /// The connector operation it would call, when it gates one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<Through>,
+}
+
+/// The connector operation a request gates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Through {
+    /// The connector requirement it calls through, as its step names it.
+    pub connector: NonEmptyString,
+    pub operation: NonEmptyString,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
@@ -107,6 +119,8 @@ pub struct FailingLoop {
     #[serde(rename = "loop")]
     pub loop_name: NonEmptyString,
     pub why: NonEmptyString,
+    /// Since the first of them.
+    pub since: NonEmptyString,
     /// Failures, or couldn't-runs, in a row.
     pub in_a_row: u32,
     /// When it's tried again.

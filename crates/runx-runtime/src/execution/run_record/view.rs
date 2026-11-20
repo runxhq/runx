@@ -49,13 +49,24 @@ pub fn run_view(
     for record in events {
         fold.event(record.committed_at.as_str(), record.event);
     }
-    let steps = fold.steps.into_values().collect::<Vec<_>>();
+    let mut steps = fold.steps.into_values().collect::<Vec<_>>();
+    for call in steps.iter_mut().flat_map(|step| {
+        step.calls.iter_mut().chain(
+            step.rounds
+                .iter_mut()
+                .flat_map(|round| round.calls.iter_mut()),
+        )
+    }) {
+        call.subject = subject(env, cwd, run_id, call.address.as_str());
+    }
     let findings = findings(&steps);
     Ok(RunView {
         schema: RunViewSchema::V1,
         at,
         run,
         waiting,
+        waiting_since: glance.waiting_since().cloned(),
+        wake: None,
         usage: (glance.model_calls > 0).then_some(WakeUsage {
             calls: glance.model_calls,
             tokens: glance.usage,
@@ -174,8 +185,10 @@ impl Fold {
                     target,
                     started: started.into(),
                     ended: settled.then(|| at.into()),
+                    result: result(&outcome),
                     outcome: *outcome,
                     claimed,
+                    subject: None,
                 };
                 let step = self.step(&step_id, attempt, at);
                 let calls = match step.rounds.last_mut() {
@@ -298,4 +311,90 @@ const fn reads(target: &runx_contracts::CallTarget) -> bool {
         target,
         runx_contracts::CallTarget::Tool { .. } | runx_contracts::CallTarget::Operation { .. }
     )
+}
+
+/// The fields of a call's input that name what it acts on, in the order
+/// they're looked for.
+const SUBJECTS: &[&str] = &[
+    "path",
+    "url",
+    "to",
+    "repository",
+    "repo",
+    "number",
+    "id",
+    "skill",
+    "connector",
+    "name",
+    "query",
+    "subject",
+    "title",
+    "key",
+    "stream",
+];
+/// The longest a subject or a result line is shown.
+const LINE: usize = 120;
+
+/// What the call at `address` acted on, from its input.
+fn subject(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+    address: &str,
+) -> Option<String> {
+    let (step, index) = address.rsplit_once('/')?;
+    let (read, _) = super::read_call(env, cwd, run_id, step, index.parse().ok()?, 0).ok()?;
+    SUBJECTS.iter().find_map(|key| {
+        let text = match read.call.input.get(*key)? {
+            runx_contracts::JsonValue::String(text) => text.clone(),
+            runx_contracts::JsonValue::Number(number) => number.to_string(),
+            runx_contracts::JsonValue::Array(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    runx_contracts::JsonValue::String(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => return None,
+        };
+        (!text.trim().is_empty()).then(|| line(&text))
+    })
+}
+
+/// How a call came out, in a line.
+fn result(outcome: &RunCallOutcome) -> Option<String> {
+    Some(match outcome {
+        RunCallOutcome::Completed {
+            reason: Some(reason),
+            ..
+        }
+        | RunCallOutcome::Refused { reason }
+        | RunCallOutcome::Declined { reason }
+        | RunCallOutcome::Failed { reason } => line(reason.as_str()),
+        RunCallOutcome::Completed {
+            succeeded: true,
+            outputs,
+            ..
+        } if !outputs.is_empty() => outputs
+            .iter()
+            .map(|output| output.output.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        RunCallOutcome::Completed {
+            succeeded: true, ..
+        } => "done".to_owned(),
+        RunCallOutcome::Completed { .. } => "failed".to_owned(),
+        RunCallOutcome::Cancelled => "cancelled".to_owned(),
+        RunCallOutcome::Waited { .. } => "waited".to_owned(),
+        _ => return None,
+    })
+}
+
+fn line(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim();
+    match first.char_indices().nth(LINE) {
+        Some((cut, _)) => format!("{}…", &first[..cut]),
+        None => first.to_owned(),
+    }
 }

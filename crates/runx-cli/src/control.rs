@@ -164,7 +164,9 @@ impl Control {
             }
             ["runs", workspace, run] => {
                 let at = self.workspace(workspace)?;
-                let view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
+                let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
+                    .map_err(|error| error.to_string())?;
+                view.wake = runx_loops::wake_of(&crate::loops::open(&at)?, workspace, run)
                     .map_err(|error| error.to_string())?;
                 Ok(vec![json(serde_json::to_value(view))?])
             }

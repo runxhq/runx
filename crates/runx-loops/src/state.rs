@@ -143,6 +143,9 @@ pub struct LoopState {
     /// run starts.
     pub couldnt: Option<String>,
     pub couldnts: u32,
+    /// Since when its wakes have failed, its model been out or it couldn't
+    /// run, in a row: the first of them.
+    pub troubled_since: Option<String>,
     /// Whether the loop's file, as written now, doesn't validate.
     pub invalid_file: bool,
     /// The files accepted proposals write that aren't on disk yet.
@@ -181,6 +184,13 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
 impl LoopState {
     /// Fold `event`, the record's `version`th.
     pub fn apply(&mut self, version: u64, event: &RecordEvent) {
+        self.fold(version, event);
+        if self.failures == 0 && self.couldnts == 0 && self.outages == 0 {
+            self.troubled_since = None;
+        }
+    }
+
+    fn fold(&mut self, version: u64, event: &RecordEvent) {
         self.version = version;
         match event {
             RecordEvent::Revision { digest, bytes, .. } => {
@@ -296,10 +306,12 @@ impl LoopState {
                         match ending {
                             Ending::Failed { .. } => {
                                 self.failures += 1;
+                                self.troubled_since.get_or_insert_with(|| at.clone());
                                 self.retry_at = retry_at.as_deref().and_then(instant);
                             }
                             Ending::Unavailable { why, .. } => {
                                 self.outages += 1;
+                                self.troubled_since.get_or_insert_with(|| at.clone());
                                 self.couldnt =
                                     Some(why.clone().unwrap_or_else(|| {
                                         "its model couldn't be reached".to_owned()
@@ -448,11 +460,12 @@ impl LoopState {
                 why,
                 retry_at,
                 file,
-                ..
+                at,
             } => {
                 self.invalid_file = *file;
                 self.couldnt = Some(why.clone());
                 self.couldnts += 1;
+                self.troubled_since.get_or_insert_with(|| at.clone());
                 self.retry_at = instant(retry_at);
             }
             RecordEvent::Written { target, .. } => {

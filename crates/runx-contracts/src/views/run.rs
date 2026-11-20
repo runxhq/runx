@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Position, Span, WakeUsage};
+use super::{Late, Position, Span, WakeUsage, WokenBy};
 use crate::schema::{NonEmptyString, RunxSchema};
 use crate::{Actor, CallTarget, ModelCall, RunCallOutcome, RunReadSummary, WaitedRequest};
 
@@ -24,6 +24,12 @@ pub struct RunView {
     pub run: RunReadSummary,
     /// Every request it waits on, in full.
     pub waiting: Vec<WaitedRequest>,
+    /// Since when it has waited on the person, while it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<String>,
+    /// The loop wake it is, when it's one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<RunWake>,
     /// Its steps, each attempt in the order it began.
     pub steps: Vec<RunStep>,
     /// What its model calls used, summed; absent when it made none.
@@ -98,6 +104,24 @@ pub struct RunCall {
     pub outcome: RunCallOutcome,
     /// Whether it reached the world: claimed before it ran.
     pub claimed: bool,
+    /// What it acted on, from its input: a path, an address, an id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// How it came out, in a line: why it failed, or what it returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+/// The loop wake a run is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunWake {
+    pub workspace: NonEmptyString,
+    #[serde(rename = "loop")]
+    pub loop_name: NonEmptyString,
+    pub woken_by: WokenBy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late: Option<Late>,
 }
 
 /// An answer the run admitted.

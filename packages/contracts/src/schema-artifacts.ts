@@ -4622,6 +4622,11 @@ export const runxSchemaArtifacts = {
             "description": "When it's tried again.",
             "type": "string"
           },
+          "since": {
+            "description": "Since the first of them.",
+            "minLength": 1,
+            "type": "string"
+          },
           "why": {
             "minLength": 1,
             "type": "string"
@@ -4635,6 +4640,7 @@ export const runxSchemaArtifacts = {
           "workspace",
           "loop",
           "why",
+          "since",
           "in_a_row"
         ],
         "title": "FailingLoop",
@@ -6380,6 +6386,14 @@ export const runxSchemaArtifacts = {
             "description": "How many of its runs wait on the person.",
             "minimum": 0,
             "type": "integer"
+          },
+          "wakes_on": {
+            "description": "What wakes it, each trigger as its file writes it.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "why": {
             "description": "Why it's paused, stopped, failing, couldn't run or isn't ready.",
@@ -9981,9 +9995,17 @@ export const runxSchemaArtifacts = {
           "outcome": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCallOutcome"
           },
+          "result": {
+            "description": "How it came out, in a line: why it failed, or what it returned.",
+            "type": "string"
+          },
           "started": {
             "description": "When it began: its claim, or a read's start, else the event before it.",
             "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "description": "What it acted on, from its input: a path, an address, an id.",
             "type": "string"
           },
           "target": {
@@ -11083,6 +11105,33 @@ export const runxSchemaArtifacts = {
         ],
         "title": "RunViewSchema",
         "type": "string"
+      },
+      "RunWake": {
+        "additionalProperties": false,
+        "description": "The loop wake a run is.",
+        "properties": {
+          "late": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Late"
+          },
+          "loop": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "woken_by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WokenBy"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "loop",
+          "woken_by"
+        ],
+        "title": "RunWake",
+        "type": "object"
       },
       "RuntimeSealPending": {
         "enum": [
@@ -12847,6 +12896,27 @@ export const runxSchemaArtifacts = {
         "title": "TestedBy",
         "type": "string"
       },
+      "Through": {
+        "additionalProperties": false,
+        "description": "The connector operation a request gates.",
+        "properties": {
+          "connector": {
+            "description": "The connector requirement it calls through, as its step names it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "operation": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector",
+          "operation"
+        ],
+        "title": "Through",
+        "type": "object"
+      },
       "TodayViewSchema": {
         "enum": [
           "runx.today.v1"
@@ -13837,6 +13907,10 @@ export const runxSchemaArtifacts = {
             "description": "When the run began waiting on it.",
             "minLength": 1,
             "type": "string"
+          },
+          "through": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Through",
+            "description": "The connector operation it would call, when it gates one."
           },
           "trail": {
             "description": "The calls before it in its round or its step, oldest first.",
@@ -16587,6 +16661,14 @@ export const runxSchemaArtifacts = {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
         },
         "type": "array"
+      },
+      "waiting_since": {
+        "description": "Since when it has waited on the person, while it does.",
+        "type": "string"
+      },
+      "wake": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunWake",
+        "description": "The loop wake it is, when it's one."
       }
     },
     "required": [

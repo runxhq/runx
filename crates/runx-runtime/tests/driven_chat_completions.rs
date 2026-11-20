@@ -845,6 +845,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         "a load that records no start of its own began when the reply asking for it ended"
     );
     assert!(load_call.ended.is_some());
+    assert_eq!(load_call.subject.as_deref(), Some("skills/child"));
     assert!(rounds[1].calls.is_empty());
     let usage = view.usage.ok_or("the run's model use is summed")?;
     assert_eq!(

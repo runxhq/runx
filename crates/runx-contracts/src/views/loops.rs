@@ -72,6 +72,9 @@ pub struct LoopSummary {
     /// Its brief's first line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// What wakes it, each trigger as its file writes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes_on: Vec<String>,
     pub state: LoopStateName,
     /// Why it's paused, stopped, failing, couldn't run or isn't ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]

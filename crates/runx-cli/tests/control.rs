@@ -167,6 +167,7 @@ async fn exercise(root: &Path) -> TestResult {
     assert_eq!(loops[0]["workspace"], workspace.as_str());
     assert_eq!(loops[0]["loops"][0]["name"], "asking");
     assert_eq!(loops[0]["loops"][0]["waiting"], 1);
+    assert_eq!(loops[0]["loops"][0]["wakes_on"], json!(["every 1d"]));
     let looped = documents(
         &client
             .read_resource(ReadResourceRequestParams::new(format!(
@@ -183,6 +184,10 @@ async fn exercise(root: &Path) -> TestResult {
             .await?,
     )?;
     assert_eq!(ran[0]["run"]["state"], "paused");
+    // The run knows the loop wake it is, and since when it waits on the person.
+    assert_eq!(ran[0]["wake"]["loop"], "asking", "{}", ran[0]);
+    assert_eq!(ran[0]["wake"]["woken_by"]["kind"], "manual", "{}", ran[0]);
+    assert!(ran[0]["waiting_since"].is_string(), "{}", ran[0]);
 
     // An agent is refused what's a person's, by the channel, never by the
     // command's own words.

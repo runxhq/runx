@@ -181,6 +181,9 @@ fn summary(
         name: name.as_str().into(),
         calls: runs.map(|file| file.calls.to_string()),
         brief: runs.and_then(|file| file.brief.lines().next().map(str::to_owned)),
+        wakes_on: runs
+            .map(|file| file.on.iter().map(ToString::to_string).collect())
+            .unwrap_or_default(),
         state: state_name,
         why,
         live,
