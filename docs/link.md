@@ -78,6 +78,7 @@ Each frame is one JSON object:
 | relay | `{"session": "<session>", "signed_session": "<session or \"\">", "time", "signature", "body": "<the POST body, exactly as sent>"}` | A client's message: the bytes it signed, and the session it signed them under |
 | runx | `{"session": "<session>", "message": {…}}` | runx's response or notification |
 | either | `{"close": "<session>"}` | The session ended |
+| runx | `{"attention": [{"notice": "sha256:…", "kind": "waits" \| "proposal" \| "failing"}]}` | What waits on the person now, across the home's workspaces, so a browser that isn't open can be told. Sent on each new connection and whenever it changes |
 
 The relay forwards a message's body as the bytes it received, never
 parsed and written again, so runx checks exactly what the client signed. A
@@ -96,7 +97,10 @@ with an error saying which, and served nothing.
 ## What a relay can and can't do
 
 A relay sees what passes through it: views and commands, under TLS between
-each party and the relay. It can drop or delay a message, but it can't forge
+each party and the relay. Unasked, it learns only what `attention` says:
+how many things wait on the person, of which kind, and when that changes.
+Each is an opaque id, the same one Today's item carries, and nothing of its
+workspace, loop, run or words. It can drop or delay a message, but it can't forge
 one, change one, or replay one, since each is signed by a key only the client
 holds. Encrypting views end to end, so a relay sees only ciphertext, comes
 before anyone but runx's makers uses it.

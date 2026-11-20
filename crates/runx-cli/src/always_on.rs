@@ -680,6 +680,8 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
     // turns; and when this one last noted it.
     let mut ran_at = last_alive(&dir);
     let mut noted_at: Option<DateTime<Utc>> = None;
+    // Why the link last couldn't hear what waits on the person.
+    let mut unattended: Option<String> = None;
     loop {
         let now = Utc::now();
         if let Some(from) = ran_at.filter(|ran_at| away_between(*ran_at, now)) {
@@ -705,6 +707,24 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         // reads it again.
         port.changed();
         link.kick();
+        // While linked, the relay hears what waits on the person, so a
+        // browser that isn't open can be told.
+        if runx_runtime::link::relay(workspace)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let why = crate::control::attention(workspace, now)
+                .map(|waiting| link.attend(waiting))
+                .err();
+            // Said once for each reason, not on every turn.
+            if why != unattended {
+                if let Some(why) = &why {
+                    log(&format!("reading what waits on the person: {why}"));
+                }
+                unattended = why;
+            }
+        }
         if off(&bell) {
             let deadline = std::time::Instant::now() + OFF_GRACE;
             while in_pass(&served) && std::time::Instant::now() < deadline {

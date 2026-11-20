@@ -8,18 +8,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveTime, Utc};
-use runx_contracts::Answerers;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
     InstalledSkill, MemoryView, MemoryViewSchema, Position, RegistryView, RegistryViewSchema,
     ScheduleView, ScheduleViewSchema, SkillLoop, SkillsView, SkillsViewSchema, TodayView,
     TodayViewSchema, UnreadMemory,
 };
+use runx_contracts::{Actor, Answerers};
 use runx_loops::{LoopName, Range, loop_view, loops_view, schedule_lanes, today_part};
 use runx_runtime::WorkspaceEnv;
 use runx_runtime::adapters::mcp::{
     ControlCatalog, ControlCommand, ControlHost, ControlRefusal, ControlView,
 };
+use runx_runtime::link::{Attention, NoticeKind};
 use serde_json::{Map, Value};
 
 use crate::commands::{self, Executed};
@@ -56,10 +57,7 @@ impl Host {
 
     /// Each served workspace, by its id.
     fn workspaces(&self) -> Result<Vec<(String, WorkspaceEnv)>, String> {
-        crate::always_on::served(&self.home)
-            .into_iter()
-            .map(|workspace| Ok((crate::workspace::id(&workspace)?, workspace)))
-            .collect()
+        served(&self.home)
     }
 
     fn workspace(&self, id: &str) -> Result<WorkspaceEnv, String> {
@@ -80,9 +78,12 @@ impl Host {
         let json =
             |value: Result<Value, serde_json::Error>| value.map_err(|error| error.to_string());
         match parts.as_slice() {
-            ["today"] => Ok(vec![json(serde_json::to_value(
-                self.today(by, &query, now)?,
-            ))?]),
+            ["today"] => Ok(vec![json(serde_json::to_value(today(
+                &self.home,
+                by.person.as_ref(),
+                range(&query, now)?,
+                now,
+            )?))?]),
             ["schedule"] => Ok(vec![json(serde_json::to_value(
                 self.schedule(range(&query, now)?, now)?,
             ))?]),
@@ -127,71 +128,6 @@ impl Host {
             }
             _ => Err(format!("runx has no view {uri}")),
         }
-    }
-
-    /// The person's day across every served workspace, merged.
-    fn today(
-        &self,
-        by: &Answerers,
-        query: &BTreeMap<String, String>,
-        now: DateTime<Utc>,
-    ) -> Result<TodayView, String> {
-        let day = range(query, now)?;
-        let mut today = TodayView {
-            schema: TodayViewSchema::V1,
-            at: Position::new(),
-            now: runx_loops::stamp(now).into(),
-            seen_through: None,
-            waiting: Vec::new(),
-            proposals: Vec::new(),
-            unready: Vec::new(),
-            failing: Vec::new(),
-            overdue: Vec::new(),
-            changed: Vec::new(),
-            next: Vec::new(),
-            tally: runx_contracts::views::DayTally::default(),
-        };
-        for (id, workspace) in self.workspaces()? {
-            let seen = match &by.person {
-                Some(person) => crate::seen::through(&workspace, person)?,
-                None => None,
-            };
-            let loops = crate::loops::open(&workspace)?;
-            let part = today_part(
-                &loops,
-                &id,
-                &crate::always_on::host(&workspace),
-                day,
-                seen,
-                now,
-            )
-            .map_err(|error| error.to_string())?;
-            today.at.extend(part.at);
-            today.seen_through = match (today.seen_through.take(), part.seen_through) {
-                (Some(left), Some(right)) => Some(left.max(right)),
-                (left, right) => left.or(right),
-            };
-            today.waiting.extend(part.waiting);
-            today.proposals.extend(part.proposals);
-            today.unready.extend(part.unready);
-            today.failing.extend(part.failing);
-            today.overdue.extend(part.overdue);
-            today.changed.extend(part.changed);
-            today.next.extend(part.next);
-            let (sum, add) = (&mut today.tally, part.tally);
-            sum.waiting += add.waiting;
-            sum.running += add.running;
-            sum.unready += add.unready;
-            sum.failing += add.failing;
-            sum.overdue += add.overdue;
-            sum.ran += add.ran;
-        }
-        today
-            .waiting
-            .sort_by(|left, right| left.requests[0].since.cmp(&right.requests[0].since));
-        today.changed.sort_by(|left, right| right.at.cmp(&left.at));
-        today.next.sort_by(|left, right| left.at.cmp(&right.at));
-        Ok(today)
     }
 
     fn schedule(&self, range: Range, now: DateTime<Utc>) -> Result<ScheduleView, String> {
@@ -416,6 +352,107 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
     url::form_urlencoded::parse(query.as_bytes())
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect()
+}
+
+/// The person's day across every served workspace of `home`, merged:
+/// what changed counted from what `person` last saw.
+fn today(
+    home: &WorkspaceEnv,
+    person: Option<&Actor>,
+    day: Range,
+    now: DateTime<Utc>,
+) -> Result<TodayView, String> {
+    let mut today = TodayView {
+        schema: TodayViewSchema::V1,
+        at: Position::new(),
+        now: runx_loops::stamp(now).into(),
+        seen_through: None,
+        waiting: Vec::new(),
+        proposals: Vec::new(),
+        unready: Vec::new(),
+        failing: Vec::new(),
+        overdue: Vec::new(),
+        changed: Vec::new(),
+        next: Vec::new(),
+        tally: runx_contracts::views::DayTally::default(),
+    };
+    for (id, workspace) in served(home)? {
+        let seen = match person {
+            Some(person) => crate::seen::through(&workspace, person)?,
+            None => None,
+        };
+        let loops = crate::loops::open(&workspace)?;
+        let part = today_part(
+            &loops,
+            &id,
+            &crate::always_on::host(&workspace),
+            day,
+            seen,
+            now,
+        )
+        .map_err(|error| error.to_string())?;
+        today.at.extend(part.at);
+        today.seen_through = match (today.seen_through.take(), part.seen_through) {
+            (Some(left), Some(right)) => Some(left.max(right)),
+            (left, right) => left.or(right),
+        };
+        today.waiting.extend(part.waiting);
+        today.proposals.extend(part.proposals);
+        today.unready.extend(part.unready);
+        today.failing.extend(part.failing);
+        today.overdue.extend(part.overdue);
+        today.changed.extend(part.changed);
+        today.next.extend(part.next);
+        let (sum, add) = (&mut today.tally, part.tally);
+        sum.waiting += add.waiting;
+        sum.running += add.running;
+        sum.unready += add.unready;
+        sum.failing += add.failing;
+        sum.overdue += add.overdue;
+        sum.ran += add.ran;
+    }
+    today
+        .waiting
+        .sort_by(|left, right| left.requests[0].since.cmp(&right.requests[0].since));
+    today.changed.sort_by(|left, right| right.at.cmp(&left.at));
+    today.next.sort_by(|left, right| left.at.cmp(&right.at));
+    Ok(today)
+}
+
+/// Each workspace `home` serves, by its id.
+fn served(home: &WorkspaceEnv) -> Result<Vec<(String, WorkspaceEnv)>, String> {
+    crate::always_on::served(home)
+        .into_iter()
+        .map(|workspace| Ok((crate::workspace::id(&workspace)?, workspace)))
+        .collect()
+}
+
+/// What waits on the person across every workspace `home` serves, as the
+/// notices its link announces: each run's requests, each proposal, and
+/// each loop failing or paused for its failures.
+pub(crate) fn attention(home: &WorkspaceEnv, now: DateTime<Utc>) -> Result<Vec<Attention>, String> {
+    let day = today(home, None, range(&BTreeMap::new(), now)?, now)?;
+    let waits = day.waiting.iter().flat_map(|run| {
+        run.requests
+            .iter()
+            .map(|request| (&request.notice, NoticeKind::Waits))
+    });
+    let proposals = day
+        .proposals
+        .iter()
+        .map(|proposal| (&proposal.notice, NoticeKind::Proposal));
+    let failing = day
+        .failing
+        .iter()
+        .map(|failing| (&failing.notice, NoticeKind::Failing));
+    Ok(waits
+        .chain(proposals)
+        .chain(failing)
+        .map(|(notice, kind)| Attention {
+            notice: notice.to_string(),
+            kind,
+        })
+        .collect())
 }
 
 /// What the always-on runx lists: the views a client reads, the ones it

@@ -258,10 +258,35 @@ pub struct LinkStanding {
 /// The home's person a linked client acts for.
 pub type HomePerson = Arc<dyn Fn() -> Result<Actor, String> + Send + Sync>;
 
+/// One thing waiting on the person, as the home announces it to its relay:
+/// its notice id and its kind, and nothing of what it is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Attention {
+    pub notice: String,
+    pub kind: NoticeKind,
+}
+
+/// What kind of thing waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    /// A run waits on the person's answer.
+    Waits,
+    /// A loop proposes something.
+    Proposal,
+    /// A loop fails, or runx paused it for its failures.
+    Failing,
+}
+
+/// What waits on the person now, once the always-on has said: none until
+/// then, so the relay never hears an empty set that isn't so.
+type Attending = Arc<std::sync::Mutex<Option<Vec<Attention>>>>;
+
 /// The link the always-on runx holds: one connection to its relay, and a
 /// session of its control server for each client's.
 pub struct LinkHolder {
     kick: Arc<Notify>,
+    attending: Attending,
 }
 
 impl LinkHolder {
@@ -269,6 +294,21 @@ impl LinkHolder {
     /// relay any new code, and a connection that failed is tried again now.
     pub fn kick(&self) {
         self.kick.notify_one();
+    }
+
+    /// What waits on the person now. The relay hears it when it changes,
+    /// and again on each new connection.
+    pub fn attend(&self, mut waiting: Vec<Attention>) {
+        waiting.sort();
+        waiting.dedup();
+        let mut attending = self
+            .attending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if attending.as_ref() != Some(&waiting) {
+            *attending = Some(waiting);
+            self.kick.notify_one();
+        }
     }
 }
 
@@ -284,13 +324,16 @@ pub fn hold(
 ) -> LinkHolder {
     let kick = Arc::new(Notify::new());
     let woken = Arc::clone(&kick);
+    let attending = Attending::default();
     let control = port.control.clone();
+    let attended = Arc::clone(&attending);
     port.port.handle.spawn(async move {
         let link = Linked {
             home,
             standing,
             person,
             control,
+            attending: attended,
         };
         let mut wait = Duration::from_secs(1);
         loop {
@@ -318,7 +361,7 @@ pub fn hold(
             }
         }
     });
-    LinkHolder { kick }
+    LinkHolder { kick, attending }
 }
 
 /// The link being held: its home, where how it stands is written, the
@@ -328,6 +371,7 @@ struct Linked {
     standing: PathBuf,
     person: HomePerson,
     control: Control,
+    attending: Attending,
 }
 
 /// One client's session: what it may send, and where its messages go.
@@ -375,6 +419,8 @@ impl Linked {
         let (mut out, mut incoming) = socket.split();
         let (sends, mut sending) = mpsc::unbounded_channel::<Value>();
         let mut told = BTreeSet::new();
+        // What this connection's relay last heard waits, if anything yet.
+        let mut announced: Option<Vec<Attention>> = None;
         let mut sessions: BTreeMap<String, Session> = BTreeMap::new();
         loop {
             // Every live code the relay hasn't heard of.
@@ -392,6 +438,19 @@ impl Linked {
                     .await
                     .map_err(|error| error.to_string())?;
                 }
+            }
+            let waiting = self
+                .attending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(waiting) = waiting
+                && announced.as_ref() != Some(&waiting)
+            {
+                out.send(Message::text(json!({ "attention": waiting }).to_string()))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                announced = Some(waiting);
             }
             tokio::select! {
                 () = woken.notified() => {}

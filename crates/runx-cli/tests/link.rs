@@ -1,8 +1,10 @@
 //! The link (`docs/link.md`), against a relay of the test's own: `runx
 //! link` registers and prints a code, a client proves its key with it, and
 //! the person's signed answer reaches the run; a message the client didn't
-//! sign, or sent before, is refused.
+//! sign, or sent before, is refused. While linked, the home tells its
+//! relay what waits on the person, by notice id and kind alone.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -119,12 +121,37 @@ fn serve_relay(listener: &TcpListener) -> TestResult<Socket> {
     }
 }
 
+thread_local! {
+    /// What the home announced waits on the person, as this test's relay
+    /// heard it, latest last.
+    static HEARD: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The relay's next frame from the home, with what waits set aside as heard:
+/// the home says it whenever it changes.
 fn next(socket: &mut Socket) -> TestResult<Value> {
     loop {
         if let Message::Text(text) = socket.read()? {
-            return Ok(serde_json::from_str(&text)?);
+            let frame: Value = serde_json::from_str(&text)?;
+            match frame.get("attention") {
+                Some(waiting) => HEARD.with(|heard| heard.borrow_mut().push(waiting.clone())),
+                None => return Ok(frame),
+            }
         }
     }
+}
+
+/// Read on until the last thing the home said waits is `expected`.
+fn heard(socket: &mut Socket, expected: &Value) -> TestResult {
+    while HEARD.with(|heard| heard.borrow().last() != Some(expected)) {
+        if let Message::Text(text) = socket.read()? {
+            let frame: Value = serde_json::from_str(&text)?;
+            if let Some(waiting) = frame.get("attention") {
+                HEARD.with(|heard| heard.borrow_mut().push(waiting.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn send(socket: &mut Socket, frame: Value) -> TestResult {
@@ -410,6 +437,12 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     };
     let waiting = &today["waiting"][0];
     let asked = &waiting["requests"][0]["waited"];
+    // The relay hears that one thing waits: its notice and kind, nothing
+    // of what it is.
+    heard(
+        &mut socket,
+        &json!([{"notice": waiting["requests"][0]["notice"], "kind": "waits"}]),
+    )?;
 
     // A message the client didn't sign is refused, and so is one sent again.
     let mut forged = client.frame(
@@ -462,6 +495,8 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     while !root.join("told.txt").exists() {
         while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
     }
+    // Answered, nothing waits, and the relay hears so.
+    heard(&mut socket, &json!([]))?;
     Ok(())
 }
 
