@@ -596,6 +596,43 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     assert_eq!(today.waiting.len(), 1);
     assert_eq!(today.waiting[0].run.as_str(), person_run.as_str());
     assert_eq!(today.tally.ran, 1);
+    // What they decided stays in their day: the request as it was asked,
+    // what they said, and that the run finished.
+    assert_eq!(today.decided.len(), 1, "{:?}", today.decided);
+    let decided = &today.decided[0];
+    assert_eq!(decided.loop_name.as_deref(), Some("asking"));
+    assert_eq!(decided.by, kam());
+    let runx_contracts::views::DecidedWhat::Answer {
+        run: decided_run,
+        waited,
+        said,
+        value,
+        after,
+        ..
+    } = &decided.what
+    else {
+        return Err(format!("{:?}", decided.what).into());
+    };
+    assert_eq!(decided_run.as_str(), run.as_str());
+    assert_eq!(waited.request_digest, asked.request_digest);
+    assert_eq!(waited.request, asked.request);
+    assert_eq!(said.as_str(), "approved");
+    assert_eq!(
+        value,
+        &serde_json::from_value::<runx_contracts::JsonValue>(
+            serde_json::json!({"approved": true, "reason": "write it"})
+        )?
+    );
+    assert!(
+        matches!(
+            after,
+            runx_contracts::views::RunAfter::Ended {
+                outcome: runx_contracts::RunOutcome::Completed,
+                ..
+            }
+        ),
+        "{after:?}"
+    );
     Ok(())
 }
 
@@ -661,6 +698,32 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     assert!(file()?.contains(&accepted), "{}", file()?);
     loops.decline(&acme, older, &kam(), Some("it's out of date"), now)?;
     assert!(loops.state(&acme)?.proposals.is_empty());
+    // Both answers stay in the person's day, with their words.
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let decided = today_part(&loops, "work", &off(), day, None, now)?
+        .decided
+        .into_iter()
+        .map(|decided| match decided.what {
+            runx_contracts::views::DecidedWhat::Proposal {
+                proposal,
+                accepted,
+                words,
+            } => Ok((proposal.id.to_string(), accepted, words)),
+            other => Err(format!("{other:?}")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(decided.len(), 2, "{decided:?}");
+    assert!(
+        decided.contains(&(newer.to_owned(), true, None)),
+        "{decided:?}"
+    );
+    assert!(
+        decided.contains(&(older.to_owned(), false, Some("it's out of date".to_owned()))),
+        "{decided:?}"
+    );
     Ok(())
 }
 

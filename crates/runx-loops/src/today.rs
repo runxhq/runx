@@ -4,16 +4,16 @@
 //! overdue, what runs told the person since they last looked, and what wakes
 //! next. The host merges each workspace's part into the day.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
-    Changed, DayTally, FailingLoop, LoopStateName, NextWake, Overdue, RunCall, RunRound, RunStep,
-    StrandedRun, Through, TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal,
-    WaitingRequest, WaitingRun, WaitsOn,
+    Changed, DayTally, Decided, DecidedWhat, FailingLoop, LoopProposal, LoopStateName, NextWake,
+    Overdue, RunAfter, RunCall, RunRound, RunStep, ScheduleLane, StrandedRun, Through, TodayView,
+    TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun, WaitsOn,
 };
-use runx_contracts::{ResolutionRequest, RunCallOutcome, WaitedRequest};
+use runx_contracts::{ResolutionRequest, RunCallOutcome, RunState, WaitedRequest};
 use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view};
 
 use crate::pass::stamp;
@@ -151,6 +151,7 @@ pub fn today_part(
         until: day.until.max(now + Duration::days(NEXT_WITHIN_DAYS)),
     };
     let (_, lanes) = schedule_lanes(loops, workspace, ahead)?;
+    let decided = decided(loops, workspace, &lanes, day)?;
     let mut next = lanes
         .iter()
         .filter_map(|lane| {
@@ -199,10 +200,136 @@ pub fn today_part(
         unready,
         failing,
         overdue,
+        decided,
         changed,
         next,
         tally,
     })
+}
+
+/// What the person decided in `day`, newest first: each answer a run of the
+/// workspace took from them, with how that run stands since, and each
+/// answer to a change or a new loop a run proposed. `lanes` are the loops'
+/// wakes over the day, whose runs they name.
+fn decided(
+    loops: &Loops,
+    workspace: &str,
+    lanes: &[ScheduleLane],
+    day: Range,
+) -> Result<Vec<Decided>, LoopError> {
+    let runtime =
+        |error: runx_runtime::run_record::RunRecordError| LoopError::Runtime(error.to_string());
+    let in_day = |at: &str| instant(at).is_some_and(|at| day.holds(at));
+    // Each run a loop's wake started, with its loop and its line there.
+    let mut of_loops = BTreeMap::new();
+    let mut answered = BTreeSet::new();
+    for lane in lanes {
+        for wake in &lane.wakes {
+            of_loops.insert(wake.run.to_string(), (&lane.name, wake.line.as_ref()));
+        }
+        answered.extend(
+            lane.answers
+                .iter()
+                .filter(|answer| in_day(answer.at.as_str()))
+                .filter_map(|answer| answer.run.as_ref().map(ToString::to_string)),
+        );
+    }
+    // A run outside any loop that moved in the day may have been answered
+    // in it.
+    let moved = list_runs(
+        &loops.env,
+        &loops.cwd,
+        &RunFilter {
+            moved_since: Some(stamp(day.from)),
+            limit: Some(usize::MAX),
+            ..RunFilter::default()
+        },
+    )
+    .map_err(runtime)?;
+    answered.extend(
+        moved
+            .runs
+            .iter()
+            .map(|run| run.run_id.to_string())
+            .filter(|run| !of_loops.contains_key(run)),
+    );
+    let mut decided = Vec::new();
+    for run_id in &answered {
+        let glance = glance(&loops.env, &loops.cwd, run_id).map_err(runtime)?;
+        let given = glance
+            .answers
+            .iter()
+            .filter(|answer| answer.by.is_person() && in_day(&answer.at))
+            .collect::<Vec<_>>();
+        if given.is_empty() {
+            continue;
+        }
+        let read = read_run(&loops.env, &loops.cwd, run_id, None).map_err(runtime)?;
+        let (loop_name, told) = of_loops.get(run_id).map_or((None, None), |(name, line)| {
+            (Some((*name).clone()), line.cloned())
+        });
+        let after = match (read.run.state, read.run.outcome) {
+            (RunState::Sealed, Some(outcome)) => RunAfter::Ended {
+                at: read.run.updated_at.clone(),
+                outcome,
+                line: told.or_else(|| glance.line()),
+                why: read.run.why.as_ref().map(ToString::to_string),
+            },
+            _ if read.waiting.iter().any(|waited| persons(&waited.request)) => RunAfter::Waiting {},
+            _ => RunAfter::Running {},
+        };
+        for answer in given {
+            let Some(request) = answer.request.clone() else {
+                continue;
+            };
+            decided.push(Decided {
+                workspace: workspace.into(),
+                loop_name: loop_name.clone(),
+                at: answer.at.clone().into(),
+                by: answer.by.clone(),
+                what: DecidedWhat::Answer {
+                    run: read.run.run_id.clone(),
+                    skill: read.run.skill.clone(),
+                    method: read.run.method.clone(),
+                    waited: WaitedRequest {
+                        address: answer.address.clone().into(),
+                        request_digest: answer.request_digest.clone().into(),
+                        request,
+                    },
+                    said: answer.said.label().into(),
+                    value: answer.value.clone(),
+                    after: after.clone(),
+                },
+            });
+        }
+    }
+    for name in loops.names()? {
+        for answer in loops.state(&name)?.answers {
+            if !in_day(&answer.at) {
+                continue;
+            }
+            decided.push(Decided {
+                workspace: workspace.into(),
+                loop_name: Some(name.to_string().into()),
+                at: answer.at.into(),
+                by: answer.by,
+                what: DecidedWhat::Proposal {
+                    proposal: LoopProposal {
+                        id: answer.id.into(),
+                        run: answer.run.into(),
+                        at: answer.proposed_at,
+                        wakes_on: crate::view::proposed_wakes(&answer.proposal),
+                        proposal: answer.proposal,
+                        outdated: false,
+                    },
+                    accepted: answer.accepted,
+                    words: answer.words,
+                },
+            });
+        }
+    }
+    decided.sort_by(|left, right| right.at.cmp(&left.at));
+    Ok(decided)
 }
 
 /// The model, unready since the loops it stops last found it so.

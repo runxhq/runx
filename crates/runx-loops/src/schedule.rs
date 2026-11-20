@@ -30,7 +30,7 @@ pub struct Range {
 }
 
 impl Range {
-    fn holds(&self, at: DateTime<Utc>) -> bool {
+    pub(crate) fn holds(&self, at: DateTime<Utc>) -> bool {
         self.from <= at && at < self.until
     }
 }

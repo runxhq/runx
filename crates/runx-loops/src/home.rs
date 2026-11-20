@@ -79,7 +79,7 @@ pub const VIEWS: &[HomeView] = &[
     HomeView {
         uri: "runx://today",
         name: "today",
-        description: "The person's day: what waits on them, what's failing or overdue, what changed and what's next. Takes ?from=&until= for their day.",
+        description: "The person's day: what waits on them, what's failing or overdue, what they decided and what came of it, what changed and what's next. Takes ?from=&until= for their day.",
     },
     HomeView {
         uri: "runx://loops",
@@ -239,6 +239,7 @@ pub fn today(
         unready: Vec::new(),
         failing: Vec::new(),
         overdue: Vec::new(),
+        decided: Vec::new(),
         changed: Vec::new(),
         next: Vec::new(),
         tally: DayTally::default(),
@@ -263,6 +264,7 @@ pub fn today(
         today.unready.extend(part.unready);
         today.failing.extend(part.failing);
         today.overdue.extend(part.overdue);
+        today.decided.extend(part.decided);
         today.changed.extend(part.changed);
         today.next.extend(part.next);
         let (sum, add) = (&mut today.tally, part.tally);
@@ -283,6 +285,7 @@ pub fn today(
     today
         .stranded
         .sort_by(|left, right| left.since.cmp(&right.since));
+    today.decided.sort_by(|left, right| right.at.cmp(&left.at));
     today.changed.sort_by(|left, right| right.at.cmp(&left.at));
     today.next.sort_by(|left, right| left.at.cmp(&right.at));
     Ok(today)

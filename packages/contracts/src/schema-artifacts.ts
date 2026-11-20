@@ -3757,6 +3757,119 @@ export const runxSchemaArtifacts = {
         "title": "DayTally",
         "type": "object"
       },
+      "Decided": {
+        "additionalProperties": false,
+        "description": "Something the person decided in the day, and what came of it.",
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor"
+          },
+          "loop": {
+            "description": "The loop it was decided in; absent for a run started outside any loop.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "what": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DecidedWhat"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "at",
+          "by",
+          "what"
+        ],
+        "title": "Decided",
+        "type": "object"
+      },
+      "DecidedWhat": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "An answer to a request a run waited on the person with.",
+            "properties": {
+              "after": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunAfter",
+                "description": "How the run stands since."
+              },
+              "kind": {
+                "const": "answer",
+                "type": "string"
+              },
+              "method": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "run": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "said": {
+                "description": "What they said, in a word: `approved`, `declined`, `answered`, `sent again` or `not sent again`.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "skill": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {
+                "description": "The answer as given: a decision with its `reason`, the `choice` a purchase pays with and what the person `revise`d; a question's answers by its question ids; or a claimed call's `retry`."
+              },
+              "waited": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest",
+                "description": "The request, as the run asked it."
+              }
+            },
+            "required": [
+              "kind",
+              "run",
+              "skill",
+              "method",
+              "waited",
+              "said",
+              "value",
+              "after"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An answer to a change or a new loop a run proposed.",
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "proposal",
+                "type": "string"
+              },
+              "proposal": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopProposal"
+              },
+              "words": {
+                "description": "The person's words with it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "proposal",
+              "accepted"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "DecidedWhat"
+      },
       "DecisionChoice": {
         "description": "The decisions a governed call can carry out.",
         "enum": [
@@ -10671,6 +10784,71 @@ export const runxSchemaArtifacts = {
         ],
         "description": "Whether a call that asked to reuse a result reused one.",
         "title": "ReuseDecision"
+      },
+      "RunAfter": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "It goes on.",
+            "properties": {
+              "as": {
+                "const": "running",
+                "type": "string"
+              }
+            },
+            "required": [
+              "as"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "It waits on the person again.",
+            "properties": {
+              "as": {
+                "const": "waiting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "as"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "It ended.",
+            "properties": {
+              "as": {
+                "const": "ended",
+                "type": "string"
+              },
+              "at": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "line": {
+                "description": "The run in a line: what it told the person, else what its model last wrote.",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunOutcome"
+              },
+              "why": {
+                "description": "Why it stopped short of completing.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "at",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "How a run stands after the person answered it.",
+        "title": "RunAfter"
       },
       "RunAnswer": {
         "additionalProperties": false,
@@ -18853,6 +19031,13 @@ export const runxSchemaArtifacts = {
         },
         "type": "array"
       },
+      "decided": {
+        "description": "What the person decided in the day, newest first, each with what came of it: an answer stays in their day after the run goes on.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Decided"
+        },
+        "type": "array"
+      },
       "failing": {
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/FailingLoop"
@@ -18925,6 +19110,7 @@ export const runxSchemaArtifacts = {
       "unready",
       "failing",
       "overdue",
+      "decided",
       "changed",
       "next",
       "tally"

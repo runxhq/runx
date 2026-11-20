@@ -445,6 +445,23 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
     )
     .unwrap();
     assert_eq!(paused_only.runs.len(), 1);
+    // A run that moved since a time is listed whenever it started; none
+    // moved after a time yet to come.
+    let moved_since = |since: &str| {
+        list_runs(
+            &env,
+            workspace.path(),
+            &RunFilter {
+                moved_since: Some(since.to_owned()),
+                ..RunFilter::default()
+            },
+        )
+        .unwrap()
+        .runs
+        .len()
+    };
+    assert_eq!(moved_since("2000-01-01T00:00:00Z"), 2);
+    assert_eq!(moved_since("2999-01-01T00:00:00Z"), 0);
     assert!(matches!(
         list_runs(
             &env,

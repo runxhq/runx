@@ -399,7 +399,7 @@ pub(crate) fn run_line(
 /// What would wake a proposed new loop, each as a loop's wakes are said; one
 /// that doesn't parse, whose proposal was refused as it was recorded, as its
 /// JSON.
-fn proposed_wakes(proposal: &runx_contracts::loops::Proposal) -> Vec<String> {
+pub(crate) fn proposed_wakes(proposal: &runx_contracts::loops::Proposal) -> Vec<String> {
     let runx_contracts::loops::Proposal::NewLoop { on, .. } = proposal else {
         return Vec::new();
     };

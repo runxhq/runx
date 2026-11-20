@@ -306,6 +306,7 @@ fn list(invocation: &NativeInvocation<'_, RunListInput>) -> Result<RunListOutput
             state: inputs.state.clone(),
             since,
             until: inputs.until.clone(),
+            moved_since: None,
             limit: usize::try_from(inputs.limit).ok(),
         },
     )?;

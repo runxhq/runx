@@ -18,6 +18,13 @@
       },
       "type": "array"
     },
+    "decided": {
+      "description": "What the person decided in the day, newest first, each with what came of it: an answer stays in their day after the run goes on.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Decided"
+      },
+      "type": "array"
+    },
     "failing": {
       "items": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/FailingLoop"
@@ -90,6 +97,7 @@
     "unready",
     "failing",
     "overdue",
+    "decided",
     "changed",
     "next",
     "tally"

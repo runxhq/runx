@@ -3260,6 +3260,9 @@ pub struct RunFilter {
     pub since: Option<String>,
     /// Runs started at or before this RFC 3339 instant.
     pub until: Option<String>,
+    /// Runs that last moved at or after this RFC 3339 instant, whenever
+    /// they started.
+    pub moved_since: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -3323,13 +3326,15 @@ pub fn list_runs(
     let state = lower(&filter.state);
     let since = instant("since", &filter.since)?;
     let until = instant("until", &filter.until)?;
+    instant("moved_since", &filter.moved_since)?;
     // No run that last moved before `since` can match, since one started at
-    // or after it moved since too: the store reads only the heads since it.
-    let scanned_back_to = filter
-        .since
-        .as_deref()
-        .and_then(|since| crate::time::millis_of(since.trim()))
-        .map(crate::time::iso8601_from_unix_millis);
+    // or after it moved since too, and none that last moved before
+    // `moved_since`: the store reads only the heads since the later of them.
+    let moved_since = [&filter.since, &filter.moved_since]
+        .into_iter()
+        .filter_map(|bound| crate::time::millis_of(bound.as_deref()?.trim()))
+        .max();
+    let scanned_back_to = moved_since.map(crate::time::iso8601_from_unix_millis);
     let limit = filter.limit.unwrap_or(DEFAULT_RUN_LIMIT);
     let mut runs = Vec::new();
     let mut unreadable = Vec::new();
@@ -3343,9 +3348,8 @@ pub fn list_runs(
         let exhausted = heads.len() < RUN_PAGE;
         for head in heads {
             cursor = Some(head.clone());
-            if since.is_some_and(|since| {
-                crate::receipts::archive::Timestamp::parse(&head.updated_at)
-                    .is_some_and(|updated| updated < since)
+            if moved_since.is_some_and(|since| {
+                crate::time::millis_of(&head.updated_at).is_some_and(|updated| updated < since)
             }) {
                 return Ok(listing(runs, unreadable));
             }

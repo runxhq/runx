@@ -1,12 +1,13 @@
 //! The person's day across every workspace runx serves: what waits on them,
-//! what isn't ready or is failing or overdue, what changed since they last
-//! looked, and what comes next.
+//! what isn't ready or is failing or overdue, what they decided in it and
+//! what came of each decision, what changed since they last looked, and what
+//! comes next.
 
 use serde::{Deserialize, Serialize};
 
 use super::{LoopProposal, Position, RunCall, WakeKind};
 use crate::schema::{NonEmptyString, RunxSchema};
-use crate::{Actor, WaitedRequest};
+use crate::{Actor, JsonValue, RunOutcome, WaitedRequest};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 pub enum TodayViewSchema {
@@ -36,6 +37,9 @@ pub struct TodayView {
     pub unready: Vec<Unready>,
     pub failing: Vec<FailingLoop>,
     pub overdue: Vec<Overdue>,
+    /// What the person decided in the day, newest first, each with what came
+    /// of it: an answer stays in their day after the run goes on.
+    pub decided: Vec<Decided>,
     /// What runs told the person since they last looked, newest first.
     pub changed: Vec<Changed>,
     /// Each loop's next wake, soonest first.
@@ -95,6 +99,72 @@ pub struct WaitingRequest {
     /// The connector operation it would call, when it gates one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through: Option<Through>,
+}
+
+/// Something the person decided in the day, and what came of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Decided {
+    pub workspace: NonEmptyString,
+    /// The loop it was decided in; absent for a run started outside any
+    /// loop.
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    pub loop_name: Option<NonEmptyString>,
+    pub at: NonEmptyString,
+    pub by: Actor,
+    pub what: DecidedWhat,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DecidedWhat {
+    /// An answer to a request a run waited on the person with.
+    Answer {
+        run: NonEmptyString,
+        skill: NonEmptyString,
+        method: NonEmptyString,
+        /// The request, as the run asked it.
+        waited: WaitedRequest,
+        /// What they said, in a word: `approved`, `declined`, `answered`,
+        /// `sent again` or `not sent again`.
+        said: NonEmptyString,
+        /// The answer as given: a decision with its `reason`, the `choice`
+        /// a purchase pays with and what the person `revise`d; a question's
+        /// answers by its question ids; or a claimed call's `retry`.
+        value: JsonValue,
+        /// How the run stands since.
+        after: RunAfter,
+    },
+    /// An answer to a change or a new loop a run proposed.
+    Proposal {
+        proposal: LoopProposal,
+        accepted: bool,
+        /// The person's words with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+    },
+}
+
+/// How a run stands after the person answered it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RunAfter {
+    /// It goes on.
+    Running {},
+    /// It waits on the person again.
+    Waiting {},
+    /// It ended.
+    Ended {
+        at: NonEmptyString,
+        outcome: RunOutcome,
+        /// The run in a line: what it told the person, else what its model
+        /// last wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<String>,
+        /// Why it stopped short of completing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
 }
 
 /// The connector operation a request gates.

@@ -995,6 +995,37 @@ export type DayTallyContract = {
   readonly waiting: number;
 };
 
+/** Something the person decided in the day, and what came of it. */
+export type DecidedContract = {
+  readonly at: string;
+  readonly by: ActorContract;
+  /** The loop it was decided in; absent for a run started outside any loop. */
+  readonly loop?: string;
+  readonly what: DecidedWhatContract;
+  readonly workspace: string;
+};
+
+export type DecidedWhatContract = {
+  /** How the run stands since. */
+  readonly after: RunAfterContract;
+  readonly kind: "answer";
+  readonly method: string;
+  readonly run: string;
+  /** What they said, in a word: `approved`, `declined`, `answered`, `sent again` or `not sent again`. */
+  readonly said: string;
+  readonly skill: string;
+  /** The answer as given: a decision with its `reason`, the `choice` a purchase pays with and what the person `revise`d; a question's answers by its question ids; or a claimed call's `retry`. */
+  readonly value: unknown;
+  /** The request, as the run asked it. */
+  readonly waited: WaitedRequestContract;
+} | {
+  readonly accepted: boolean;
+  readonly kind: "proposal";
+  readonly proposal: LoopProposalContract;
+  /** The person's words with it. */
+  readonly words?: string;
+};
+
 export type DecisionContract = {
   readonly choice: DecisionChoiceContract;
   readonly decision_id: string;
@@ -3508,6 +3539,21 @@ export type ReuseDecisionContract = {
   readonly reason: RecomputeReasonContract;
 };
 
+/** How a run stands after the person answered it. */
+export type RunAfterContract = {
+  readonly as: "running";
+} | {
+  readonly as: "waiting";
+} | {
+  readonly as: "ended";
+  readonly at: string;
+  /** The run in a line: what it told the person, else what its model last wrote. */
+  readonly line?: string;
+  readonly outcome: RunOutcomeContract;
+  /** Why it stopped short of completing. */
+  readonly why?: string;
+};
+
 /** An answer the run admitted. */
 export type RunAnswerContract = {
   readonly address: string;
@@ -4746,6 +4792,8 @@ export type TodayViewContract = {
   };
   /** What runs told the person since they last looked, newest first. */
   readonly changed: readonly ChangedContract[];
+  /** What the person decided in the day, newest first, each with what came of it: an answer stays in their day after the run goes on. */
+  readonly decided: readonly DecidedContract[];
   readonly failing: readonly FailingLoopContract[];
   /** Each loop's next wake, soonest first. */
   readonly next: readonly NextWakeContract[];

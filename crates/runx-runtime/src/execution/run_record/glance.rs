@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use runx_contracts::{Actor, JsonValue, ModelCallUsage, ResolutionRequest};
 
-use super::{HoldEvent, RunEvent, RunRecordError, validate_run_id};
+use super::{HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id};
 use crate::kernel::store::KernelStore;
 use crate::paths::RunxPaths;
 
@@ -14,7 +14,7 @@ use crate::paths::RunxPaths;
 const PAGE: usize = 500;
 
 /// What a run's tree did that a person sees on a schedule.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunGlance {
     /// How many calls it made to its model.
     pub model_calls: u32,
@@ -37,12 +37,20 @@ pub struct RunGlance {
 const LINE_MOST: usize = 120;
 
 /// An answer the run admitted: when, who gave it, to what, and what it said.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GivenAnswer {
     pub at: String,
     pub by: Actor,
     pub address: String,
     pub said: Said,
+    /// The digest of the request it answered.
+    pub request_digest: String,
+    /// The request it answered, as the run asked it.
+    pub request: Option<ResolutionRequest>,
+    /// The answer as given: a decision with its reason, the method a
+    /// purchase pays with and what the person revised, or a question's
+    /// answers.
+    pub value: JsonValue,
 }
 
 /// What an answer said, as a person reads it.
@@ -102,6 +110,8 @@ pub fn glance(
     // The person's requests the run waits on now, by address, with when it
     // began waiting on each.
     let mut open: BTreeMap<String, String> = BTreeMap::new();
+    // Each request the run asked, by its digest, as the blob that holds it.
+    let mut asked: BTreeMap<String, String> = BTreeMap::new();
     let mut after = 0;
     loop {
         let page = store.tree_after::<RunEvent>(run_id, after, PAGE)?;
@@ -124,6 +134,7 @@ pub fn glance(
                     }
                 }
                 RunEvent::Suspended(suspended) => {
+                    asked.extend(asks(&suspended.hold));
                     if let Some(address) = persons(&store, &suspended.hold)? {
                         open.entry(address).or_insert(at);
                     }
@@ -133,11 +144,18 @@ pub fn glance(
                     if let Some(since) = open.remove(&answered.request_id) {
                         glance.waited.push((since, at.clone()));
                     }
+                    let request = asked
+                        .get(&answered.request_digest)
+                        .map(|blob| store.blob_json(blob))
+                        .transpose()?;
                     glance.answers.push(GivenAnswer {
                         at,
                         by: answered.by,
                         address: answered.request_id,
                         said: said(&value),
+                        request_digest: answered.request_digest,
+                        request,
+                        value,
                     });
                 }
                 RunEvent::Sealed(sealed) => {
@@ -153,6 +171,33 @@ pub fn glance(
     }
     glance.waiting = open;
     Ok(glance)
+}
+
+/// Each request a hold asks, its own and its calls', by its digest, as the
+/// blob that holds it.
+fn asks(hold: &HoldEvent) -> Vec<(String, String)> {
+    match hold {
+        HoldEvent::Request {
+            request,
+            digest,
+            waiting,
+            ..
+        } => std::iter::once((digest.clone(), request.clone()))
+            .chain(waiting.iter().filter_map(|call| match call {
+                WaitingCallEvent::Request {
+                    request, digest, ..
+                } => Some((digest.clone(), request.clone())),
+                WaitingCallEvent::Child { .. } => None,
+            }))
+            .collect(),
+        HoldEvent::Claimed {
+            request, digest, ..
+        }
+        | HoldEvent::Retry {
+            request, digest, ..
+        } => vec![(digest.clone(), request.clone())],
+        HoldEvent::Child { .. } => Vec::new(),
+    }
 }
 
 /// The address a hold waits on the person at, when it's a person's: an

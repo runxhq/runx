@@ -102,6 +102,9 @@ pub struct Pending {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Answer {
     pub id: String,
+    /// The run that proposed it, and when.
+    pub run: String,
+    pub proposed_at: String,
     pub proposal: Proposal,
     pub accepted: bool,
     pub by: Actor,
@@ -402,6 +405,8 @@ impl LoopState {
                 if let Some(pending) = self.proposals.remove(id) {
                     self.answers.push(Answer {
                         id: id.clone(),
+                        run: pending.run,
+                        proposed_at: pending.at,
                         proposal: pending.proposal,
                         accepted: *accepted,
                         by: by.clone(),
