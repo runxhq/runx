@@ -881,6 +881,27 @@ impl Loops {
                 } else {
                     Value::Null
                 };
+                // A completed run whose loop output doesn't read failed as the
+                // loop's run: nothing it says is enacted, and it's a failure
+                // the person's day shows, after a change one they decide on.
+                let (ending, result) = match (&ending, crate::proposals::unreadable(&result)) {
+                    (Ending::Answered { outcome }, Some(why)) => (
+                        if changes.done > 0 {
+                            Ending::FailedAfterChange {
+                                outcome: outcome.clone(),
+                                why: Some(why),
+                                changed: changes.done,
+                            }
+                        } else {
+                            Ending::Failed {
+                                outcome: outcome.clone(),
+                                why: Some(why),
+                            }
+                        },
+                        Value::Null,
+                    ),
+                    _ => (ending, result),
+                };
                 let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
                     .map_err(LoopError::Runtime)?;
                 Ok(Judged::Ended {

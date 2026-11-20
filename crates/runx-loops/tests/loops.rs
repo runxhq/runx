@@ -52,10 +52,11 @@ methods:
       label: {type: string}
       fail: {type: boolean, optional: true}
       propose: {type: boolean, optional: true}
+      drift: {type: boolean, optional: true}
     steps:
       - id: tick
         script: {module: tick.mjs, export: tick}
-        inputs: {label: $input.label, fail: $input.fail, propose: $input.propose}
+        inputs: {label: $input.label, fail: $input.fail, propose: $input.propose, drift: $input.drift}
         calls:
           operations: [store/key.inspect, store/events.append]
         max_calls: 20
@@ -91,7 +92,7 @@ methods:
     )?;
     std::fs::write(
         dir.join("tick.mjs"),
-        r#"export async function tick(ctx, { label, fail, propose }) {
+        r#"export async function tick(ctx, { label, fail, propose, drift }) {
   if (fail) throw new Error("told to fail");
   const entries = ctx.context.current;
   const wake = entries.find((entry) => entry.type === "runx.loop.wake").data;
@@ -107,6 +108,9 @@ methods:
     version = appended?.provider_operation?.result?.version ?? version + 1;
   }
   const at = new Date(Date.parse(wake.now) + 10 * 60 * 1000).toISOString();
+  // A skill that drifted from the loop result's shape: one notice, as an
+  // older shape had it.
+  if (drift) return { loop: { changed: true, notice: { text: `${label} counted ${version}` } }, count: version, kinds: [], brief: wake.brief };
   return {
     loop: {
       changed: true,
@@ -802,6 +806,47 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     assert!(
         decided.contains(&(older.to_owned(), false, Some("it's out of date".to_owned()))),
         "{decided:?}"
+    );
+    Ok(())
+}
+
+/// A run that answers its loop in another shape than runx/loop.result.v1
+/// failed as the loop's run: it's on the retry ladder and the person's day
+/// as failing, saying why, and nothing it said is enacted or told.
+#[test]
+fn a_wake_whose_loop_output_doesnt_read_fails_saying_why() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Drift.\ninputs: {label: acme, drift: true}\n",
+    )?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    let passed = loops.pass(&acme, start)?;
+    let [(_, Ending::Failed { why: Some(why), .. })] = passed.settled.as_slice() else {
+        return Err(format!("it failed: {passed:?}").into());
+    };
+    assert!(why.contains("isn't runx/loop.result.v1"), "{why}");
+    assert!(why.contains("notice"), "it names what didn't read: {why}");
+    let state = loops.state(&acme)?;
+    assert_eq!(state.failures, 1);
+    assert!(state.notices.is_empty(), "{:?}", state.notices);
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    assert_eq!(
+        today_part(&loops, "work", &off(), day, None, start)?
+            .failing
+            .len(),
+        1,
+        "the person's day shows it failing"
     );
     Ok(())
 }

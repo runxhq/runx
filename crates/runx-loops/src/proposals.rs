@@ -89,6 +89,16 @@ fn loop_output(result: &Value) -> Option<&Value> {
     })
 }
 
+/// Why `result`'s loop output can't be read as `runx/loop.result.v1`, when
+/// it can't: a run that answers its loop so has failed as the loop's run,
+/// and nothing it says is enacted.
+pub(crate) fn unreadable(result: &Value) -> Option<String> {
+    let output = loop_output(result)?;
+    serde_json::from_value::<LoopResult>(output.clone())
+        .err()
+        .map(|error| format!("its loop output isn't runx/loop.result.v1: {error}"))
+}
+
 /// What a run's result says to its loop: whether it changed anything, and
 /// each proposal, checked and recorded.
 pub(crate) struct Checked {
@@ -122,22 +132,13 @@ pub(crate) fn checked(
             refused,
             at: stamp(now),
         };
-    let parsed: LoopResult = match serde_json::from_value(output.clone()) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return Ok(Checked {
-                changed: true,
-                events: vec![proposed(
-                    "result",
-                    Proposal::Notice {
-                        text: format!("Its loop output isn't runx/loop.result.v1: {error}"),
-                        action: None,
-                    },
-                    Some(format!("the loop output doesn't validate: {error}")),
-                )],
-            });
-        }
-    };
+    // A run whose output doesn't read was judged failed (`unreadable`), so
+    // it proposes nothing.
+    let parsed: LoopResult = serde_json::from_value(output.clone()).map_err(|error| {
+        LoopError::Invalid(format!(
+            "its loop output isn't runx/loop.result.v1: {error}"
+        ))
+    })?;
     let mut events = Vec::new();
     if let Some(wake) = parsed.wake {
         // The loop's min_interval paces its wakes: one asked for sooner is
