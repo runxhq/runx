@@ -373,6 +373,14 @@ impl KernelStore {
         &self.path
     }
 
+    /// What names this store to whoever reads a view of it: the digest of
+    /// its path, the same for every reader of the same store, and holding
+    /// nothing of where it lies, so no view carries a person's directories.
+    #[must_use]
+    pub fn key(&self) -> String {
+        runx_contracts::sha256_prefixed(self.path.as_os_str().as_encoded_bytes())
+    }
+
     /// The authoritative project state directory this store was opened in.
     #[must_use]
     pub(crate) fn project_dir(&self) -> PathBuf {

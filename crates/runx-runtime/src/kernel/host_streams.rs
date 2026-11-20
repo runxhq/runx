@@ -130,13 +130,10 @@ impl HostStreams {
         })
     }
 
-    /// The store these streams are kept in, by its path, and the sequence
+    /// The store these streams are kept in, by its key, and the sequence
     /// of its latest commit: where a read that follows stands.
     pub fn position(&self) -> Result<(String, u64), HostStreamError> {
-        Ok((
-            self.store.path().display().to_string(),
-            self.store.position()?,
-        ))
+        Ok((self.store.key(), self.store.position()?))
     }
 
     /// The version `key` is at: 0 when it holds nothing.

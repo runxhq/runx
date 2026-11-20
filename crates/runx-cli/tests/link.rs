@@ -575,12 +575,13 @@ fn install_and_remove(mut session: Session, root: &Path) -> TestResult {
     assert!(found["skills"][0].get("installed").is_none(), "{found}");
 
     // What the person saw, across every workspace, says where each store
-    // stands after it, so a client knows which views to read again.
+    // stands after it, so a client knows which views to read again; each
+    // store by its key, which says nothing of where it lies.
     let seen = session.call("seen", json!({"through": "2026-11-20T00:00:00Z"}))?;
     assert!(
         seen["structuredContent"]["at"]
             .as_object()
-            .is_some_and(|at| !at.is_empty()),
+            .is_some_and(|at| !at.is_empty() && at.keys().all(|key| key.starts_with("sha256:"))),
         "{seen}"
     );
     Ok(())

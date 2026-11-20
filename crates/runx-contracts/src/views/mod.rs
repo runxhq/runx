@@ -22,7 +22,8 @@ pub use settings::*;
 pub use skills::*;
 pub use today::*;
 
-/// Where a view was read: for each store it read, by the store's path, the
+/// Where a view was read: for each store it read, by the store's key (the
+/// digest of its path, which names it without saying where it lies), the
 /// sequence of the latest commit it holds. A view holds every commit up to
 /// its position, and may hold some after it.
 pub type Position = BTreeMap<String, u64>;

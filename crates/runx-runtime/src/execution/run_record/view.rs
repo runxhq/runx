@@ -35,7 +35,7 @@ pub fn run_view(
 ) -> Result<RunView, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
-    let at: Position = BTreeMap::from([(store.path().display().to_string(), store.position()?)]);
+    let at: Position = BTreeMap::from([(store.key(), store.position()?)]);
     let mut read = read_run(env, cwd, run_id, None)?;
     let mut events = std::mem::take(&mut read.events);
     while read.more {

@@ -235,7 +235,7 @@ impl Loops {
         Ok(names.into_iter().collect())
     }
 
-    /// The store the loops are kept in, by its path, and the sequence of its
+    /// The store the loops are kept in, by its key, and the sequence of its
     /// latest commit: a read after it holds every commit up to it.
     pub fn position(&self) -> Result<(String, u64), LoopError> {
         Ok(self.streams.position()?)
