@@ -662,6 +662,8 @@ oss	holds-suppressed-recipient	1	hold	holds-suppressed-recipient	English, or a s
 oss	holds-unknown-contact-policy	1	hold	holds-unknown-contact-policy	English, or a skill's own word: stays	skills/lead-qualify/tests/holds-unknown-contact-policy.yaml
 oss	holds-weak-match	1	hold	holds-weak-match	English, or a skill's own word: stays	skills/lead-enrichment/tests/holds-weak-match.yaml
 oss	holds-when-document-cannot-fill-schema	1	hold	holds-when-document-cannot-fill-schema	English, or a skill's own word: stays	skills/extract/tests/holds-when-document-cannot-fill-schema.yaml
+oss	a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call	1	hold	a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call	English: a recovery holds the call while runx can't show it may go on, stays	crates/runx-runtime/src/kernel/operation/tests.rs
+oss	a_recovery_under_another_credential_value_holds_with_nothing_sent	1	hold	a_recovery_under_another_credential_value_holds_with_nothing_sent	English: a recovery holds the call while runx can't show it may go on, stays	crates/runx-runtime/src/kernel/operation/tests.rs
 oss	Holding	1	hold	?	a bare word: code or prose, read in place	crates/runx-cli/tests/control.rs
 oss	runx-sim-hold	1	hold	runx-sim-hold	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
 oss	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	1	hold	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
