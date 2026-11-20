@@ -22,6 +22,10 @@ pub struct RunView {
     pub schema: RunViewSchema,
     pub at: Position,
     pub run: RunReadSummary,
+    /// The run in one line, from its own record: what it told the person,
+    /// else why it stopped short, else what its model last wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     /// Every request it waits on, in full.
     pub waiting: Vec<WaitedRequest>,
     /// Since when it has waited on the person, while it does.

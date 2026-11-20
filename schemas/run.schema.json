@@ -32,6 +32,10 @@
       "minItems": 1,
       "type": "array"
     },
+    "line": {
+      "description": "The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote.",
+      "type": "string"
+    },
     "run": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"
     },

@@ -159,6 +159,9 @@ pub enum WaitsOn {
 #[serde(deny_unknown_fields)]
 pub struct LastRun {
     pub run: NonEmptyString,
+    /// The run in one line, as a wake's says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     pub at: String,
     pub ending: Ending,
 }

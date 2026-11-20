@@ -844,6 +844,18 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     assert!(load_call.ended.is_some());
     assert_eq!(load_call.subject.as_deref(), Some("skills/child"));
     assert!(rounds[1].calls.is_empty());
+    // The run says in a line what its model last wrote.
+    let last_words = rounds
+        .iter()
+        .flat_map(|round| &round.model_calls)
+        .filter_map(|call| {
+            call.text
+                .as_deref()
+                .and_then(runx_runtime::run_record::first_line)
+        })
+        .last();
+    assert!(last_words.is_some(), "a reply writes words: {rounds:?}");
+    assert_eq!(view.line, last_words);
     let usage = view.usage.ok_or("the run's model use is summed")?;
     assert_eq!(
         (

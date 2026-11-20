@@ -1760,6 +1760,8 @@ export type LastModelCallContract = {
 export type LastRunContract = {
   readonly at: string;
   readonly ending: EndingContract;
+  /** The run in one line, as a wake's says it. */
+  readonly line?: string;
   readonly run: string;
 };
 
@@ -3757,6 +3759,8 @@ export type RunViewContract = {
   readonly cost_micro_usd?: number;
   /** What's worth a look in how it spent its model, worst first. */
   readonly findings?: readonly FindingContract[];
+  /** The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote. */
+  readonly line?: string;
   readonly run: RunReadSummaryContract;
   readonly schema: RunViewSchemaContract;
   /** Its steps, each attempt in the order it began. */
@@ -3892,6 +3896,8 @@ export type ScheduledWakeContract = {
   readonly ended?: WakeEndContract;
   /** When its clock wake was due, for one that started late, and when its host wasn't running across it. */
   readonly late?: LateContract;
+  /** The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote. */
+  readonly line?: string;
   /** What it waits on while open; `nothing` while it works. */
   readonly open?: WaitsOnContract;
   readonly run: string;

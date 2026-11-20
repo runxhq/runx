@@ -5971,6 +5971,10 @@ export const runxSchemaArtifacts = {
           "ending": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Ending"
           },
+          "line": {
+            "description": "The run in one line, as a wake's says it.",
+            "type": "string"
+          },
           "run": {
             "minLength": 1,
             "type": "string"
@@ -11844,6 +11848,10 @@ export const runxSchemaArtifacts = {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Late",
             "description": "When its clock wake was due, for one that started late, and when its host wasn't running across it."
           },
+          "line": {
+            "description": "The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote.",
+            "type": "string"
+          },
           "open": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitsOn",
             "description": "What it waits on while open; `nothing` while it works."
@@ -17313,6 +17321,10 @@ export const runxSchemaArtifacts = {
         },
         "minItems": 1,
         "type": "array"
+      },
+      "line": {
+        "description": "The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote.",
+        "type": "string"
       },
       "run": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"

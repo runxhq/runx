@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use runx_contracts::Actor;
+use runx_contracts::loops::Proposal;
 use runx_contracts::views::{
     AnswerMark, ComingWake, CouldntRun, Late, LoopMessage, Position, RunWake, ScheduleLane,
     ScheduledWake, Span, WakeEnd, WakeKind, WakeUsage, WokenBy,
@@ -78,7 +79,16 @@ fn lane(
     let mut woke: BTreeMap<String, Woke> = BTreeMap::new();
     let mut couldnt = Vec::new();
     let mut answers = Vec::new();
+    // What each run told the person, its own line.
+    let mut told: BTreeMap<String, String> = BTreeMap::new();
     loops.each_fact(name, |_, event| match event {
+        RecordEvent::Proposed {
+            run,
+            proposal: Proposal::Notice { text, .. },
+            ..
+        } => {
+            told.insert(run, text);
+        }
         RecordEvent::Woke {
             run,
             from,
@@ -169,6 +179,10 @@ fn lane(
         let (woken_by, late) = woken_by(loops, name, &woke)?;
         wakes.push(ScheduledWake {
             run: woke.run.clone().into(),
+            line: told
+                .remove(&woke.run)
+                .and_then(|text| runx_runtime::run_record::first_line(&text))
+                .or_else(|| glance.line()),
             woken_by,
             started: woke.started.clone().into(),
             late,
@@ -254,6 +268,33 @@ fn lane(
 /// The loop wake run `run` of the workspace `loops` keeps is, shown as
 /// `workspace`; none for a run outside every loop.
 ///
+/// What run `run` of a loop told the person, its own line, when it told
+/// them anything.
+///
+/// # Errors
+///
+/// Returns why a loop's record couldn't be read.
+pub fn told(loops: &Loops, run: &str) -> Result<Option<String>, LoopError> {
+    for name in loops.names()? {
+        let mut found = None;
+        loops.each_fact(&name, |_, event| {
+            if let RecordEvent::Proposed {
+                run: by,
+                proposal: Proposal::Notice { text, .. },
+                ..
+            } = event
+                && by == run
+            {
+                found = runx_runtime::run_record::first_line(&text);
+            }
+        })?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
 /// # Errors
 ///
 /// Returns why a loop's record or its inbox couldn't be read.

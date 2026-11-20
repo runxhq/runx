@@ -64,6 +64,7 @@ pub fn run_view(
         schema: RunViewSchema::V1,
         at,
         run,
+        line: glance.line(),
         waiting,
         waiting_since: glance.waiting_since().cloned(),
         wake: None,

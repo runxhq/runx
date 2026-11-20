@@ -298,6 +298,19 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
         Some("check again")
     );
     assert_eq!(acme_lane.wakes[0].woken_by.by, Some(kam()));
+    // Each wake says in a line what its run told the person.
+    assert!(
+        acme_lane.wakes.iter().all(|wake| wake
+            .line
+            .as_deref()
+            .is_some_and(|line| line.contains(" counted "))),
+        "{:?}",
+        acme_lane
+            .wakes
+            .iter()
+            .map(|wake| &wake.line)
+            .collect::<Vec<_>>()
+    );
     assert!(
         acme_lane
             .wakes

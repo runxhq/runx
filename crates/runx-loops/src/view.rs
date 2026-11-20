@@ -187,11 +187,18 @@ fn summary(
         state: state_name,
         why,
         live,
-        last: state.last.as_ref().map(|last| LastRun {
-            run: last.run.clone().into(),
-            at: last.at.clone(),
-            ending: last.ending.clone(),
-        }),
+        last: state
+            .last
+            .as_ref()
+            .map(|last| {
+                Ok::<_, LoopError>(LastRun {
+                    run: last.run.clone().into(),
+                    line: run_line(loops, state, &last.run)?,
+                    at: last.at.clone(),
+                    ending: last.ending.clone(),
+                })
+            })
+            .transpose()?,
         next_wake: loops.next(name, state, now)?.map(stamp),
         retry_at: state.retry_at.map(stamp),
         failing: failing(name, state, &host.troubles),
@@ -360,4 +367,21 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
         inputs,
         authority: file.authority.clone(),
     })
+}
+
+/// Run `run` of a loop in one line: what it told the person, else what its
+/// own record says of it.
+pub(crate) fn run_line(
+    loops: &Loops,
+    state: &LoopState,
+    run: &str,
+) -> Result<Option<String>, LoopError> {
+    if let Some(told) = state.notices.iter().rev().find(|notice| notice.run == run) {
+        return Ok(runx_runtime::run_record::first_line(&told.text));
+    }
+    Ok(
+        runx_runtime::run_record::glance(&loops.env, &loops.cwd, run)
+            .map_err(|error| LoopError::Runtime(error.to_string()))?
+            .line(),
+    )
 }

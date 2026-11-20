@@ -72,6 +72,10 @@ pub struct LoopMessage {
 #[serde(deny_unknown_fields)]
 pub struct ScheduledWake {
     pub run: NonEmptyString,
+    /// The run in one line, from its own record: what it told the person,
+    /// else why it stopped short, else what its model last wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     pub woken_by: WokenBy,
     pub started: NonEmptyString,
     /// When its clock wake was due, for one that started late, and when its

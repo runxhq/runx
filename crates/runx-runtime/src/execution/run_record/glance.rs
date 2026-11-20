@@ -27,7 +27,14 @@ pub struct RunGlance {
     pub waited: Vec<(String, String)>,
     /// The person's answers, oldest first.
     pub answers: Vec<GivenAnswer>,
+    /// What its model last wrote, in its first line.
+    pub last_words: Option<String>,
+    /// Why it stopped short of completing, as the deciding layer said it.
+    pub stopped: Option<String>,
 }
+
+/// The most characters a run's line holds.
+const LINE_MOST: usize = 120;
 
 /// An answer the run admitted: when, who gave it, to what, and what it said.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +57,14 @@ pub enum Said {
 }
 
 impl RunGlance {
+    /// The run in one line, from its own record: why it stopped short, else
+    /// what its model last wrote. A loop's run that told the person
+    /// something is said by that instead, which its loop keeps.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        self.stopped.clone().or_else(|| self.last_words.clone())
+    }
+
     /// When it began waiting on the person, while it does.
     #[must_use]
     pub fn waiting_since(&self) -> Option<&String> {
@@ -99,6 +114,9 @@ pub fn glance(
             match event.recorded.event {
                 RunEvent::ModelCall(call) => {
                     glance.model_calls += 1;
+                    if let Some(words) = call.call.text.as_deref().and_then(first_line) {
+                        glance.last_words = Some(words);
+                    }
                     if let Some(usage) = call.call.usage {
                         glance.usage.input_tokens += usage.input_tokens;
                         glance.usage.output_tokens += usage.output_tokens;
@@ -122,7 +140,13 @@ pub fn glance(
                         said: said(&value),
                     });
                 }
-                RunEvent::Sealed(_) => open.clear(),
+                RunEvent::Sealed(sealed) => {
+                    open.clear();
+                    glance.stopped = sealed
+                        .stop
+                        .as_ref()
+                        .and_then(|stop| first_line(&stop.reason));
+                }
                 _ => {}
             }
         }
@@ -171,5 +195,35 @@ fn said(value: &JsonValue) -> Said {
         (Some(JsonValue::Bool(false)), _) => Said::Declined,
         (_, Some(JsonValue::Bool(retry))) => Said::Retry(*retry),
         _ => Said::Answered,
+    }
+}
+
+/// The first line of `text` with words in it, at most [`LINE_MOST`]
+/// characters, cut at a word with an ellipsis: a run's line.
+pub fn first_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if line.chars().count() <= LINE_MOST {
+        return Some(line.to_owned());
+    }
+    let cut: String = line.chars().take(LINE_MOST - 1).collect();
+    let cut = cut.rfind(' ').map_or(cut.as_str(), |space| &cut[..space]);
+    Some(format!("{}…", cut.trim_end_matches([',', ';', ':', ' '])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_line;
+
+    #[test]
+    fn a_line_is_the_first_with_words_cut_at_a_word() {
+        assert_eq!(
+            first_line("\n  Wrote the brief.\nMore."),
+            Some("Wrote the brief.".to_owned())
+        );
+        assert_eq!(first_line("  \n"), None);
+        let long = "word ".repeat(40);
+        let line = first_line(&long).unwrap_or_default();
+        assert!(line.chars().count() <= 120, "{line}");
+        assert!(line.ends_with("word…"), "{line}");
     }
 }

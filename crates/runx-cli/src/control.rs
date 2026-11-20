@@ -172,8 +172,15 @@ impl Control {
                 let at = self.workspace(workspace)?;
                 let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
                     .map_err(|error| error.to_string())?;
-                view.wake = runx_loops::wake_of(&crate::loops::open(&at)?, workspace, run)
+                let loops = crate::loops::open(&at)?;
+                view.wake = runx_loops::wake_of(&loops, workspace, run)
                     .map_err(|error| error.to_string())?;
+                // What a loop's run told the person is its line.
+                if let Some(told) =
+                    runx_loops::told(&loops, run).map_err(|error| error.to_string())?
+                {
+                    view.line = Some(told);
+                }
                 Ok(vec![json(serde_json::to_value(view))?])
             }
             _ => Err(format!("runx has no view {uri}")),

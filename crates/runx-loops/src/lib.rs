@@ -35,7 +35,7 @@ pub use file::{
 };
 pub use pass::{Passed, Waiting, stamp};
 pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};
-pub use schedule::{Range, schedule_lanes, wake_of};
+pub use schedule::{Range, schedule_lanes, told, wake_of};
 pub use state::{
     Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
     Status,
