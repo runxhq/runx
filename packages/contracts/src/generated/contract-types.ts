@@ -597,6 +597,16 @@ export type CommandPlanContract = {
 
 export type CommandPlanSchemaContract = "runx.command.plan.v1";
 
+export type ConnectionContract = {
+  /** The provider account it acts as, pinned when it was confirmed. */
+  readonly account?: string;
+  readonly connector: string;
+  readonly instance: string;
+  /** Whether it's the connector's default here. */
+  readonly selected: boolean;
+  readonly workspace: string;
+};
+
 /** How a principal's authority over the provider is held. Every key is an alternative; placements say which ones they accept. */
 export type ConnectorAuthContract = {
   /** Named keys the principal supplies. */
@@ -1768,6 +1778,18 @@ export type LineageContract = {
   readonly reused_from?: string;
 };
 
+export type LinkedClientContract = {
+  readonly id: string;
+  readonly linked_at: string;
+  readonly name: string;
+};
+
+export type LinkStatusContract = {
+  readonly connected_since?: string;
+  readonly relay: string;
+  readonly why?: string;
+};
+
 /** The wake whose run works the loop now, and what it waits on. */
 export type LiveRunContract = {
   readonly run: string;
@@ -2124,6 +2146,32 @@ export type ModelCallUsageContract = {
   readonly cached_input_tokens?: number;
   readonly input_tokens: number;
   readonly output_tokens: number;
+};
+
+export type ModelPricesContract = {
+  readonly cached_input: number;
+  readonly input: number;
+  readonly output: number;
+};
+
+export type ModelServingContract = {
+  readonly at: string;
+  /** `answers`, `busy`, `starting`, `fails`, `waiting` or `none`. */
+  readonly state: string;
+  readonly why?: string;
+};
+
+export type ModelSettingsContract = {
+  readonly dialect: string;
+  readonly endpoint: string;
+  readonly model: string;
+  /** The most a call may write, in tokens. */
+  readonly output_cap: number;
+  /** What it costs, in micro-USD per million tokens, when it's priced. */
+  readonly prices?: ModelPricesContract;
+  readonly provider: string;
+  /** How the model served on this machine answers, when runx keeps it. */
+  readonly serving?: ModelServingContract;
 };
 
 export type NextWakeContract = {
@@ -3707,6 +3755,18 @@ export type RunxProcessContract = {
   readonly tty?: TerminalSizeContract;
 };
 
+export type RunxStatusContract = {
+  /** Whether it comes on when the person logs in. */
+  readonly at_login: boolean;
+  /** Whether the always-on runx is on. */
+  readonly on: boolean;
+  /** The port it listens on, once it has. */
+  readonly port?: number;
+  /** Since when it's been on. */
+  readonly since?: string;
+  readonly version: string;
+};
+
 /**
  * Strict runx information advertised under the external `runx.purchase` key.
  *
@@ -3835,6 +3895,25 @@ export type SessionAuthContract = {
 };
 
 export type SessionKindContract = "command" | "managed_command" | "host_browser";
+
+/** `runx://settings`. */
+export type SettingsViewContract = {
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  /** The clients linked to this runx. */
+  readonly clients: readonly LinkedClientContract[];
+  /** Each connector instance of each served workspace, as runx keeps it. */
+  readonly connections: readonly ConnectionContract[];
+  /** Its relay, when it's linked. */
+  readonly link?: LinkStatusContract;
+  /** The model a driven turn calls; absent when none is set. */
+  readonly model?: ModelSettingsContract;
+  readonly runx: RunxStatusContract;
+  readonly schema: SettingsViewSchemaContract;
+};
+
+export type SettingsViewSchemaContract = "runx.settings.v1";
 
 /** Who vouches for a source's arrival, and on what evidence. */
 export type SignalAuthenticityContract = {

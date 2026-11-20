@@ -128,6 +128,35 @@ fn read_clients(workspace: &WorkspaceEnv) -> Result<Vec<Client>, String> {
     read(&clients_path(workspace))
 }
 
+/// The clients linked to this home.
+pub(crate) fn linked_clients(
+    workspace: &WorkspaceEnv,
+) -> Result<Vec<runx_contracts::views::LinkedClient>, String> {
+    Ok(read_clients(workspace)?
+        .into_iter()
+        .map(|client| runx_contracts::views::LinkedClient {
+            id: client.id.into(),
+            name: client.name.into(),
+            linked_at: client.linked_at.into(),
+        })
+        .collect())
+}
+
+/// This home's relay, and how its connection stands, when it's linked.
+pub(crate) fn link_status(
+    workspace: &WorkspaceEnv,
+) -> Result<Option<runx_contracts::views::LinkStatus>, String> {
+    let Some(link) = read_link(workspace)? else {
+        return Ok(None);
+    };
+    let standing = crate::always_on::link_standing(workspace);
+    Ok(Some(runx_contracts::views::LinkStatus {
+        relay: link.relay.into(),
+        connected_since: standing.connected_since,
+        why: standing.why,
+    }))
+}
+
 pub fn run_native_link(plan: LinkPlan, workspace: &WorkspaceEnv) -> ExitCode {
     let said = match plan {
         LinkPlan::Link { address } => link(workspace, address),

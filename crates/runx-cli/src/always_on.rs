@@ -518,14 +518,10 @@ const LINK: &str = "linked.json";
 /// How this home's link stands: connected to its relay since when, or why
 /// not.
 pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
-    let dir = dir(workspace);
-    if !running(&dir) {
+    if !running(&dir(workspace)) {
         return "runx is off, so nothing reaches it: `runx on`".to_owned();
     }
-    match std::fs::read(dir.join(LINK))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<crate::link::Standing>(&bytes).ok())
-    {
+    match Some(link_standing(workspace)) {
         Some(crate::link::Standing {
             connected_since: Some(since),
             ..
@@ -535,6 +531,44 @@ pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
         }
         _ => "connecting to its relay".to_owned(),
     }
+}
+
+/// How the link stands, as the always-on runx last said; nothing while it's
+/// off.
+pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> crate::link::Standing {
+    let dir = dir(workspace);
+    if !running(&dir) {
+        return crate::link::Standing {
+            connected_since: None,
+            why: Some("runx is off".to_owned()),
+        };
+    }
+    std::fs::read(dir.join(LINK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Whether the always-on runx is on, its version, port and since when, and
+/// whether it comes on at login.
+pub(crate) fn runx_status(workspace: &WorkspaceEnv) -> runx_contracts::views::RunxStatus {
+    let dir = dir(workspace);
+    let serving = read_serving(&dir).filter(|_| running(&dir));
+    runx_contracts::views::RunxStatus {
+        on: serving.is_some(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        port: serving
+            .as_ref()
+            .map(|serving| serving.port)
+            .or_else(|| kept_port(&dir)),
+        since: serving.map(|serving| serving.started_at),
+        at_login: crate::at_login::kept(&dir).unwrap_or(false),
+    }
+}
+
+/// How the model served on this machine answers, as runx last found it.
+pub(crate) fn model_serving(workspace: &WorkspaceEnv) -> Option<crate::local_model::ModelState> {
+    crate::local_model::read_state(&dir(workspace))
 }
 
 /// Come on, if runx is off, so it holds the link; and take a new code now.

@@ -2733,6 +2733,39 @@ export const runxSchemaArtifacts = {
         "title": "CommandPlanSchema",
         "type": "string"
       },
+      "Connection": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "description": "The provider account it acts as, pinned when it was confirmed.",
+            "type": "string"
+          },
+          "connector": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "instance": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "selected": {
+            "description": "Whether it's the connector's default here.",
+            "type": "boolean"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "connector",
+          "instance",
+          "selected"
+        ],
+        "title": "Connection",
+        "type": "object"
+      },
       "ConnectorAuth": {
         "additionalProperties": false,
         "description": "How a principal's authority over the provider is held. Every key is an alternative; placements say which ones they accept.",
@@ -5985,6 +6018,50 @@ export const runxSchemaArtifacts = {
         "title": "Lineage",
         "type": "object"
       },
+      "LinkStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "connected_since": {
+            "type": "string"
+          },
+          "relay": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "relay"
+        ],
+        "title": "LinkStatus",
+        "type": "object"
+      },
+      "LinkedClient": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "linked_at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "linked_at"
+        ],
+        "title": "LinkedClient",
+        "type": "object"
+      },
       "LiveRun": {
         "additionalProperties": false,
         "description": "The wake whose run works the loop now, and what it waits on.",
@@ -7016,6 +7093,94 @@ export const runxSchemaArtifacts = {
           "output_tokens"
         ],
         "title": "ModelCallUsage",
+        "type": "object"
+      },
+      "ModelPrices": {
+        "additionalProperties": false,
+        "properties": {
+          "cached_input": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input",
+          "output",
+          "cached_input"
+        ],
+        "title": "ModelPrices",
+        "type": "object"
+      },
+      "ModelServing": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "state": {
+            "description": "`answers`, `busy`, `starting`, `fails`, `waiting` or `none`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "at"
+        ],
+        "title": "ModelServing",
+        "type": "object"
+      },
+      "ModelSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "dialect": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_cap": {
+            "description": "The most a call may write, in tokens.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prices": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelPrices",
+            "description": "What it costs, in micro-USD per million tokens, when it's priced."
+          },
+          "provider": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "serving": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelServing",
+            "description": "How the model served on this machine answers, when runx keeps it."
+          }
+        },
+        "required": [
+          "provider",
+          "dialect",
+          "model",
+          "endpoint",
+          "output_cap"
+        ],
+        "title": "ModelSettings",
         "type": "object"
       },
       "NextWake": {
@@ -11281,6 +11446,39 @@ export const runxSchemaArtifacts = {
         "title": "RunxListVisibility",
         "type": "string"
       },
+      "RunxStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "at_login": {
+            "description": "Whether it comes on when the person logs in.",
+            "type": "boolean"
+          },
+          "on": {
+            "description": "Whether the always-on runx is on.",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "The port it listens on, once it has.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "since": {
+            "description": "Since when it's been on.",
+            "type": "string"
+          },
+          "version": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "on",
+          "version",
+          "at_login"
+        ],
+        "title": "RunxStatus",
+        "type": "object"
+      },
       "ScheduleLane": {
         "additionalProperties": false,
         "description": "One loop's wakes over the range.",
@@ -11617,6 +11815,13 @@ export const runxSchemaArtifacts = {
           "host_browser"
         ],
         "title": "SessionKind",
+        "type": "string"
+      },
+      "SettingsViewSchema": {
+        "enum": [
+          "runx.settings.v1"
+        ],
+        "title": "SettingsViewSchema",
         "type": "string"
       },
       "SignalAuthenticity": {
@@ -16811,6 +17016,60 @@ export const runxSchemaArtifacts = {
     "type": "object",
     "x-runx-packet": true,
     "x-runx-schema": "runx.schedule.v1"
+  } as JsonSchema,
+  "settings.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/settings/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://settings`.",
+    "properties": {
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "clients": {
+        "description": "The clients linked to this runx.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LinkedClient"
+        },
+        "type": "array"
+      },
+      "connections": {
+        "description": "Each connector instance of each served workspace, as runx keeps it.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Connection"
+        },
+        "type": "array"
+      },
+      "link": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LinkStatus",
+        "description": "Its relay, when it's linked."
+      },
+      "model": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelSettings",
+        "description": "The model a driven turn calls; absent when none is set."
+      },
+      "runx": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxStatus"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SettingsViewSchema"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "runx",
+      "connections",
+      "clients"
+    ],
+    "title": "SettingsView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.settings.v1"
   } as JsonSchema,
   "skill-apply-result.schema.json": {
     "$id": "https://schemas.runx.ai/runx/skill/apply-result/v1.json",

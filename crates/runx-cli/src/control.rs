@@ -162,6 +162,9 @@ impl Control {
                     .map_err(|error| error.to_string())?;
                 Ok(vec![json(serde_json::to_value(view))?])
             }
+            ["settings"] => Ok(vec![json(serde_json::to_value(
+                crate::settings::settings_view(&self.home)?,
+            ))?]),
             ["runs", workspace, run] => {
                 let at = self.workspace(workspace)?;
                 let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
@@ -327,6 +330,11 @@ const VIEWS: &[(&str, &str, &str)] = &[
         "runx://schedule",
         "schedule",
         "Each loop's wakes over ?from=&until=: as they ran and as they'll come.",
+    ),
+    (
+        "runx://settings",
+        "settings",
+        "Whether runx is on, its model, its connections, the clients linked to it and its relay.",
     ),
 ];
 const TEMPLATES: &[(&str, &str, &str)] = &[

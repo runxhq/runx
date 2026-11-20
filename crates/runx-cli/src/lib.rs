@@ -30,6 +30,7 @@ pub mod router;
 pub mod runtime;
 pub mod secret;
 mod seen;
+mod settings;
 pub mod skill;
 pub mod tool;
 pub mod trust;

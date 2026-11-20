@@ -189,6 +189,19 @@ async fn exercise(root: &Path) -> TestResult {
     assert_eq!(ran[0]["wake"]["woken_by"]["kind"], "manual", "{}", ran[0]);
     assert!(ran[0]["waiting_since"].is_string(), "{}", ran[0]);
 
+    // runx's own settings: on, on its port, its model, and nothing linked.
+    let settings = documents(
+        &client
+            .read_resource(ReadResourceRequestParams::new("runx://settings"))
+            .await?,
+    )?
+    .remove(0);
+    assert_eq!(settings["runx"]["on"], true, "{settings}");
+    assert_eq!(settings["runx"]["port"].to_string(), port, "{settings}");
+    assert_eq!(settings["model"]["model"], "local-model", "{settings}");
+    assert_eq!(settings["clients"], json!([]), "{settings}");
+    assert!(settings.get("link").is_none(), "{settings}");
+
     // An agent is refused what's a person's, by the channel, never by the
     // command's own words.
     let refused = client

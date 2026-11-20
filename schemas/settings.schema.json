@@ -1,0 +1,54 @@
+{
+  "$id": "https://schemas.runx.ai/runx/settings/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://settings`.",
+  "properties": {
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "clients": {
+      "description": "The clients linked to this runx.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LinkedClient"
+      },
+      "type": "array"
+    },
+    "connections": {
+      "description": "Each connector instance of each served workspace, as runx keeps it.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Connection"
+      },
+      "type": "array"
+    },
+    "link": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LinkStatus",
+      "description": "Its relay, when it's linked."
+    },
+    "model": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelSettings",
+      "description": "The model a driven turn calls; absent when none is set."
+    },
+    "runx": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxStatus"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SettingsViewSchema"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "runx",
+    "connections",
+    "clients"
+  ],
+  "title": "SettingsView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.settings.v1"
+}
