@@ -2797,3 +2797,174 @@ fn a_priced_models_calls_reserve_and_settle_against_the_runs_limit()
     );
     Ok(())
 }
+
+/// A driven turn whose model asks the person twice, from its own calls, with
+/// no hold of the step's own between: the asker loop of 20 November. Its run
+/// waits on the person from each ask until each answer, and each answer names
+/// the question it answered, in the glance and in the run's view alike.
+#[test]
+fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_its_question()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: asker\ndescription: asker fixture.\n---\n# Asker\n\n## Agent task: ask\n\nAsk which day, then which hour, then finish with both.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  ask:\n    steps:\n      - id: ask\n        agent: ask\n        calls: {ask: true}\n        outputs:\n          day: {type: string}\n",
+    )?;
+    let ask = |id: &str, question: &str, prompt: &str, options: [&str; 2]| {
+        let arguments = json!({"questions": [{"id": question, "prompt": prompt, "options": options.map(|label| json!({"label": label}))}]});
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id": id, "type":"function","function":{"name":"ask_human","arguments": arguments.to_string()}}]}}]})
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                ask("call-day", "day", "Which day?", ["Monday", "Friday"]),
+                ask("call-hour", "hour", "Which hour?", ["09:00", "17:00"]),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"day\":\"Monday 09:00\"}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let orchestrator = LocalOrchestrator::default();
+    let started = orchestrator.run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::new(),
+            env: env.clone(),
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let started = serde_json::to_value(&started.output)?;
+    let run = started["run_id"].as_str().ok_or("no run id")?.to_owned();
+    let cwd = temp.path();
+    let glance = || runx_runtime::run_record::glance(&env, cwd, &run);
+
+    // Answer what the run waits on with `option`, after checking it's the
+    // person's question named `question`.
+    let answer = |question: &str, option: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let read = runx_runtime::run_record::read_run(&env, cwd, &run, None)?;
+        // The turn waits, and its call waits on the person: the question is the person's.
+        let asked = read
+            .waiting
+            .iter()
+            .find(|waited| {
+                matches!(
+                    waited.request,
+                    runx_contracts::ResolutionRequest::Input { .. }
+                )
+            })
+            .ok_or_else(|| format!("no question waits on the person: {:?}", read.waiting))?;
+        let runx_contracts::ResolutionRequest::Input { questions, .. } = &asked.request else {
+            return Err(format!("{:?}", asked.request).into());
+        };
+        assert_eq!(questions[0].id.as_str(), question);
+        let waiting = glance()?;
+        assert_eq!(
+            waiting.waiting.keys().collect::<Vec<_>>(),
+            [asked.address.as_str()],
+            "the run waits on the person at the call that asked"
+        );
+        let approval = runx_contracts::BoundApproval {
+            request_digest: asked.request_digest.clone(),
+            approved: None,
+            reason: None,
+            choice: None,
+            revise: None,
+            value: Some(serde_json::from_value(
+                json!({question: {"option": option}}),
+            )?),
+        };
+        orchestrator.resume(&runx_runtime::orchestrator::ResumeRequest {
+            run_id: run.clone(),
+            answers: runx_runtime::orchestrator::Answers {
+                document: runx_contracts::ResumeDocument {
+                    approvals: BTreeMap::from([(asked.address.to_string(), approval)]),
+                    ..Default::default()
+                },
+                by: runx_contracts::Answerers {
+                    person: Some(runx_contracts::Actor::person_at_terminal("kam".into())),
+                    agent: runx_contracts::Actor::agent_at_terminal(),
+                },
+            },
+            receipt_dir: Some(temp.path().join("receipts")),
+            env: env.clone(),
+            cwd: cwd.to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+            package_digest: None,
+            closure_digest: None,
+        })?;
+        Ok(())
+    };
+    answer("day", "Monday")?;
+    answer("hour", "09:00")?;
+    finish_server(server)?;
+
+    let ended = glance()?;
+    assert!(ended.waiting.is_empty(), "{ended:?}");
+    assert_eq!(
+        ended.waited.len(),
+        2,
+        "it waited on the person twice: {ended:?}"
+    );
+    let asked = |answer: &runx_runtime::run_record::GivenAnswer| match &answer.request {
+        Some(runx_contracts::ResolutionRequest::Input { questions, .. }) => {
+            Some(questions[0].id.to_string())
+        }
+        _ => None,
+    };
+    assert_eq!(
+        ended.answers.iter().map(asked).collect::<Vec<_>>(),
+        [Some("day".to_owned()), Some("hour".to_owned())],
+        "each answer names the question it answered"
+    );
+    let view = runx_runtime::run_record::run_view(&env, cwd, &run)?;
+    assert_eq!(view.waited.len(), 2);
+    let calls = view
+        .steps
+        .iter()
+        .flat_map(|step| step.rounds.iter().flat_map(|round| &round.calls))
+        .map(|call| call.address.to_string())
+        .collect::<Vec<_>>();
+    for answer in &view.answers {
+        assert!(answer.request.is_some(), "{answer:?}");
+        assert!(
+            calls.contains(&answer.address.to_string()),
+            "{} answers one of the turn's calls: {calls:?}",
+            answer.address
+        );
+    }
+    Ok(())
+}
