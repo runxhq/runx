@@ -240,6 +240,20 @@ fn render_json(output: &Output<'_>) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
+/// The id runx knows `workspace` by, minted the first time it's needed: a
+/// view names each workspace by it.
+///
+/// # Errors
+///
+/// Returns why the home's ids can't be read or written, or that there's no
+/// workspace to name.
+pub(crate) fn id(workspace: &WorkspaceEnv) -> Result<String, String> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    workspace_ids::workspace_id(workspace.paths(), &now)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{} is no runx workspace", workspace.cwd().display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,6 +21,8 @@ pub enum LoopsViewSchema {
 #[runx_schema(id = "runx.loops.v1")]
 pub struct LoopsView {
     pub schema: LoopsViewSchema,
+    /// The workspace's id, which runx minted for it.
+    pub workspace: NonEmptyString,
     pub at: Position,
     pub loops: Vec<LoopSummary>,
     /// Whether the always-on runx is on to wake them.
@@ -39,6 +41,8 @@ pub enum LoopViewSchema {
 #[runx_schema(id = "runx.loop.v1")]
 pub struct LoopView {
     pub schema: LoopViewSchema,
+    /// The workspace's id, which runx minted for it.
+    pub workspace: NonEmptyString,
     pub at: Position,
     /// The loop as its listing shows it.
     pub summary: LoopSummary,

@@ -410,7 +410,7 @@ A step receives exactly what it binds. Its `inputs`, and an operation step's
   workspace, and outside git its own path), and never reads it from the
   workspace, so a repository can't name another workspace.
   It's `null` where there's no workspace (a directory with `.git`,
-  `pnpm-workspace.yaml`, `skills/` or `connectors/`), and a run whose runx home
+  `pnpm-workspace.yaml`, `skills/`, `loops/` or `connectors/`), and a run whose runx home
   fell back to the workspace refuses to read it. `runx workspace list` shows
   the ids, and `runx workspace rebind <old path>` gives a moved workspace back
   the one it had. A workspace whose runs have no term for the person's data

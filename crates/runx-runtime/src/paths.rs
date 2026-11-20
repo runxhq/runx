@@ -109,7 +109,8 @@ impl RunxPaths {
     }
 
     /// Whether runx runs in a workspace: a directory with `.git`,
-    /// `pnpm-workspace.yaml`, `skills/` or `connectors/`, or inside one.
+    /// `pnpm-workspace.yaml`, `skills/`, `loops/` or `connectors/`, or inside
+    /// one.
     /// Elsewhere runx uses the directory it was invoked from, which has no
     /// workspace id.
     #[must_use]
@@ -366,7 +367,8 @@ fn env_path<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a Path
 }
 
 /// The project `start` lies in: the nearest ancestor that is a repository,
-/// a workspace, or holds the user's `skills/` directory, so a skill in
+/// a workspace, or holds the user's `skills/` or `loops/` directory, so a
+/// loop belongs to the workspace that keeps it, and a skill in
 /// `skills/<name>/` belongs to the project above it, never to one of its
 /// own. Nothing marks a project but what is already there. Where none of those marks one, the
 /// plugin `start` lies in (the nearest ancestor holding `connectors/`) is the
@@ -378,6 +380,7 @@ fn find_workspace(start: &Path) -> Option<PathBuf> {
             dir.join(".git").exists()
                 || dir.join("pnpm-workspace.yaml").exists()
                 || dir.join("skills").is_dir()
+                || dir.join("loops").is_dir()
         })
         .or_else(|| candidates().find(|dir| dir.join("connectors").is_dir()))
         .map(Path::to_path_buf)

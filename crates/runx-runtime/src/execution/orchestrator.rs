@@ -442,6 +442,20 @@ impl LocalOrchestrator {
         }
     }
 
+    /// Deliver a person's or an agent's answers to a paused run's inbox,
+    /// checked against what it waits on, by digest and lane, as they're
+    /// written: its next driver applies them before it goes further. A host
+    /// that answers for a person and drives the run apart delivers first, so
+    /// a refused answer is refused while they wait, and drives after.
+    pub fn deliver(&self, request: &ResumeRequest) -> Result<RunResult, OrchestratorError> {
+        Ok(super::skill_front::deliver_answers(
+            &request.run_id,
+            &request.env,
+            &request.cwd,
+            &request.answers,
+        )?)
+    }
+
     /// Open the agent turns a paused run waits on, for a host that works them
     /// from outside the run.
     pub fn open_turns(&self, request: &TurnRequest) -> Result<TurnSession, OrchestratorError> {

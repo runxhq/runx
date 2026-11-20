@@ -23,10 +23,16 @@
     },
     "schema": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopsViewSchema"
+    },
+    "workspace": {
+      "description": "The workspace's id, which runx minted for it.",
+      "minLength": 1,
+      "type": "string"
     }
   },
   "required": [
     "schema",
+    "workspace",
     "at",
     "loops",
     "host"

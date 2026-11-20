@@ -10,6 +10,7 @@
 //! See .scafld/specs/active/test-surface-build-consolidation.md.
 
 mod connector;
+mod control;
 mod crash_points;
 mod credential;
 mod doctor;

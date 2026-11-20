@@ -201,85 +201,31 @@ fn name(text: &str) -> Result<LoopName, String> {
 }
 
 fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
+    use crate::commands::{AcceptArgs, Command, DeclineArgs, LoopArgs, MessageArgs, StopArgs};
     let loops = open(workspace)?;
-    // Only an act needs its actor: a listing makes no person.
-    let by = || crate::person::actor(workspace);
     let now = Utc::now();
-    let fail = |error: runx_loops::LoopError| error.to_string();
-    let said = match &plan.action {
+    let command = match &plan.action {
         LoopAction::List => None,
         LoopAction::New {
             skill,
             name: loop_name,
         } => {
             let path = new_loop(&loops, workspace, skill, &name(loop_name)?)?;
-            Some(format!(
-                "made {}: fill in its inputs, then `runx start {loop_name}`\n",
+            // A first loop makes its directory a workspace: read it again as
+            // one.
+            let workspace = WorkspaceEnv::load_located(&workspace.location())
+                .map_err(|error| error.to_string())?;
+            let listing = listing(&open(&workspace)?, &workspace, plan.json)?;
+            if plan.json {
+                return Ok(Done::Text(listing));
+            }
+            return Ok(Done::Text(format!(
+                "made {}: fill in its inputs, then `runx start {loop_name}`\n\n{listing}",
                 path.display()
-            ))
+            )));
         }
         LoopAction::Show { name: loop_name } => {
             return show(&loops, &name(loop_name)?, workspace, plan.json).map(Done::Text);
-        }
-        LoopAction::Start { name: loop_name } => {
-            let loop_name = name(loop_name)?;
-            loops.start(&loop_name, &by()?, now).map_err(fail)?;
-            crate::always_on::serve_workspace(workspace)?;
-            Some(format!("started {loop_name}\n"))
-        }
-        LoopAction::Stop {
-            name: loop_name,
-            why,
-        } => {
-            let loop_name = name(loop_name)?;
-            loops
-                .stop(
-                    &loop_name,
-                    &by()?,
-                    why.as_deref().unwrap_or("the person stopped it"),
-                    now,
-                )
-                .map_err(fail)?;
-            Some(format!("stopped {loop_name}\n"))
-        }
-        LoopAction::Run {
-            name: loop_name,
-            method: None,
-            ..
-        } => {
-            let loop_name = name(loop_name)?;
-            loops.run_now(&loop_name, &by()?).map_err(fail)?;
-            Some(format!("{loop_name} wakes now\n"))
-        }
-        LoopAction::Run {
-            name: loop_name,
-            method: Some(method),
-            inputs,
-        } => {
-            let loop_name = name(loop_name)?;
-            let result = loops
-                .person_run(&loop_name, method, inputs.clone(), &by()?, now)
-                .map_err(fail)?;
-            crate::always_on::ring(workspace);
-            return Ok(Done::Run(Box::new(result)));
-        }
-        LoopAction::Retry { name: loop_name } => {
-            let loop_name = name(loop_name)?;
-            loops.retry(&loop_name, &by()?, now).map_err(fail)?;
-            Some(format!("{loop_name} tries its batch again\n"))
-        }
-        LoopAction::Skip { name: loop_name } => {
-            let loop_name = name(loop_name)?;
-            loops.skip(&loop_name, &by()?, now).map_err(fail)?;
-            Some(format!("{loop_name} moved past its failed batch\n"))
-        }
-        LoopAction::Message {
-            name: loop_name,
-            text,
-        } => {
-            let loop_name = name(loop_name)?;
-            loops.message(&loop_name, &by()?, text).map_err(fail)?;
-            Some(format!("told {loop_name}\n"))
         }
         LoopAction::Token {
             name: loop_name,
@@ -289,33 +235,69 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             return token(&loops, workspace, &loop_name, webhook.as_deref(), plan.json)
                 .map(Done::Text);
         }
-        LoopAction::Accept {
+        LoopAction::Run {
             name: loop_name,
+            method: Some(method),
+            inputs,
+        } => {
+            // A person's run of a method runs here, at their terminal.
+            let loop_name = name(loop_name)?;
+            let result = loops
+                .person_run(
+                    &loop_name,
+                    method,
+                    inputs.clone(),
+                    &crate::person::actor(workspace)?,
+                    now,
+                )
+                .map_err(|error| error.to_string())?;
+            crate::always_on::ring(workspace);
+            return Ok(Done::Run(Box::new(result)));
+        }
+        LoopAction::Start { name } => Some(Command::LoopStart(LoopArgs { name: name.clone() })),
+        LoopAction::Stop { name, why } => Some(Command::LoopStop(StopArgs {
+            name: name.clone(),
+            why: why.clone(),
+        })),
+        LoopAction::Run {
+            name, method: None, ..
+        } => Some(Command::LoopRunNow(LoopArgs { name: name.clone() })),
+        LoopAction::Retry { name } => Some(Command::LoopRetry(LoopArgs { name: name.clone() })),
+        LoopAction::Skip { name } => Some(Command::LoopSkip(LoopArgs { name: name.clone() })),
+        LoopAction::Message { name, text } => Some(Command::LoopMessage(MessageArgs {
+            name: name.clone(),
+            text: text.clone(),
+        })),
+        LoopAction::Accept {
+            name,
             proposal,
             authority,
-        } => {
-            let loop_name = name(loop_name)?;
-            loops
-                .accept(&loop_name, proposal, &by()?, authority.as_deref(), now)
-                .map_err(fail)?;
-            Some(format!("accepted {proposal}\n"))
-        }
+        } => Some(Command::ProposalAccept(AcceptArgs {
+            name: name.clone(),
+            proposal: proposal.clone(),
+            authority: authority.clone(),
+        })),
         LoopAction::Decline {
-            name: loop_name,
+            name,
             proposal,
             why,
-        } => {
-            let loop_name = name(loop_name)?;
-            loops
-                .decline(&loop_name, proposal, &by()?, why.as_deref(), now)
-                .map_err(fail)?;
-            Some(format!("declined {proposal}\n"))
-        }
+        } => Some(Command::ProposalDecline(DeclineArgs {
+            name: name.clone(),
+            proposal: proposal.clone(),
+            why: why.clone(),
+        })),
     };
-    crate::always_on::ring(workspace);
+    // Only an act needs its actor: a listing makes no person.
+    let said = match command {
+        Some(command) => {
+            let by = crate::person::answerers(workspace)?;
+            Some(crate::commands::execute(&command, workspace, &by, now)?.said)
+        }
+        None => None,
+    };
     let listing = listing(&loops, workspace, plan.json)?;
     Ok(Done::Text(match said {
-        Some(said) if !plan.json => format!("{said}\n{listing}"),
+        Some(said) if !plan.json => format!("{said}\n\n{listing}"),
         _ => listing,
     }))
 }
@@ -433,8 +415,13 @@ fn json<T: serde::Serialize>(view: &T) -> Result<String, String> {
 /// `--json`, else a few lines each.
 fn listing(loops: &Loops, workspace: &WorkspaceEnv, json_out: bool) -> Result<String, String> {
     let now = Utc::now();
-    let view = runx_loops::loops_view(loops, &crate::always_on::host(workspace), now)
-        .map_err(|error| error.to_string())?;
+    let view = runx_loops::loops_view(
+        loops,
+        &crate::workspace::id(workspace)?,
+        &crate::always_on::host(workspace),
+        now,
+    )
+    .map_err(|error| error.to_string())?;
     if json_out {
         return json(&view);
     }
@@ -468,8 +455,14 @@ fn show(
     json_out: bool,
 ) -> Result<String, String> {
     let now = Utc::now();
-    let view = runx_loops::loop_view(loops, name, &crate::always_on::host(workspace), now)
-        .map_err(|error| error.to_string())?;
+    let view = runx_loops::loop_view(
+        loops,
+        &crate::workspace::id(workspace)?,
+        name,
+        &crate::always_on::host(workspace),
+        now,
+    )
+    .map_err(|error| error.to_string())?;
     if json_out {
         return json(&view);
     }

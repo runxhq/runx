@@ -27,6 +27,9 @@ pub struct Trouble {
     pub loop_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed: Option<String>,
+    /// A run the host can't take on, after a person answered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     pub why: String,
     pub since: String,
 }
@@ -40,12 +43,18 @@ pub struct Host {
     pub troubles: Vec<Trouble>,
 }
 
-/// Every loop of the workspace `loops` keeps, at `now`.
+/// Every loop of the workspace `loops` keeps, `workspace` by its id, at
+/// `now`.
 ///
 /// # Errors
 ///
 /// Returns why the loops' store or a loop's record couldn't be read.
-pub fn loops_view(loops: &Loops, host: &Host, now: DateTime<Utc>) -> Result<LoopsView, LoopError> {
+pub fn loops_view(
+    loops: &Loops,
+    workspace: &str,
+    host: &Host,
+    now: DateTime<Utc>,
+) -> Result<LoopsView, LoopError> {
     let at = position(loops)?;
     let mut summaries = Vec::new();
     for name in loops.names()? {
@@ -62,6 +71,7 @@ pub fn loops_view(loops: &Loops, host: &Host, now: DateTime<Utc>) -> Result<Loop
     }
     Ok(LoopsView {
         schema: LoopsViewSchema::V1,
+        workspace: workspace.into(),
         at,
         loops: summaries,
         host: host.status.clone(),
@@ -75,6 +85,7 @@ pub fn loops_view(loops: &Loops, host: &Host, now: DateTime<Utc>) -> Result<Loop
 /// Returns that there's no such loop, or why its record couldn't be read.
 pub fn loop_view(
     loops: &Loops,
+    workspace: &str,
     name: &LoopName,
     host: &Host,
     now: DateTime<Utc>,
@@ -87,6 +98,7 @@ pub fn loop_view(
     let (file, invalid) = runs(loops, name, &state)?;
     Ok(LoopView {
         schema: LoopViewSchema::V1,
+        workspace: workspace.into(),
         at,
         summary: summary(
             loops,

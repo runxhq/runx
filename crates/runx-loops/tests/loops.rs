@@ -411,7 +411,13 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     assert_eq!(state.left_today(1_000_000, "2026-11-17"), 800_000);
 
     // Its view says both wait on the person, at the store's latest commit.
-    let view = loop_view(&loops, &asking, &off(), start + Duration::seconds(10))?;
+    let view = loop_view(
+        &loops,
+        "work",
+        &asking,
+        &off(),
+        start + Duration::seconds(10),
+    )?;
     let summary = &view.summary;
     assert_eq!(summary.state, LoopStateName::Running);
     assert_eq!(
@@ -563,7 +569,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     assert!(file()?.contains(&accepted), "{}", file()?);
     let state = loops.state(&acme)?;
     assert!(state.outdated(state.proposals.get(older).ok_or("no proposal")?));
-    let view = loop_view(&loops, &acme, &off(), now)?;
+    let view = loop_view(&loops, "work", &acme, &off(), now)?;
     assert_eq!(
         view.summary
             .proposals
@@ -633,7 +639,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         "{:?}",
         state.status
     );
-    let paused = loop_view(&loops, &acme, &off(), start + Duration::minutes(8))?.summary;
+    let paused = loop_view(&loops, "work", &acme, &off(), start + Duration::minutes(8))?.summary;
     assert_eq!(paused.state, LoopStateName::Paused);
     assert!(
         paused
@@ -706,7 +712,7 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
         "nothing starts on a file that doesn't validate"
     );
     assert!(loops.state(&acme)?.couldnt.is_some());
-    let not_ready = loop_view(&loops, &acme, &off(), start + Duration::minutes(1))?.summary;
+    let not_ready = loop_view(&loops, "work", &acme, &off(), start + Duration::minutes(1))?.summary;
     assert_eq!(not_ready.state, LoopStateName::NotReady);
     assert!(
         not_ready
@@ -961,6 +967,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 workspace: root.to_path_buf(),
                 loop_name: Some("acme".to_owned()),
                 feed: Some("example/mail/inbox".to_owned()),
+                run: None,
                 why: "the same feed".to_owned(),
                 since: "2026-11-17T00:00:00Z".to_owned(),
             },
@@ -968,13 +975,14 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 workspace: root.to_path_buf(),
                 loop_name: Some("acme".to_owned()),
                 feed: None,
+                run: None,
                 why: "its runner is gone".to_owned(),
                 since: "2026-11-17T00:00:00Z".to_owned(),
             },
         ],
         ..off()
     };
-    let view = loop_view(&loops, &acme, &host, Utc::now())?;
+    let view = loop_view(&loops, "work", &acme, &host, Utc::now())?;
     assert_eq!(
         view.summary
             .failing

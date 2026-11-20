@@ -43,7 +43,7 @@ pub fn today_part(
     now: DateTime<Utc>,
 ) -> Result<TodayView, LoopError> {
     let at = position(loops)?;
-    let listing = loops_view(loops, host, now)?;
+    let listing = loops_view(loops, workspace, host, now)?;
     // Which loop each open run is a run of.
     let mut runs_of: BTreeMap<String, String> = BTreeMap::new();
     let mut proposals = Vec::new();

@@ -14816,10 +14816,16 @@ export const runxSchemaArtifacts = {
       "summary": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
         "description": "The loop as its listing shows it."
+      },
+      "workspace": {
+        "description": "The workspace's id, which runx minted for it.",
+        "minLength": 1,
+        "type": "string"
       }
     },
     "required": [
       "schema",
+      "workspace",
       "at",
       "summary",
       "answered_through"
@@ -14854,10 +14860,16 @@ export const runxSchemaArtifacts = {
       },
       "schema": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopsViewSchema"
+      },
+      "workspace": {
+        "description": "The workspace's id, which runx minted for it.",
+        "minLength": 1,
+        "type": "string"
       }
     },
     "required": [
       "schema",
+      "workspace",
       "at",
       "loops",
       "host"

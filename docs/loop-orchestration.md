@@ -94,6 +94,16 @@ once its inputs are what the method takes.
 
 `runx loops` lists every loop, what waits on the person, and what's next.
 
+The always-on runx serves the same views and commands over MCP on its port,
+at `http://127.0.0.1:<port>/mcp`, to a client holding the token in
+`<home>/always-on/token`: each view a resource (`runx://today`,
+`runx://loops`, `runx://schedule`, `runx://loops/<workspace>/<loop>`,
+`runx://runs/<workspace>/<run>`), read as a fold of the records at their
+store's position and announced again when a store moves, and each command a
+tool. A client there is an agent on this machine: it reads every view and
+works turns, and what only a person gives, a loop act or a decision, it's
+refused.
+
 ## Security Gates
 
 A loop must not be able to smuggle authority through prompts, whichever host

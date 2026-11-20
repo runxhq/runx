@@ -19,8 +19,9 @@ mod types;
 
 #[cfg(feature = "mcp-http-server")]
 pub use http_server::{
-    DEFAULT_MCP_HTTP_LISTEN_ADDR, McpHttpServerSecurity, generate_mcp_http_bearer_token,
-    serve_mcp_http_server, serve_mcp_http_server_blocking,
+    DEFAULT_MCP_HTTP_LISTEN_ADDR, McpHttpServerSecurity, PlainRequest, PlainResponse, PlainRoutes,
+    PortServer, generate_mcp_http_bearer_token, serve_mcp_http_server,
+    serve_mcp_http_server_blocking, serve_port,
 };
 pub use server::{mcp_tool_result_from_run_result, serve_mcp_json_rpc};
 pub(crate) use stdio_transport::{StdioJsonRpcTransport, TransportErrorState};

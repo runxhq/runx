@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -141,6 +141,14 @@ fn workspaces(dir: &Path) -> Vec<WorkspaceLocation> {
         .unwrap_or_default()
 }
 
+/// Every workspace the always-on runx of `workspace`'s home serves.
+pub(crate) fn served(workspace: &WorkspaceEnv) -> Vec<WorkspaceEnv> {
+    workspaces(&dir(workspace))
+        .iter()
+        .filter_map(|location| WorkspaceEnv::load_located(location).ok())
+        .collect()
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let staged = path.with_extension("tmp");
     std::fs::write(&staged, bytes)
@@ -192,14 +200,21 @@ fn send(dir: &Path, word: &str) -> bool {
     let Some(serving) = read_serving(dir) else {
         return false;
     };
+    // A word counts once runx answers it: a request whose client is gone
+    // before then is never taken.
     TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
             stream.write_all(
-                format!("POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
-                    .as_bytes(),
-            )
+                format!(
+                    "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )?;
+            let mut answer = Vec::new();
+            std::io::Read::read_to_end(&mut stream, &mut answer)?;
+            Ok(answer)
         })
-        .is_ok()
+        .is_ok_and(|answer| answer.starts_with(b"HTTP/1.1 2"))
 }
 
 /// The address loop webhooks are taken at: `http://127.0.0.1:<port>`, once
@@ -387,7 +402,7 @@ struct Bell {
     off: bool,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
-    troubles: BTreeMap<(String, Option<String>, Option<String>), Trouble>,
+    troubles: BTreeMap<TroubleKey, Trouble>,
     home: PathBuf,
     /// When it last wasn't running, from and until: off, stopped or asleep.
     /// A clock's wake that came due in between is late for that.
@@ -398,6 +413,9 @@ struct Bell {
 fn trouble_line(trouble: &Trouble) -> String {
     let workspace = trouble.workspace.display();
     let since = &trouble.since;
+    if trouble.run.is_some() {
+        return format!("in {workspace} (since {since}): {}", trouble.why);
+    }
     match (&trouble.loop_name, &trouble.feed) {
         (Some(name), Some(feed)) => format!(
             "{name} in {workspace} can't read feed {feed} (since {since}): {}",
@@ -423,13 +441,47 @@ fn troubled(
     feed: Option<&Feed>,
     why: Option<String>,
 ) {
+    trouble(
+        bell,
+        Trouble {
+            workspace: workspace.to_path_buf(),
+            loop_name: name.map(ToString::to_string),
+            feed: feed.map(ToString::to_string),
+            run: None,
+            why: String::new(),
+            since: String::new(),
+        },
+        why,
+    );
+}
+
+/// Say that the host can't take run `run` of `workspace` on after a person
+/// answered it, or, with no `why`, that it could.
+fn run_troubled(bell: &Ringer, workspace: &Path, run: &str, why: Option<String>) {
+    trouble(
+        bell,
+        Trouble {
+            workspace: workspace.to_path_buf(),
+            loop_name: None,
+            feed: None,
+            run: Some(run.to_owned()),
+            why: String::new(),
+            since: String::new(),
+        },
+        why,
+    );
+}
+
+/// Hold `what`'s trouble with `why`, from when it began, or let it go.
+fn trouble(bell: &Ringer, what: Trouble, why: Option<String>) {
     let Ok(mut state) = bell.0.lock() else {
         return;
     };
     let key = (
-        workspace.display().to_string(),
-        name.map(ToString::to_string),
-        feed.map(ToString::to_string),
+        what.workspace.display().to_string(),
+        what.loop_name.clone(),
+        what.feed.clone(),
+        what.run.clone(),
     );
     let changed = match why {
         Some(why) => {
@@ -437,13 +489,7 @@ fn troubled(
                 || Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 |held| held.since.clone(),
             );
-            let trouble = Trouble {
-                workspace: workspace.to_path_buf(),
-                loop_name: key.1.clone(),
-                feed: key.2.clone(),
-                why,
-                since,
-            };
+            let trouble = Trouble { why, since, ..what };
             state.troubles.insert(key, trouble.clone()) != Some(trouble)
         }
         None => state.troubles.remove(&key).is_some(),
@@ -455,6 +501,9 @@ fn troubled(
         }
     }
 }
+
+/// A trouble by its workspace, loop, feed and run.
+type TroubleKey = (String, Option<String>, Option<String>, Option<String>);
 
 const TROUBLES: &str = "troubles.json";
 
@@ -519,14 +568,8 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
         }),
         Condvar::new(),
     ));
-    let ringer = Arc::clone(&bell);
-    let home = dir.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (bell, dir) = (Arc::clone(&ringer), home.clone());
-            std::thread::spawn(move || answer(stream, &bell, &dir));
-        }
-    });
+    let subscribers = crate::control::Subscribers::default();
+    let port = serve_port(workspace, listener, &bell, &dir, &subscribers)?;
     let binary = Binary::now();
     let mut served: BTreeMap<Key, Served> = BTreeMap::new();
     // Each feed being read, by its loop, and the word that stops it.
@@ -568,6 +611,10 @@ fn serve(workspace: &WorkspaceEnv) -> Result<String, String> {
             noted_at = Some(now);
         }
         take_ended(&mut served);
+        // A pass that ended or a ring moved a store: whoever watches a view
+        // reads it again.
+        let subscribed = subscribers.clone();
+        port.handle.spawn(async move { subscribed.changed().await });
         if off(&bell) {
             let deadline = std::time::Instant::now() + OFF_GRACE;
             while in_pass(&served) && std::time::Instant::now() < deadline {
@@ -937,77 +984,90 @@ const BODY_MOST: usize = 1 << 20;
 /// One request on the always-on runx's port: `ring` and `off` from a command
 /// here, or a webhook's payload, put in its loop's inbox before it's
 /// answered. Anything else is answered 404.
-fn answer(mut stream: TcpStream, bell: &Ringer, dir: &Path) {
-    let _ = stream.set_read_timeout(Some(StdDuration::from_secs(10)));
-    let (status, said) = match request(&stream) {
-        Ok((method, path, headers, body)) => route(&method, &path, &headers, &body, bell, dir),
-        Err(why) => (400, why),
+/// Serve the always-on's one port: runx's views and commands over MCP at
+/// `/mcp`, to a client holding the home's token, which runx knows as an
+/// agent on this machine; and its rings and loops' webhooks beside them.
+fn serve_port(
+    workspace: &WorkspaceEnv,
+    listener: TcpListener,
+    bell: &Ringer,
+    dir: &Path,
+    subscribers: &crate::control::Subscribers,
+) -> Result<runx_runtime::adapters::mcp::PortServer, String> {
+    let token = token(dir)?;
+    let (home, held) = (workspace.clone(), subscribers.clone());
+    let drives = Arc::clone(bell);
+    let drive: crate::control::Drive = Arc::new(move |workspace, executed| {
+        let Some(resume) = executed.drive else {
+            return;
+        };
+        let (workspace, bell) = (workspace.clone(), Arc::clone(&drives));
+        std::thread::spawn(move || {
+            let run = resume.run_id.clone();
+            let driven = crate::runtime::local_orchestrator(workspace.env())
+                .map_err(|error| error.to_string())
+                .and_then(|orchestrator| {
+                    orchestrator
+                        .resume(&resume)
+                        .map_err(|error| error.to_string())
+                });
+            // An answered run that can't go on is the host's trouble
+            // until one does.
+            run_troubled(
+                &bell,
+                workspace.cwd(),
+                &run,
+                driven
+                    .err()
+                    .map(|why| format!("run {run} can't go on: {why}")),
+            );
+            ring(&workspace);
+        });
+    });
+    let serve = move || {
+        Ok(crate::control::Control::new(
+            home.clone(),
+            runx_contracts::Answerers {
+                person: None,
+                agent: runx_contracts::Actor::mcp_agent(),
+            },
+            held.clone(),
+            Arc::clone(&drive),
+        ))
     };
-    let reason = match status {
-        200 => "OK",
-        202 => "Accepted",
-        204 => "No Content",
-        400 => "Bad Request",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        _ => "Internal Server Error",
-    };
-    let _ = stream.write_all(
-        format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
-            said.len()
-        )
-        .as_bytes(),
-    );
+    let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
+    let routes: runx_runtime::adapters::mcp::PlainRoutes = Arc::new(move |request| {
+        let (status, body) = route(
+            &request.method,
+            &request.path,
+            &request.headers,
+            &request.body,
+            &ringer,
+            &home_dir,
+        );
+        runx_runtime::adapters::mcp::PlainResponse { status, body }
+    });
+    runx_runtime::adapters::mcp::serve_port(listener, serve, token, routes, BODY_MOST)
+        .map_err(|error| error.to_string())
 }
 
-/// A request's method, path, headers and body, the body no longer than its
-/// Content-Length says nor than [`BODY_MOST`].
-type Request = (String, String, Vec<(String, String)>, Vec<u8>);
-
-fn request(stream: &TcpStream) -> Result<Request, String> {
-    let mut reader = BufReader::new(stream.take(64 * 1024 + BODY_MOST as u64));
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|error| format!("reading the request: {error}"))?;
-    let mut words = line.split_whitespace();
-    let (Some(method), Some(path), Some(version)) = (words.next(), words.next(), words.next())
-    else {
-        return Err("a request starts `<method> <path> HTTP/1.1`\n".to_owned());
-    };
-    if !version.starts_with("HTTP/1.") {
-        return Err("a request is HTTP/1.1\n".to_owned());
+/// The token a client on this machine reaches `/mcp` with, kept in the home
+/// for its user alone and made the first time it's needed.
+fn token(dir: &Path) -> Result<String, String> {
+    let path = dir.join("token");
+    if let Ok(token) = std::fs::read_to_string(&path) {
+        return Ok(token.trim().to_owned());
     }
-    let mut length = 0_usize;
-    let mut headers = Vec::new();
-    loop {
-        let mut header = String::new();
-        reader
-            .read_line(&mut header)
-            .map_err(|error| format!("reading the request's headers: {error}\n"))?;
-        let header = header.trim_end();
-        if header.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = header.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                length = value
-                    .trim()
-                    .parse()
-                    .map_err(|_| "its Content-Length isn't a number\n".to_owned())?;
-            }
-            headers.push((name.trim().to_owned(), value.trim().to_owned()));
-        }
-    }
-    if length > BODY_MOST {
-        return Err(format!("a request carries at most {BODY_MOST} bytes\n"));
-    }
-    let mut body = vec![0; length];
-    reader
-        .read_exact(&mut body)
-        .map_err(|error| format!("reading the request's body: {error}\n"))?;
-    Ok((method.to_owned(), path.to_owned(), headers, body))
+    let token = runx_runtime::adapters::mcp::generate_mcp_http_bearer_token()
+        .map_err(|error| error.to_string())?;
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, token.as_bytes()))
+        .map_err(|error| format!("keeping its token at {}: {error}", path.display()))?;
+    Ok(token)
 }
 
 fn route(
@@ -1079,7 +1139,7 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::sync::{Arc, Condvar, Mutex};
 
-    use super::{Bell, Ringer, Trouble, answer, away_between, trouble_line};
+    use super::{Bell, Ringer, Trouble, away_between, trouble_line};
 
     #[test]
     fn it_wasnt_running_once_its_last_note_is_older_than_any_turn_of_its_loop() {
@@ -1158,18 +1218,42 @@ mod tests {
         Ok(())
     }
 
-    /// What the always-on runx answers `request`, sent to it over the
-    /// loopback, with the home `dir` serving no workspace.
-    fn answered(request: &[u8], bell: &Ringer, dir: &std::path::Path) -> Tested<String> {
+    /// The always-on's port, served for the home `dir`, which serves no
+    /// workspace.
+    fn port(bell: &Ringer, dir: &std::path::Path) -> Tested<u16> {
+        // Only plain routes and a refused MCP call reach it: no home is read.
+        let workspace = super::WorkspaceEnv::load_located(&runx_runtime::WorkspaceLocation {
+            workspace: dir.to_path_buf(),
+            project: None,
+            receipts: None,
+        })?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
+        super::serve_port(
+            &workspace,
+            listener,
+            bell,
+            dir,
+            &crate::control::Subscribers::default(),
+        )?;
+        Ok(port)
+    }
+
+    /// What the always-on runx answers `request`, sent to its port.
+    fn answered(request: &str, port: u16) -> Tested<String> {
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-        client.write_all(request)?;
-        let (server, _) = listener.accept()?;
-        answer(server, bell, dir);
+        client.write_all(request.as_bytes())?;
         let mut said = String::new();
         client.read_to_string(&mut said)?;
         Ok(said)
+    }
+
+    /// A request to the port, closing once answered.
+    fn post(path: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     /// The bell as the requests left it: rung, and off.
@@ -1182,39 +1266,32 @@ mod tests {
     fn its_port_takes_its_bell_and_refuses_what_it_doesn_t_serve() -> Tested {
         let home = tempfile::tempdir()?;
         let bell: Ringer = Arc::new((Mutex::new(Bell::default()), Condvar::new()));
-        let ring = answered(
-            b"POST /ring HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
-            &bell,
-            home.path(),
-        )?;
+        let port = port(&bell, home.path())?;
+        let ring = answered(&post("/ring", ""), port)?;
         assert!(ring.starts_with("HTTP/1.1 204 "), "{ring}");
         assert_eq!(rung(&bell)?, (true, false));
-        answered(
-            b"POST /off HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
-            &bell,
-            home.path(),
-        )?;
+        answered(&post("/off", ""), port)?;
         assert_eq!(rung(&bell)?, (true, true));
 
-        let unknown = answered(
-            b"POST /webhook/no-such-token HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
-            &bell,
-            home.path(),
-        )?;
+        let unknown = answered(&post("/webhook/no-such-token", "{}"), port)?;
         assert!(unknown.starts_with("HTTP/1.1 404 "), "{unknown}");
         assert!(unknown.ends_with("no loop here takes requests with that token\n"));
         let big = answered(
-            format!(
-                "POST /webhook/t HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            &format!(
+                "POST /webhook/t HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 super::BODY_MOST + 1
-            )
-            .as_bytes(),
-            &bell,
-            home.path(),
+            ),
+            port,
         )?;
         assert!(big.starts_with("HTTP/1.1 400 "), "{big}");
-        let read = answered(b"GET /webhook/t HTTP/1.1\r\n\r\n", &bell, home.path())?;
+        let read = answered(
+            "GET /webhook/t HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            port,
+        )?;
         assert!(read.starts_with("HTTP/1.1 405 "), "{read}");
+        // MCP takes only a client holding the home's token.
+        let anyone = answered(&post("/mcp", "{}"), port)?;
+        assert!(anyone.starts_with("HTTP/1.1 401 "), "{anyone}");
         Ok(())
     }
 }

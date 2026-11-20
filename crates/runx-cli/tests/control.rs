@@ -1,0 +1,217 @@
+//! runx's views and commands over MCP on the always-on's port (control §6
+//! and §7): an agent on this machine, holding the home's token, reads the
+//! person's day as it changes and is refused what only a person gives.
+
+use std::fs;
+use std::path::Path;
+
+use rmcp::model::{
+    CallToolRequestParams, ReadResourceRequestParams, ResourceContents,
+    ResourceUpdatedNotificationParam, SubscribeRequestParams,
+};
+use rmcp::service::{NotificationContext, RoleClient, ServiceExt};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use serde_json::{Value, json};
+
+use crate::support::{temp_root, unsigned_runx_command_at};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Whatever the server says changed, sent on.
+struct Watching(tokio::sync::mpsc::UnboundedSender<String>);
+
+impl rmcp::ClientHandler for Watching {
+    async fn on_resource_updated(
+        &self,
+        params: ResourceUpdatedNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        let _ = self.0.send(params.uri);
+    }
+}
+
+fn runx(root: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = unsigned_runx_command_at(root);
+    command
+        .env("RUNX_CWD", root)
+        // A local model, so an unattended wake may run; no step here asks it.
+        .env("RUNX_AGENT_PROVIDER", "local")
+        .env("RUNX_AGENT_DIALECT", "chat_completions")
+        .env(
+            "RUNX_AGENT_ENDPOINT_URL",
+            "http://127.0.0.1:9/v1/chat/completions",
+        )
+        .env("RUNX_AGENT_MODEL", "local-model")
+        .env("RUNX_AGENT_AUTH_MODE", "local_none")
+        .args(args);
+    crate::support::isolate_project(&mut command);
+    command
+}
+
+fn write_asking_loop(root: &Path) -> TestResult {
+    let skill = root.join("skills/asker");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: asker\ndescription: Writes once it's approved.\n---\n\nWrites.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  write:\n    effects: ask\n    steps:\n      - id: write\n        tool: fs.write\n        inputs: {path: told.txt, contents: told}\n",
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/asking.yaml"),
+        "calls: ./skills/asker#write\nbrief: Write it.\non: [{every: 1d}]\n",
+    )?;
+    Ok(())
+}
+
+fn documents(read: &rmcp::model::ReadResourceResult) -> TestResult<Vec<Value>> {
+    read.contents
+        .iter()
+        .map(|content| match content {
+            ResourceContents::TextResourceContents { text, .. } => Ok(serde_json::from_str(text)?),
+            _ => Err("a view is text".into()),
+        })
+        .collect()
+}
+
+#[test]
+fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestResult {
+    let root = temp_root("runx-control");
+    fs::create_dir_all(&root)?;
+    write_asking_loop(&root)?;
+    let started = runx(&root, &["start", "asking"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let woken = runx(&root, &["run", "asking"]).output()?;
+    assert!(
+        woken.status.success(),
+        "{}",
+        String::from_utf8_lossy(&woken.stderr)
+    );
+    // `runx on` returns once the always-on listens.
+    let on = runx(&root, &["on", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let served = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(exercise(&root));
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    served
+}
+
+async fn exercise(root: &Path) -> TestResult {
+    // runx's HTTP client is built with no crypto provider of its own: the
+    // runtime installs ring, and so does this client.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = root.join("home/always-on");
+    let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
+    let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+            .auth_header(token),
+    );
+    let (changes, mut changed) = tokio::sync::mpsc::unbounded_channel();
+    let client = Watching(changes).serve(transport).await?;
+    // The server speaks 2025-06-18, whose subscription is resources/subscribe.
+    #[allow(deprecated)]
+    client
+        .subscribe(SubscribeRequestParams::new("runx://today"))
+        .await?;
+
+    // The person's day, read again each time a store moves, until the
+    // loop's wake waits on them.
+    let today = loop {
+        let read = client
+            .read_resource(ReadResourceRequestParams::new("runx://today"))
+            .await?;
+        let today = documents(&read)?.remove(0);
+        if today["tally"]["waiting"] == 1 {
+            break today;
+        }
+        changed
+            .recv()
+            .await
+            .ok_or("the server stopped telling what changed")?;
+    };
+    let waiting = &today["waiting"][0];
+    assert_eq!(waiting["loop"], "asking", "{today}");
+    assert_eq!(
+        waiting["requests"][0]["waited"]["request"]["kind"], "approval",
+        "{today}"
+    );
+    let workspace = waiting["workspace"]
+        .as_str()
+        .ok_or("a workspace id")?
+        .to_owned();
+    let run = waiting["run"].as_str().ok_or("a run")?.to_owned();
+
+    // The loops, one document a workspace, and the loop and its run in full.
+    let loops = documents(
+        &client
+            .read_resource(ReadResourceRequestParams::new("runx://loops"))
+            .await?,
+    )?;
+    assert_eq!(loops.len(), 1);
+    assert_eq!(loops[0]["workspace"], workspace.as_str());
+    assert_eq!(loops[0]["loops"][0]["name"], "asking");
+    assert_eq!(loops[0]["loops"][0]["waiting"], 1);
+    let looped = documents(
+        &client
+            .read_resource(ReadResourceRequestParams::new(format!(
+                "runx://loops/{workspace}/asking"
+            )))
+            .await?,
+    )?;
+    assert_eq!(looped[0]["summary"]["live"]["run"], run.as_str());
+    let ran = documents(
+        &client
+            .read_resource(ReadResourceRequestParams::new(format!(
+                "runx://runs/{workspace}/{run}"
+            )))
+            .await?,
+    )?;
+    assert_eq!(ran[0]["run"]["state"], "paused");
+
+    // An agent is refused what's a person's, by the channel, never by the
+    // command's own words.
+    let refused = client
+        .call_tool(CallToolRequestParams::new("loop_run_now").with_arguments(
+            serde_json::from_value(json!({"workspace": workspace, "loop": "asking"}))?,
+        ))
+        .await?;
+    assert_eq!(refused.is_error, Some(true), "{refused:?}");
+    assert!(
+        format!("{refused:?}").contains("a person's to give"),
+        "{refused:?}"
+    );
+    let digest = waiting["requests"][0]["waited"]["request_digest"].clone();
+    let address = waiting["requests"][0]["waited"]["address"]
+        .as_str()
+        .ok_or("an address")?
+        .to_owned();
+    let approval = client
+        .call_tool(
+            CallToolRequestParams::new("answer").with_arguments(serde_json::from_value(json!({
+                "workspace": workspace,
+                "run": run,
+                "answers": {"approvals": {address: {"request_digest": digest, "approved": true}}},
+            }))?),
+        )
+        .await?;
+    assert_eq!(approval.is_error, Some(true), "{approval:?}");
+    assert!(!root.join("told.txt").exists());
+    client.cancel().await?;
+    Ok(())
+}

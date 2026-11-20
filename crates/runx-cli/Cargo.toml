@@ -30,6 +30,9 @@ chrono = "0.4.45"
 ctrlc = "3.5.2"
 fs2.workspace = true
 ring = "0.17.14"
+# runx's views and commands as one MCP server (control §6), on the runtime's
+# pins.
+rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 # A credential typed at a terminal is read without echo.
 rpassword = "7.5.4"
 runx-contracts.workspace = true
@@ -39,10 +42,15 @@ runx-receipts.workspace = true
 runx-runtime = { workspace = true, features = ["mcp", "mcp-http-server", "agent", "store"] }
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "sync"] }
 toml_edit = { workspace = true, features = ["display"] }
 url.workspace = true
 
 [dev-dependencies]
+# A client of runx's MCP server over streamable HTTP, on the runtime's pins.
+rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
+# Its HTTP client needs the crypto provider the runtime installs.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
 # The crash tests drive a binary with crash points, and count the reads of
 # each stream it recovers; only a test build has either.

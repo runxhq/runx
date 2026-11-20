@@ -122,6 +122,167 @@ pub(crate) async fn serve_mcp_http_listener(
     }
 }
 
+/// A request on a path other than `/mcp`, read whole: its method, path,
+/// headers and body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlainRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// What a plain route answers: a status and text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlainResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// The routes beside `/mcp`, each keeping its own checks (a webhook its
+/// token). They run apart from the port's runtime, so one may block.
+pub type PlainRoutes = Arc<dyn Fn(PlainRequest) -> PlainResponse + Send + Sync>;
+
+/// A port being served on a runtime of its own. Its handle runs what its
+/// host gives it there, such as telling subscribers a view changed.
+pub struct PortServer {
+    pub handle: tokio::runtime::Handle,
+}
+
+/// Serve one port: MCP at `/mcp`, each session a fresh server `serve` makes,
+/// behind `bearer_token`; and every other path to `routes`, its body no
+/// longer than `body_most` bytes. It runs until the process ends.
+///
+/// # Errors
+///
+/// Returns why the listener or the port's runtime couldn't be taken.
+pub fn serve_port<S, F>(
+    listener: std::net::TcpListener,
+    serve: F,
+    bearer_token: String,
+    routes: PlainRoutes,
+    body_most: usize,
+) -> Result<PortServer, McpServerError>
+where
+    S: rmcp::ServerHandler,
+    F: Fn() -> Result<S, std::io::Error> + Send + Sync + 'static,
+{
+    validate_http_security(&McpHttpServerSecurity {
+        bearer_token: bearer_token.clone(),
+        allow_non_loopback: false,
+    })?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| McpServerError::new(format!("the port's listener: {error}")))?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|error| McpServerError::new(format!("the port's runtime: {error}")))?;
+    let handle = runtime.handle().clone();
+    let listener = {
+        let _entered = runtime.enter();
+        TcpListener::from_std(listener)
+            .map_err(|error| McpServerError::new(format!("the port's listener: {error}")))?
+    };
+    let mcp = BearerAuthService::new(
+        StreamableHttpService::new(
+            serve,
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default(),
+        ),
+        bearer_token,
+    );
+    std::thread::spawn(move || {
+        runtime.block_on(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (mcp, routes) = (mcp.clone(), Arc::clone(&routes));
+                let service =
+                    hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
+                        let (mut mcp, routes) = (mcp.clone(), Arc::clone(&routes));
+                        async move {
+                            let path = request.uri().path();
+                            if path == "/mcp" || path.starts_with("/mcp/") {
+                                mcp.call(request).await
+                            } else {
+                                Ok(plain(request, routes, body_most).await)
+                            }
+                        }
+                    });
+                tokio::spawn(async move {
+                    // A client's error ends its connection, never the port.
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+    });
+    Ok(PortServer { handle })
+}
+
+/// Answer a plain route: its body read whole, at most `body_most` bytes, and
+/// its route run apart from the port's runtime.
+async fn plain(
+    request: Request<hyper::body::Incoming>,
+    routes: PlainRoutes,
+    body_most: usize,
+) -> BoxHttpResponse {
+    let (parts, body) = request.into_parts();
+    let respond = |status: u16, body: String| -> BoxHttpResponse {
+        let mut response = Response::new(Full::new(Bytes::from(body)).boxed());
+        *response.status_mut() =
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if let Ok(value) = http::HeaderValue::from_str("text/plain; charset=utf-8") {
+            response
+                .headers_mut()
+                .insert(http::header::CONTENT_TYPE, value);
+        }
+        response
+    };
+    // A body said to be too large is refused before it's read.
+    let stated = parts
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
+    if stated.is_some_and(|length| length > body_most) {
+        return respond(
+            400,
+            format!("a request carries at most {body_most} bytes\n"),
+        );
+    }
+    let body = match http_body_util::Limited::new(body, body_most)
+        .collect()
+        .await
+    {
+        Ok(body) => body.to_bytes().to_vec(),
+        Err(_) => {
+            return respond(
+                400,
+                format!("a request carries at most {body_most} bytes\n"),
+            );
+        }
+    };
+    let request = PlainRequest {
+        method: parts.method.to_string(),
+        path: parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| parts.uri.path().to_owned(), ToString::to_string),
+        headers: parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
+            .collect(),
+        body,
+    };
+    match tokio::task::spawn_blocking(move || routes(request)).await {
+        Ok(answered) => respond(answered.status, answered.body),
+        Err(_) => respond(500, "the route failed\n".to_owned()),
+    }
+}
+
 type BoxHttpResponse = Response<BoxBody<Bytes, Infallible>>;
 type BoxHttpFuture =
     Pin<Box<dyn Future<Output = Result<BoxHttpResponse, Infallible>> + Send + 'static>>;

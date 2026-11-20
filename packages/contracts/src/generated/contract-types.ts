@@ -1900,6 +1900,8 @@ export type LoopsViewContract = {
   readonly host: HostStatusContract;
   readonly loops: readonly LoopSummaryContract[];
   readonly schema: LoopsViewSchemaContract;
+  /** The workspace's id, which runx minted for it. */
+  readonly workspace: string;
 };
 
 export type LoopsViewSchemaContract = "runx.loops.v1";
@@ -1920,6 +1922,8 @@ export type LoopViewContract = {
   readonly schema: LoopViewSchemaContract;
   /** The loop as its listing shows it. */
   readonly summary: LoopSummaryContract;
+  /** The workspace's id, which runx minted for it. */
+  readonly workspace: string;
 };
 
 export type LoopViewSchemaContract = "runx.loop.v1";
