@@ -308,7 +308,7 @@ pub(crate) fn recover(
     lock: impl FnOnce() -> Result<WorkspaceLock, RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let mut lock = Some(lock);
-    let mut _held = None;
+    let mut _alone = None;
     for head in store
         .tree_heads::<BundleEvent>(run_id)
         .map_err(journal_error)?
@@ -331,7 +331,7 @@ pub(crate) fn recover(
             continue;
         }
         if let Some(take) = lock.take() {
-            _held = Some(take()?);
+            _alone = Some(take()?);
         }
         let journal = Journal {
             store: Arc::clone(store),

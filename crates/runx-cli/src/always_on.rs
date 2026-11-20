@@ -1141,7 +1141,7 @@ fn driving(bell: &Ringer) -> bool {
 /// its own: a run that can't go on is the host's trouble until one does.
 fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest) {
     let bell = Arc::clone(bell);
-    let Some(held) = Driving::start(&bell) else {
+    let Some(driving) = Driving::start(&bell) else {
         log(&format!(
             "{} was answered while runx gives way: the next runx drives it on",
             resume.run_id
@@ -1149,7 +1149,7 @@ fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest)
         return;
     };
     std::thread::spawn(move || {
-        let _held = held;
+        let _driving = driving;
         let run = resume.run_id.clone();
         let driven = crate::runtime::local_orchestrator(workspace.env())
             .map_err(|error| error.to_string())
