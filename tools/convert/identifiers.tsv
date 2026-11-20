@@ -661,6 +661,11 @@ oss	holds-out-of-scope-context	1	hold	holds-out-of-scope-context	English, or a s
 oss	holds-suppressed-recipient	1	hold	holds-suppressed-recipient	English, or a skill's own word: stays	skills/cold-outreach/tests/holds-suppressed-recipient.yaml
 oss	holds-unknown-contact-policy	1	hold	holds-unknown-contact-policy	English, or a skill's own word: stays	skills/lead-qualify/tests/holds-unknown-contact-policy.yaml
 oss	holds-weak-match	1	hold	holds-weak-match	English, or a skill's own word: stays	skills/lead-enrichment/tests/holds-weak-match.yaml
+oss	holds-when-document-cannot-fill-schema	1	hold	holds-when-document-cannot-fill-schema	English, or a skill's own word: stays	skills/extract/tests/holds-when-document-cannot-fill-schema.yaml
+oss	Holding	1	hold	?	a bare word: code or prose, read in place	crates/runx-cli/tests/control.rs
+oss	runx-sim-hold	1	hold	runx-sim-hold	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
+oss	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	1	hold	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
+oss	sim_mode_holds_while_the_person_has_something_to_answer	1	hold	sim_mode_holds_while_the_person_has_something_to_answer	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
 oss	holds-work-for-a-different-bound-occurrence	1	hold	holds-work-for-a-different-bound-occurrence	English, or a skill's own word: stays	skills/attention-review/tests/holds-work-for-a-different-bound-occurrence.yaml
 oss	holds-wrong-entity	1	hold	holds-wrong-entity	English, or a skill's own word: stays	skills/lead-enrichment/tests/holds-wrong-entity.yaml
 oss	kept_closure	1	closure	kept_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/kept.rs

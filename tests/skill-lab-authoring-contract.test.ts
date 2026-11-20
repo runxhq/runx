@@ -36,7 +36,7 @@ describe("Skill Lab authoring ownership", () => {
           expect(input.paths).toEqual([path]);
           return {file_read_bundle: {files: [{path, contents, truncated: false}]}};
         },
-      }, {brief});
+      }, {brief, evidence: null, objective: "Repair the digest method.", cause: "Its output misses a field."});
       expect(source.files).toEqual([{path, lines: "1: minimum_runx: 0.12.0\n2: methods: {}\n"}]);
       expect(source.methods).toEqual(methods);
       expect(source.examples).toEqual(examples);

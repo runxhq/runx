@@ -834,7 +834,7 @@ impl ScriptSource {
 }
 
 /// Bind only values already admitted to this turn. Keep literal script
-/// inputs literal, and use the same binding semantics as a skill graph.
+/// inputs literal, and bind them as a skill's workflow does.
 fn bind_script_inputs(
     turn: &PendingRequest,
     step_id: &str,
