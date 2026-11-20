@@ -6,6 +6,7 @@ catalog:
   category: growth
 methods:
   qualify:
+    description: Qualify one enriched lead against your ICP criteria, keeping its commercial fit apart from whether it may be contacted, and reusing an assessment of the same facts made within the week.
     inputs:
       enrichment_packet:
         packet: runx/lead-enrichment.enrichment.v1
