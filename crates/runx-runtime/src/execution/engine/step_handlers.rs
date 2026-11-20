@@ -873,6 +873,7 @@ where
         implementation: start
             .as_ref()
             .map_or(&runtime_alone, |start| &start.implementation),
+        must_match: start.as_ref().is_some_and(|start| start.refusal.is_none()),
         reach,
         created_at: &runtime.options.clock.now(),
     })?;

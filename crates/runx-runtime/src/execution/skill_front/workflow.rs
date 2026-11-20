@@ -93,13 +93,18 @@ impl BoundRun {
         // A change a crash left half-applied is rolled back before the run
         // goes further.
         if host.recovers() {
-            crate::filesystem::recover(log.store(), log.run_id(), || {
-                crate::workspace_lock::WorkspaceLock::take(
-                    self.workspace.paths(),
-                    self.workspace.env(),
-                    crate::workspace_lock::LockMode::Alone,
-                )
-            })?;
+            crate::filesystem::recover(
+                log.store(),
+                log.run_id(),
+                self.workspace.paths().workspace(),
+                || {
+                    crate::workspace_lock::WorkspaceLock::take(
+                        self.workspace.paths(),
+                        self.workspace.env(),
+                        crate::workspace_lock::LockMode::Alone,
+                    )
+                },
+            )?;
         }
         let existing = log.load()?;
         let waiting = log.waiting()?;
@@ -212,14 +217,31 @@ impl BoundRun {
         let workflow = self.workflow(&workflow_inputs, run_act.as_ref(), log.run_id())?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
         match started {
-            // A continuation goes on under this runx: the route refused it
-            // already if it's stranded.
-            Some(_) => {
+            // A continuation with an act in flight runs only on the
+            // implementation the run started on, unless it's refused as it
+            // starts and runs nothing; any other goes on under this runx.
+            Some(started) => {
                 if self.overrides.host_events.is_some() {
                     return Err(invalid(
                         "a run that already started takes no host's claim: only a start carries one"
                             .to_owned(),
                     ));
+                }
+                if let Some(reason) = start
+                    .refusal
+                    .is_none()
+                    .then(|| {
+                        crate::implementation::refusal(
+                            &started.implementation,
+                            &start.implementation,
+                        )
+                    })
+                    .flatten()
+                    && log.in_flight()?
+                {
+                    return Err(invalid(format!(
+                        "run identity cannot replace its original implementation: {reason}"
+                    )));
                 }
             }
             None => log.begin_with(

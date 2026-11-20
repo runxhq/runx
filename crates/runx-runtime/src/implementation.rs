@@ -6,11 +6,12 @@
 //! worker's sources refuses a worker that reports others before the run
 //! begins, and one whose turn may be offered `script` is bound to the worker
 //! this runtime was built beside, which the script's handshake proves. A run
-//! records its implementation when it starts, as evidence of what ran it and
-//! as the pin for reuse. A resume goes on under any runx that keeps the
-//! run's store version, which the corpus of stored runs holds every build to
-//! (run-across-upgrades §1). A run that runs no JavaScript is never tied to
-//! the worker's sources.
+//! records its implementation when it starts. A resume under another goes on
+//! when the store's version is the same, which the corpus of stored runs
+//! holds every build to, except while the run has an act in flight whose end
+//! runx doesn't know: that goes on only under the implementation that started
+//! it (run-across-upgrades §1). A run that runs no JavaScript is never tied
+//! to the worker's sources.
 
 use std::collections::BTreeMap;
 
@@ -169,9 +170,44 @@ pub(crate) fn expected_worker() -> Option<&'static str> {
     option_env!("RUNX_JS_WORKER_SOURCE_DIGEST")
 }
 
+/// Why this runx can't go on with a run started under `started`, decided
+/// from its record alone: its runtime, and the worker it was built beside
+/// when the run ran JavaScript, are other than the ones that started it.
+pub(crate) fn continuing(started: &RunImplementation) -> Option<String> {
+    let current = implementation(
+        started
+            .worker
+            .as_ref()
+            .and(expected_worker())
+            .map(Into::into),
+    );
+    refusal(started, &current)
+}
+
+/// How the implementation a run started under differs from `current`, when
+/// it does: a run with an act in flight resumes only under the one that
+/// started it.
+pub(crate) fn refusal(started: &RunImplementation, current: &RunImplementation) -> Option<String> {
+    let describe = |implementation: &RunImplementation| match &implementation.worker {
+        Some(worker) => format!("runtime {}, worker {worker}", implementation.runtime),
+        None => format!("runtime {}, no worker", implementation.runtime),
+    };
+    (started != current).then(|| {
+        format!(
+            "the run was started by {} and this runx is {}; a run with an act in flight resumes only under the implementation that started it",
+            describe(started),
+            describe(current)
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use runx_contracts::RunImplementation;
+
+    use super::{implementation, refusal};
 
     mod digest {
         include!("../source_digest.rs");
@@ -239,5 +275,20 @@ mod tests {
             "a dependency's source is the binary's"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_resume_under_another_implementation_names_both() {
+        let now = implementation(Some("sha256:worker".into()));
+        assert_eq!(refusal(&now, &now), None);
+        let earlier = RunImplementation {
+            runtime: "sha256:earlier".into(),
+            worker: now.worker.clone(),
+        };
+        let refused = refusal(&earlier, &now).unwrap_or_default();
+        assert!(
+            refused.contains("runtime sha256:earlier") && refused.contains(now.runtime.as_str()),
+            "{refused}"
+        );
     }
 }

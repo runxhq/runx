@@ -65,24 +65,6 @@ const STORED: &[Stored] = &[
         first: |root, run| started_again(root, run, "script-demo"),
         ended: child_ran_once,
     },
-    Stored {
-        name: "act_claimed",
-        make: |root, run| job_killed(root, run, "before_admission"),
-        first: job_again,
-        ended: one_job,
-    },
-    Stored {
-        name: "act_admitted",
-        make: |root, run| job_killed(root, run, "after_admission"),
-        first: job_again,
-        ended: one_job,
-    },
-    Stored {
-        name: "act_sent",
-        make: |root, run| job_killed(root, run, "after_execution"),
-        first: job_again,
-        ended: one_job,
-    },
 ];
 
 /// Every run stored at this store version, resumed by this build, ends as
@@ -100,6 +82,7 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
     for stored in STORED {
         let root = temp_root(&format!("runx-corpus-{}", stored.name));
         copy_dir(&corpus.join(stored.name), &root)?;
+        private_home(&root.join("home"))?;
         let ended = finish(stored, &root)
             .map_err(|error| format!("the stored run {}: {error}", stored.name))?;
         (stored.ended)(&root, &ended).map_err(|error| {
@@ -139,6 +122,32 @@ fn take() -> TestResult {
         }
         copy_dir(&root, &at)?;
     }
+    Ok(())
+}
+
+/// Make the stored home at `home` the person's own again, as runx keeps
+/// it: git keeps no file's mode, and runx refuses a home others can read.
+#[cfg(unix)]
+fn private_home(home: &Path) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(entries) = fs::read_dir(home) else {
+        return Ok(());
+    };
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700))?;
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_dir() {
+            private_home(&path)?;
+        } else {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn private_home(_home: &Path) -> TestResult {
     Ok(())
 }
 
@@ -237,40 +246,6 @@ fn started_again(root: &Path, run: &str, skill: &str) -> TestResult<Value> {
         .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&again.stdout)))?)
 }
 
-/// The compute fixture's job, its run killed at `boundary` of its start.
-fn job_killed(root: &Path, run: &str, boundary: &str) -> TestResult {
-    crate::crash_points::compute_project(root)?;
-    let killed = job(root, run)
-        .env("RUNX_CRASH_AT", format!("{boundary}@job/0"))
-        .output()?;
-    crate::crash_points::crashed(&killed);
-    Ok(())
-}
-
-/// The compute job's run started again by its id, as a crash's recovery
-/// starts it.
-fn job_again(root: &Path, run: &str) -> TestResult<Value> {
-    let again = job(root, run).output()?;
-    Ok(serde_json::from_slice(&again.stdout)
-        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&again.stdout)))?)
-}
-
-fn job(root: &Path, run: &str) -> std::process::Command {
-    let mut command = runx(root);
-    command.args([
-        "skill",
-        "skills/compute-job#run",
-        "-i",
-        &format!("target={}", crate::crash_points::STORED_OBJECT),
-        "-i",
-        "interval_seconds=0",
-        "--run-id",
-        run,
-        "--json",
-    ]);
-    command
-}
-
 /// The most times a stored run waits.
 const MOST_WAITS: usize = 6;
 
@@ -351,13 +326,10 @@ fn resume(root: &Path, run: &str, answers: &Path) -> TestResult<Value> {
 }
 
 /// runx in the stored workspace, signing with the repository's fixture key,
-/// so no store keeps a key of its own, and holding the compute fixture's
-/// credential.
+/// so no store keeps a key of its own.
 fn runx(root: &Path) -> std::process::Command {
     let mut command = unsigned_runx_command_at(root);
-    command
-        .env("RUNX_CWD", root)
-        .env("COMPUTE_TOKEN", "local-compute-token");
+    command.env("RUNX_CWD", root);
     crate::support::apply_fixture_signing(&mut command, "corpus");
     command
 }
@@ -388,18 +360,6 @@ fn digested(_root: &Path, ended: &Value) -> TestResult {
         Ok(())
     } else {
         Err(format!("it digested to {digest}").into())
-    }
-}
-
-/// Its job started once, whatever its crash left, and it ended with that
-/// job.
-fn one_job(root: &Path, ended: &Value) -> TestResult {
-    if ended["result"]["job"]["job_ref"] != "compute://job/1" {
-        return Err(format!("it ended with {}", ended["result"]).into());
-    }
-    match crate::crash_points::provider_lines(root, "starts")?.len() {
-        1 => Ok(()),
-        starts => Err(format!("the provider started {starts} jobs").into()),
     }
 }
 

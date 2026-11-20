@@ -582,7 +582,7 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     }
     // A closed run leaves no change half-applied: once it's known to be
     // this open run's to close, never before.
-    crate::filesystem::recover(log.store(), run_id, || {
+    crate::filesystem::recover(log.store(), run_id, workspace.paths().workspace(), || {
         crate::workspace_lock::WorkspaceLock::take(
             workspace.paths(),
             workspace.env(),

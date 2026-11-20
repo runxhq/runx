@@ -302,9 +302,15 @@ pub(crate) fn applied_changes(
 /// anything else was changed since by something else, so it's left as it
 /// is and the record names it. The directories the bundle made go when
 /// they're empty.
+///
+/// A bundle is written under the workspace whose store journals it, so it
+/// rolls back under `workspace`, where that workspace is now, never where it
+/// was when the bundle began: a workspace moved or restored elsewhere rolls
+/// back its own files, and the place it was is never touched.
 pub(crate) fn recover(
     store: &Arc<KernelStore>,
     run_id: &str,
+    workspace: &Path,
     lock: impl FnOnce() -> Result<WorkspaceLock, RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let mut lock = Some(lock);
@@ -337,8 +343,13 @@ pub(crate) fn recover(
             store: Arc::clone(store),
             key: head.key.clone(),
         };
+        let root = workspace.canonicalize().map_err(|source| {
+            RuntimeError::io(
+                format!("resolving {} to roll back its changes", workspace.display()),
+                source,
+            )
+        })?;
         for (bundle, begun) in open {
-            let root = PathBuf::from(&begun.root);
             let mut left = Vec::new();
             for file in begun.files.iter().rev() {
                 let path = root.join(&file.path);
@@ -366,31 +377,37 @@ pub(crate) fn recover(
                     .map_err(journal_error)?;
                 restore_file(&begun.operation, &path, contents.as_deref(), file.mode)?;
             }
-            remove_created_directories(
-                &begun
-                    .created
-                    .iter()
-                    .map(|directory| root.join(directory))
-                    .collect::<Vec<_>>(),
-            )?;
+            // Only a directory reached through directories, never a link,
+            // is one the bundle may have made; any other is left and named.
+            let mut created = Vec::new();
+            for directory in &begun.created {
+                if reached(&root, &root.join(directory), |file_type| file_type.is_dir()) {
+                    created.push(root.join(directory));
+                } else {
+                    left.push(directory.clone());
+                }
+            }
+            remove_created_directories(&created)?;
             journal.end(bundle, Outcome::RolledBack, left)?;
         }
     }
     Ok(())
 }
 
-/// Whether `path` is still where the bundle wrote it: the bundle's root is
-/// still a directory, each directory from it down to the file is a directory
-/// and no link, and the path itself names a file or nothing, never a link, a
-/// directory, a pipe or anything else a read could follow, fail on or wait
-/// at. A path whose directory is gone lies where it was written; one whose
-/// root is gone, moved with its workspace, lies nowhere a rollback may write.
+/// Whether `path` is still where the bundle wrote it: each directory from
+/// the root down to it is a directory and no link, and the path itself names
+/// a file or nothing, never a link, a directory, a pipe or anything else a
+/// read could follow, fail on or wait at. A path whose directory is gone
+/// lies where it was written.
 fn written_there(root: &Path, path: &Path) -> bool {
+    reached(root, path, |file_type| file_type.is_file())
+}
+
+/// Whether `path` lies under `root` through directories alone, no link, and
+/// is what `leaf` says of its type, or nothing.
+fn reached(root: &Path, path: &Path, leaf: fn(std::fs::FileType) -> bool) -> bool {
     use std::path::Component;
 
-    if !root.is_dir() {
-        return false;
-    }
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
@@ -401,9 +418,9 @@ fn written_there(root: &Path, path: &Path) -> bool {
             return false;
         };
         at.push(name);
-        let leaf = components.peek().is_none();
+        let last = components.peek().is_none();
         match std::fs::symlink_metadata(&at) {
-            Ok(metadata) if leaf => return metadata.file_type().is_file(),
+            Ok(metadata) if last => return leaf(metadata.file_type()),
             Ok(metadata) if metadata.file_type().is_dir() => {}
             Ok(_) => return false,
             Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
