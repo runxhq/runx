@@ -178,3 +178,71 @@ fn a_rollback_never_follows_a_directory_turned_link_out_of_the_workspace() -> Te
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
     Ok(())
 }
+
+/// A rollback follows no link, even one that stays in the workspace: a
+/// directory swapped for a link to another in the workspace isn't the one the
+/// bundle wrote into, so what's behind it is left. And a bundle whose root is
+/// gone, its workspace moved away, is written nowhere: every file is left
+/// and named, and nothing is made where the workspace was.
+#[cfg(unix)]
+#[test]
+fn a_rollback_follows_no_link_and_writes_nowhere_its_workspace_isnt() -> TestResult {
+    let begun =
+        |root: &std::path::Path| -> Result<BTreeMap<String, String>, Box<dyn std::error::Error>> {
+            fs::write(root.join("kept.md"), "before\n")?;
+            fs::write(root.join("gone.md"), "gone\n")?;
+            let env = BTreeMap::from([
+                (RUNX_CWD_ENV.to_owned(), root.to_string_lossy().into_owned()),
+                (crate::RUNX_RUN_ID_ENV.to_owned(), "run_journal".to_owned()),
+            ]);
+            let journal = Journal::of_run(&env, root)?.ok_or("the run has a journal")?;
+            let admitted = admit_text_bundle("fs.apply_bundle", root, &bundle(), Reach::Workspace)?;
+            let snapshots = snapshot_paths(&admitted)?;
+            let created = missing_parent_directories(&admitted)?;
+            journal.begin(&admitted, &snapshots, &created)?;
+            apply_admitted_bundle(&admitted, &snapshots)?;
+            Ok(env)
+        };
+    let left = |store: &crate::kernel::store::KernelStore| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        match store.read::<BundleEvent>("run_journal")?.pop().map(|recorded| recorded.event) {
+            Some(BundleEvent::Ended(ended)) => Ok(ended.left),
+            _ => Err("the bundle didn't end".into()),
+        }
+    };
+
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let env = begun(root)?;
+    fs::create_dir(root.join("elsewhere"))?;
+    // It holds what the bundle wrote, so only the link tells it apart.
+    fs::write(root.join("elsewhere/new.md"), "new\n")?;
+    fs::remove_dir_all(root.join("made"))?;
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("made"))?;
+    let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
+    recover(&store, "run_journal", || lock(&env, root))?;
+    assert_eq!(fs::read_to_string(root.join("elsewhere/new.md"))?, "new\n");
+    assert_eq!(left(&store)?, ["made/new.md"]);
+    assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
+
+    let workspace = tempfile::tempdir()?;
+    let was = workspace.path().join("was");
+    fs::create_dir(&was)?;
+    let env = begun(&was)?;
+    let moved = workspace.path().join("moved");
+    fs::rename(&was, &moved)?;
+    let env = BTreeMap::from([
+        (
+            RUNX_CWD_ENV.to_owned(),
+            moved.to_string_lossy().into_owned(),
+        ),
+        (
+            crate::RUNX_RUN_ID_ENV.to_owned(),
+            env[crate::RUNX_RUN_ID_ENV].clone(),
+        ),
+    ]);
+    let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, &moved))?;
+    recover(&store, "run_journal", || lock(&env, &moved))?;
+    assert!(!was.exists(), "nothing was made where the workspace was");
+    assert_eq!(left(&store)?, ["made/new.md", "kept.md", "gone.md"]);
+    Ok(())
+}

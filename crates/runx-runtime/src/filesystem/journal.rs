@@ -379,34 +379,37 @@ pub(crate) fn recover(
     Ok(())
 }
 
-/// Whether `path` is still where the bundle wrote it: its directory,
-/// resolved, is in the resolved root, and the path itself names a file or
-/// nothing, never a link, a directory, a pipe or anything else a read could
-/// follow, fail on or wait at. A path whose directory is gone lies where it
-/// was written.
+/// Whether `path` is still where the bundle wrote it: the bundle's root is
+/// still a directory, each directory from it down to the file is a directory
+/// and no link, and the path itself names a file or nothing, never a link, a
+/// directory, a pipe or anything else a read could follow, fail on or wait
+/// at. A path whose directory is gone lies where it was written; one whose
+/// root is gone, moved with its workspace, lies nowhere a rollback may write.
 fn written_there(root: &Path, path: &Path) -> bool {
-    let Ok(root) = root.canonicalize() else {
+    use std::path::Component;
+
+    if !root.is_dir() {
+        return false;
+    }
+    let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
-    let mut directory = path.parent();
-    while let Some(at) = directory {
-        match at.canonicalize() {
-            Ok(resolved) => {
-                if !resolved.starts_with(&root) {
-                    return false;
-                }
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                directory = at.parent();
-            }
-            Err(_) => return false,
+    let mut at = root.to_path_buf();
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        at.push(name);
+        let leaf = components.peek().is_none();
+        match std::fs::symlink_metadata(&at) {
+            Ok(metadata) if leaf => return metadata.file_type().is_file(),
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => return false,
+            Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
         }
     }
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata.file_type().is_file(),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
+    false
 }
 
 /// The digest of what the file at `path` holds; none when there's none.
