@@ -1868,9 +1868,10 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
 }
 
 /// A run an earlier runx started is stranded: this runx says so from its
-/// record before anything moves, and refuses its answer before writing it,
-/// so nothing is delivered that no driver could take. A run this runx
-/// started isn't, and neither is one that has ended.
+/// record before anything moves, refuses its answer before writing it, so
+/// nothing is delivered that no driver could take, and refuses to start it
+/// again by its id before binding anything. A run this runx started isn't,
+/// and neither is one that has ended.
 #[test]
 fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -1925,6 +1926,31 @@ fn a_run_an_earlier_runx_started_is_stranded_and_its_answer_refused() {
         0,
         "nothing was delivered"
     );
+    // Its skill isn't even there: the refusal comes before anything binds.
+    let again = crate::execution::skill_front::bind_skill_run(
+        &crate::SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: root.path().join("skills/triage"),
+            receipt_dir: None,
+            run_id: Some("run_older".to_owned()),
+            answers: None,
+            inputs: BTreeMap::new(),
+            env: env.clone(),
+            cwd: root.path().to_path_buf(),
+            drive: crate::execution::orchestrator::DrivePolicy::default(),
+        },
+        &crate::execution::skill_front::SkillRunOverrides::default(),
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(again.contains("an earlier runx started it"), "{again}");
 
     let current = RunLog::open(Arc::clone(&store), "run_current").expect("open");
     current

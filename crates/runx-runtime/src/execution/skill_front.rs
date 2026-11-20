@@ -467,7 +467,9 @@ fn bind_pinned(
 }
 
 /// The package and closure digests run `run_id`'s record says it started
-/// under, when it has started.
+/// under, when it has started. A run started again by its id goes on only as
+/// a resume would: one an earlier runx started is refused before anything is
+/// bound, rolled back or sealed.
 fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
@@ -478,6 +480,7 @@ fn started_under(
         store,
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
+    refuse_stranded(&log)?;
     Ok(log
         .started()?
         .map(|started| (started.package_digest, started.closure_digest)))
