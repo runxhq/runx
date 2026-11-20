@@ -262,6 +262,52 @@ pub fn search(
     })
 }
 
+/// One page of the catalog of the registry `target` names, matching `query`
+/// from `cursor`, at most `limit` skills: each as the registry view shows
+/// it, before runx says where it's installed.
+///
+/// # Errors
+///
+/// Returns an error when the registry cannot be reached or read.
+pub fn catalog(
+    query: &str,
+    cursor: Option<&str>,
+    limit: usize,
+    target: &RegistryTarget,
+    env: &BTreeMap<String, String>,
+) -> Result<(Vec<runx_contracts::views::RegistrySkill>, Option<String>), ResolveError> {
+    let page = registry_client(&target.registry_url, env)?.catalog_page(query, cursor, limit)?;
+    let base = target.registry_url.trim_end_matches('/');
+    let skills = page
+        .skills
+        .into_iter()
+        .map(|listed| runx_contracts::views::RegistrySkill {
+            package: listed.skill_id,
+            name: listed.name,
+            title: listed.title,
+            description: listed.summary.or(listed.description),
+            publisher: runx_contracts::views::RegistryPublisher {
+                slug: listed.publisher.slug,
+                name: listed.publisher.display_name,
+                verified: listed.publisher.verified,
+            },
+            tier: listed.trust_tier,
+            maturity: listed.maturity_tier,
+            version: listed.version,
+            // The registry serves a mark at its own address.
+            mark_url: listed.mark.map(|mark| {
+                if mark.url.starts_with('/') {
+                    format!("{base}{}", mark.url)
+                } else {
+                    mark.url
+                }
+            }),
+            installed: Vec::new(),
+        })
+        .collect();
+    Ok((skills, page.next_cursor))
+}
+
 /// Adds connector `name` from the hosted registry at `registry_url` to the
 /// project's added connectors: `version`, or the version its content digest
 /// pins, when either is named; otherwise the newest version this runx reads,

@@ -5740,6 +5740,26 @@ export const runxSchemaArtifacts = {
         "title": "InspectionResume",
         "type": "object"
       },
+      "InstalledSkill": {
+        "additionalProperties": false,
+        "description": "A served workspace a registry skill is installed in.",
+        "properties": {
+          "version": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "version"
+        ],
+        "title": "InstalledSkill",
+        "type": "object"
+      },
       "InstanceAuthority": {
         "anyOf": [
           {
@@ -10349,6 +10369,95 @@ export const runxSchemaArtifacts = {
           "connector_operation"
         ],
         "title": "ReferenceType",
+        "type": "string"
+      },
+      "RegistryPublisher": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "slug": {
+            "description": "Its namespace: the first part of each package it publishes.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "verified": {
+            "description": "Whether the registry verified who it is.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "verified"
+        ],
+        "title": "RegistryPublisher",
+        "type": "object"
+      },
+      "RegistrySkill": {
+        "additionalProperties": false,
+        "description": "One skill the registry lists.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "installed": {
+            "description": "Each served workspace it's installed in, and the version there.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/InstalledSkill"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "mark_url": {
+            "description": "Where the registry serves its mark, a mark the registry checked.",
+            "type": "string"
+          },
+          "maturity": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MaturityTier"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "package": {
+            "description": "`<publisher>/<name>`: what `skill_install` takes, and what a loop file calls it by.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "publisher": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RegistryPublisher"
+          },
+          "tier": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier",
+            "description": "How far the registry says it vouches for the publisher. runx checks the registry's signed statement of it when it installs the skill, and `runx://skills` shows the tier as runx reads it then."
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "description": "Its current version.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "package",
+          "name",
+          "publisher",
+          "tier",
+          "version"
+        ],
+        "title": "RegistrySkill",
+        "type": "object"
+      },
+      "RegistryViewSchema": {
+        "enum": [
+          "runx.registry.v1"
+        ],
+        "title": "RegistryViewSchema",
         "type": "string"
       },
       "RequiredLease": {
@@ -17001,6 +17110,47 @@ export const runxSchemaArtifacts = {
     "type": "object",
     "x-runx-packet": true,
     "x-runx-schema": "runx.registry.search.v1"
+  } as JsonSchema,
+  "registry.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/registry/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://registry?q=&cursor=&limit=`.",
+    "properties": {
+      "next": {
+        "description": "The cursor the next page is read with, when there's more.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "q": {
+        "description": "What was searched for; empty for the registry's own order.",
+        "type": "string"
+      },
+      "registry": {
+        "description": "The registry searched, by its address.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RegistryViewSchema"
+      },
+      "skills": {
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RegistrySkill"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "registry",
+      "q",
+      "skills"
+    ],
+    "title": "RegistryView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.registry.v1"
   } as JsonSchema,
   "resolution-request.schema.json": {
     "$id": "https://schemas.runx.ai/runx/resolution-request/v1.json",

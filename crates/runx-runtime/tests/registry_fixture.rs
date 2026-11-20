@@ -660,7 +660,12 @@ fn route(request: &Request, state: &Mutex<State>, base: &str) -> Result<Response
         }
         ("GET", ["v1", "skills"]) => {
             let state = lock(state);
-            success(json!({"skills": search_skills(&state, &request.query)?}))
+            let (skills, next_cursor) = search_skills(&state, &request.query)?;
+            success(json!({
+                "skills": skills,
+                "has_more": next_cursor.is_some(),
+                "next_cursor": next_cursor,
+            }))
         }
         ("GET", ["v1", "skills", root]) => {
             let state = lock(state);
@@ -903,8 +908,13 @@ fn limit(query: &BTreeMap<String, String>) -> usize {
         .unwrap_or(20)
 }
 
-fn search_skills(state: &State, query: &BTreeMap<String, String>) -> Result<Vec<Value>, Error> {
-    Ok(state
+/// One page of the catalog, as the registry's search answers it: each
+/// skill's card, and the cursor of the next page, an offset here.
+fn search_skills(
+    state: &State,
+    query: &BTreeMap<String, String>,
+) -> Result<(Vec<Value>, Option<String>), Error> {
+    let matching = state
         .skills
         .values()
         .filter_map(|versions| versions.last())
@@ -914,12 +924,36 @@ fn search_skills(state: &State, query: &BTreeMap<String, String>) -> Result<Vec<
                 &[&record["skill_id"], &record["name"], &record["description"]],
             )
         })
-        .take(limit(query))
+        .collect::<Vec<_>>();
+    let from = query
+        .get("cursor")
+        .map(|cursor| cursor.parse::<usize>())
+        .transpose()?
+        .unwrap_or(0);
+    let until = (from + limit(query)).min(matching.len());
+    let next = (until < matching.len()).then(|| until.to_string());
+    let page = matching
+        .get(from..until)
+        .unwrap_or_default()
+        .iter()
         .map(|record| {
+            let handle = record["publisher"]["handle"].clone();
             json!({
                 "skill_id": record["skill_id"],
+                "publisher": {
+                    "id": record["publisher"]["id"],
+                    "slug": handle,
+                    "handle": format!("@{}", handle.as_str().unwrap_or_default()),
+                    "display_name": handle,
+                    "kind": "org",
+                    "verified": record["trust_tier"] != "community",
+                    "url": format!("/x/@{}", handle.as_str().unwrap_or_default()),
+                },
                 "name": record["name"],
+                "title": record["name"],
                 "description": record["description"],
+                "maturity_tier": "alpha",
+                "mark": {"source": "category", "digest": "sha256:0", "url": "/v1/marks/sha256:0"},
                 "version": record["version"],
                 "digest": record["digest"],
                 "profile_mode": if record["profile_document"].is_string() { "profiled" } else { "portable" },
@@ -931,7 +965,8 @@ fn search_skills(state: &State, query: &BTreeMap<String, String>) -> Result<Vec<
                 "run_command": record["run_command"],
             })
         })
-        .collect())
+        .collect();
+    Ok((page, next))
 }
 
 fn search_connectors(state: &State, query: &BTreeMap<String, String>) -> Vec<Value> {

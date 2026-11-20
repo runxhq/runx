@@ -1,0 +1,41 @@
+{
+  "$id": "https://schemas.runx.ai/runx/registry/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://registry?q=&cursor=&limit=`.",
+  "properties": {
+    "next": {
+      "description": "The cursor the next page is read with, when there's more.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "q": {
+      "description": "What was searched for; empty for the registry's own order.",
+      "type": "string"
+    },
+    "registry": {
+      "description": "The registry searched, by its address.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RegistryViewSchema"
+    },
+    "skills": {
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RegistrySkill"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "registry",
+    "q",
+    "skills"
+  ],
+  "title": "RegistryView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.registry.v1"
+}

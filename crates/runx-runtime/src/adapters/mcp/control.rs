@@ -210,6 +210,24 @@ pub(crate) struct ControlSession {
     control: Control,
 }
 
+/// Run a host's `work` on a thread of its own, outside the server's
+/// runtime: a view or command may block, on a store's lock or on a call to
+/// the registry, which runx's HTTP transport never makes inside a runtime.
+async fn apart<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ErrorData> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("runx-control".to_owned())
+        .spawn(move || {
+            let _ = answer.send(work());
+        })
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    answered
+        .await
+        .map_err(|_| ErrorData::internal_error("the host's work ended without an answer", None))
+}
+
 fn failed(why: String) -> ErrorData {
     ErrorData::invalid_params(why, None)
 }
@@ -279,10 +297,7 @@ impl ServerHandler for ControlSession {
             Arc::clone(&self.by),
             request.uri.clone(),
         );
-        let documents = tokio::task::spawn_blocking(move || host.read(&by, &uri))
-            .await
-            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
-            .map_err(failed)?;
+        let documents = apart(move || host.read(&by, &uri)).await?.map_err(failed)?;
         Ok(ReadResourceResponse::from(ReadResourceResult::new(
             documents
                 .into_iter()
@@ -345,9 +360,7 @@ impl ServerHandler for ControlSession {
         let (host, by) = (Arc::clone(&self.control.host), Arc::clone(&self.by));
         let arguments = request.arguments.unwrap_or_default();
         let tool = request.name.to_string();
-        let called = tokio::task::spawn_blocking(move || host.call(&by, &tool, arguments))
-            .await
-            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        let called = apart(move || host.call(&by, &tool, arguments)).await?;
         // A refusal is the tool's answer, said where the person looks, not a
         // protocol failure.
         Ok(CallToolResponse::from(match called {

@@ -14,6 +14,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as 
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
+use crate::registry_fixture::{LoopbackRegistry, Publication};
 use crate::support::{temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -177,6 +178,125 @@ fn answer(socket: &mut Socket, id: u64) -> TestResult<Value> {
     }
 }
 
+/// `runx link` to a relay of the test's own, run with `env`: the relay's
+/// socket to runx, once it dials, and the code it printed.
+fn linked(root: &Path, env: &[(String, String)]) -> TestResult<(Socket, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = format!("http://{}", listener.local_addr()?);
+    let relayed = std::thread::spawn(move || relay(&listener));
+    let linked = runx(root, &["link", &address])
+        .envs(env.iter().cloned())
+        .output()?;
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let code = String::from_utf8_lossy(&linked.stdout)
+        .split_whitespace()
+        .nth(1)
+        .ok_or("a code")?
+        .replace('-', "");
+    let socket = relayed
+        .join()
+        .map_err(|_| "the relay failed")?
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    Ok((socket, code))
+}
+
+fn code_digest(code: &str) -> String {
+    format!(
+        "sha256:{}",
+        runx_contracts::hex_lower(
+            ring::digest::digest(&ring::digest::SHA256, code.as_bytes()).as_ref()
+        )
+    )
+}
+
+/// A linked client's session `s1`, opened and initialized.
+struct Session {
+    socket: Socket,
+    client: Client,
+    next: u64,
+}
+
+impl Session {
+    /// Link a new client by `code`, and open its session.
+    fn open(mut socket: Socket, code: &str) -> TestResult<Self> {
+        let digest = code_digest(code);
+        assert_eq!(next(&mut socket)?["code"], digest.as_str());
+        let client = Client::new()?;
+        let proof = b64(ring::hmac::sign(
+            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, code.as_bytes()),
+            &client.spki,
+        )
+        .as_ref());
+        send(
+            &mut socket,
+            json!({"link": "l1", "code": digest, "name": "the test",
+            "key": b64(&client.spki), "proof": proof}),
+        )?;
+        let linked = next(&mut socket)?;
+        let id = linked["client"]
+            .as_str()
+            .ok_or_else(|| format!("linked: {linked}"))?
+            .to_owned();
+        send(&mut socket, json!({"open": "s1", "client": id}))?;
+        send(
+            &mut socket,
+            client.frame(
+                "s1",
+                "",
+                &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "the test", "version": "0"}}}),
+            )?,
+        )?;
+        answer(&mut socket, 0)?;
+        send(
+            &mut socket,
+            client.frame(
+                "s1",
+                "s1",
+                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            )?,
+        )?;
+        Ok(Self {
+            socket,
+            client,
+            next: 1,
+        })
+    }
+
+    /// What runx answers `method` with `params`, signed by the client.
+    fn request(&mut self, method: &str, params: Value) -> TestResult<Value> {
+        let id = self.next;
+        self.next += 1;
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        send(&mut self.socket, self.client.frame("s1", "s1", &message)?)?;
+        let answered = answer(&mut self.socket, id)?;
+        answered
+            .get("result")
+            .cloned()
+            .ok_or_else(|| format!("{method}: {answered}").into())
+    }
+
+    /// View `uri`'s first document.
+    fn read(&mut self, uri: &str) -> TestResult<Value> {
+        let read = self.request("resources/read", json!({"uri": uri}))?;
+        Ok(serde_json::from_str(
+            read["contents"][0]["text"]
+                .as_str()
+                .ok_or_else(|| format!("{read}"))?,
+        )?)
+    }
+
+    /// What tool `name` answers `arguments` with.
+    fn call(&mut self, name: &str, arguments: Value) -> TestResult<Value> {
+        self.request("tools/call", json!({"name": name, "arguments": arguments}))
+    }
+}
+
 #[test]
 fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> TestResult {
     let root = temp_root("runx-link");
@@ -190,38 +310,14 @@ fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> Tes
             String::from_utf8_lossy(&done.stderr)
         );
     }
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let address = format!("http://{}", listener.local_addr()?);
-    let relayed = std::thread::spawn(move || relay(&listener));
-    let linked = runx(&root, &["link", &address]).output()?;
-    let said = String::from_utf8_lossy(&linked.stdout).into_owned();
-    assert!(
-        linked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&linked.stderr)
-    );
-    let code = said
-        .split_whitespace()
-        .nth(1)
-        .ok_or("a code")?
-        .replace('-', "");
-    let exercised = relayed
-        .join()
-        .map_err(|_| "the relay failed")?
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
-        .and_then(|socket| exercise(socket, &code, &root));
+    let exercised = linked(&root, &[]).and_then(|(socket, code)| exercise(socket, &code, &root));
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     exercised
 }
 
 fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
-    let digest = format!(
-        "sha256:{}",
-        runx_contracts::hex_lower(
-            ring::digest::digest(&ring::digest::SHA256, code.as_bytes()).as_ref()
-        )
-    );
+    let digest = code_digest(code);
     let told = next(&mut socket)?;
     assert_eq!(
         told["code"],
@@ -366,5 +462,104 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     while !root.join("told.txt").exists() {
         while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
     }
+    Ok(())
+}
+
+/// A linked person browses the registry runx installs from, installs a skill
+/// into a workspace and sees it there, is refused its removal while a loop
+/// calls it, and removes it once none does.
+#[test]
+fn a_linked_person_installs_and_removes_a_registry_skill() -> TestResult {
+    let root = temp_root("runx-link-registry");
+    fs::create_dir_all(&root)?;
+    // A started loop makes the workspace one runx serves.
+    write_asking_loop(&root)?;
+    let started = runx(&root, &["start", "asking"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let registry = LoopbackRegistry::serve()?;
+    registry.publish(Publication::new(
+        "acme",
+        "1.0.0",
+        include_str!("../../../fixtures/registry/install/echo/SKILL.md"),
+        Some(include_str!(
+            "../../../fixtures/registry/install/echo/run.yaml"
+        )),
+    ))?;
+    let mut env = registry.env()?;
+    env.insert("RUNX_REGISTRY_URL".to_owned(), registry.url.clone());
+    let exercised = linked(&root, &env.into_iter().collect::<Vec<_>>())
+        .and_then(|(socket, code)| install_and_remove(Session::open(socket, &code)?, &root));
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    exercised
+}
+
+fn install_and_remove(mut session: Session, root: &Path) -> TestResult {
+    let loops = session.read("runx://loops")?;
+    let workspace = loops["workspace"].as_str().ok_or("a workspace")?.to_owned();
+
+    // The registry, as a person browses it: each skill's card, and nowhere
+    // installed yet.
+    let found = session.read("runx://registry?q=echo")?;
+    let echo = &found["skills"][0];
+    assert_eq!(echo["package"], "acme/echo", "{found}");
+    assert_eq!(echo["publisher"]["slug"], "acme", "{found}");
+    assert_eq!(echo["tier"], "community", "{found}");
+    assert_eq!(echo["maturity"], "alpha", "{found}");
+    assert_eq!(echo["version"], "1.0.0", "{found}");
+    assert!(
+        echo["mark_url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("http://127.0.0.1")),
+        "{found}"
+    );
+    assert!(echo.get("installed").is_none(), "{found}");
+
+    // Installed, verified as it's written, and shown where it is.
+    let installed = session.call(
+        "skill_install",
+        json!({"workspace": workspace, "skill": "acme/echo"}),
+    )?;
+    assert_eq!(
+        installed["structuredContent"]["said"],
+        "installed acme/echo 1.0.0, which the registry vouches for as community",
+        "{installed}"
+    );
+    let found = session.read("runx://registry?q=echo")?;
+    assert_eq!(
+        found["skills"][0]["installed"],
+        json!([{"workspace": workspace, "version": "1.0.0"}]),
+        "{found}"
+    );
+
+    // A loop calls it, so it stays.
+    fs::write(
+        root.join("loops/echoing.yaml"),
+        "calls: acme/echo#default\nbrief: Echo.\non: [{every: 1d}]\n",
+    )?;
+    let refused = session.call(
+        "skill_remove",
+        json!({"workspace": workspace, "skill": "acme/echo"}),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("echoing"), "{refused}");
+
+    // Once nothing calls it, it goes.
+    fs::remove_file(root.join("loops/echoing.yaml"))?;
+    let removed = session.call(
+        "skill_remove",
+        json!({"workspace": workspace, "skill": "acme/echo"}),
+    )?;
+    assert_eq!(
+        removed["structuredContent"]["said"], "removed acme/echo 1.0.0",
+        "{removed}"
+    );
+    assert!(!crate::support::added_skills().join("acme/echo").exists());
+    let found = session.read("runx://registry?q=echo")?;
+    assert!(found["skills"][0].get("installed").is_none(), "{found}");
     Ok(())
 }

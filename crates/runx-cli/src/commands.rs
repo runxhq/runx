@@ -30,6 +30,8 @@ pub(crate) enum Command {
     ProposalDecline(DeclineArgs),
     Answer(AnswerArgs),
     Seen(SeenArgs),
+    SkillInstall(InstallArgs),
+    SkillRemove(SkillArgs),
 }
 
 /// A loop, by its name in its workspace.
@@ -127,6 +129,23 @@ pub(crate) struct SeenArgs {
     pub through: String,
 }
 
+/// A registry skill, `<publisher>/<name>`, and the version to install when
+/// it isn't the newest this runx reads.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InstallArgs {
+    pub skill: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// A registry skill a workspace holds, `<publisher>/<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SkillArgs {
+    pub skill: String,
+}
+
 /// Each tool: its name, what it does, and the schema of its arguments.
 pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
     vec![
@@ -191,6 +210,16 @@ pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
             "Mark everything up to a time as seen.",
             SeenArgs::accepted_schema(),
         ),
+        (
+            "skill_install",
+            "Install a registry skill in a workspace, verified as it's written.",
+            InstallArgs::accepted_schema(),
+        ),
+        (
+            "skill_remove",
+            "Remove a registry skill from a workspace; refused while a loop calls it.",
+            SkillArgs::accepted_schema(),
+        ),
     ]
 }
 
@@ -221,6 +250,8 @@ impl Command {
             Self::ProposalDecline(_) => "proposal_decline",
             Self::Answer(_) => "answer",
             Self::Seen(_) => "seen",
+            Self::SkillInstall(_) => "skill_install",
+            Self::SkillRemove(_) => "skill_remove",
         }
     }
 }
@@ -352,6 +383,14 @@ pub(crate) fn execute(
             crate::seen::mark(workspace, &person()?, through)?;
             format!("seen through {through}")
         }
+        Command::SkillInstall(InstallArgs { skill, version }) => {
+            person()?;
+            install(workspace, skill, version.as_deref())?
+        }
+        Command::SkillRemove(SkillArgs { skill }) => {
+            person()?;
+            remove(workspace, &loops, skill)?
+        }
     };
     crate::always_on::ring(workspace);
     Ok(Executed {
@@ -399,6 +438,64 @@ fn answer(
     Ok(request(ResumeDocument::default(), Answerers::runx()))
 }
 
+/// Install registry skill `skill` in `workspace`, and what runx says of it.
+fn install(workspace: &WorkspaceEnv, skill: &str, version: Option<&str>) -> Result<String, String> {
+    let target = runx_runtime::registry::resolve::resolve_registry_target(None, workspace.env())
+        .map_err(|error| error.to_string())?;
+    let Some((_, _, installed)) = crate::registry::install_skill(
+        skill,
+        version,
+        None,
+        target,
+        workspace.env(),
+        workspace.cwd(),
+    )
+    .map_err(|error| error.to_string())?
+    else {
+        return Err(format!("the registry publishes no skill {skill}"));
+    };
+    let named = match &installed.version {
+        Some(version) => format!("{skill} {version}"),
+        None => skill.to_owned(),
+    };
+    let vouched = installed
+        .trust_tier
+        .map(|tier| format!(", which the registry vouches for as {}", tier.as_str()))
+        .unwrap_or_default();
+    Ok(match installed.status {
+        runx_runtime::registry::InstallStatus::Installed => format!("installed {named}{vouched}"),
+        runx_runtime::registry::InstallStatus::Unchanged => {
+            format!("{named} was installed already{vouched}")
+        }
+    })
+}
+
+/// Remove registry skill `skill` from `workspace`, unless a loop calls it.
+fn remove(workspace: &WorkspaceEnv, loops: &Loops, skill: &str) -> Result<String, String> {
+    let mut calling = Vec::new();
+    for name in loops.names().map_err(|error| error.to_string())? {
+        let state = loops.state(&name).map_err(|error| error.to_string())?;
+        if let Ok(Some(file)) = loops.file(&name, &state)
+            && runx_runtime::package_named(workspace.env(), workspace.cwd(), &file.calls.skill)
+                .is_some_and(|package| package == skill)
+        {
+            calling.push(name.to_string());
+        }
+    }
+    if !calling.is_empty() {
+        return Err(format!(
+            "{skill} is called by {}: remove those loops, or change what they call, first",
+            calling.join(", ")
+        ));
+    }
+    let removed =
+        runx_runtime::registry::remove_registry_skill(workspace.env(), workspace.cwd(), skill)?;
+    if removed.is_empty() {
+        return Err(format!("this workspace holds no {skill} from a registry"));
+    }
+    Ok(format!("removed {skill} {}", removed.join(", ")))
+}
+
 fn position(loops: &Loops) -> Result<Position, String> {
     let (store, sequence) = loops.position().map_err(|error| error.to_string())?;
     Ok(Position::from([(store, sequence)]))
@@ -430,6 +527,8 @@ pub(crate) fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Com
         "proposal_decline" => Command::ProposalDecline(args(tool, arguments)?),
         "answer" => Command::Answer(args(tool, arguments)?),
         "seen" => Command::Seen(args(tool, arguments)?),
+        "skill_install" => Command::SkillInstall(args(tool, arguments)?),
+        "skill_remove" => Command::SkillRemove(args(tool, arguments)?),
         other => return Err(format!("runx has no tool {other}")),
     })
 }

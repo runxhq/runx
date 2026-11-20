@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use runx_contracts::Answerers;
+use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
-    MemoryView, MemoryViewSchema, Position, ScheduleView, ScheduleViewSchema, SkillLoop,
-    SkillsView, SkillsViewSchema, TodayView, TodayViewSchema, UnreadMemory,
+    InstalledSkill, MemoryView, MemoryViewSchema, Position, RegistryView, RegistryViewSchema,
+    ScheduleView, ScheduleViewSchema, SkillLoop, SkillsView, SkillsViewSchema, TodayView,
+    TodayViewSchema, UnreadMemory,
 };
 use runx_loops::{LoopName, Range, loop_view, loops_view, schedule_lanes, today_part};
 use runx_runtime::WorkspaceEnv;
@@ -105,6 +107,7 @@ impl Host {
             ))?]),
             ["skills"] => Ok(vec![json(serde_json::to_value(self.skills()?))?]),
             ["memory"] => Ok(vec![json(serde_json::to_value(self.memory()?))?]),
+            ["registry"] => Ok(vec![json(serde_json::to_value(self.registry(&query)?))?]),
             ["runs", workspace, run] => {
                 let at = self.workspace(workspace)?;
                 let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
@@ -296,6 +299,53 @@ impl Host {
         Ok(view)
     }
 
+    /// One page of the registry runx installs from, for `?q=&cursor=&limit=`,
+    /// with each served workspace a skill is installed in.
+    fn registry(&self, query: &BTreeMap<String, String>) -> Result<RegistryView, String> {
+        let env = self.home.env();
+        let target = runx_runtime::registry::resolve::resolve_registry_target(None, env)
+            .map_err(|error| error.to_string())?;
+        let limit = match query.get("limit") {
+            Some(text) => text
+                .parse::<usize>()
+                .ok()
+                .filter(|limit| (1..=REGISTRY_PAGE_MOST).contains(limit))
+                .ok_or_else(|| format!("limit={text}: a count from 1 to {REGISTRY_PAGE_MOST}"))?,
+            None => REGISTRY_PAGE,
+        };
+        let q = query.get("q").cloned().unwrap_or_default();
+        let (mut skills, next) = runx_runtime::registry::resolve::catalog(
+            &q,
+            query.get("cursor").map(String::as_str),
+            limit,
+            &target,
+            env,
+        )
+        .map_err(|error| error.to_string())?;
+        for (id, workspace) in self.workspaces()? {
+            for held in
+                runx_runtime::registry::held_registry_skills(workspace.env(), workspace.cwd())?
+            {
+                if let Some(skill) = skills
+                    .iter_mut()
+                    .find(|skill| skill.package.as_str() == held.package)
+                {
+                    skill.installed.push(InstalledSkill {
+                        workspace: id.as_str().into(),
+                        version: held.version.as_str().into(),
+                    });
+                }
+            }
+        }
+        Ok(RegistryView {
+            schema: RegistryViewSchema::V1,
+            registry: target.registry_url.as_str().into(),
+            q,
+            skills,
+            next: next.and_then(NonEmptyString::new),
+        })
+    }
+
     /// Give a tool's command in the workspace its arguments name.
     fn command(
         &self,
@@ -323,6 +373,11 @@ impl Host {
         Ok(answer)
     }
 }
+
+/// How many skills a page of the registry holds, unless it asks for another
+/// count, and the most it may.
+const REGISTRY_PAGE: usize = 20;
+const REGISTRY_PAGE_MOST: usize = 50;
 
 /// The range `?from=&until=` names, by default the UTC day of `now`.
 fn range(query: &BTreeMap<String, String>, now: DateTime<Utc>) -> Result<Range, String> {
@@ -394,6 +449,11 @@ const VIEWS: &[ControlView] = &[
         uri: "runx://memory",
         name: "memory",
         description: "What runx keeps for the person: their own words, kept once they confirmed them, and what agents found, by level, with each entry's date, sources and earlier versions.",
+    },
+    ControlView {
+        uri: "runx://registry",
+        name: "registry",
+        description: "The registry runx installs from: one page of its skills for ?q=&cursor=&limit=, each with its publisher, how far the registry vouches for it, and the served workspaces it's installed in.",
     },
     ControlView {
         uri: "runx://skills",

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 mod loops;
 mod memory;
+mod registry;
 mod run;
 mod schedule;
 mod settings;
@@ -14,6 +15,7 @@ mod today;
 
 pub use loops::*;
 pub use memory::*;
+pub use registry::*;
 pub use run::*;
 pub use schedule::*;
 pub use settings::*;

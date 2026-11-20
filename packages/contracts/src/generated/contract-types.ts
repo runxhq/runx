@@ -1711,6 +1711,12 @@ export type InspectionResumeContract = {
   readonly may_pause: boolean;
 };
 
+/** A served workspace a registry skill is installed in. */
+export type InstalledSkillContract = {
+  readonly version: string;
+  readonly workspace: string;
+};
+
 /** Where the principal's authority over the provider is held. */
 export type InstanceAuthorityContract = {
   readonly grant_id: string;
@@ -3353,11 +3359,52 @@ export type ReferenceTypeContract = "thread" | "comment" | "event" | "tracking_i
 /** What `registry.inspect` reports: a skill's inspection (`runx.skill.inspect.v1`), or a connector's. */
 export type RegistryInspectionContract = SkillInspectionContract | ConnectorInspectionContract;
 
+export type RegistryPublisherContract = {
+  readonly name: string;
+  /** Its namespace: the first part of each package it publishes. */
+  readonly slug: string;
+  /** Whether the registry verified who it is. */
+  readonly verified: boolean;
+};
+
 /** What `registry.search` found for a query, in the project and the registry. */
 export type RegistrySearchPacketContract = {
   readonly hits: readonly CatalogHitContract[];
   readonly query: string;
 };
+
+/** One skill the registry lists. */
+export type RegistrySkillContract = {
+  readonly description?: string;
+  /** Each served workspace it's installed in, and the version there. */
+  readonly installed?: readonly InstalledSkillContract[];
+  /** Where the registry serves its mark, a mark the registry checked. */
+  readonly mark_url?: string;
+  readonly maturity?: MaturityTierContract;
+  readonly name: string;
+  /** `<publisher>/<name>`: what `skill_install` takes, and what a loop file calls it by. */
+  readonly package: string;
+  readonly publisher: RegistryPublisherContract;
+  /** How far the registry says it vouches for the publisher. runx checks the registry's signed statement of it when it installs the skill, and `runx://skills` shows the tier as runx reads it then. */
+  readonly tier: TrustTierContract;
+  readonly title?: string;
+  /** Its current version. */
+  readonly version: string;
+};
+
+/** `runx://registry?q=&cursor=&limit=`. */
+export type RegistryViewContract = {
+  /** The cursor the next page is read with, when there's more. */
+  readonly next?: string;
+  /** What was searched for; empty for the registry's own order. */
+  readonly q: string;
+  /** The registry searched, by its address. */
+  readonly registry: string;
+  readonly schema: RegistryViewSchemaContract;
+  readonly skills: readonly RegistrySkillContract[];
+};
+
+export type RegistryViewSchemaContract = "runx.registry.v1";
 
 /** The lease a buyer must hold to buy a paid method, such as the inbox an extension extends: only a buyer holding that lease, on the resource the method's inputs name, may buy, so the buyer hands the seller's run no bearer. It is checked before the quote and again before payment. */
 export type RequiredLeaseContract = {

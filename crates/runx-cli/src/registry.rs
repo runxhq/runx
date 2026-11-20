@@ -256,25 +256,13 @@ fn run_install(
 ) -> Result<RegistryCliOutput, RegistryCliError> {
     let source = target.source_uri();
     let registry_url = target.registry_url.clone();
-    let paths = runx_runtime::RunxPaths::resolve(env, cwd);
-    let options = InstallLocalSkillOptions {
-        destination_root: paths.added_skills(),
-        connectors_root: paths.added_connectors(),
-        expected_digest: plan.expected_digest.clone(),
-        registry_keys: runx_runtime::registry::registry_keys(env, &paths)?,
-        tier_statements: runx_runtime::registry::tier_cache(&paths),
-    };
-    let Some(Installed {
-        package: (candidate, acquisition),
-        installed: install,
-        newest_unread,
-    }) = install_skill_ref(
+    let Some((candidate, acquisition, install)) = install_skill(
         &plan.subject,
         plan.version.as_deref(),
+        plan.expected_digest.clone(),
         target,
         env,
         cwd,
-        |candidate| install_local_skill(candidate, &options),
     )?
     else {
         // No skill is published under the name; a connector may be.
@@ -284,10 +272,6 @@ fn run_install(
             }
             None => Err(connector::not_found(&plan.requested_ref())),
         };
-    };
-    let install = InstallLocalSkillResult {
-        newest_unread,
-        ..install
     };
     let requested = plan.requested_ref();
     let human = output::render_install(
@@ -313,6 +297,55 @@ fn run_install(
         },
         || human,
     )
+}
+
+/// A skill as it was fetched, how the registry served it, and what was
+/// installed.
+pub(crate) type InstalledSkill = (
+    runx_runtime::registry::InstallCandidate,
+    Option<runx_runtime::registry::AcquiredRegistrySkill>,
+    InstallLocalSkillResult,
+);
+
+/// Install skill `subject`, `version` or the newest this runx reads, into the
+/// project at `cwd` from the registry `target` names, verified as it's
+/// written: the package as fetched, how the registry served it, and what was
+/// installed. None when the registry publishes no skill under the name.
+pub(crate) fn install_skill(
+    subject: &str,
+    version: Option<&str>,
+    expected_digest: Option<String>,
+    target: RegistryTarget,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<InstalledSkill>, RegistryCliError> {
+    let paths = runx_runtime::RunxPaths::resolve(env, cwd);
+    let options = InstallLocalSkillOptions {
+        destination_root: paths.added_skills(),
+        connectors_root: paths.added_connectors(),
+        expected_digest,
+        registry_keys: runx_runtime::registry::registry_keys(env, &paths)?,
+        tier_statements: runx_runtime::registry::tier_cache(&paths),
+    };
+    let installed = install_skill_ref(subject, version, target, env, cwd, |candidate| {
+        install_local_skill(candidate, &options)
+    })?;
+    Ok(installed.map(
+        |Installed {
+             package: (candidate, acquisition),
+             installed,
+             newest_unread,
+         }| {
+            (
+                candidate,
+                acquisition,
+                InstallLocalSkillResult {
+                    newest_unread,
+                    ..installed
+                },
+            )
+        },
+    ))
 }
 
 /// Installs each signed version record a host already holds, one JSON array

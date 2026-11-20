@@ -98,7 +98,7 @@ The always-on runx serves the same views and commands over MCP on its port,
 at `http://127.0.0.1:<port>/mcp`, to a client holding the token in
 `<home>/always-on/token`: each view a resource (`runx://today`,
 `runx://loops`, `runx://schedule`, `runx://skills`, `runx://memory`,
-`runx://settings`, `runx://loops/<workspace>/<loop>`,
+`runx://registry`, `runx://settings`, `runx://loops/<workspace>/<loop>`,
 `runx://runs/<workspace>/<run>`), read as a fold of the records at their
 store's position and announced again when a store moves, and each command a
 tool. A client there is an agent on this machine: it reads every view and
@@ -119,6 +119,15 @@ loop's brief, inputs or wakes, naming the revision of the file it read (the
 loop view's `written.revision`), and is refused once the file has changed;
 `loop_remove` stops a loop and deletes its file, and its record stays. Each
 is a person's to give.
+
+`runx://registry?q=&cursor=&limit=` is one page of the registry runx installs
+from, read from it when the view is read: each skill's publisher, the tier the
+registry states for it, its maturity and current version, and the served
+workspaces it's installed in. Two tools, each a person's, act on it:
+`skill_install` installs a registry skill in a workspace, verified as `runx
+registry install` verifies it, and `skill_remove` removes one, refused while a
+loop there calls it. `runx://skills` then shows the skill as runx reads it,
+its tier from the registry's signed statement.
 
 `runx://memory` reads the entries the memory runx bundles keeps, from the
 private store each served workspace's runs write to, as a call there would

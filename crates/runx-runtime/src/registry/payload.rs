@@ -1,3 +1,4 @@
+use runx_contracts::schema::NonEmptyString;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -19,6 +20,50 @@ struct SearchEnvelope {
     #[serde(rename = "status")]
     _status: SuccessStatus,
     skills: Vec<RegistrySearchResult>,
+}
+
+#[derive(Deserialize)]
+struct CatalogEnvelope {
+    #[serde(rename = "status")]
+    _status: SuccessStatus,
+    skills: Vec<CatalogSkill>,
+    next_cursor: Option<String>,
+}
+
+/// One page of the registry's catalog, as a person browses it, and the
+/// cursor of the next when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogPage {
+    pub skills: Vec<CatalogSkill>,
+    pub next_cursor: Option<String>,
+}
+
+/// A skill as the catalog's card shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CatalogSkill {
+    pub skill_id: NonEmptyString,
+    pub name: NonEmptyString,
+    pub title: Option<String>,
+    /// The card's one line, when the skill declares one.
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub publisher: CatalogPublisher,
+    pub trust_tier: runx_contracts::TrustTier,
+    pub maturity_tier: Option<runx_contracts::maturity::MaturityTier>,
+    pub version: NonEmptyString,
+    pub mark: Option<CatalogMark>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CatalogPublisher {
+    pub slug: NonEmptyString,
+    pub display_name: NonEmptyString,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CatalogMark {
+    pub url: String,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +149,13 @@ pub(crate) fn parse_search(
     body: &str,
 ) -> Result<Vec<RegistrySearchResult>, RegistryClientError> {
     decode::<SearchEnvelope>(route, body).map(|envelope| envelope.skills)
+}
+
+pub(crate) fn parse_catalog(route: &str, body: &str) -> Result<CatalogPage, RegistryClientError> {
+    decode::<CatalogEnvelope>(route, body).map(|envelope| CatalogPage {
+        skills: envelope.skills,
+        next_cursor: envelope.next_cursor,
+    })
 }
 
 pub(crate) fn parse_read(

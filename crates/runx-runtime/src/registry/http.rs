@@ -5,8 +5,9 @@ use runx_contracts::connector::ConnectorName;
 
 use super::connector_install::RegistryConnectorVersion;
 use super::payload::{
-    VersionPage, parse_acquire, parse_connector, parse_connector_package, parse_connector_search,
-    parse_read, parse_record, parse_search, parse_versions,
+    CatalogPage, VersionPage, parse_acquire, parse_catalog, parse_connector,
+    parse_connector_package, parse_connector_search, parse_read, parse_record, parse_search,
+    parse_versions,
 };
 use super::types::{
     AcquiredRegistrySkill, RegistryConnectorDetail, RegistryConnectorSearchResult,
@@ -52,6 +53,30 @@ impl<T: Transport> RegistryClient<T> {
         query: &str,
         limit: usize,
     ) -> Result<Vec<RegistrySearchResult>, RegistryClientError> {
+        let (route, body) = self.list_skills(query, None, limit)?;
+        parse_search(&route, &body)
+    }
+
+    /// One page of the catalog matching `query`, from `cursor` when given:
+    /// each skill as the catalog's card shows it.
+    pub fn catalog_page(
+        &self,
+        query: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<CatalogPage, RegistryClientError> {
+        let (route, body) = self.list_skills(query, cursor, limit)?;
+        parse_catalog(&route, &body)
+    }
+
+    /// The registry's skills matching `query`: the route read, and its
+    /// answer's body.
+    fn list_skills(
+        &self,
+        query: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(String, String), RegistryClientError> {
         let mut url = Url::parse(&format!("{}/v1/skills", self.base_url)).map_err(|error| {
             RegistryClientError::RuntimeHttp(RuntimeHttpError::InvalidUrl(error))
         })?;
@@ -62,6 +87,9 @@ impl<T: Transport> RegistryClient<T> {
                 pairs.append_pair("q", trimmed);
             }
             pairs.append_pair("limit", &limit.to_string());
+            if let Some(cursor) = cursor {
+                pairs.append_pair("cursor", cursor);
+            }
         }
         let route = route_path(url.path(), url.query());
         let response = self.transport.send(HttpRequest {
@@ -71,7 +99,7 @@ impl<T: Transport> RegistryClient<T> {
             body: None,
         })?;
         ensure_success(&route, response.status)?;
-        parse_search(&route, &response.body)
+        Ok((route, response.body))
     }
 
     pub fn read(

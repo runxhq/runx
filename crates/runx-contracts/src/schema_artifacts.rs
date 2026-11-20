@@ -86,6 +86,7 @@ pub fn generated_schema_artifacts() -> Vec<SchemaArtifact> {
         public_packet_artifact::<crate::views::MemoryView>("memory.schema.json"),
         public_packet_artifact::<crate::views::SettingsView>("settings.schema.json"),
         public_packet_artifact::<crate::views::SkillsView>("skills.schema.json"),
+        public_packet_artifact::<crate::views::RegistryView>("registry.schema.json"),
         schema_artifact::<crate::ResumeDocument>("resume.schema.json"),
         schema_artifact::<crate::RunEventRecord>("run-event.schema.json"),
         schema_artifact::<Question>("question.schema.json"),

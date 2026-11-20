@@ -1,5 +1,6 @@
 mod bundled;
 mod connector_install;
+mod held;
 mod http;
 mod install;
 mod keys;
@@ -28,6 +29,8 @@ pub use connector_install::{
     ConnectorInstallError, InstallRegistryConnectorOptions, InstalledRegistryConnector,
     RegistryConnectorVersion, install_registry_connector,
 };
+pub(crate) use held::held_under;
+pub use held::{HeldRegistrySkill, held_registry_skills, remove_registry_skill};
 pub use http::{AcquireOptions, RegistryClient, RegistryClientError};
 pub use install::{
     InstallCandidate, InstallError, InstallLocalSkillOptions, InstallLocalSkillResult,

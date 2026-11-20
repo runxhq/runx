@@ -61,7 +61,11 @@ pub fn workspace_skills(
     let paths = RunxPaths::resolve(env, cwd);
     let mut directories = super::discover_workspace_skill_package_dirs(paths.workspace())
         .map_err(|error| error.to_string())?;
-    directories.extend(added_skill_dirs(&paths.added_skills())?);
+    directories.extend(
+        crate::registry::held_under(&paths.added_skills())?
+            .into_iter()
+            .map(|held| held.directory),
+    );
     let mut skills = Vec::new();
     let mut broken = Vec::new();
     for directory in directories {
@@ -407,30 +411,6 @@ fn mark(loaded: &LoadedSkillPackage) -> Option<String> {
         .package
         .file_text(runx_parser::mark::MARK_FILE)
         .map(str::to_owned)
-}
-
-/// Every version a registry added, at `<publisher>/<name>/<version>/`.
-fn added_skill_dirs(added: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut directories = Vec::new();
-    for publisher in children(added)? {
-        for name in children(&publisher)? {
-            for version in children(&name)? {
-                if version.join("SKILL.md").is_file() {
-                    directories.push(version);
-                }
-            }
-        }
-    }
-    Ok(directories)
-}
-
-fn children(directory: &Path) -> Result<Vec<PathBuf>, String> {
-    Ok(crate::filesystem::read_dir_sorted(directory)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|entry| entry.is_dir)
-        .map(|entry| entry.path)
-        .collect())
 }
 
 /// A directory of runx's own for one weighing, removed when it's done.
