@@ -1054,6 +1054,142 @@ fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
     assert!(log.admitted().unwrap().is_empty());
 }
 
+/// A call of step `step_id` settled by `outcome`, as a turn or a script
+/// records it.
+fn record_call(log: &RunLog, step_id: &str, index: u32, outcome: &CallOutcome) {
+    log.record_call(&CallRecord {
+        step_id,
+        attempt: 1,
+        turn: None,
+        index,
+        call_id: None,
+        target: &CallTarget::Tool {
+            tool: "fs.write".into(),
+        },
+        context: &[],
+        input: &JsonObject::new(),
+        outcome,
+        outputs: &[],
+        standing: None,
+        answers: &[],
+        cancelled: false,
+        inline_bound: None,
+        reuse: None,
+        reuse_identity: None,
+        durability: crate::kernel::store::Durability::Durable,
+        effect: Leaves::World,
+        given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
+    })
+    .unwrap();
+}
+
+fn pending(request: &ResolutionRequest) -> CallOutcome {
+    let value = serde_json::to_value(request).unwrap();
+    CallOutcome::Pending(PendingRequest {
+        id: value["id"].as_str().unwrap().to_owned(),
+        digest: request_digest(request).unwrap(),
+        value: serde_json::from_value(value).unwrap(),
+    })
+}
+
+fn persons_answer(request: &ResolutionRequest, id: &str) -> Answer {
+    Answer {
+        request_id: id.to_owned(),
+        request_digest: request_digest(request).unwrap(),
+        value: serde_json::from_value(serde_json::json!({"approved": true})).unwrap(),
+        by: runx_contracts::Actor::person_at_terminal("person".into()),
+        input_digest: None,
+        gate: None,
+    }
+}
+
+/// A question or an approval a turn's own call asks is the call's event,
+/// with no hold of the step's behind it. The asker loop's run of 20
+/// November asked three questions that way and its glance said it had
+/// waited on nobody, with two of its answers naming no request.
+#[test]
+fn a_glance_counts_what_a_call_asks_as_waiting_on_the_person() {
+    let (_root, store) = store();
+    let log = RunLog::open(Arc::clone(&store), "run_glance_1").unwrap();
+    start(&log, &JsonObject::new());
+    let glance = || glance::fold(&store, "run_glance_1").unwrap();
+
+    let first = approval("ask/1");
+    record_call(&log, "ask", 1, &pending(&first));
+    assert_eq!(
+        glance().waiting.keys().collect::<Vec<_>>(),
+        ["ask/1"],
+        "it waits on the person from when its call asked"
+    );
+    log.record_answer(&persons_answer(&first, "ask/1")).unwrap();
+    // The turn goes on and its next call asks again, with no new hold.
+    let second = approval("ask/2");
+    record_call(&log, "ask", 2, &pending(&second));
+    let asked_twice = glance();
+    assert_eq!(asked_twice.waited.len(), 1, "{asked_twice:?}");
+    assert_eq!(asked_twice.waiting.keys().collect::<Vec<_>>(), ["ask/2"]);
+    log.record_answer(&persons_answer(&second, "ask/2"))
+        .unwrap();
+
+    let answered = glance();
+    assert!(answered.waiting.is_empty(), "{answered:?}");
+    assert_eq!(answered.waited.len(), 2, "{answered:?}");
+    assert_eq!(
+        answered
+            .answers
+            .iter()
+            .map(|answer| answer.request.as_ref())
+            .collect::<Vec<_>>(),
+        [Some(&first), Some(&second)],
+        "each answer names the request it answered"
+    );
+}
+
+/// What a step waited on is over once the step's own event follows, and a
+/// call's once the call ends: neither is still the person's to answer.
+#[test]
+fn a_glance_waits_on_nothing_a_step_or_a_call_has_put_behind_it() {
+    let (_root, store) = store();
+    let log = RunLog::open(Arc::clone(&store), "run_glance_2").unwrap();
+    start(&log, &JsonObject::new());
+    let glance = || glance::fold(&store, "run_glance_2").unwrap();
+    let retry_of = |at: &str| {
+        crate::execution::engine::unsettled_retry(
+            log.address(&format!("{at}/retry")),
+            &format!("step {at}"),
+            runx_contracts::RetryResend::Unsafe,
+        )
+    };
+
+    // A step claimed before it reached the world waits on its retry until
+    // its step event says how it went.
+    log.record_claim(
+        "send",
+        1,
+        &retry_of("send"),
+        &[],
+        crate::kernel::store::Durability::Durable,
+        Leaves::World,
+    )
+    .unwrap();
+    assert_eq!(glance().waiting.len(), 1);
+    log.record_step(&step("run_glance_2", "send"), &[]).unwrap();
+    assert!(glance().waiting.is_empty(), "{:?}", glance());
+
+    // A call that asked its approval and was then refused asks no one.
+    record_call(&log, "script", 0, &pending(&approval("script/0")));
+    assert_eq!(glance().waiting.keys().collect::<Vec<_>>(), ["script/0"]);
+    record_call(
+        &log,
+        "script",
+        0,
+        &CallOutcome::Refused("its host took the write back".to_owned()),
+    );
+    let ended = glance();
+    assert!(ended.waiting.is_empty(), "{ended:?}");
+    assert!(ended.waited.is_empty(), "nobody answered it: {ended:?}");
+}
+
 #[test]
 fn a_bounded_retry_records_when_it_is_due() {
     let (_root, store) = store();

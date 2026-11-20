@@ -95,6 +95,9 @@ impl Said {
     }
 }
 
+/// A step of a run in the tree: the run's key, the step and its attempt.
+type StepAt = (String, String, u32);
+
 /// Run `run_id` of the workspace at `cwd`, at a glance.
 ///
 /// # Errors
@@ -107,11 +110,21 @@ pub fn glance(
 ) -> Result<RunGlance, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
-    let run_id = validate_run_id(run_id)?;
+    fold(&store, validate_run_id(run_id)?)
+}
+
+/// The glance of the run at `run_id` in `store`: its tree folded in commit
+/// order. What it waits on the person at is kept as the record keeps it: a
+/// step's hold names all the step waits on, a call that asks waits until
+/// its next event, and a step that ended, or a run that sealed, waits on
+/// nothing.
+pub(super) fn fold(store: &KernelStore, run_id: &str) -> Result<RunGlance, RunRecordError> {
     let mut glance = RunGlance::default();
-    // The person's requests the run waits on now, by address, with when it
-    // began waiting on each.
-    let mut open: BTreeMap<String, String> = BTreeMap::new();
+    // The person's requests the tree waits on now, by address: when it
+    // began waiting on each, and the step that asked.
+    let mut open: BTreeMap<String, (String, StepAt)> = BTreeMap::new();
+    // Each call that waits on a request, with the address it waits at.
+    let mut calls: BTreeMap<(StepAt, u32), String> = BTreeMap::new();
     // Each request the run asked, by its digest, as the blob that holds it.
     let mut asked: BTreeMap<String, String> = BTreeMap::new();
     let mut after = 0;
@@ -123,6 +136,7 @@ pub fn glance(
         after = last.sequence;
         for event in page {
             let at = event.recorded.committed_at;
+            let run = event.key;
             match event.recorded.event {
                 RunEvent::ModelCall(call) => {
                     glance.model_calls += 1;
@@ -136,14 +150,64 @@ pub fn glance(
                     }
                 }
                 RunEvent::Suspended(suspended) => {
-                    asked.extend(asks(&suspended.hold));
-                    if let Some(address) = persons(&store, &suspended.hold)? {
-                        open.entry(address).or_insert(at);
+                    let step = (run, suspended.step_id, suspended.attempt);
+                    let mut held = BTreeMap::new();
+                    calls.retain(|(of, _), _| *of != step);
+                    for ask in asks(suspended.hold) {
+                        if ask.persons && persons(store, &ask.request)? {
+                            let since = open
+                                .get(&ask.address)
+                                .map_or_else(|| at.clone(), |(since, _)| since.clone());
+                            held.insert(ask.address.clone(), (since, step.clone()));
+                        }
+                        if let Some(index) = ask.call {
+                            calls.insert((step.clone(), index), ask.address);
+                        }
+                        asked.insert(ask.digest, ask.request);
                     }
+                    open.retain(|_, (_, of)| *of != step);
+                    open.extend(held);
+                }
+                RunEvent::Call(call) => {
+                    let step = (run, call.step_id, call.attempt);
+                    let waits = match WaitingCallEvent::of(call.index, &call.outcome) {
+                        Some(WaitingCallEvent::Request {
+                            request_id,
+                            request,
+                            digest,
+                            ..
+                        }) => Some((request_id, request, digest)),
+                        Some(WaitingCallEvent::Child { .. }) => continue,
+                        None => None,
+                    };
+                    // What the call waited at before is over: it asks
+                    // something else now, or it ended.
+                    let was = match &waits {
+                        Some((address, ..)) => {
+                            calls.insert((step.clone(), call.index), address.clone())
+                        }
+                        None => calls.remove(&(step.clone(), call.index)),
+                    };
+                    if let Some(was) = was
+                        && waits.as_ref().is_none_or(|(address, ..)| *address != was)
+                    {
+                        open.remove(&was);
+                    }
+                    if let Some((address, request, digest)) = waits {
+                        if persons(store, &request)? {
+                            open.entry(address).or_insert((at, step));
+                        }
+                        asked.insert(digest, request);
+                    }
+                }
+                RunEvent::Step(ended) => {
+                    let step = (run, ended.step_id, ended.attempt);
+                    open.retain(|_, (_, of)| *of != step);
+                    calls.retain(|(of, _), _| *of != step);
                 }
                 RunEvent::Answered(answered) => {
                     let value: JsonValue = store.blob_json(&answered.value)?;
-                    if let Some(since) = open.remove(&answered.request_id) {
+                    if let Some((since, _)) = open.remove(&answered.request_id) {
                         glance.waited.push((since, at.clone()));
                     }
                     let request = asked
@@ -161,76 +225,102 @@ pub fn glance(
                     });
                 }
                 RunEvent::Sealed(sealed) => {
-                    open.clear();
-                    glance.stopped = sealed
-                        .stop
-                        .as_ref()
-                        .and_then(|stop| first_line(&stop.reason));
-                    glance.closed = sealed.closed_by.map(|by| (at, by));
+                    open.retain(|_, (_, (of, ..))| *of != run);
+                    calls.retain(|((of, ..), _), _| *of != run);
+                    // How the run itself ended: a child's end is its own.
+                    if run == run_id {
+                        glance.stopped = sealed
+                            .stop
+                            .as_ref()
+                            .and_then(|stop| first_line(&stop.reason));
+                        glance.closed = sealed.closed_by.map(|by| (at, by));
+                    }
                 }
                 _ => {}
             }
         }
     }
-    glance.waiting = open;
+    glance.waiting = open
+        .into_iter()
+        .map(|(address, (since, _))| (address, since))
+        .collect();
     Ok(glance)
 }
 
-/// Each request a hold asks, its own and its calls', by its digest, as the
-/// blob that holds it.
-fn asks(hold: &HoldEvent) -> Vec<(String, String)> {
+/// A request a hold asks: where, its digest, the blob that holds it,
+/// whether it may be the person's to answer, and the call that asked it,
+/// when a call did.
+struct Ask {
+    address: String,
+    digest: String,
+    request: String,
+    persons: bool,
+    call: Option<u32>,
+}
+
+/// Each request a hold asks, its own and its calls'. A bounded retry is the
+/// driver's to run when it's due, never the person's.
+fn asks(hold: HoldEvent) -> Vec<Ask> {
+    let own = |address, digest, request, persons| Ask {
+        address,
+        digest,
+        request,
+        persons,
+        call: None,
+    };
     match hold {
         HoldEvent::Request {
+            request_id,
             request,
             digest,
             waiting,
-            ..
-        } => std::iter::once((digest.clone(), request.clone()))
-            .chain(waiting.iter().filter_map(|call| match call {
+        } => std::iter::once(own(request_id, digest, request, true))
+            .chain(waiting.into_iter().filter_map(|call| match call {
                 WaitingCallEvent::Request {
-                    request, digest, ..
-                } => Some((digest.clone(), request.clone())),
+                    index,
+                    request_id,
+                    request,
+                    digest,
+                } => Some(Ask {
+                    address: request_id,
+                    digest,
+                    request,
+                    persons: true,
+                    call: Some(index),
+                }),
                 WaitingCallEvent::Child { .. } => None,
             }))
             .collect(),
         HoldEvent::Claimed {
-            request, digest, ..
-        }
-        | HoldEvent::Retry {
-            request, digest, ..
-        } => vec![(digest.clone(), request.clone())],
+            request_id,
+            request,
+            digest,
+            ..
+        } => vec![own(request_id, digest, request, true)],
+        HoldEvent::Retry {
+            request_id,
+            request,
+            digest,
+            ..
+        } => vec![own(request_id, digest, request, false)],
         HoldEvent::Child { .. } => Vec::new(),
     }
 }
 
-/// The address a hold waits on the person at, when it's a person's: an
-/// approval, a question, a purchase, or a claimed call's acknowledgement.
-fn persons(store: &KernelStore, hold: &HoldEvent) -> Result<Option<String>, RunRecordError> {
-    let (request_id, request) = match hold {
-        HoldEvent::Request {
-            request_id,
-            request,
-            ..
-        }
-        | HoldEvent::Claimed {
-            request_id,
-            request,
-            ..
-        } => (request_id, request),
-        HoldEvent::Retry { .. } | HoldEvent::Child { .. } => return Ok(None),
-    };
-    let request: ResolutionRequest = store.blob_json(request)?;
-    Ok(match request {
+/// Whether the request in blob `request` is the person's to answer: an
+/// approval, a question, a purchase, or a claimed act's acknowledgement.
+fn persons(store: &KernelStore, request: &str) -> Result<bool, RunRecordError> {
+    Ok(match store.blob_json::<ResolutionRequest>(request)? {
         ResolutionRequest::Input { .. }
         | ResolutionRequest::Approval { .. }
         | ResolutionRequest::Purchase { .. }
         | ResolutionRequest::Retry {
             retry_after_seconds: 0,
             ..
-        } => Some(request_id.clone()),
+        } => true,
         ResolutionRequest::Turn { .. }
         | ResolutionRequest::Retry { .. }
-        | ResolutionRequest::Wait { .. } => None,
+        | ResolutionRequest::Wait { .. } => false,
     })
 }
 
