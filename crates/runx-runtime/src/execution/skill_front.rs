@@ -626,7 +626,7 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
         historical_context: Vec::new(),
         run_authority: None,
         act: None,
-        skill_path: PathBuf::from(&started.skill_path),
+        skill_path: workspace.paths().in_workspace(&started.skill_path),
         receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
         run_id: Some(run_id.to_owned()),
         answers: None,
@@ -689,7 +689,8 @@ pub(crate) fn bind_paused_run(
             historical_context: Vec::new(),
             run_authority: None,
             act: None,
-            skill_path: PathBuf::from(&paused.skill_path),
+            skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
+                .in_workspace(&paused.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
             run_id: Some(paused.run_id),
             answers: continuation.answers.cloned(),
@@ -774,7 +775,8 @@ fn bind_sealed_run(
             historical_context: Vec::new(),
             run_authority: None,
             act: None,
-            skill_path: PathBuf::from(&sealed.skill_path),
+            skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
+                .in_workspace(&sealed.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
             run_id: Some(run_id.to_owned()),
             answers: None,

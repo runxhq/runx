@@ -173,6 +173,32 @@ fn file_path(project: &Path, digest: &str) -> PathBuf {
     project.join(KEPT_DIR).join("files").join(digest)
 }
 
+/// Where a closure keeps a package's directory: relative to the workspace
+/// the project lies in when it's inside it, by that workspace's path or its
+/// resolved one, so a workspace moved or restored elsewhere binds what its
+/// runs kept; as it is when it lies outside.
+fn recorded(project: &Path, directory: &Path) -> PathBuf {
+    let Some(workspace) = project.parent() else {
+        return directory.to_path_buf();
+    };
+    let resolved = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    [workspace, resolved.as_path()]
+        .iter()
+        .find_map(|root| directory.strip_prefix(root).ok())
+        .map_or_else(|| directory.to_path_buf(), Path::to_path_buf)
+}
+
+/// A kept directory where the workspace the project lies in is now, resolved
+/// as a binding resolves the directories it reaches.
+fn placed(project: &Path, directory: PathBuf) -> PathBuf {
+    match project.parent() {
+        Some(workspace) if directory.is_relative() => std::fs::canonicalize(workspace)
+            .unwrap_or_else(|_| workspace.to_path_buf())
+            .join(directory),
+        _ => directory,
+    }
+}
+
 /// The hex of a digest, without its `sha256:` prefix.
 fn hex(digest: &str) -> &str {
     digest.strip_prefix("sha256:").unwrap_or(digest)
@@ -239,8 +265,8 @@ fn keep(
             }
         };
         kept.push(Package {
-            directory: directory.clone(),
-            package_root: package.package_root.clone(),
+            directory: recorded(project, directory),
+            package_root: recorded(project, &package.package_root),
             profile_path: package.profile_path.clone(),
             package_digest: package.package.package_digest.clone(),
             files,
@@ -250,7 +276,7 @@ fn keep(
     }
     let record = Record {
         schema: SCHEMA.to_owned(),
-        root: root.directory.clone(),
+        root: recorded(project, &root.directory),
         packages: kept,
     };
     let bytes = serde_json::to_vec_pretty(&record).map_err(|error| {
@@ -288,7 +314,9 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
         )));
     }
     let mut packages = BTreeMap::new();
-    for kept in record.packages {
+    for mut kept in record.packages {
+        kept.directory = placed(project, kept.directory);
+        kept.package_root = placed(project, kept.package_root);
         let mut source = SkillPackageSource::default();
         for (path, digest) in &kept.files {
             let at = file_path(project, digest);
@@ -338,7 +366,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
         );
     }
     let root = packages
-        .get(&record.root)
+        .get(&placed(project, record.root))
         .cloned()
         .ok_or_else(|| invalid("it names no package at its root".to_owned()))?;
     Ok(Some(Kept {

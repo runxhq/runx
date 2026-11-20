@@ -1234,6 +1234,7 @@ export type ExecutionBoundaryObservationContract = {
 
 /** Where the skill executes from on disk. */
 export type ExecutionLocationContract = {
+  /** The skill's directory, relative to the workspace when it lies inside it, absolute otherwise. */
   readonly skill_directory: string;
   readonly tool_roots?: readonly string[];
 };

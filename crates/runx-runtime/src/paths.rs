@@ -167,6 +167,27 @@ impl RunxPaths {
         &self.project
     }
 
+    /// A path as a record keeps it: relative to the workspace when it lies
+    /// inside, as the workspace or its resolved path names it, so a
+    /// workspace moved or restored elsewhere keeps what it recorded; as
+    /// given when it lies outside. [`Self::in_workspace`] reads it back.
+    #[must_use]
+    pub fn named(&self, path: &Path) -> String {
+        let canonical =
+            std::fs::canonicalize(&self.workspace).unwrap_or_else(|_| self.workspace.clone());
+        [self.workspace.as_path(), canonical.as_path()]
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())
+            .map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |relative| match relative.to_string_lossy() {
+                    // The workspace is its own package.
+                    relative if relative.is_empty() => ".".to_owned(),
+                    relative => relative.into_owned(),
+                },
+            )
+    }
+
     /// A path the operator named: absolute as given, else within the workspace.
     #[must_use]
     pub fn in_workspace(&self, path: impl AsRef<Path>) -> PathBuf {

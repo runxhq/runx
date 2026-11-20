@@ -152,6 +152,8 @@ pub struct AgentContextProfiles {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionLocation {
+    /// The skill's directory, relative to the workspace when it lies inside
+    /// it, absolute otherwise.
     pub skill_directory: NonEmptyString,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_roots: Option<Vec<NonEmptyString>>,

@@ -240,7 +240,7 @@ impl BoundRun {
             None => log.begin_with(
                 StartRequest {
                     skill: &self.manifest.skill,
-                    skill_path: &request.skill_path.to_string_lossy(),
+                    skill_path: &self.workspace.paths().named(&request.skill_path),
                     method: &self.method.name,
                     package_digest: &self.package_digest,
                     closure_digest,

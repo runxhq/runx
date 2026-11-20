@@ -5976,6 +5976,46 @@ fn a_waiting_run_finishes_on_the_code_it_was_admitted_with()
     Ok(())
 }
 
+/// A run waiting on a person finishes after its whole workspace moves: what
+/// it recorded names its skill, its kept closure and its turn's skill within
+/// the workspace, so wherever the workspace is restored, it's the same run.
+#[test]
+fn a_waiting_run_finishes_after_its_workspace_moves() -> Result<(), Box<dyn std::error::Error>> {
+    let was = Gate::new()?;
+    let waiting = run_skill(was.request("run_moved", None))?;
+    assert_eq!(waiting.status, runx_runtime::RunStatus::NeedsAgent);
+    let temp = tempdir()?;
+    let moved = temp.path().join("restored");
+    fs::rename(was.temp.path(), &moved)?;
+    let gate = Gate {
+        temp,
+        parent: moved.join("skills/gate"),
+        child: moved.join("skills/voice"),
+        env: was.env.clone(),
+    };
+    let finished = LocalOrchestrator::default().resume(&ResumeRequest {
+        run_id: "run_moved".to_owned(),
+        answers: runx_runtime::Answers {
+            document: crate::support::bind_resume(
+                &gate.env,
+                &moved,
+                "run_moved",
+                serde_json::json!({ "approvals": { "go": true } }),
+            )?,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
+        receipt_dir: Some(moved.join("receipts")),
+        env: gate.env.clone(),
+        cwd: moved.clone(),
+        drive: Default::default(),
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    assert_eq!(finished.status, runx_runtime::RunStatus::Sealed);
+    assert_eq!(said(&finished)?, "first");
+    Ok(())
+}
+
 /// A kept file that no longer matches its digest is never run: the
 /// continuation is refused, and says how to bind from disk instead.
 #[test]

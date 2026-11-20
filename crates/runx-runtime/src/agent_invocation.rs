@@ -168,10 +168,15 @@ fn output_schema_fields(raw: &JsonObject) -> Result<BTreeMap<String, OutputField
     })
 }
 
+/// Where the skill executes from, as its workspace names it: relative to the
+/// workspace when it lies inside, so a turn asks the same thing wherever the
+/// workspace is, moved or restored, and its request names no home directory.
 fn execution_location(skill_directory: &Path, env: &BTreeMap<String, String>) -> ExecutionLocation {
     let tool_roots = parse_configured_tool_roots(env);
     ExecutionLocation {
-        skill_directory: skill_directory.to_string_lossy().into_owned().into(),
+        skill_directory: crate::RunxPaths::resolve(env, skill_directory)
+            .named(skill_directory)
+            .into(),
         tool_roots: if tool_roots.is_empty() {
             None
         } else {

@@ -4609,6 +4609,7 @@ export const runxSchemaArtifacts = {
         "description": "Where the skill executes from on disk.",
         "properties": {
           "skill_directory": {
+            "description": "The skill's directory, relative to the workspace when it lies inside it, absolute otherwise.",
             "minLength": 1,
             "type": "string"
           },

@@ -242,7 +242,8 @@ fn native_skill_resolves_bare_local_skill_and_documented_input_flags()
     let inputs = &request["invocation"]["envelope"]["inputs"];
     assert_eq!(inputs["thread_title"], "Docs bug");
     assert_eq!(inputs["severity"], "low");
-    let actual_skill_dir = PathBuf::from(
+    // It names the skill within the workspace the run ran in.
+    let actual_skill_dir = root.join(
         request["invocation"]["envelope"]["execution_location"]["skill_directory"]
             .as_str()
             .ok_or("missing skill directory")?,
@@ -517,7 +518,7 @@ fn a_package_directory_with_a_method_never_reaches_a_registry()
     let output_json = assert_json(&run()?, Some(2))?;
     assert_eq!(output_json["requests"][0]["id"], "second");
     assert_eq!(
-        needs_agent_skill_directory(&output_json)?.canonicalize()?,
+        needs_agent_skill_directory(&output_json, &project)?.canonicalize()?,
         skill_dir.canonicalize()?
     );
     assert_eq!(registry.asked(), Vec::<String>::new());
@@ -707,7 +708,7 @@ fn native_skill_resolves_trusted_registry_ref() -> Result<(), Box<dyn std::error
         ])
         .output()?;
     let output_json = assert_json(&output, Some(2))?;
-    let skill_dir = needs_agent_skill_directory(&output_json)?;
+    let skill_dir = needs_agent_skill_directory(&output_json, &root.join("project"))?;
     assert!(skill_dir.join("SKILL.md").exists());
     assert!(skill_dir.join("run.yaml").exists());
     // runx adds it to the project directory, never beside the source.
@@ -816,7 +817,7 @@ fn native_skill_resolves_registry_versions_side_by_side() -> Result<(), Box<dyn 
         let output = registry_runx_command(&root, &registry)?
             .args(["skill", reference, "--registry", &registry.url, "--json"])
             .output()?;
-        needs_agent_skill_directory(&assert_json(&output, Some(2))?)
+        needs_agent_skill_directory(&assert_json(&output, Some(2))?, &root.join("project"))
     };
 
     let v1_dir = run("acme/echo@1.0.0")?;
@@ -873,7 +874,7 @@ fn a_workflow_fetches_its_registry_steps_before_it_runs() -> Result<(), Box<dyn 
     let installed = crate::support::added_skills().join("acme/echo/1.0.0");
     let first = run()?;
     assert_eq!(
-        needs_agent_skill_directory(&first)?.canonicalize()?,
+        needs_agent_skill_directory(&first, &root.join("project"))?.canonicalize()?,
         installed.canonicalize()?
     );
 
@@ -882,7 +883,7 @@ fn a_workflow_fetches_its_registry_steps_before_it_runs() -> Result<(), Box<dyn 
     let asked = registry.asked().len();
     let second = run()?;
     assert_eq!(
-        needs_agent_skill_directory(&second)?.canonicalize()?,
+        needs_agent_skill_directory(&second, &root.join("project"))?.canonicalize()?,
         installed.canonicalize()?
     );
     assert_eq!(registry.asked().len(), asked, "{:?}", registry.asked());
@@ -1475,11 +1476,14 @@ fn publish_echo(
     Ok(registry)
 }
 
+/// The skill directory a turn's request names, as a host in `workspace`
+/// reads it: within the workspace when it lies there.
 fn needs_agent_skill_directory(
     value: &serde_json::Value,
+    workspace: &Path,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let request = pending_request_artifact(value)?;
-    Ok(PathBuf::from(
+    Ok(workspace.join(
         request["invocation"]["envelope"]["execution_location"]["skill_directory"]
             .as_str()
             .ok_or("missing skill directory")?,
