@@ -906,6 +906,7 @@ fn a_step_settles_its_effect_in_the_same_transaction() {
                 admitted_at: 0,
                 sequence: 0,
                 claim: None,
+                pinned: crate::kernel::custody::Pinned::default(),
             },
             &[],
             None,
@@ -1021,7 +1022,10 @@ fn a_retried_steps_claim_carries_the_links_of_the_claim_it_retries() {
         .unwrap();
     let second = claim();
     assert_ne!(second, first);
-    assert_eq!(entries(&store, &second, Role::Act).unwrap(), [sent.clone()]);
+    assert_eq!(
+        entries(&store, &second, Role::Act).unwrap(),
+        std::slice::from_ref(&sent)
+    );
     // A claim made where the run doesn't stand claimed carries nothing.
     log.record_request("ask", 1, &approval("ask")).unwrap();
     let fresh = claim();

@@ -822,6 +822,53 @@ fn a_financial_call_cannot_understate_its_provider_inputs_to_bypass_the_runs_lim
     );
 }
 
+/// An unsettled write is taken further only under the credential it
+/// presented: a token kept under the same name with another value now is
+/// another account as far as runx can show, so recovery holds, nothing
+/// read back or sent again, until the person reconciles it.
+#[test]
+fn a_recovery_under_another_credential_value_holds_with_nothing_sent() {
+    let mut fixture = Fixture::for_connector("fixture/forge", &["repo.write"]);
+    fixture.set_credential("fixture/forge", "token", "forge-local-token");
+    let inputs: JsonObject = serde_json::from_value(serde_json::json!({
+        "inputs": {"repository": "acme/app", "updates": [{"number": 7, "patch": {"title": "ready"}}]},
+        "idempotency_key": "credential-recovery-1",
+    }))
+    .unwrap();
+    fixture.provider.answer(Answer::TimeOut);
+    fixture
+        .run(
+            "update",
+            &inputs,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
+        .expect_err("readback is not available yet");
+    let submitted = |fixture: &Fixture| {
+        sent(fixture)
+            .iter()
+            .filter(|call| call["method"] == "PATCH")
+            .count()
+    };
+    assert_eq!(submitted(&fixture), 1);
+    let read_before = sent(&fixture).len();
+    fixture.set_credential("fixture/forge", "token", "another-accounts-token");
+    fixture.effect = OperationEffect::with_http_transport(fixture.provider.clone());
+    fixture.provider.answer(Answer::Succeed);
+    let held = fixture
+        .run(
+            "update",
+            &inputs,
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        )
+        .expect_err("held");
+    assert!(held.contains("can't show the credential"), "{held}");
+    assert_eq!(
+        sent(&fixture).len(),
+        read_before,
+        "nothing read back or sent"
+    );
+}
+
 #[test]
 fn an_oauth2_payment_transport_recovers_from_sqlite_without_repeating_the_write_or_retaining_tokens()
  {

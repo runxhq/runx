@@ -465,6 +465,15 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
                 admitted_at: recorded.head,
                 sequence: recorded.sequence,
                 claim: None,
+                pinned: super::custody::Pinned {
+                    spend: spend
+                        .as_ref()
+                        .map(|(run_id, spend_key)| super::custody::Reserved {
+                            run_id: run_id.clone(),
+                            spend_key: spend_key.clone(),
+                        }),
+                    ..super::custody::Pinned::default()
+                },
             },
             &[],
             spend_cover.as_ref(),

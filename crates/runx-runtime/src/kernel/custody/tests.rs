@@ -59,6 +59,7 @@ fn attempt(custody: &EffectCustody, number: u32) -> Attempt<'static> {
         admitted_at: custody.custody().unwrap().head,
         sequence: custody.custody().unwrap().sequence,
         claim: None,
+        pinned: Pinned::default(),
     }
 }
 

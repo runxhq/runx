@@ -34,8 +34,8 @@ use super::authority::RunAuthority;
 use super::capability::{self, Capability, CapabilityRequest};
 use super::connectors::{ConnectorScope, LoadedConnector};
 use super::custody::{Done, EffectCustody, Pending, Settled};
-use super::link::{ClaimId, Role};
 use super::instances::Instances;
+use super::link::{ClaimId, Role};
 use super::operation::call::{ApprovalText, OperationCall};
 use super::operation::hosted::HostedClient;
 use super::spend::{self, Charge, SpendError};
@@ -138,6 +138,9 @@ pub(crate) struct Admitted {
     pub usage_covers: Vec<UseCover>,
     /// What the call spends against its run's money limit.
     pub spend: Option<Spending>,
+    /// The evidence use the call's attempt takes: the one its unsettled
+    /// attempt recorded, when it recovers one.
+    pub use_key: Option<String>,
     pub target: String,
     pub request_key: Option<String>,
     /// What a person is shown, when the call is gated: one gate, bound to
@@ -746,7 +749,12 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             // What the claim's link names is read first, before anything
             // here can settle or send a prior attempt.
             if let Some(claim) = evaluation.claim {
-                linked(custody, claim, intent_digest.as_str(), evaluation.reconciliation)?;
+                linked(
+                    custody,
+                    claim,
+                    intent_digest.as_str(),
+                    evaluation.reconciliation,
+                )?;
             }
             let mut stands = custody.custody().map_err(|error| state(&error))?;
             if let Some(pending) = stands.pending.clone() {
@@ -811,8 +819,20 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             // A key means one intent (D34): an act its key finalized is done,
             // and a call of it under that key acts no further.
             let done = stands.done.filter(|_| intent.request_key_digest.is_some());
-            let use_key = custody.use_key(stands.sequence, intent_digest.as_str());
-            (stands.pending, done, Some(use_key), stands.head, stands.sequence)
+            // An unsettled attempt is recovered with the use it recorded,
+            // never one this runx would derive.
+            let use_key = stands
+                .pending
+                .as_ref()
+                .and_then(|pending| pending.pinned.use_key.clone())
+                .unwrap_or_else(|| custody.use_key(stands.sequence, intent_digest.as_str()));
+            (
+                stands.pending,
+                done,
+                Some(use_key),
+                stands.head,
+                stands.sequence,
+            )
         }
         None => (None, None, None, 0, 0),
     };
@@ -880,14 +900,23 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             None
         }
         (Some(limit), Ok(Some(charge))) => {
-            let Some(spend_key) = use_key.clone() else {
-                return Err(AdmitError::State(
-                    "a call that spends is not in custody".to_owned(),
-                ));
+            // An unsettled attempt is recovered against the reservation it
+            // recorded.
+            let reserved = pending
+                .as_ref()
+                .and_then(|pending| pending.pinned.spend.clone());
+            let (spend_run, spend_key) = match (reserved, use_key.clone()) {
+                (Some(reserved), _) => (reserved.run_id, reserved.spend_key),
+                (None, Some(use_key)) => (evaluation.run_id.to_owned(), use_key),
+                (None, None) => {
+                    return Err(AdmitError::State(
+                        "a call that spends is not in custody".to_owned(),
+                    ));
+                }
             };
             match spend::cover(
                 evaluation.store,
-                evaluation.run_id,
+                &spend_run,
                 limit,
                 &spend_key,
                 intent_digest.as_str(),
@@ -909,7 +938,7 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             Some(Spending {
                 limit,
                 charge,
-                run_id: evaluation.run_id.to_owned(),
+                run_id: spend_run,
                 spend_key,
             })
         }
@@ -993,6 +1022,7 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
         custody_sequence,
         usage_covers,
         spend,
+        use_key,
         target,
         request_key,
         approval,
@@ -1023,7 +1053,8 @@ fn linked(
     reconciliation: Option<crate::effects::Reconciliation>,
 ) -> Result<(), AdmitError> {
     let state = |error: &dyn std::fmt::Display| AdmitError::State(error.to_string());
-    let entries = super::link::entries(custody.store(), claim, Role::Act).map_err(|error| state(&error))?;
+    let entries =
+        super::link::entries(custody.store(), claim, Role::Act).map_err(|error| state(&error))?;
     let Some(entry) = entries.last() else {
         return Ok(());
     };
@@ -1042,7 +1073,10 @@ fn linked(
             ),
         ));
     }
-    let Some(followed) = custody.followed(entry.attempted).map_err(|error| state(&error))? else {
+    let Some(followed) = custody
+        .followed(entry.attempted)
+        .map_err(|error| state(&error))?
+    else {
         return Err(held(
             String::new(),
             format!(

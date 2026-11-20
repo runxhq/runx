@@ -1426,7 +1426,12 @@ impl RunLog {
                 .read_all_after::<RunEvent>(&self.0.run_id, *through)?;
             let mut held = self.version();
             for recorded in newer {
-                record.apply(&self.0.store, &self.0.run_id, recorded.event, recorded.version)?;
+                record.apply(
+                    &self.0.store,
+                    &self.0.run_id,
+                    recorded.event,
+                    recorded.version,
+                )?;
                 *through = recorded.version;
             }
             *held = *through;

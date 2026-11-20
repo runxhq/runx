@@ -36,7 +36,11 @@ fn a_claim_reads_back_each_attempt_it_linked_in_order() {
         [entry("sha256:act", 1), entry("sha256:act", 2)]
     );
     // Another claim in the same slot, at a later version, holds none of them.
-    assert!(entries(&store, &claim("run-1", 5), Role::Act).unwrap().is_empty());
+    assert!(
+        entries(&store, &claim("run-1", 5), Role::Act)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -46,8 +50,13 @@ fn a_retry_carries_what_its_predecessor_linked_and_appends_after_it() {
     let append = attempted(&store, &first, Role::Act, &entry("sha256:act", 1)).unwrap();
     store.append(vec![append]).unwrap();
     let retry = claim("run-1/calls/send@1", 4);
-    store.append(inherited(&store, &first, &retry).unwrap()).unwrap();
-    assert_eq!(entries(&store, &retry, Role::Act).unwrap(), [entry("sha256:act", 1)]);
+    store
+        .append(inherited(&store, &first, &retry).unwrap())
+        .unwrap();
+    assert_eq!(
+        entries(&store, &retry, Role::Act).unwrap(),
+        [entry("sha256:act", 1)]
+    );
     let next = attempted(&store, &retry, Role::Act, &entry("sha256:act", 3)).unwrap();
     store.append(vec![next]).unwrap();
     assert_eq!(
@@ -55,7 +64,10 @@ fn a_retry_carries_what_its_predecessor_linked_and_appends_after_it() {
         [entry("sha256:act", 1), entry("sha256:act", 3)]
     );
     // The predecessor's own link is as it was.
-    assert_eq!(entries(&store, &first, Role::Act).unwrap(), [entry("sha256:act", 1)]);
+    assert_eq!(
+        entries(&store, &first, Role::Act).unwrap(),
+        [entry("sha256:act", 1)]
+    );
 }
 
 #[test]
@@ -74,5 +86,8 @@ fn a_second_writer_at_the_same_position_is_refused() {
     let one = attempted(&store, &held, Role::Act, &entry("sha256:act", 1)).unwrap();
     let two = attempted(&store, &held, Role::Act, &entry("sha256:act", 2)).unwrap();
     store.append(vec![one]).unwrap();
-    assert!(matches!(store.append(vec![two]), Err(KernelStoreError::Conflict { .. })));
+    assert!(matches!(
+        store.append(vec![two]),
+        Err(KernelStoreError::Conflict { .. })
+    ));
 }

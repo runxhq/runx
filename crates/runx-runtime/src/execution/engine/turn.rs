@@ -2419,8 +2419,14 @@ where
         }
         stop.start();
         let mut run = || {
-            self.scope
-                .run_call_step(&step, &made.target, Vec::new(), false, &mut answering, (None, None))
+            self.scope.run_call_step(
+                &step,
+                &made.target,
+                Vec::new(),
+                false,
+                &mut answering,
+                (None, None),
+            )
         };
         let ran = match stop.caller() {
             Some(caller) => crate::interrupt::while_called(caller, run)?,

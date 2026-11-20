@@ -84,6 +84,47 @@ pub(crate) struct Acknowledgement {
     pub write_result: JsonValue,
 }
 
+/// What an attempt went with beyond its intent, which recovery acts with as
+/// recorded, never as a later runx would derive it (run-across-upgrades.md
+/// §3, "The link"): the use its sequence took, what it reserved against its
+/// run's limit, and the credential it presented.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pinned {
+    /// The evidence use its sequence takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_key: Option<String>,
+    /// What it reserved against its run's money limit: the root run whose
+    /// ledger holds it, and its key there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<Reserved>,
+    /// The keyed fingerprint of the local credential it presented, when it
+    /// presented one the home can key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+impl Pinned {
+    /// As an attempt records it: nothing when it holds nothing.
+    fn recorded(&self) -> Option<Box<Self>> {
+        (self != &Self::default()).then(|| Box::new(self.clone()))
+    }
+
+    /// As an attempt recorded it.
+    fn read(recorded: Option<Box<Self>>) -> Self {
+        recorded.map(|pinned| *pinned).unwrap_or_default()
+    }
+}
+
+/// A reservation against a run's money limit: the root run whose ledger
+/// holds it, and its key there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reserved {
+    pub run_id: String,
+    pub spend_key: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum EffectEvent {
@@ -101,6 +142,10 @@ enum EffectEvent {
         approval: Option<ApprovalRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         implementation_digest: Option<String>,
+        /// What it went with, absent for an attempt that went with nothing
+        /// more than its intent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<Box<Pinned>>,
     },
     Acknowledged {
         acknowledgement: Acknowledgement,
@@ -148,6 +193,7 @@ pub(crate) struct Pending {
     pub attempt: u32,
     pub approval: Option<ApprovalRecord>,
     pub implementation_digest: Option<String>,
+    pub pinned: Pinned,
     pub acknowledgement: Option<Acknowledgement>,
     pub readback: Option<Readback>,
     pub unknown: bool,
@@ -174,6 +220,8 @@ pub(crate) struct Attempt<'a> {
     /// The run's claim the attempt is made under, which its link names in
     /// the attempt's own batch.
     pub claim: Option<&'a ClaimId>,
+    /// What it goes with that recovery reads back as recorded.
+    pub pinned: Pinned,
 }
 
 /// How one attempt's sequence settled after it, as custody holds it.
@@ -224,6 +272,8 @@ pub(crate) struct Done {
     /// The confirmed identity the completed attempt ran under.
     pub instance_binding: String,
     pub implementation_digest: Option<String>,
+    /// What its last attempt went with.
+    pub pinned: Pinned,
     pub readback: Option<Readback>,
 }
 
@@ -316,6 +366,7 @@ impl EffectCustody {
                     attempt,
                     approval,
                     implementation_digest,
+                    pinned,
                 } => {
                     let prior = pending.take();
                     pending = Some(Pending {
@@ -328,6 +379,7 @@ impl EffectCustody {
                         attempt,
                         approval,
                         implementation_digest,
+                        pinned: Pinned::read(pinned),
                         acknowledgement: prior
                             .as_ref()
                             .and_then(|prior| prior.acknowledgement.clone()),
@@ -378,20 +430,26 @@ impl EffectCustody {
                     intent_digest,
                     instance_binding,
                     implementation_digest,
+                    pinned,
                     ..
                 } => {
                     if between {
                         readback = None;
                         between = false;
                     }
-                    attempted = Some((intent_digest, instance_binding, implementation_digest));
+                    attempted = Some((
+                        intent_digest,
+                        instance_binding,
+                        implementation_digest,
+                        Pinned::read(pinned),
+                    ));
                 }
                 EffectEvent::ReadBack { readback: answer } => readback = Some(answer),
                 EffectEvent::Rejected { .. } | EffectEvent::Finalized { .. } => between = true,
                 EffectEvent::Acknowledged { .. } | EffectEvent::Unknown { .. } => {}
             }
         }
-        let (intent_digest, instance_binding, implementation_digest) = attempted.ok_or(
+        let (intent_digest, instance_binding, implementation_digest, pinned) = attempted.ok_or(
             CustodyError::Mismatch("a finalized act has no recorded attempt"),
         )?;
         Ok(Done {
@@ -399,6 +457,7 @@ impl EffectCustody {
             intent_digest,
             instance_binding,
             implementation_digest,
+            pinned,
             readback,
         })
     }
@@ -478,6 +537,7 @@ impl EffectCustody {
                 attempt: attempt.attempt,
                 approval: attempt.approval.cloned(),
                 implementation_digest: attempt.implementation_digest.map(str::to_owned),
+                pinned: attempt.pinned.recorded(),
             },
         )?);
         match self.store.append(batch) {
@@ -573,7 +633,9 @@ impl EffectCustody {
         let mut followed: Option<Followed> = None;
         let mut after = attempted.saturating_sub(1);
         loop {
-            let page = self.store.read_after::<EffectEvent>(&self.key, after, 256)?;
+            let page = self
+                .store
+                .read_after::<EffectEvent>(&self.key, after, 256)?;
             let Some(last) = page.last() else { break };
             after = last.version;
             for recorded in page {
@@ -589,6 +651,7 @@ impl EffectCustody {
                         attempt,
                         approval,
                         implementation_digest,
+                        pinned,
                     } = recorded.event
                     else {
                         return Ok(None);
@@ -607,6 +670,7 @@ impl EffectCustody {
                             attempt,
                             approval,
                             implementation_digest,
+                            pinned: Pinned::read(pinned),
                             acknowledgement: None,
                             readback: None,
                             unknown: false,
@@ -639,7 +703,12 @@ impl EffectCustody {
     /// Link `claim` to the attempt `pending`, made under another claim: a
     /// claim that takes an attempt already in custody further binds itself
     /// to it before anything moves.
-    pub(crate) fn join(&self, claim: &ClaimId, pending: &Pending, sequence: u64) -> Result<(), CustodyError> {
+    pub(crate) fn join(
+        &self,
+        claim: &ClaimId,
+        pending: &Pending,
+        sequence: u64,
+    ) -> Result<(), CustodyError> {
         let append = super::link::attempted(
             &self.store,
             claim,

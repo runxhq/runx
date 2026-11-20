@@ -27,7 +27,9 @@ use runx_parser::WorkflowStep;
 
 use super::admission::{self, AdmissionDecision, AdmitError, Admitted, Context, Evaluation};
 use super::connectors::ConnectorScope;
-use super::custody::{Acknowledgement, ApprovalRecord, Attempt, CustodyError, EffectCustody};
+use super::custody::{
+    Acknowledgement, ApprovalRecord, Attempt, CustodyError, EffectCustody, Pinned, Reserved,
+};
 use super::instances::Instances;
 use super::spend;
 use super::store::KernelStore;
@@ -1234,6 +1236,24 @@ fn presented(
     }
 }
 
+/// Whether the account an attempt went to is shown by the credential it
+/// presented alone: a local secret or environment variable. A hosted grant,
+/// a signed-in session and a browser are checked against their principal
+/// before anything is sent.
+fn pins_its_credential(instance: &runx_contracts::ConnectorInstance) -> bool {
+    instance.placement == Placement::Local
+        && matches!(
+            instance.authority,
+            InstanceAuthority::Secret { .. } | InstanceAuthority::Environment { .. }
+        )
+}
+
+/// Whether two presented credentials are shown to be the same: both keyed,
+/// and equal. Two that can't be keyed never are.
+fn same_credential(recorded: Option<&str>, presented: Option<&str>) -> bool {
+    matches!((recorded, presented), (Some(recorded), Some(presented)) if recorded == presented)
+}
+
 /// Credential comparison uses exactly the same local credential material as
 /// execution. Opaque sessions and unkeyed homes provide no identity proof.
 fn presented_locally(
@@ -1407,6 +1427,27 @@ pub(crate) fn execute(
     // A key means one intent (D34): an act its key finalized is done, and
     // this call returns it, acting no further.
     if let Some(done) = &context.admitted.done {
+        // Its result is the credential's it went with: one a local secret or
+        // environment variable presents now is shown to be that one first.
+        if pins_its_credential(&admitted.instance) {
+            let session = prepare(context, env, cwd, tools).map_err(|reason| {
+                failed(
+                    context,
+                    format!(
+                        "the credential the finalized attempt presented can't be read now: {reason}"
+                    ),
+                )
+            })?;
+            if !same_credential(
+                done.pinned.credential.as_deref(),
+                presented(context, &session, env, cwd).as_deref(),
+            ) {
+                return Err(failed(
+                    context,
+                    "runx can't show the credential presented now is the one the finalized attempt presented; its recorded result belongs to that one".to_owned(),
+                ));
+            }
+        }
         if done.instance_binding != instance_binding.as_str() {
             return Err(failed(
                 context,
@@ -1501,6 +1542,17 @@ pub(crate) fn execute(
     };
     let session = prepare(context, env, cwd, tools).map_err(preflight)?;
     let credential = presented(context, &session, env, cwd);
+    // An unsettled attempt is taken further only under the credential it
+    // presented, which a local secret or environment variable shows by its
+    // keyed fingerprint: two that can't be keyed are never the same.
+    if let Some(pending) = &context.admitted.pending
+        && pins_its_credential(&admitted.instance)
+        && !same_credential(pending.pinned.credential.as_deref(), credential.as_deref())
+    {
+        return Err(unknown(
+            "runx can't show the credential presented now is the one the unsettled attempt presented; reconcile it before resuming".to_owned(),
+        ));
+    }
     let read_identity = read_identity(
         &admitted.instance,
         implementation_digest.as_deref(),
@@ -1558,6 +1610,14 @@ pub(crate) fn execute(
                 admitted_at: admitted.custody_head,
                 sequence: admitted.custody_sequence,
                 claim: context.run_claim.as_ref(),
+                pinned: Pinned {
+                    use_key: admitted.use_key.clone(),
+                    spend: admitted.spend.as_ref().map(|spending| Reserved {
+                        run_id: spending.run_id.clone(),
+                        spend_key: spending.spend_key.clone(),
+                    }),
+                    credential: credential.clone(),
+                },
             },
             admitted,
             step_id,
