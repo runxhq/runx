@@ -509,7 +509,7 @@ pub enum ModelCallOutcome {
 
 /// The tokens one model call used, as its provider counted them: every
 /// input token it read, from a cache included, and every token it wrote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelCallUsage {
     pub input_tokens: u64,

@@ -113,6 +113,16 @@ export type AmountBindingContract = {
 
 export type AmountRuleContract = "none" | AmountBindingContract;
 
+/** A person's answer on the loop: to a request one of its runs waited on, or to a proposal. */
+export type AnswerMarkContract = {
+  readonly at: string;
+  readonly by: ActorContract;
+  /** The run it answered; absent for a proposal. */
+  readonly run?: string;
+  /** What they said: approved, declined, an option, accepted. */
+  readonly said: string;
+};
+
 export type ApprovalDecisionPacketContract = {
   readonly approved: boolean | null;
   /** Who decided, once someone has. */
@@ -343,6 +353,12 @@ export type AuthorityUseLimitContract = {
 
 export type AuthorityVerbContract = "read" | "write" | "comment" | "review" | "merge" | "create" | "update" | "delete" | "execute" | "revoke";
 
+/** A time a loop's host wasn't running: switched off, stopped or asleep. */
+export type AwayContract = {
+  readonly from: string;
+  readonly until: string;
+};
+
 /** An agent's answer to an input request or a turn. */
 export type BoundAnswerContract = {
   /** The digest of the request answered, as the run reported it. */
@@ -511,6 +527,14 @@ export type CliHelpContract = {
 export type CliHelpFlagContract = "--help" | "-h" | "help";
 
 export type CloseOutcomeContract = "declined" | "superseded";
+
+/** A wake to come: its clock trigger's, or one a run proposed. */
+export type ComingWakeContract = {
+  readonly at: string;
+  readonly kind: WakeKindContract;
+  /** The trigger as its file writes it, or the proposed wake's reason. */
+  readonly what: string;
+};
 
 /** How an execution ended: it completed, it failed, or it was stopped. */
 export type CommandDecisionContract = "completed" | "failed" | "stopped";
@@ -847,6 +871,11 @@ export type CostBasisContract = "request" | "success";
 export type CostPayerContract = "provider_account";
 
 export type CostSourceContract = "docs" | "rate_card" | "observed";
+
+export type CouldntRunContract = {
+  readonly at: string;
+  readonly why: string;
+};
 
 export type CredentialDeclarationContract = {
   /** Hosts the runtime may present the credential to. A local store-only credential has none. For process-only use this is optional: delivery is to the bound executor, which owns further presentation. This field does not claim to confine a trusted process's network access. */
@@ -1648,6 +1677,11 @@ export type LastRunContract = {
   readonly at: string;
   readonly ending: EndingContract;
   readonly run: string;
+};
+
+export type LateContract = {
+  readonly away?: AwayContract;
+  readonly due: string;
 };
 
 /** A release: the leased credential, whose resource is gone. */
@@ -3526,6 +3560,60 @@ export type RunxX402PurchaseExtensionInfoContract = {
   readonly quote_ref: ReferenceContract;
 };
 
+/** One run of the loop: what woke it, when, how it stands or ended. */
+export type ScheduledWakeContract = {
+  /** How it ended, and when. */
+  readonly ended?: WakeEndContract;
+  /** When its clock wake was due, for one that started late, and when its host wasn't running across it. */
+  readonly late?: LateContract;
+  /** What it waits on while open; `nothing` while it works. */
+  readonly open?: WaitsOnContract;
+  readonly run: string;
+  readonly started: string;
+  /** The tokens its model calls used, summed; absent when it made none. */
+  readonly usage?: WakeUsageContract;
+  /** The spans it waited on the person and was answered, oldest first. */
+  readonly waited?: readonly SpanContract[];
+  /** Since when it has waited on the person, while it does. */
+  readonly waiting_since?: string;
+  readonly woken_by: WokenByContract;
+};
+
+/** One loop's wakes over the range. */
+export type ScheduleLaneContract = {
+  /** The person's answers to its runs and proposals in the range. */
+  readonly answers?: readonly AnswerMarkContract[];
+  /** `<skill>#<method>`, absent when no file of it validates. */
+  readonly calls?: string;
+  /** Its clock's wakes to come in the range, and those its runs proposed. */
+  readonly coming?: readonly ComingWakeContract[];
+  /** Times it couldn't run: no run started. */
+  readonly couldnt?: readonly CouldntRunContract[];
+  /** Whether a feed or a webhook can wake it at any time while it runs. */
+  readonly listens: boolean;
+  readonly name: string;
+  readonly state: LoopStateNameContract;
+  /** Its wakes that started in the range or were still open in it, oldest first. */
+  readonly wakes: readonly ScheduledWakeContract[];
+  /** The workspace that keeps the loop. */
+  readonly workspace: string;
+};
+
+/** `runx://schedule`: every loop's wakes from `from` until `until`. */
+export type ScheduleViewContract = {
+  readonly at: {
+    readonly [key: string]: number;
+  };
+  readonly from: string;
+  readonly lanes: readonly ScheduleLaneContract[];
+  /** The time it was folded at: a wake before it ran, one after it comes. */
+  readonly now: string;
+  readonly schema: ScheduleViewSchemaContract;
+  readonly until: string;
+};
+
+export type ScheduleViewSchemaContract = "runx.schedule.v1";
+
 /** Exactly one seal. `deferred` expresses a suspended (waiting/delegated) run. It closes when the receipt is created, so the receipt's `created_at` is its one time. */
 export type SealContract = {
   readonly criteria: readonly CriterionBindingContract[];
@@ -3876,6 +3964,11 @@ export type SourcePacketContract = {
 };
 
 export type SourcePacketSchemaContract = "runx.source_packet.v1";
+
+export type SpanContract = {
+  readonly from: string;
+  readonly until: string;
+};
 
 /** A person's bounded confirmation of the writes a run under `effects: ask` would otherwise hold for them: exactly one of `edits`, `commands`, `operations` and `local`. It never covers a write's own approval, an operation's declared one or a step's. */
 export type StandingApprovalContract = {
@@ -4465,6 +4558,19 @@ export type WaitedRequestContract = {
 /** What a run waits on. */
 export type WaitsOnContract = "nothing" | "person" | "time" | "reconciliation" | "turn" | "orphaned";
 
+export type WakeEndContract = {
+  readonly at: string;
+  readonly ending: EndingContract;
+};
+
+/** The kinds of what wakes a loop. */
+export type WakeKindContract = "clock" | "proposed" | "feed" | "gap" | "webhook" | "message" | "manual" | "person";
+
+export type WakeUsageContract = {
+  readonly calls: number;
+  readonly tokens: ModelCallUsageContract;
+};
+
 /** A loop's webhook, by its name. */
 export type WebhookContract = {
   readonly has_address: boolean;
@@ -4473,6 +4579,16 @@ export type WebhookContract = {
 
 /** The runtime's guarded public web read: one URL fetched with GET, redirects admitted against the call's host allowlist, private networks refused, the body bounded and extracted as text, metadata or links. */
 export type WebImplementationContract = {};
+
+/** What woke a run: the first event of its batch, and how many it took. */
+export type WokenByContract = {
+  /** Who, for a wake a person made. */
+  readonly by?: ActorContract;
+  readonly events: number;
+  readonly kind: WakeKindContract;
+  /** The feed, `<connector>/<feed>`, or the webhook's name; a proposed wake's reason. */
+  readonly name?: string;
+};
 
 export type WorkOutcomeContract = {
   readonly completion_evidence: readonly string[];

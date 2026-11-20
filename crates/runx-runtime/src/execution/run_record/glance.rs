@@ -1,0 +1,166 @@
+//! A run at a glance, as a person's schedule shows it: what its model used,
+//! when it waited on the person, and what each of their answers said. A fold
+//! of the run's whole tree, read in commit order.
+
+use std::collections::BTreeMap;
+
+use runx_contracts::{Actor, JsonValue, ModelCallUsage, ResolutionRequest};
+
+use super::{HoldEvent, RunEvent, RunRecordError, validate_run_id};
+use crate::kernel::store::KernelStore;
+use crate::paths::RunxPaths;
+
+/// The most events one page of the tree takes.
+const PAGE: usize = 500;
+
+/// What a run's tree did that a person sees on a schedule.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunGlance {
+    /// How many calls it made to its model.
+    pub model_calls: u32,
+    /// What they used, summed.
+    pub usage: ModelCallUsage,
+    /// When it began waiting on the person, while it does.
+    pub waiting_since: Option<String>,
+    /// Each span it waited on the person and was answered, oldest first.
+    pub waited: Vec<(String, String)>,
+    /// The person's answers, oldest first.
+    pub answers: Vec<GivenAnswer>,
+}
+
+/// An answer the run admitted: when, who gave it, to what, and what it said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GivenAnswer {
+    pub at: String,
+    pub by: Actor,
+    pub address: String,
+    pub said: Said,
+}
+
+/// What an answer said, as a person reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Approved,
+    Declined,
+    /// To send a claimed call again, or not.
+    Retry(bool),
+    /// An answer to a question or a turn.
+    Answered,
+}
+
+impl Said {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Declined => "declined",
+            Self::Retry(true) => "sent again",
+            Self::Retry(false) => "not sent again",
+            Self::Answered => "answered",
+        }
+    }
+}
+
+/// Run `run_id` of the workspace at `cwd`, at a glance.
+///
+/// # Errors
+///
+/// Returns why its tree couldn't be read.
+pub fn glance(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<RunGlance, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let run_id = validate_run_id(run_id)?;
+    let mut glance = RunGlance::default();
+    // The person's requests the run waits on now, by address, with when it
+    // began waiting on each.
+    let mut open: BTreeMap<String, String> = BTreeMap::new();
+    let mut after = 0;
+    loop {
+        let page = store.tree_after::<RunEvent>(run_id, after, PAGE)?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.sequence;
+        for event in page {
+            let at = event.recorded.committed_at;
+            match event.recorded.event {
+                RunEvent::ModelCall(call) => {
+                    glance.model_calls += 1;
+                    if let Some(usage) = call.call.usage {
+                        glance.usage.input_tokens += usage.input_tokens;
+                        glance.usage.output_tokens += usage.output_tokens;
+                        glance.usage.cached_input_tokens += usage.cached_input_tokens;
+                    }
+                }
+                RunEvent::Suspended(suspended) => {
+                    if let Some(address) = persons(&store, &suspended.hold)? {
+                        open.entry(address).or_insert(at);
+                    }
+                }
+                RunEvent::Answered(answered) => {
+                    let value: JsonValue = store.blob_json(&answered.value)?;
+                    if let Some(since) = open.remove(&answered.request_id) {
+                        glance.waited.push((since, at.clone()));
+                    }
+                    glance.answers.push(GivenAnswer {
+                        at,
+                        by: answered.by,
+                        address: answered.request_id,
+                        said: said(&value),
+                    });
+                }
+                RunEvent::Sealed(_) => open.clear(),
+                _ => {}
+            }
+        }
+    }
+    glance.waiting_since = open.into_values().min();
+    Ok(glance)
+}
+
+/// The address a hold waits on the person at, when it's a person's: an
+/// approval, a question, a purchase, or a claimed call's acknowledgement.
+fn persons(store: &KernelStore, hold: &HoldEvent) -> Result<Option<String>, RunRecordError> {
+    let (request_id, request) = match hold {
+        HoldEvent::Request {
+            request_id,
+            request,
+            ..
+        }
+        | HoldEvent::Claimed {
+            request_id,
+            request,
+            ..
+        } => (request_id, request),
+        HoldEvent::Retry { .. } | HoldEvent::Child { .. } => return Ok(None),
+    };
+    let request: ResolutionRequest = store.blob_json(request)?;
+    Ok(match request {
+        ResolutionRequest::Input { .. }
+        | ResolutionRequest::Approval { .. }
+        | ResolutionRequest::Purchase { .. }
+        | ResolutionRequest::Retry {
+            retry_after_seconds: 0,
+            ..
+        } => Some(request_id.clone()),
+        ResolutionRequest::Turn { .. }
+        | ResolutionRequest::Retry { .. }
+        | ResolutionRequest::Wait { .. } => None,
+    })
+}
+
+fn said(value: &JsonValue) -> Said {
+    let JsonValue::Object(fields) = value else {
+        return Said::Answered;
+    };
+    match (fields.get("approved"), fields.get("retry")) {
+        (Some(JsonValue::Bool(true)), _) => Said::Approved,
+        (Some(JsonValue::Bool(false)), _) => Said::Declined,
+        (_, Some(JsonValue::Bool(retry))) => Said::Retry(*retry),
+        _ => Said::Answered,
+    }
+}

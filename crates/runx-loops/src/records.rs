@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use runx_contracts::Actor;
-pub use runx_contracts::loops::{Action, Ending, Proposal};
+pub use runx_contracts::loops::{Action, Away, Ending, Proposal};
 
 use crate::file::{LoopName, digest};
 
@@ -36,14 +36,6 @@ impl Keys {
     pub(crate) fn seen(&self, identity: &str) -> String {
         format!("{}/seen/{}", self.name, &digest(identity.as_bytes())[7..39])
     }
-}
-
-/// A time a loop's host wasn't running: switched off, stopped or asleep.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Away {
-    pub from: String,
-    pub until: String,
 }
 
 /// What can wake a loop, each under its identity (§5.2).

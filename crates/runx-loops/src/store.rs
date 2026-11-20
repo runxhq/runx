@@ -35,13 +35,24 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 impl Loops {
     /// Loop `name`'s state, folded from its whole record.
     pub(crate) fn read(&self, name: &LoopName) -> Result<LoopState, LoopError> {
-        let keys = Keys::of(name);
         let mut state = LoopState::default();
+        self.each_fact(name, |version, event| state.apply(version, &event))?;
+        Ok(state)
+    }
+
+    /// Each fact of loop `name`'s record, in order, with the version of the
+    /// entry that holds it.
+    pub(crate) fn each_fact(
+        &self,
+        name: &LoopName,
+        mut each: impl FnMut(u64, RecordEvent),
+    ) -> Result<(), LoopError> {
+        let keys = Keys::of(name);
         let mut after = 0;
         loop {
             let page = self.streams.read_after(&keys.record, after, PAGE)?;
             let Some(last) = page.last() else {
-                break;
+                return Ok(());
             };
             after = last.version;
             for record in &page {
@@ -62,11 +73,10 @@ impl Loops {
                 for fact in facts {
                     let event: RecordEvent = serde_json::from_value(fact)
                         .map_err(|error| LoopError::json("reading a loop's record", &error))?;
-                    state.apply(record.version, &event);
+                    each(record.version, event);
                 }
             }
         }
-        Ok(state)
     }
 
     /// The inbox's events after `after`: at most `limit` of them and

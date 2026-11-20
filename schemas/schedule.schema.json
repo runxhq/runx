@@ -1,0 +1,49 @@
+{
+  "$id": "https://schemas.runx.ai/runx/schedule/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://schedule`: every loop's wakes from `from` until `until`.",
+  "properties": {
+    "at": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "from": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "lanes": {
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScheduleLane"
+      },
+      "type": "array"
+    },
+    "now": {
+      "description": "The time it was folded at: a wake before it ran, one after it comes.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScheduleViewSchema"
+    },
+    "until": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "from",
+    "until",
+    "now",
+    "lanes"
+  ],
+  "title": "ScheduleView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.schedule.v1"
+}

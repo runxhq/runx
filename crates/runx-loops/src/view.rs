@@ -106,14 +106,14 @@ pub fn loop_view(
     })
 }
 
-fn position(loops: &Loops) -> Result<Position, LoopError> {
+pub(crate) fn position(loops: &Loops) -> Result<Position, LoopError> {
     let (store, sequence) = loops.position()?;
     Ok(BTreeMap::from([(store, sequence)]))
 }
 
 /// The file loop `name` runs, or why its file doesn't validate, which is the
 /// loop's not being ready.
-fn runs(
+pub(crate) fn runs(
     loops: &Loops,
     name: &LoopName,
     state: &LoopState,
@@ -201,7 +201,10 @@ fn summary(
 /// How the loop runs, and why when it isn't simply running or new. A
 /// person's pause or stop outranks a file that doesn't validate, which
 /// outranks a wake that couldn't run or failed.
-fn state_name(state: &LoopState, invalid: Option<&str>) -> (LoopStateName, Option<String>) {
+pub(crate) fn state_name(
+    state: &LoopState,
+    invalid: Option<&str>,
+) -> (LoopStateName, Option<String>) {
     match &state.status {
         Status::Stopped { why, .. } => (LoopStateName::Stopped, Some(why.clone())),
         Status::Paused { why } => (LoopStateName::Paused, Some(why.clone())),
@@ -231,7 +234,7 @@ fn failed(ending: &Ending) -> String {
 }
 
 /// What run `run` waits on, and until when when it's a time.
-fn waits_on(loops: &Loops, run: &str) -> Result<(WaitsOn, Option<String>), LoopError> {
+pub(crate) fn waits_on(loops: &Loops, run: &str) -> Result<(WaitsOn, Option<String>), LoopError> {
     Ok(match loops.waiting(run)? {
         Some(Waiting::Person) => (WaitsOn::Person, None),
         Some(Waiting::Until(at)) => (WaitsOn::Time, Some(stamp(at))),

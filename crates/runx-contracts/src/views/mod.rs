@@ -1,0 +1,16 @@
+//! What a person sees of runx (`plans/0.12/contracts/control.md` §6): each
+//! view a fold of runx's records at a position, computed by runx, the same
+//! for every client: the CLI's JSON, an MCP resource, the UI's data.
+
+use std::collections::BTreeMap;
+
+mod loops;
+mod schedule;
+
+pub use loops::*;
+pub use schedule::*;
+
+/// Where a view was read: for each store it read, by the store's path, the
+/// sequence of the latest commit it holds. A view holds every commit up to
+/// its position, and may hold some after it.
+pub type Position = BTreeMap<String, u64>;

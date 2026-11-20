@@ -1,19 +1,13 @@
-//! What a person sees of runx (`plans/0.12/contracts/control.md` §6): each
-//! view a fold of runx's records at a position, computed by runx, the same
-//! for every client: the CLI's JSON, an MCP resource, the UI's data.
+//! The loops of a workspace, and one loop in full.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::Position;
 use crate::JsonObject;
 use crate::loops::{Action, Ending, Proposal};
 use crate::schema::{NonEmptyString, RunxSchema};
-
-/// Where a view was read: for each store it read, by the store's path, the
-/// sequence of the latest commit it holds. A view holds every commit up to
-/// its position, and may hold some after it.
-pub type Position = BTreeMap<String, u64>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 pub enum LoopsViewSchema {

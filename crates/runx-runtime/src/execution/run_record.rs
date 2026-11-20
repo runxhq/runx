@@ -51,11 +51,13 @@ use crate::kernel::store::{
 
 mod claim;
 mod driver;
+mod glance;
 pub(crate) mod inbox;
 mod read;
 
 pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
+pub use glance::{GivenAnswer, RunGlance, Said, glance};
 pub use read::{RunChanges, changes, read_call, read_run};
 
 /// One event in a run's stream.

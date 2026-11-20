@@ -16,6 +16,7 @@ mod file;
 mod pass;
 mod proposals;
 mod records;
+mod schedule;
 mod state;
 mod store;
 mod view;
@@ -33,6 +34,7 @@ pub use file::{
 };
 pub use pass::{Passed, Waiting, stamp};
 pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};
+pub use schedule::{Range, schedule_lanes};
 pub use state::{
     Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
     Status,

@@ -1628,6 +1628,36 @@ export const runxSchemaArtifacts = {
         "title": "AmountBinding",
         "type": "object"
       },
+      "AnswerMark": {
+        "additionalProperties": false,
+        "description": "A person's answer on the loop: to a request one of its runs waited on, or to a proposal.",
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor"
+          },
+          "run": {
+            "description": "The run it answered; absent for a proposal.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "said": {
+            "description": "What they said: approved, declined, an option, accepted.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "said"
+        ],
+        "title": "AnswerMark",
+        "type": "object"
+      },
       "ApprovalDecisionStatus": {
         "enum": [
           "approved",
@@ -2086,6 +2116,24 @@ export const runxSchemaArtifacts = {
         ],
         "title": "AuthorityVerb",
         "type": "string"
+      },
+      "Away": {
+        "additionalProperties": false,
+        "description": "A time a loop's host wasn't running: switched off, stopped or asleep.",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "until"
+        ],
+        "title": "Away",
+        "type": "object"
       },
       "BoundAnswer": {
         "additionalProperties": false,
@@ -2569,6 +2617,31 @@ export const runxSchemaArtifacts = {
         ],
         "title": "CloseOutcome",
         "type": "string"
+      },
+      "ComingWake": {
+        "additionalProperties": false,
+        "description": "A wake to come: its clock trigger's, or one a run proposed.",
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeKind"
+          },
+          "what": {
+            "description": "The trigger as its file writes it, or the proposed wake's reason.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "what"
+        ],
+        "title": "ComingWake",
+        "type": "object"
       },
       "CommandDecision": {
         "description": "How an execution ended: it completed, it failed, or it was stopped.",
@@ -3329,6 +3402,25 @@ export const runxSchemaArtifacts = {
         ],
         "title": "CostSource",
         "type": "string"
+      },
+      "CouldntRun": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "why": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "why"
+        ],
+        "title": "CouldntRun",
+        "type": "object"
       },
       "CredentialDeclaration": {
         "additionalProperties": false,
@@ -5582,6 +5674,23 @@ export const runxSchemaArtifacts = {
           "ending"
         ],
         "title": "LastRun",
+        "type": "object"
+      },
+      "Late": {
+        "additionalProperties": false,
+        "properties": {
+          "away": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Away"
+          },
+          "due": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "due"
+        ],
+        "title": "Late",
         "type": "object"
       },
       "LeaseRelease": {
@@ -10681,6 +10790,131 @@ export const runxSchemaArtifacts = {
         "title": "RunxListVisibility",
         "type": "string"
       },
+      "ScheduleLane": {
+        "additionalProperties": false,
+        "description": "One loop's wakes over the range.",
+        "properties": {
+          "answers": {
+            "description": "The person's answers to its runs and proposals in the range.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/AnswerMark"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "calls": {
+            "description": "`<skill>#<method>`, absent when no file of it validates.",
+            "type": "string"
+          },
+          "coming": {
+            "description": "Its clock's wakes to come in the range, and those its runs proposed.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ComingWake"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "couldnt": {
+            "description": "Times it couldn't run: no run started.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CouldntRun"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "listens": {
+            "description": "Whether a feed or a webhook can wake it at any time while it runs.",
+            "type": "boolean"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "state": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopStateName"
+          },
+          "wakes": {
+            "description": "Its wakes that started in the range or were still open in it, oldest first.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScheduledWake"
+            },
+            "type": "array"
+          },
+          "workspace": {
+            "description": "The workspace that keeps the loop.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "name",
+          "state",
+          "listens",
+          "wakes"
+        ],
+        "title": "ScheduleLane",
+        "type": "object"
+      },
+      "ScheduleViewSchema": {
+        "enum": [
+          "runx.schedule.v1"
+        ],
+        "title": "ScheduleViewSchema",
+        "type": "string"
+      },
+      "ScheduledWake": {
+        "additionalProperties": false,
+        "description": "One run of the loop: what woke it, when, how it stands or ended.",
+        "properties": {
+          "ended": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeEnd",
+            "description": "How it ended, and when."
+          },
+          "late": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Late",
+            "description": "When its clock wake was due, for one that started late, and when its host wasn't running across it."
+          },
+          "open": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitsOn",
+            "description": "What it waits on while open; `nothing` while it works."
+          },
+          "run": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "started": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeUsage",
+            "description": "The tokens its model calls used, summed; absent when it made none."
+          },
+          "waited": {
+            "description": "The spans it waited on the person and was answered, oldest first.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Span"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "waiting_since": {
+            "description": "Since when it has waited on the person, while it does.",
+            "type": "string"
+          },
+          "woken_by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WokenBy"
+          }
+        },
+        "required": [
+          "run",
+          "woken_by",
+          "started"
+        ],
+        "title": "ScheduledWake",
+        "type": "object"
+      },
       "Seal": {
         "additionalProperties": false,
         "description": "Exactly one seal. `deferred` expresses a suspended (waiting/delegated) run. It closes when the receipt is created, so the receipt's `created_at` is its one time.",
@@ -11301,6 +11535,25 @@ export const runxSchemaArtifacts = {
         ],
         "title": "SourcePacketSchema",
         "type": "string"
+      },
+      "Span": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "until": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "until"
+        ],
+        "title": "Span",
+        "type": "object"
       },
       "StandingApproval": {
         "additionalProperties": false,
@@ -13036,6 +13289,57 @@ export const runxSchemaArtifacts = {
         "title": "WaitsOn",
         "type": "string"
       },
+      "WakeEnd": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "ending": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Ending"
+          }
+        },
+        "required": [
+          "at",
+          "ending"
+        ],
+        "title": "WakeEnd",
+        "type": "object"
+      },
+      "WakeKind": {
+        "description": "The kinds of what wakes a loop.",
+        "enum": [
+          "clock",
+          "proposed",
+          "feed",
+          "gap",
+          "webhook",
+          "message",
+          "manual",
+          "person"
+        ],
+        "title": "WakeKind",
+        "type": "string"
+      },
+      "WakeUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCallUsage"
+          }
+        },
+        "required": [
+          "calls",
+          "tokens"
+        ],
+        "title": "WakeUsage",
+        "type": "object"
+      },
       "WebImplementation": {
         "additionalProperties": false,
         "description": "The runtime's guarded public web read: one URL fetched with GET, redirects admitted against the call's host allowlist, private networks refused, the body bounded and extracted as text, metadata or links.",
@@ -13059,6 +13363,33 @@ export const runxSchemaArtifacts = {
           "has_address"
         ],
         "title": "Webhook",
+        "type": "object"
+      },
+      "WokenBy": {
+        "additionalProperties": false,
+        "description": "What woke a run: the first event of its batch, and how many it took.",
+        "properties": {
+          "by": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor",
+            "description": "Who, for a wake a person made."
+          },
+          "events": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeKind"
+          },
+          "name": {
+            "description": "The feed, `<connector>/<feed>`, or the webhook's name; a proposed wake's reason.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "events"
+        ],
+        "title": "WokenBy",
         "type": "object"
       },
       "WorkProposal": {
@@ -15635,6 +15966,55 @@ export const runxSchemaArtifacts = {
     "description": "Strict runx information advertised under the external `runx.purchase` key.\n\nThis is a declaration only. The authoritative challenge binding remains the `PurchasePaymentChallenge` `quote_ref` and `payload_digest` pair.",
     "title": "RunxX402PurchaseExtensionInfo",
     "x-runx-schema": "runx.x402.purchase_extension.v1"
+  } as JsonSchema,
+  "schedule.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/schedule/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://schedule`: every loop's wakes from `from` until `until`.",
+    "properties": {
+      "at": {
+        "additionalProperties": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "from": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "lanes": {
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScheduleLane"
+        },
+        "type": "array"
+      },
+      "now": {
+        "description": "The time it was folded at: a wake before it ran, one after it comes.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScheduleViewSchema"
+      },
+      "until": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "at",
+      "from",
+      "until",
+      "now",
+      "lanes"
+    ],
+    "title": "ScheduleView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.schedule.v1"
   } as JsonSchema,
   "skill-apply-result.schema.json": {
     "$id": "https://schemas.runx.ai/runx/skill/apply-result/v1.json",

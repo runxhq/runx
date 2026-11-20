@@ -6,8 +6,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use chrono::{DateTime, Duration, Utc};
-use runx_contracts::views::{FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn};
-use runx_loops::{Ending, Host, LoopName, Loops, Status, Trouble, Waiting, loop_view};
+use runx_contracts::views::{
+    FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn, WakeKind,
+};
+use runx_loops::{
+    Ending, Host, LoopName, Loops, Range, Status, Trouble, Waiting, loop_view, schedule_lanes,
+};
 use runx_runtime::orchestrator::LocalOrchestrator;
 
 /// The person these tests act as, at this machine's terminal.
@@ -262,6 +266,76 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
         serde_json::json!({"from": "2026-11-17T01:10:00.000Z", "until": "2026-11-17T03:05:00.000Z"}),
         "{told}"
     );
+
+    // The day as a schedule draws it: each wake by the first event of its
+    // batch and how many it took, the late one with why, and what comes next.
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let (_, lanes) = schedule_lanes(&loops, "work", day)?;
+    let acme_lane = lanes
+        .iter()
+        .find(|lane| lane.name.as_str() == "acme")
+        .ok_or("no acme lane")?;
+    let kinds: Vec<_> = acme_lane
+        .wakes
+        .iter()
+        .map(|wake| (wake.woken_by.kind, wake.woken_by.events))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (WakeKind::Manual, 1),
+            (WakeKind::Proposed, 1),
+            (WakeKind::Proposed, 2),
+            (WakeKind::Proposed, 2)
+        ]
+    );
+    assert_eq!(
+        acme_lane.wakes[1].woken_by.name.as_deref(),
+        Some("check again")
+    );
+    assert_eq!(acme_lane.wakes[0].woken_by.by, Some(kam()));
+    assert!(
+        acme_lane
+            .wakes
+            .iter()
+            .all(|wake| wake.ended.is_some() && wake.open.is_none())
+    );
+    let late = acme_lane.wakes[3]
+        .late
+        .as_ref()
+        .ok_or("the late wake says nothing")?;
+    assert_eq!(late.due.as_str(), "2026-11-17T03:00:00.000Z");
+    assert_eq!(
+        late.away.as_ref().map(|away| away.from.as_str()),
+        Some("2026-11-17T01:10:00.000Z")
+    );
+    assert!(acme_lane.wakes[..3].iter().all(|wake| wake.late.is_none()));
+    // Its last run, at five past three, proposed a wake ten minutes on, and
+    // its clock comes every hour from four.
+    let coming: Vec<_> = acme_lane
+        .coming
+        .iter()
+        .map(|wake| (wake.kind, wake.at.as_str()))
+        .take(2)
+        .collect();
+    assert_eq!(
+        coming,
+        [
+            (WakeKind::Proposed, "2026-11-17T03:15:00.000Z"),
+            (WakeKind::Clock, "2026-11-17T04:00:00.000Z")
+        ]
+    );
+    assert_eq!(
+        acme_lane
+            .coming
+            .iter()
+            .filter(|wake| wake.kind == WakeKind::Clock)
+            .count(),
+        20
+    );
     Ok(())
 }
 
@@ -354,6 +428,67 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         view.at.values().copied().collect::<Vec<_>>(),
         [loops.position()?.1]
     );
+
+    // A schedule shows the wake open on the person since it asked, and the
+    // person's run beside it. A run's own events carry the time they
+    // committed, so the range reaches today as well as the loop's times.
+    let day = Range {
+        from: start,
+        until: Utc::now() + Duration::days(1),
+    };
+    let lane = |loops: &Loops| -> TestResult<runx_contracts::views::ScheduleLane> {
+        let (_, mut lanes) = schedule_lanes(loops, "work", day)?;
+        Ok(lanes.remove(0))
+    };
+    let waiting = lane(&loops)?;
+    assert_eq!(waiting.wakes[0].open, Some(WaitsOn::Person));
+    assert!(waiting.wakes[0].waiting_since.is_some());
+    assert_eq!(waiting.wakes[1].woken_by.kind, WakeKind::Person);
+    assert_eq!(waiting.wakes[1].woken_by.name.as_deref(), Some("write"));
+
+    // The person approves the wake's write: it waited, and they said so.
+    let read = runx_runtime::run_record::read_run(&env(root), root, &run, None)?;
+    let asked = &read.waiting[0];
+    let approval = runx_contracts::BoundApproval {
+        request_digest: asked.request_digest.clone(),
+        approved: Some(true),
+        reason: Some("write it".into()),
+        choice: None,
+        revise: None,
+        value: None,
+    };
+    orchestrator()?.resume(&runx_runtime::orchestrator::ResumeRequest {
+        run_id: run.clone(),
+        answers: runx_runtime::orchestrator::Answers {
+            document: runx_contracts::ResumeDocument {
+                approvals: BTreeMap::from([(asked.address.to_string(), approval)]),
+                ..Default::default()
+            },
+            by: runx_contracts::Answerers {
+                person: Some(kam()),
+                agent: runx_contracts::Actor::agent_at_terminal(),
+            },
+        },
+        receipt_dir: None,
+        env: env(root),
+        cwd: root.to_path_buf(),
+        drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    loops.pass(&asking, start + Duration::seconds(20))?;
+    let answered = lane(&loops)?;
+    let wake = &answered.wakes[0];
+    assert!(wake.ended.is_some() && wake.open.is_none(), "{wake:?}");
+    assert_eq!(wake.waiting_since, None);
+    assert_eq!(wake.waited.len(), 1);
+    let said: Vec<_> = answered
+        .answers
+        .iter()
+        .map(|answer| (answer.run.as_deref(), answer.said.as_str(), &answer.by))
+        .collect();
+    assert_eq!(said, [(Some(run.as_str()), "approved", &kam())]);
+    assert!(root.join("told.txt").exists());
     Ok(())
 }
 

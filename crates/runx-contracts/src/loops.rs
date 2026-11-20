@@ -112,3 +112,11 @@ impl Ending {
         }
     }
 }
+
+/// A time a loop's host wasn't running: switched off, stopped or asleep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Away {
+    pub from: String,
+    pub until: String,
+}
