@@ -469,8 +469,6 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     let record = log
         .load()?
         .ok_or_else(|| invalid(format!("run {run_id} has no record in this workspace")))?;
-    // A closed run leaves no change half-applied.
-    crate::filesystem::recover(log.store(), run_id)?;
     let Origin::Run(started) = &record.origin else {
         return Err(invalid("a child run closes only with its parent"));
     };
@@ -499,6 +497,15 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
             )));
         }
     }
+    // A closed run leaves no change half-applied: once it's known to be
+    // this open run's to close, never before.
+    crate::filesystem::recover(log.store(), run_id, || {
+        crate::workspace_lock::WorkspaceLock::take(
+            workspace.paths(),
+            workspace.env(),
+            crate::workspace_lock::LockMode::Alone,
+        )
+    })?;
     let mut steps = record
         .facts
         .iter()

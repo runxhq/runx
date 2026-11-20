@@ -16,6 +16,7 @@ use super::admission::{AdmittedBundle, PriorFile};
 use super::apply::{remove_created_directories, restore_file};
 use crate::RuntimeError;
 use crate::kernel::store::{Append, Blob, Expected, KernelStore, StreamEvent};
+use crate::workspace_lock::WorkspaceLock;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -70,6 +71,11 @@ struct Ended {
     /// The version of the bundle's `begun` event.
     bundle: u64,
     outcome: Outcome,
+    /// What a rollback left as it found it: files that held neither what
+    /// the bundle wrote nor what they held before, so something else
+    /// changed them since, and a rollback would undo that change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    left: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,10 +164,20 @@ impl Journal {
         self.append(event, blobs)
     }
 
-    /// Record how bundle `bundle` ended.
-    pub(super) fn end(&self, bundle: u64, outcome: Outcome) -> Result<(), RuntimeError> {
+    /// Record how bundle `bundle` ended, and what a rollback left as it
+    /// found it.
+    pub(super) fn end(
+        &self,
+        bundle: u64,
+        outcome: Outcome,
+        left: Vec<String>,
+    ) -> Result<(), RuntimeError> {
         self.append(
-            BundleEvent::Ended(Box::new(Ended { bundle, outcome })),
+            BundleEvent::Ended(Box::new(Ended {
+                bundle,
+                outcome,
+                left,
+            })),
             Vec::new(),
         )
         .map(|_| ())
@@ -279,9 +295,20 @@ pub(crate) fn applied_changes(
 }
 
 /// Roll back every bundle the run `run_id` or any run below it began and
-/// never ended, restoring each file to what it held and removing the
-/// directories the bundle created, then record it rolled back.
-pub(crate) fn recover(store: &Arc<KernelStore>, run_id: &str) -> Result<(), RuntimeError> {
+/// never ended, holding the workspace alone while it does (`lock` takes it,
+/// and only when a bundle is open), then record it rolled back. A file is
+/// restored to what it held only while it holds what the bundle wrote: one
+/// that still holds what it held before needs nothing, and one that holds
+/// anything else was changed since by something else, so it's left as it
+/// is and the record names it. The directories the bundle made go when
+/// they're empty.
+pub(crate) fn recover(
+    store: &Arc<KernelStore>,
+    run_id: &str,
+    lock: impl FnOnce() -> Result<WorkspaceLock, RuntimeError>,
+) -> Result<(), RuntimeError> {
+    let mut lock = Some(lock);
+    let mut _held = None;
     for head in store
         .tree_heads::<BundleEvent>(run_id)
         .map_err(journal_error)?
@@ -300,25 +327,36 @@ pub(crate) fn recover(store: &Arc<KernelStore>, run_id: &str) -> Result<(), Runt
                 }
             }
         }
+        if open.is_empty() {
+            continue;
+        }
+        if let Some(take) = lock.take() {
+            _held = Some(take()?);
+        }
         let journal = Journal {
             store: Arc::clone(store),
             key: head.key.clone(),
         };
         for (bundle, begun) in open {
             let root = PathBuf::from(&begun.root);
+            let mut left = Vec::new();
             for file in begun.files.iter().rev() {
+                let path = root.join(&file.path);
+                let holds = holding(&path)?;
+                if holds == file.before {
+                    continue;
+                }
+                if holds != file.after {
+                    left.push(file.path.clone());
+                    continue;
+                }
                 let contents = file
                     .before
                     .as_deref()
                     .map(|digest| store.blob(digest))
                     .transpose()
                     .map_err(journal_error)?;
-                restore_file(
-                    &begun.operation,
-                    &root.join(&file.path),
-                    contents.as_deref(),
-                    file.mode,
-                )?;
+                restore_file(&begun.operation, &path, contents.as_deref(), file.mode)?;
             }
             remove_created_directories(
                 &begun
@@ -327,10 +365,22 @@ pub(crate) fn recover(store: &Arc<KernelStore>, run_id: &str) -> Result<(), Runt
                     .map(|directory| root.join(directory))
                     .collect::<Vec<_>>(),
             )?;
-            journal.end(bundle, Outcome::RolledBack)?;
+            journal.end(bundle, Outcome::RolledBack, left)?;
         }
     }
     Ok(())
+}
+
+/// The digest of what the file at `path` holds; none when there's none.
+fn holding(path: &Path) -> Result<Option<String>, RuntimeError> {
+    match std::fs::read(path) {
+        Ok(contents) => Ok(Some(runx_contracts::sha256_prefixed(&contents))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(RuntimeError::io(
+            format!("reading {} to roll it back", path.display()),
+            source,
+        )),
+    }
 }
 
 #[cfg(unix)]

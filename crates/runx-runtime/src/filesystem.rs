@@ -174,7 +174,7 @@ pub(crate) fn apply_text_bundle_verified<T>(
             if rollback_error.is_none()
                 && let Some((journal, bundle)) = journaled
             {
-                journal.end(bundle, journal::Outcome::RolledBack)?;
+                journal.end(bundle, journal::Outcome::RolledBack, Vec::new())?;
             }
             return Err(match rollback_error {
                 Some(rollback) => invalid_bundle(
@@ -186,7 +186,7 @@ pub(crate) fn apply_text_bundle_verified<T>(
         }
     };
     if let Some((journal, bundle)) = journaled {
-        journal.end(bundle, journal::Outcome::Applied)?;
+        journal.end(bundle, journal::Outcome::Applied, Vec::new())?;
     }
     Ok((
         bundle_report(&admitted, &snapshots, journaled.map(|(_, bundle)| bundle)),

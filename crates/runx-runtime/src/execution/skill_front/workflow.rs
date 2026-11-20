@@ -93,7 +93,13 @@ impl BoundRun {
         // A change a crash left half-applied is rolled back before the run
         // goes further.
         if host.recovers() {
-            crate::filesystem::recover(log.store(), log.run_id())?;
+            crate::filesystem::recover(log.store(), log.run_id(), || {
+                crate::workspace_lock::WorkspaceLock::take(
+                    self.workspace.paths(),
+                    self.workspace.env(),
+                    crate::workspace_lock::LockMode::Alone,
+                )
+            })?;
         }
         let existing = log.load()?;
         let waiting = log.waiting()?;

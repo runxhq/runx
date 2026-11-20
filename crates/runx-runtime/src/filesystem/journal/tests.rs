@@ -6,6 +6,7 @@ use crate::filesystem::admission::{admit_text_bundle, missing_parent_directories
 use crate::filesystem::apply::apply_admitted_bundle;
 use crate::filesystem::{Expected, TextBundle, TextFileWrite, apply_text_bundle};
 use crate::paths::{RUNX_CWD_ENV, RunxPaths};
+use crate::workspace_lock::{LockMode, WorkspaceLock};
 use runx_contracts::Reach;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -36,6 +37,14 @@ fn bundle() -> TextBundle {
     }
 }
 
+/// The workspace's lock, held alone as a recovery holds it.
+fn lock(
+    env: &BTreeMap<String, String>,
+    root: &std::path::Path,
+) -> Result<WorkspaceLock, crate::RuntimeError> {
+    WorkspaceLock::take(&RunxPaths::resolve(env, root), env, LockMode::Alone)
+}
+
 #[test]
 fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult {
     let workspace = tempfile::tempdir()?;
@@ -57,7 +66,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
     assert!(!root.join("gone.md").exists());
 
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
-    recover(&store, "run_journal")?;
+    recover(&store, "run_journal", || lock(&env, root))?;
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
     assert_eq!(fs::read_to_string(root.join("gone.md"))?, "gone\n");
     assert!(!root.join("made").exists(), "a directory it made is gone");
@@ -67,7 +76,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
         Some(BundleEvent::Ended(ended)) if ended.outcome == Outcome::RolledBack
     ));
     // Recovering again changes nothing.
-    recover(&store, "run_journal")?;
+    recover(&store, "run_journal", || lock(&env, root))?;
     assert_eq!(
         store.read::<BundleEvent>("run_journal")?.len(),
         events.len()
@@ -82,7 +91,48 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
         Some(&journal),
     )?;
     assert!(report.contains_key("journal"));
-    recover(&store, "run_journal")?;
+    recover(&store, "run_journal", || lock(&env, root))?;
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "after\n");
+    Ok(())
+}
+
+/// A file something else changed after the crash holds neither what the
+/// bundle wrote nor what it held before: the rollback leaves it as it is,
+/// so that later change survives, and the record names it; the files that
+/// still hold the bundle's writes are restored.
+#[test]
+fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    fs::write(root.join("kept.md"), "before\n")?;
+    fs::write(root.join("gone.md"), "gone\n")?;
+    let env = BTreeMap::from([
+        (RUNX_CWD_ENV.to_owned(), root.to_string_lossy().into_owned()),
+        (crate::RUNX_RUN_ID_ENV.to_owned(), "run_journal".to_owned()),
+    ]);
+    let journal = Journal::of_run(&env, root)?.ok_or("the run has a journal")?;
+    let admitted = admit_text_bundle("fs.apply_bundle", root, &bundle(), Reach::Workspace)?;
+    let snapshots = snapshot_paths(&admitted)?;
+    let created = missing_parent_directories(&admitted)?;
+    journal.begin(&admitted, &snapshots, &created)?;
+    apply_admitted_bundle(&admitted, &snapshots)?;
+
+    // Another run writes the file after the crash, before any driver.
+    fs::write(root.join("kept.md"), "the person's later edit\n")?;
+
+    let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
+    recover(&store, "run_journal", || lock(&env, root))?;
+    assert_eq!(
+        fs::read_to_string(root.join("kept.md"))?,
+        "the person's later edit\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("gone.md"))?, "gone\n");
+    assert!(!root.join("made/new.md").exists());
+    let events = store.read::<BundleEvent>("run_journal")?;
+    assert!(matches!(
+        events.last().map(|recorded| &recorded.event),
+        Some(BundleEvent::Ended(ended))
+            if ended.outcome == Outcome::RolledBack && ended.left == ["kept.md"]
+    ));
     Ok(())
 }
