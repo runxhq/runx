@@ -62,6 +62,11 @@ pub enum LoopError {
     Moved(String),
     #[error("{0}")]
     Refused(String),
+    /// What the person wrote is refused at one of its fields: a JSON pointer
+    /// into a loop's file, `/calls` or `/on/2`, and `/loop` for its name, so
+    /// a form shows why beside the field it's about.
+    #[error("{why}")]
+    At { field: String, why: String },
     #[error(transparent)]
     Streams(#[from] HostStreamError),
     #[error("{0}")]
@@ -75,6 +80,22 @@ pub enum LoopError {
 }
 
 impl LoopError {
+    /// The field of what the person wrote that this refuses, when it's one.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        match self {
+            Self::At { field, .. } => Some(field),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn at(field: impl Into<String>, why: impl std::fmt::Display) -> Self {
+        Self::At {
+            field: field.into(),
+            why: why.to_string(),
+        }
+    }
+
     fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io {
             context: context.into(),

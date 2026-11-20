@@ -5,6 +5,15 @@
 This page lists the public package entry points from each `@runxhq/*` package `exports` map.
 The package manifests are authoritative; regenerate this page with `pnpm docs:api`.
 
+## @runxhq/browser
+
+A task-scoped Chromium session for the runx browser connector
+
+Version: `0.1.0`
+
+| Import | Types | Runtime |
+| --- | --- | --- |
+
 ## @runxhq/cli
 
 runx CLI - native governed runtime for agent skills, tools, workflows, and packets.

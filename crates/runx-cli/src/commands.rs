@@ -5,11 +5,13 @@
 //! next read shows it.
 
 use chrono::{DateTime, Utc};
-use runx_contracts::schema::RunxSchema;
+use runx_contracts::loops::{CallsText, LoopNameText, WakeText};
+use runx_contracts::schema::{NonEmptyString, RunxSchema};
 use runx_contracts::views::Position;
-use runx_contracts::{Actor, Answerers, JsonObject, JsonValue, ResumeDocument};
+use runx_contracts::{Actor, Answerers, JsonObject, ResumeDocument};
 use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
+use runx_runtime::adapters::mcp::ControlRefusal;
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -38,15 +40,17 @@ pub(crate) enum Command {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LoopArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
+    pub name: LoopNameText,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StopArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
+    pub name: LoopNameText,
     /// Why, in the person's words.
     #[serde(default)]
     pub why: Option<String>,
@@ -55,17 +59,21 @@ pub(crate) struct StopArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MessageArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
-    pub text: String,
+    pub name: LoopNameText,
+    /// What the person tells it; it wakes on it.
+    pub text: NonEmptyString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AcceptArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
-    pub proposal: String,
+    pub name: LoopNameText,
+    /// The proposal's id, as the loop view gives it.
+    pub proposal: NonEmptyString,
     /// The saved authority a new loop runs under.
     #[serde(default)]
     pub authority: Option<String>,
@@ -74,43 +82,55 @@ pub(crate) struct AcceptArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeclineArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
-    pub proposal: String,
+    pub name: LoopNameText,
+    /// The proposal's id, as the loop view gives it.
+    pub proposal: NonEmptyString,
+    /// Why, in the person's words.
     #[serde(default)]
     pub why: Option<String>,
 }
 
-/// A new loop: its name, the method it calls, `<skill>#<method>`, its brief,
-/// its inputs, and what wakes it, each as a loop file writes it, such as
-/// `{every: 1d}`.
+/// A new loop: its name, the method it calls, its brief, its inputs, and
+/// what wakes it, each as a loop file writes it.
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewArgs {
+    /// The new loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
-    pub calls: String,
-    pub brief: String,
+    pub name: LoopNameText,
+    /// The method it calls.
+    pub calls: CallsText,
+    /// What it's for, in a sentence or two: it's given to every run.
+    pub brief: NonEmptyString,
+    /// The method's inputs, as runx://skills gives each method's.
     #[serde(default)]
     pub inputs: JsonObject,
-    pub on: Vec<JsonValue>,
+    /// What wakes it, besides the person's messages and running it now.
+    pub on: Vec<WakeText>,
 }
 
 /// An edit of a loop's file as the person read it: its brief, inputs or
-/// wakes, each when given. `revision` is the file's as the loop view's
-/// `written` showed it.
+/// wakes, each when given.
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
-    pub name: String,
-    pub revision: String,
+    pub name: LoopNameText,
+    /// The file's revision as the loop view's `written` showed it: an edit of
+    /// a file that changed since is refused.
+    pub revision: NonEmptyString,
+    /// What it's for, in a sentence or two: it's given to every run.
     #[serde(default)]
-    pub brief: Option<String>,
+    pub brief: Option<NonEmptyString>,
+    /// The method's inputs, as runx://skills gives each method's.
     #[serde(default)]
     pub inputs: Option<JsonObject>,
+    /// What wakes it, besides the person's messages and running it now.
     #[serde(default)]
-    pub on: Option<Vec<JsonValue>>,
+    pub on: Option<Vec<WakeText>>,
 }
 
 /// Answers to what a paused run waits on, as a resume document holds them:
@@ -122,10 +142,11 @@ pub(crate) struct AnswerArgs {
     pub answers: ResumeDocument,
 }
 
-/// The person has seen everything up to `through`, an RFC 3339 time.
+/// The person has seen everything up to `through`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SeenArgs {
+    /// An RFC 3339 time.
     pub through: String,
 }
 
@@ -134,16 +155,19 @@ pub(crate) struct SeenArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstallArgs {
-    pub skill: String,
+    /// The skill's package, `<publisher>/<name>`, as runx://registry gives it.
+    pub skill: NonEmptyString,
+    /// Its version; the newest this runx reads when none is given.
     #[serde(default)]
-    pub version: Option<String>,
+    pub version: Option<NonEmptyString>,
 }
 
 /// A registry skill a workspace holds, `<publisher>/<name>`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SkillArgs {
-    pub skill: String,
+    /// The skill's package, `<publisher>/<name>`.
+    pub skill: NonEmptyString,
 }
 
 /// Each tool: its name, what it does, and the schema of its arguments.
@@ -269,11 +293,22 @@ pub(crate) fn execute(
     workspace: &WorkspaceEnv,
     by: &Answerers,
     now: DateTime<Utc>,
-) -> Result<Executed, String> {
+) -> Result<Executed, ControlRefusal> {
     let loops = crate::loops::open(workspace)?;
     let person = || person(command, by);
-    let loop_name = |name: &str| LoopName::new(name).map_err(|error| error.to_string());
-    let fail = |error: runx_loops::LoopError| error.to_string();
+    let loop_name = |name: &LoopNameText| {
+        LoopName::new(&name.0).map_err(|error| ControlRefusal {
+            why: error.to_string(),
+            field: Some("/loop".to_owned()),
+        })
+    };
+    // A loop's own fields are the arguments of the commands that write them,
+    // so only those name the field they refuse.
+    let writes_file = matches!(command, Command::LoopNew(_) | Command::LoopEdit(_));
+    let fail = |error: runx_loops::LoopError| ControlRefusal {
+        field: error.field().filter(|_| writes_file).map(str::to_owned),
+        why: error.to_string(),
+    };
     let mut drive = None;
     let said = match command {
         Command::LoopNew(NewArgs {
@@ -286,7 +321,13 @@ pub(crate) fn execute(
             person()?;
             let name = loop_name(name)?;
             loops
-                .create(&name, calls, brief, inputs.clone(), on.clone())
+                .create(
+                    &name,
+                    &calls.0,
+                    brief.as_str(),
+                    inputs.clone(),
+                    on.iter().map(|wake| wake.0.clone()).collect(),
+                )
                 .map_err(fail)?;
             format!("made {name}, not started")
         }
@@ -302,10 +343,11 @@ pub(crate) fn execute(
             let revision = loops
                 .edit(
                     &name,
-                    revision,
-                    brief.as_deref(),
+                    revision.as_str(),
+                    brief.as_ref().map(NonEmptyString::as_str),
                     inputs.clone(),
-                    on.clone(),
+                    on.as_ref()
+                        .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
                 )
                 .map_err(fail)?;
             format!("edited {name}, now at {revision}")
@@ -340,7 +382,9 @@ pub(crate) fn execute(
         }
         Command::LoopMessage(MessageArgs { name, text }) => {
             let name = loop_name(name)?;
-            loops.message(&name, &person()?, text).map_err(fail)?;
+            loops
+                .message(&name, &person()?, text.as_str())
+                .map_err(fail)?;
             format!("told {name}")
         }
         Command::LoopRetry(LoopArgs { name }) => {
@@ -360,7 +404,13 @@ pub(crate) fn execute(
         }) => {
             let name = loop_name(name)?;
             loops
-                .accept(&name, proposal, &person()?, authority.as_deref(), now)
+                .accept(
+                    &name,
+                    proposal.as_str(),
+                    &person()?,
+                    authority.as_deref(),
+                    now,
+                )
                 .map_err(fail)?;
             format!("accepted {proposal}")
         }
@@ -371,7 +421,7 @@ pub(crate) fn execute(
         }) => {
             let name = loop_name(name)?;
             loops
-                .decline(&name, proposal, &person()?, why.as_deref(), now)
+                .decline(&name, proposal.as_str(), &person()?, why.as_deref(), now)
                 .map_err(fail)?;
             format!("declined {proposal}")
         }
@@ -385,11 +435,15 @@ pub(crate) fn execute(
         }
         Command::SkillInstall(InstallArgs { skill, version }) => {
             person()?;
-            install(workspace, skill, version.as_deref())?
+            install(
+                workspace,
+                skill.as_str(),
+                version.as_ref().map(NonEmptyString::as_str),
+            )?
         }
         Command::SkillRemove(SkillArgs { skill }) => {
             person()?;
-            remove(workspace, &loops, skill)?
+            remove(workspace, &loops, skill.as_str())?
         }
     };
     crate::always_on::ring(workspace);
@@ -402,12 +456,13 @@ pub(crate) fn execute(
 
 /// The person the channel vouches for, which every command but an answer
 /// needs: an answer's lanes take each kind as runx checks them.
-fn person(command: &Command, by: &Answerers) -> Result<Actor, String> {
+fn person(command: &Command, by: &Answerers) -> Result<Actor, ControlRefusal> {
     by.person.clone().ok_or_else(|| {
         format!(
             "{} is a person's to give, and this channel carries no person",
             command.tool()
         )
+        .into()
     })
 }
 

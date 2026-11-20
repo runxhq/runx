@@ -1158,20 +1158,34 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         )?)
     };
     let on = vec![serde_json::from_value(serde_json::json!({"every": "1d"}))?];
-    // Inputs the method doesn't take are refused before anything's written.
+    // Each refusal names the field of what the person wrote it's about, and
+    // nothing is written: inputs the method doesn't take, and a wake that
+    // isn't one.
+    let field = |made: Result<(), runx_loops::LoopError>| {
+        made.err()
+            .and_then(|error| error.field().map(str::to_owned))
+    };
     let unfit: runx_contracts::JsonObject =
         serde_json::from_value(serde_json::json!({"colour": "red"}))?;
-    assert!(
-        loops
-            .create(
-                &acme,
-                "./skills/ticker#tick",
-                "Count Acme's ticks.",
-                unfit,
-                on.clone()
-            )
-            .is_err()
+    let refused = loops.create(
+        &acme,
+        "./skills/ticker#tick",
+        "Count Acme's ticks.",
+        unfit,
+        on.clone(),
     );
+    assert_eq!(field(refused).as_deref(), Some("/inputs"));
+    let refused = loops.create(
+        &acme,
+        "./skills/ticker#tick",
+        "Count Acme's ticks.",
+        inputs("acme")?,
+        vec![
+            serde_json::from_value(serde_json::json!({"every": "1d"}))?,
+            serde_json::from_value(serde_json::json!({"every": "soon"}))?,
+        ],
+    );
+    assert_eq!(field(refused).as_deref(), Some("/on/1"));
     assert!(!root.join("loops/acme.yaml").exists());
     loops.create(
         &acme,
@@ -1180,10 +1194,10 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         inputs("acme")?,
         on.clone(),
     )?;
-    assert!(
-        loops
-            .create(&acme, "./skills/ticker#tick", "Again.", inputs("acme")?, on)
-            .is_err(),
+    assert_eq!(
+        field(loops.create(&acme, "./skills/ticker#tick", "Again.", inputs("acme")?, on))
+            .as_deref(),
+        Some("/loop"),
         "a name already taken is refused"
     );
     let read = loops.written_file(&acme)?.ok_or("acme's file")?;
@@ -1194,7 +1208,13 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     assert_eq!(file.document["inputs"]["label"], "acme");
     // An edit of the file as it was before that one is refused.
     let stale = loops.edit(&acme, &read.revision, Some("Count nothing."), None, None);
-    assert!(stale.is_err(), "{stale:?}");
+    assert_eq!(
+        stale
+            .err()
+            .and_then(|error| error.field().map(str::to_owned))
+            .as_deref(),
+        Some("/revision")
+    );
     loops.start(&acme, &kam(), at("2026-11-17T00:00:00Z")?)?;
     loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
     assert!(!root.join("loops/acme.yaml").exists());

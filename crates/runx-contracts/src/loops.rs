@@ -120,3 +120,151 @@ pub struct Away {
     pub from: String,
     pub until: String,
 }
+
+/// A loop's name, as a person gives it: lowercase letters, digits and
+/// hyphens, starting with a letter, at most 64 characters. It decodes as
+/// written, and runx checks it where it's used and names the field it refuses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LoopNameText(pub String);
+
+impl RunxSchema for LoopNameText {
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "string",
+            "pattern": NAME_PATTERN,
+            "maxLength": 64,
+            "errorMessage": "A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.",
+            "description": "Lowercase letters, digits and hyphens, starting with a letter.",
+        })
+    }
+}
+
+/// What a loop calls, `<skill>#<method>`: a skill runx bundles or a registry
+/// added by its package, such as `runx/reflect#reflect`, or a workspace's own
+/// by its path, such as `./skills/tidy#count`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CallsText(pub String);
+
+impl RunxSchema for CallsText {
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "string",
+            "pattern": "^[^#\\s]+#[^#\\s]+$",
+            "errorMessage": "Write what it calls as <skill>#<method>, such as acme/outreach#cycle.",
+            "description": "<skill>#<method>, such as runx/reflect#reflect or ./skills/tidy#count.",
+        })
+    }
+}
+
+/// One thing that wakes a loop, as its file writes it: a length of time, a
+/// time of day, a cron schedule, a connector's feed, or a webhook. It decodes
+/// as written, and runx checks it where it's used and names the one it
+/// refuses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WakeText(pub JsonValue);
+
+/// A loop's name and a webhook's: lowercase letters, digits and hyphens,
+/// starting with a letter.
+const NAME_PATTERN: &str = "^[a-z][a-z0-9-]{0,63}$";
+
+impl RunxSchema for WakeText {
+    fn json_schema() -> serde_json::Value {
+        let zone = serde_json::json!({
+            "type": "string",
+            "minLength": 1,
+            "errorMessage": "Give an IANA time zone, such as Australia/Hobart.",
+            "description": "An IANA time zone, such as Australia/Hobart.",
+        });
+        serde_json::json!({
+            "oneOf": [
+                {
+                    "description": "Every length of time.",
+                    "type": "object",
+                    "properties": {
+                        "every": {
+                            "type": "string",
+                            "pattern": "^[0-9]*[1-9][0-9]*[smhd]$",
+                            "errorMessage": "Write a length of time as a whole number and s, m, h or d, such as 10m or 1d.",
+                            "description": "A length of time: a whole number and s, m, h or d, such as 30m or 1d.",
+                        },
+                    },
+                    "required": ["every"],
+                    "additionalProperties": false,
+                },
+                {
+                    "description": "At a time of day, on the days given.",
+                    "type": "object",
+                    "properties": {
+                        "at": {
+                            "type": "string",
+                            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                            "errorMessage": "Write a time of day as HH:MM, such as 08:00.",
+                            "description": "A time of day, HH:MM, such as 08:00.",
+                        },
+                        "days": {
+                            "type": "array",
+                            "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+                            "uniqueItems": true,
+                            "description": "The days it wakes on; every day when none are given.",
+                        },
+                        "tz": zone,
+                    },
+                    "required": ["at", "tz"],
+                    "additionalProperties": false,
+                },
+                {
+                    "description": "On a cron schedule.",
+                    "type": "object",
+                    "properties": {
+                        "cron": {
+                            "type": "string",
+                            "pattern": "^\\S+( \\S+){4}$",
+                            "errorMessage": "A cron schedule is five fields: minute, hour, day of month, month, day of week.",
+                            "description": "Five fields: minute, hour, day of month, month, day of week.",
+                        },
+                        "tz": zone,
+                    },
+                    "required": ["cron", "tz"],
+                    "additionalProperties": false,
+                },
+                {
+                    "description": "When a connector's feed has events.",
+                    "type": "object",
+                    "properties": {
+                        "feed": {
+                            "type": "string",
+                            "pattern": "^.+/[^/]+$",
+                            "errorMessage": "Write a feed as <connector>/<feed>.",
+                            "description": "<connector>/<feed>: a connector's name, then one of the feeds its manifest declares.",
+                        },
+                    },
+                    "required": ["feed"],
+                    "additionalProperties": false,
+                },
+                {
+                    "description": "When a request reaches the loop's webhook.",
+                    "type": "object",
+                    "properties": {
+                        "webhook": {
+                            "type": "string",
+                            "pattern": NAME_PATTERN,
+                            "errorMessage": "A webhook's name is lowercase letters, digits and hyphens, starting with a letter.",
+                            "description": "The webhook's name: lowercase letters, digits and hyphens.",
+                        },
+                        "delivery": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$",
+                            "errorMessage": "Give a header name, such as X-GitHub-Delivery.",
+                            "description": "The header its sender names each delivery by, such as X-GitHub-Delivery.",
+                        },
+                    },
+                    "required": ["webhook"],
+                    "additionalProperties": false,
+                },
+            ],
+        })
+    }
+}

@@ -68,7 +68,7 @@ impl Loops {
             on,
             why: String::new(),
         };
-        check_new_loop(self, &new).map_err(LoopError::Refused)?;
+        check_new_loop(self, &new)?;
         let bytes = new_loop_bytes(&new, None).map_err(LoopError::Invalid)?;
         self.write_whole(name, &bytes)
     }
@@ -97,9 +97,12 @@ impl Loops {
             return Err(LoopError::Refused(format!("loop {name} has no file")));
         };
         if current != revision {
-            return Err(LoopError::Refused(format!(
-                "loop {name}'s file changed since it was read: read it again, and edit it as it is"
-            )));
+            return Err(LoopError::at(
+                "/revision",
+                format!(
+                    "loop {name}'s file changed since it was read: read it again, and edit it as it is"
+                ),
+            ));
         }
         let Some(map) = document.as_object_mut() else {
             return Err(LoopError::Invalid("the loop file isn't a map".to_owned()));
@@ -119,11 +122,13 @@ impl Loops {
         let next = runx_parser::write_yaml_document(&document)
             .map_err(|error| LoopError::Invalid(error.to_string()))?;
         let file = LoopFile::parse(next.as_bytes())?;
-        let skill = self.skill_path(&file.calls).map_err(LoopError::Refused)?;
+        let skill = self
+            .skill_path(&file.calls)
+            .map_err(|why| LoopError::at("/calls", why))?;
         let inputs = serde_json::from_value::<JsonObject>(Value::Object(file.inputs.clone()))
-            .map_err(|_| LoopError::Invalid("inputs aren't a map".to_owned()))?;
+            .map_err(|_| LoopError::at("/inputs", "inputs aren't a map"))?;
         runx_runtime::check_method_inputs(&skill, &file.calls.method, &inputs)
-            .map_err(|why| LoopError::Refused(format!("its inputs don't validate: {why}")))?;
+            .map_err(|why| LoopError::at("/inputs", format!("its inputs don't validate: {why}")))?;
         self.write_whole(name, next.as_bytes())?;
         Ok(digest(next.as_bytes()))
     }

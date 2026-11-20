@@ -7,7 +7,8 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use chrono::{DateTime, Local, Utc};
-use runx_contracts::loops::{Ending, Proposal};
+use runx_contracts::loops::{Ending, LoopNameText, Proposal};
+use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{FailingWhat, LiveRun, LoopStateName, LoopSummary, Trigger, WaitsOn};
 use runx_loops::{LoopFile, LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
@@ -254,27 +255,36 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             crate::always_on::ring(workspace);
             return Ok(Done::Run(Box::new(result)));
         }
-        LoopAction::Start { name } => Some(Command::LoopStart(LoopArgs { name: name.clone() })),
+        LoopAction::Start { name } => Some(Command::LoopStart(LoopArgs {
+            name: LoopNameText(name.clone()),
+        })),
         LoopAction::Stop { name, why } => Some(Command::LoopStop(StopArgs {
-            name: name.clone(),
+            name: LoopNameText(name.clone()),
             why: why.clone(),
         })),
         LoopAction::Run {
             name, method: None, ..
-        } => Some(Command::LoopRunNow(LoopArgs { name: name.clone() })),
-        LoopAction::Retry { name } => Some(Command::LoopRetry(LoopArgs { name: name.clone() })),
-        LoopAction::Skip { name } => Some(Command::LoopSkip(LoopArgs { name: name.clone() })),
+        } => Some(Command::LoopRunNow(LoopArgs {
+            name: LoopNameText(name.clone()),
+        })),
+        LoopAction::Retry { name } => Some(Command::LoopRetry(LoopArgs {
+            name: LoopNameText(name.clone()),
+        })),
+        LoopAction::Skip { name } => Some(Command::LoopSkip(LoopArgs {
+            name: LoopNameText(name.clone()),
+        })),
         LoopAction::Message { name, text } => Some(Command::LoopMessage(MessageArgs {
-            name: name.clone(),
-            text: text.clone(),
+            name: LoopNameText(name.clone()),
+            text: NonEmptyString::new(text.clone()).ok_or("a message says something")?,
         })),
         LoopAction::Accept {
             name,
             proposal,
             authority,
         } => Some(Command::ProposalAccept(AcceptArgs {
-            name: name.clone(),
-            proposal: proposal.clone(),
+            name: LoopNameText(name.clone()),
+            proposal: NonEmptyString::new(proposal.clone())
+                .ok_or("a proposal is named by its id")?,
             authority: authority.clone(),
         })),
         LoopAction::Decline {
@@ -282,8 +292,9 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             proposal,
             why,
         } => Some(Command::ProposalDecline(DeclineArgs {
-            name: name.clone(),
-            proposal: proposal.clone(),
+            name: LoopNameText(name.clone()),
+            proposal: NonEmptyString::new(proposal.clone())
+                .ok_or("a proposal is named by its id")?,
             why: why.clone(),
         })),
     };
@@ -291,7 +302,11 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     let said = match command {
         Some(command) => {
             let by = crate::person::answerers(workspace)?;
-            Some(crate::commands::execute(&command, workspace, &by, now)?.said)
+            Some(
+                crate::commands::execute(&command, workspace, &by, now)
+                    .map_err(|refused| refused.why)?
+                    .said,
+            )
         }
         None => None,
     };

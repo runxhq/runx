@@ -57,6 +57,15 @@ impl From<crate::execution::run_record::RunRecordError> for SkillRunError {
     }
 }
 
+/// `text` as a sentence of its own, so the next one doesn't run on from it.
+fn sentence(text: &str) -> String {
+    if text.ends_with(['.', '!', '?']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}
+
 /// Why a skill run could not go on, said once: what decided it says why,
 /// and the run or receipt it left is named after.
 #[derive(Debug, Error)]
@@ -65,12 +74,12 @@ pub enum SkillRunError {
     Invalid(String),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
-    #[error("{source} Its run is {run_id}.")]
+    #[error("{} Its run is {run_id}.", sentence(&source.to_string()))]
     Execution {
         run_id: String,
         source: Box<SkillRunError>,
     },
-    #[error("{source} Its refusal's receipt is {receipt_id}.")]
+    #[error("{} Its refusal's receipt is {receipt_id}.", sentence(&source.to_string()))]
     PreflightRefused {
         source: Box<RuntimeError>,
         receipt_id: String,

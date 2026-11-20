@@ -1,8 +1,8 @@
 mod bundled;
 mod connector_install;
-mod held;
 mod http;
 mod install;
+mod installed;
 mod keys;
 pub(crate) mod package_bundle;
 mod package_files;
@@ -29,14 +29,14 @@ pub use connector_install::{
     ConnectorInstallError, InstallRegistryConnectorOptions, InstalledRegistryConnector,
     RegistryConnectorVersion, install_registry_connector,
 };
-pub(crate) use held::held_under;
-pub use held::{HeldRegistrySkill, held_registry_skills, remove_registry_skill};
 pub use http::{AcquireOptions, RegistryClient, RegistryClientError};
 pub use install::{
     InstallCandidate, InstallError, InstallLocalSkillOptions, InstallLocalSkillResult,
     InstallStatus, install_local_skill,
 };
 pub(crate) use install::{copy_installed_skill, copy_installed_skills};
+pub(crate) use installed::installed_under;
+pub use installed::{InstalledRegistrySkill, installed_registry_skills, remove_registry_skill};
 pub use keys::{
     REGISTRY_SIGNED_MANIFEST_SCHEMA, RUNX_REGISTRY_KEYS_ENV, RegistryKey, RegistryKeyScope,
     RegistryKeysError, RegistryManifestVerificationFailure, official_registry_keys,

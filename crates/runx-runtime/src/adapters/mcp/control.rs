@@ -40,14 +40,30 @@ pub trait ControlHost: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns why it was refused: the tool's answer, said where the person
-    /// looks, never a protocol failure.
+    /// Returns why it was refused, and the argument it's about when it's one:
+    /// the tool's answer, said where the person looks, never a protocol
+    /// failure.
     fn call(
         &self,
         by: &Answerers,
         tool: &str,
         arguments: Map<String, Value>,
-    ) -> Result<Value, String>;
+    ) -> Result<Value, ControlRefusal>;
+}
+
+/// Why a host refused a command, and the field of its arguments the refusal
+/// is about when it's one, a JSON pointer such as `/loop` or `/on/1`, so a
+/// form shows it beside that field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlRefusal {
+    pub why: String,
+    pub field: Option<String>,
+}
+
+impl From<String> for ControlRefusal {
+    fn from(why: String) -> Self {
+        Self { why, field: None }
+    }
 }
 
 /// A view a control server lists: its address, its name, and what it shows.
@@ -362,10 +378,19 @@ impl ServerHandler for ControlSession {
         let tool = request.name.to_string();
         let called = apart(move || host.call(&by, &tool, arguments)).await?;
         // A refusal is the tool's answer, said where the person looks, not a
-        // protocol failure.
+        // protocol failure, with the field it's about.
         Ok(CallToolResponse::from(match called {
             Ok(done) => CallToolResult::structured(done),
-            Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
+            Err(refused) => {
+                let mut answer = serde_json::Map::new();
+                answer.insert("why".to_owned(), Value::String(refused.why.clone()));
+                if let Some(field) = refused.field {
+                    answer.insert("field".to_owned(), Value::String(field));
+                }
+                let mut result = CallToolResult::error(vec![ContentBlock::text(refused.why)]);
+                result.structured_content = Some(Value::Object(answer));
+                result
+            }
         }))
     }
 }

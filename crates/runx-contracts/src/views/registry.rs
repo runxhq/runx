@@ -5,9 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{NonEmptyString, RunxSchema};
 use crate::TrustTier;
 use crate::maturity::MaturityTier;
+use crate::schema::{NonEmptyString, RunxSchema};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 pub enum RegistryViewSchema {

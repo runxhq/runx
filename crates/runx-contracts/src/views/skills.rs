@@ -107,14 +107,14 @@ pub struct MethodInput {
 #[serde(deny_unknown_fields)]
 pub struct LoopTemplate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub calls: Option<String>,
+    pub calls: Option<crate::loops::CallsText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: crate::JsonObject,
     /// What wakes it, each as the file writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub on: Vec<crate::JsonValue>,
+    pub on: Vec<crate::loops::WakeText>,
 }
 
 /// A loop that calls a skill.

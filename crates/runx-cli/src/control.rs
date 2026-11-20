@@ -17,7 +17,9 @@ use runx_contracts::views::{
 };
 use runx_loops::{LoopName, Range, loop_view, loops_view, schedule_lanes, today_part};
 use runx_runtime::WorkspaceEnv;
-use runx_runtime::adapters::mcp::{ControlCatalog, ControlCommand, ControlHost, ControlView};
+use runx_runtime::adapters::mcp::{
+    ControlCatalog, ControlCommand, ControlHost, ControlRefusal, ControlView,
+};
 use serde_json::{Map, Value};
 
 use crate::commands::{self, Executed};
@@ -42,7 +44,7 @@ impl ControlHost for Host {
         by: &Answerers,
         tool: &str,
         arguments: Map<String, Value>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ControlRefusal> {
         self.command(by, tool, arguments)
     }
 }
@@ -324,7 +326,7 @@ impl Host {
         .map_err(|error| error.to_string())?;
         for (id, workspace) in self.workspaces()? {
             for held in
-                runx_runtime::registry::held_registry_skills(workspace.env(), workspace.cwd())?
+                runx_runtime::registry::installed_registry_skills(workspace.env(), workspace.cwd())?
             {
                 if let Some(skill) = skills
                     .iter_mut()
@@ -352,9 +354,12 @@ impl Host {
         by: &Answerers,
         tool: &str,
         mut arguments: Map<String, Value>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ControlRefusal> {
         let workspace = match arguments.remove("workspace") {
-            Some(Value::String(id)) => self.workspace(&id)?,
+            Some(Value::String(id)) => self.workspace(&id).map_err(|why| ControlRefusal {
+                why,
+                field: Some("/workspace".to_owned()),
+            })?,
             // What the person saw is their day, across every workspace.
             None if tool == "seen" => {
                 let mut said = Vec::new();
@@ -364,7 +369,12 @@ impl Host {
                 }
                 return Ok(serde_json::json!({ "said": said.join("; ") }));
             }
-            _ => return Err(format!("{tool} names the workspace it acts in, by its id")),
+            _ => {
+                return Err(ControlRefusal {
+                    why: format!("{tool} names the workspace it acts in, by its id"),
+                    field: Some("/workspace".to_owned()),
+                });
+            }
         };
         let command = commands::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, Utc::now())?;

@@ -1964,12 +1964,36 @@ export type LoopsViewSchemaContract = "runx.loops.v1";
 /** The loop a skill ships to start from, in its file's own words: what a new loop from it is prefilled with. */
 export type LoopTemplateContract = {
   readonly brief?: string;
+  /** <skill>#<method>, such as runx/reflect#reflect or ./skills/tidy#count. */
   readonly calls?: string;
   readonly inputs?: {
     readonly [key: string]: unknown;
   };
   /** What wakes it, each as the file writes it. */
-  readonly on?: readonly unknown[];
+  readonly on?: readonly ({
+    /** A length of time: a whole number and s, m, h or d, such as 30m or 1d. */
+    readonly every: string;
+  } | {
+    /** A time of day, HH:MM, such as 08:00. */
+    readonly at: string;
+    /** The days it wakes on; every day when none are given. */
+    readonly days?: readonly ("mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")[];
+    /** An IANA time zone, such as Australia/Hobart. */
+    readonly tz: string;
+  } | {
+    /** Five fields: minute, hour, day of month, month, day of week. */
+    readonly cron: string;
+    /** An IANA time zone, such as Australia/Hobart. */
+    readonly tz: string;
+  } | {
+    /** <connector>/<feed>: a connector's name, then one of the feeds its manifest declares. */
+    readonly feed: string;
+  } | {
+    /** The header its sender names each delivery by, such as X-GitHub-Delivery. */
+    readonly delivery?: string;
+    /** The webhook's name: lowercase letters, digits and hyphens. */
+    readonly webhook: string;
+  })[];
 };
 
 /** `runx loop show <loop> --json`: one loop in full. */
@@ -5182,12 +5206,36 @@ export type WorkStateContract = "satisfied" | "follow_up" | "held";
 /** A loop's file as written now: what a person edits, in its own words. */
 export type WrittenLoopFileContract = {
   readonly brief?: string;
+  /** <skill>#<method>, such as runx/reflect#reflect or ./skills/tidy#count. */
   readonly calls?: string;
   readonly inputs?: {
     readonly [key: string]: unknown;
   };
   /** What wakes it, each as the file writes it. */
-  readonly on?: readonly unknown[];
+  readonly on?: readonly ({
+    /** A length of time: a whole number and s, m, h or d, such as 30m or 1d. */
+    readonly every: string;
+  } | {
+    /** A time of day, HH:MM, such as 08:00. */
+    readonly at: string;
+    /** The days it wakes on; every day when none are given. */
+    readonly days?: readonly ("mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")[];
+    /** An IANA time zone, such as Australia/Hobart. */
+    readonly tz: string;
+  } | {
+    /** Five fields: minute, hour, day of month, month, day of week. */
+    readonly cron: string;
+    /** An IANA time zone, such as Australia/Hobart. */
+    readonly tz: string;
+  } | {
+    /** <connector>/<feed>: a connector's name, then one of the feeds its manifest declares. */
+    readonly feed: string;
+  } | {
+    /** The header its sender names each delivery by, such as X-GitHub-Delivery. */
+    readonly delivery?: string;
+    /** The webhook's name: lowercase letters, digits and hyphens. */
+    readonly webhook: string;
+  })[];
   /** The digest of its bytes: an edit names it, and is refused once the file has changed. */
   readonly revision: string;
 };

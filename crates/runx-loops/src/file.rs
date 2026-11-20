@@ -478,34 +478,39 @@ impl LoopFile {
         let written: Written = runx_parser::parse_yaml_document(text)
             .map_err(|error| LoopError::Invalid(format!("the loop file: {error}")))?;
         if written.brief.trim().is_empty() {
-            return Err(LoopError::Invalid("brief: say the job in words".to_owned()));
+            return Err(LoopError::at("/brief", "brief: say the job in words"));
         }
         let mut on = Vec::with_capacity(written.on.len());
-        for trigger in &written.on {
-            let trigger = Trigger::parse(trigger)?;
+        for (index, trigger) in written.on.iter().enumerate() {
+            let trigger = Trigger::parse(trigger)
+                .map_err(|error| LoopError::at(format!("/on/{index}"), error))?;
             if on.contains(&trigger) {
-                return Err(LoopError::Invalid(
-                    "on: a trigger is listed twice".to_owned(),
+                return Err(LoopError::at(
+                    format!("/on/{index}"),
+                    "on: a trigger is listed twice",
                 ));
             }
             on.push(trigger);
         }
         let file = Self {
-            calls: Calls::parse(&written.calls)?,
+            calls: Calls::parse(&written.calls).map_err(|error| LoopError::at("/calls", error))?,
             brief: written.brief,
             inputs: written.inputs,
             on,
             authority: written.authority,
             policy: written.policy,
         };
-        for trigger in &file.on {
+        for (index, trigger) in file.on.iter().enumerate() {
             if let Trigger::Every(span) = trigger
                 && *span < file.policy.min_interval
             {
-                return Err(LoopError::Invalid(format!(
-                    "on: every {span} is sooner than the loop's min_interval of {}",
-                    file.policy.min_interval
-                )));
+                return Err(LoopError::at(
+                    format!("/on/{index}"),
+                    format!(
+                        "on: every {span} is sooner than the loop's min_interval of {}",
+                        file.policy.min_interval
+                    ),
+                ));
             }
         }
         if let Some(zone) = &file.policy.day {

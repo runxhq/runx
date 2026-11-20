@@ -346,7 +346,7 @@ methods:
   );
   if (
     !`${rejectedAgentResult.stdout}\n${rejectedAgentResult.stderr}`.includes(
-      "host-attested human",
+      "is a person's to answer, under approvals",
     )
     || preparedRunCount(rejectedAgentResult.stderr) !== 0
   ) {

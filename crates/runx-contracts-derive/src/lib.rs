@@ -60,12 +60,16 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         schema_body(input, &identity_expr, Mode::Wire)?,
         &input.attrs,
     );
-    // What decoding accepts is a shape, not a document: it carries no identity.
-    let accepted = schema_body(
-        input,
-        &quote! { ::core::option::Option::None },
-        Mode::Accepted,
-    )?;
+    // What decoding accepts is a shape, not a document: it carries no
+    // identity, and describes itself as the wire schema does.
+    let accepted = described(
+        schema_body(
+            input,
+            &quote! { ::core::option::Option::None },
+            Mode::Accepted,
+        )?,
+        &input.attrs,
+    );
 
     let held = held_types(input);
 
@@ -339,10 +343,7 @@ fn struct_field_properties(
         } else {
             present_schema(field, inner_schema)?
         };
-        let property_schema = match mode {
-            Mode::Wire => described(property_schema, &field.attrs),
-            Mode::Accepted => property_schema,
-        };
+        let property_schema = described(property_schema, &field.attrs);
         properties.push(quote! {
             ::runx_contracts::schema::Property::new(
                 #wire_name,
@@ -419,10 +420,7 @@ fn enum_body(
                 mode,
             )?
         };
-        variant_schemas.push(match mode {
-            Mode::Wire => described(schema, &variant.attrs),
-            Mode::Accepted => schema,
-        });
+        variant_schemas.push(described(schema, &variant.attrs));
     }
 
     Ok(quote! {

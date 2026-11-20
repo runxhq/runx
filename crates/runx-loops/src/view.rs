@@ -403,7 +403,7 @@ fn written_view(written: crate::WrittenFile) -> WrittenLoopFile {
     };
     WrittenLoopFile {
         revision: written.revision.as_str().into(),
-        calls: text("calls"),
+        calls: text("calls").map(runx_contracts::loops::CallsText),
         brief: text("brief"),
         inputs: field("inputs")
             .and_then(|inputs| serde_json::from_value(inputs.clone()).ok())

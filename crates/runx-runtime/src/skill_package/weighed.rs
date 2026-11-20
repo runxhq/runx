@@ -62,7 +62,7 @@ pub fn workspace_skills(
     let mut directories = super::discover_workspace_skill_package_dirs(paths.workspace())
         .map_err(|error| error.to_string())?;
     directories.extend(
-        crate::registry::held_under(&paths.added_skills())?
+        crate::registry::installed_under(&paths.added_skills())?
             .into_iter()
             .map(|held| held.directory),
     );
@@ -254,7 +254,7 @@ fn template(loaded: &LoadedSkillPackage) -> Option<LoopTemplate> {
             .map(str::to_owned)
     };
     Some(LoopTemplate {
-        calls: text("calls"),
+        calls: text("calls").map(runx_contracts::loops::CallsText),
         brief: text("brief"),
         inputs: document
             .get("inputs")

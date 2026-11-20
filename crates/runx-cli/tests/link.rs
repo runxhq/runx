@@ -502,6 +502,15 @@ fn install_and_remove(mut session: Session, root: &Path) -> TestResult {
     let loops = session.read("runx://loops")?;
     let workspace = loops["workspace"].as_str().ok_or("a workspace")?.to_owned();
 
+    // A refusal names the field of the person's form it's about.
+    let refused = session.call(
+        "loop_new",
+        json!({"workspace": workspace, "loop": "echoing", "calls": "acme/echo#default",
+            "brief": "Echo.", "on": [{"every": "1d"}, {"every": "soon"}]}),
+    )?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(refused["structuredContent"]["field"], "/on/1", "{refused}");
+
     // The registry, as a person browses it: each skill's card, and nowhere
     // installed yet.
     let found = session.read("runx://registry?q=echo")?;
@@ -548,8 +557,11 @@ fn install_and_remove(mut session: Session, root: &Path) -> TestResult {
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(refused.to_string().contains("echoing"), "{refused}");
 
-    // Once nothing calls it, it goes.
-    fs::remove_file(root.join("loops/echoing.yaml"))?;
+    // Once the person removes that loop, nothing calls it, and it goes.
+    session.call(
+        "loop_remove",
+        json!({"workspace": workspace, "loop": "echoing"}),
+    )?;
     let removed = session.call(
         "skill_remove",
         json!({"workspace": workspace, "skill": "acme/echo"}),

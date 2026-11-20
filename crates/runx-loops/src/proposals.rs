@@ -194,7 +194,9 @@ pub(crate) fn checked(
         ));
     }
     if let Some(new) = parsed.new_loop {
-        let refused = check_new_loop(loops, &new).err();
+        let refused = check_new_loop(loops, &new)
+            .err()
+            .map(|error| error.to_string());
         events.push(proposed(
             "new_loop",
             Proposal::NewLoop {
@@ -279,17 +281,26 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), S
 
 /// A new loop's file validates, names no authority or policy, and takes a
 /// name no loop here has.
-pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), String> {
-    let name = LoopName::new(&new.name).map_err(|error| error.to_string())?;
+pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), LoopError> {
+    let name = LoopName::new(&new.name).map_err(|error| LoopError::at("/loop", error))?;
     // A loop the person removed leaves its name free; its record carries on.
-    let state = loops.state(&name).map_err(|error| error.to_string())?;
+    let state = loops.state(&name)?;
     if name.path(loops.cwd()).exists() || (state.version > 0 && !state.removed) {
-        return Err(format!("a loop named {name} exists"));
+        return Err(LoopError::at(
+            "/loop",
+            format!("a loop named {name} exists"),
+        ));
     }
-    let file = LoopFile::parse(&new_loop_bytes(new, None)?).map_err(|error| error.to_string())?;
-    let skill = loops.skill_path(&file.calls)?;
-    runx_runtime::check_method_inputs(&skill, &file.calls.method, &object(&file.inputs)?)
-        .map_err(|why| format!("its inputs don't validate: {why}"))
+    let file = LoopFile::parse(&new_loop_bytes(new, None).map_err(LoopError::Invalid)?)?;
+    let skill = loops
+        .skill_path(&file.calls)
+        .map_err(|why| LoopError::at("/calls", why))?;
+    runx_runtime::check_method_inputs(
+        &skill,
+        &file.calls.method,
+        &object(&file.inputs).map_err(LoopError::Invalid)?,
+    )
+    .map_err(|why| LoopError::at("/inputs", format!("its inputs don't validate: {why}")))
 }
 
 pub(crate) fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<Vec<u8>, String> {
@@ -397,7 +408,7 @@ impl Loops {
                     on,
                     why,
                 };
-                check_new_loop(self, &new).map_err(LoopError::Refused)?;
+                check_new_loop(self, &new)?;
                 LoopName::new(&new.name)?;
                 let bytes =
                     String::from_utf8(new_loop_bytes(&new, authority).map_err(LoopError::Invalid)?)
