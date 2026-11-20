@@ -59,6 +59,8 @@ pub struct WaitingRun {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WaitingRequest {
+    /// Its notice: the same id on every read while the run waits on it.
+    pub notice: NonEmptyString,
     pub waited: WaitedRequest,
     /// When the run began waiting on it.
     pub since: NonEmptyString,
@@ -85,6 +87,8 @@ pub struct Through {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WaitingProposal {
+    /// Its notice: the same id on every read while it's proposed.
+    pub notice: NonEmptyString,
     pub workspace: NonEmptyString,
     #[serde(rename = "loop")]
     pub loop_name: NonEmptyString,
@@ -111,10 +115,13 @@ pub enum UnreadyWhat {
     Connection,
 }
 
-/// A loop whose wakes fail, or that couldn't run.
+/// A loop whose wakes fail, or that couldn't run, or that runx paused for
+/// it: then it waits on the person to retry or skip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FailingLoop {
+    /// Its notice: the same id on every read until a wake succeeds.
+    pub notice: NonEmptyString,
     pub workspace: NonEmptyString,
     #[serde(rename = "loop")]
     pub loop_name: NonEmptyString,
@@ -126,6 +133,8 @@ pub struct FailingLoop {
     /// When it's tried again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<String>,
+    /// runx paused it: nothing runs until the person retries or skips.
+    pub paused: bool,
 }
 
 /// A loop that was due and hasn't woken.

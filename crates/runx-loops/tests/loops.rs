@@ -481,6 +481,24 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         runx_contracts::ResolutionRequest::Approval { .. }
     ));
     assert_eq!(today.tally.waiting, 2);
+    // Each request is one notice, its own and the same on every read.
+    let notices = |today: &runx_contracts::views::TodayView| {
+        today
+            .waiting
+            .iter()
+            .flat_map(|run| {
+                run.requests
+                    .iter()
+                    .map(|request| request.notice.to_string())
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = notices(&today);
+    assert_ne!(first[0], first[1]);
+    assert_eq!(
+        notices(&today_part(&loops, "work", &off(), day, None, Utc::now())?),
+        first
+    );
     let waiting = lane(&loops)?;
     assert_eq!(waiting.wakes[0].open, Some(WaitsOn::Person));
     assert!(waiting.wakes[0].waiting_since.is_some());
@@ -630,6 +648,21 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         (1, 0),
         "a failure keeps its events"
     );
+    // The person's day lists it failing, as one notice for the whole run of
+    // failures.
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let failing = |now| -> TestResult<Vec<(String, bool)>> {
+        Ok(today_part(&loops, "work", &off(), day, None, now)?
+            .failing
+            .into_iter()
+            .map(|failing| (failing.notice.to_string(), failing.paused))
+            .collect())
+    };
+    let episode = failing(start)?;
+    assert!(matches!(episode.as_slice(), [(_, false)]), "{episode:?}");
     // Not before its retry time.
     assert_eq!(loops.pass(&acme, start + Duration::seconds(30))?.woke, None);
     // The person's "run now" since is their act, and wakes it at once.
@@ -651,6 +684,12 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         matches!(&state.status, Status::Paused { why } if why.starts_with("3 failures in a row")),
         "{:?}",
         state.status
+    );
+    // Paused, it waits on the person, still in their day under the same
+    // notice: the failures it paused for are the ones they were told of.
+    assert_eq!(
+        failing(start + Duration::minutes(8))?,
+        [(episode[0].0.clone(), true)]
     );
     let paused = loop_view(&loops, "work", &acme, &off(), start + Duration::minutes(8))?.summary;
     assert_eq!(paused.state, LoopStateName::Paused);
@@ -690,6 +729,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     );
     // Both of the person's wakes are answered.
     assert_eq!(loops.state(&acme)?.position, 2);
+    assert!(failing(start + Duration::hours(2))?.is_empty());
     Ok(())
 }
 

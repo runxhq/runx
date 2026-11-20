@@ -1252,11 +1252,15 @@ export type FailingContract = {
   readonly why: string;
 };
 
-/** A loop whose wakes fail, or that couldn't run. */
+/** A loop whose wakes fail, or that couldn't run, or that runx paused for it: then it waits on the person to retry or skip. */
 export type FailingLoopContract = {
   /** Failures, or couldn't-runs, in a row. */
   readonly in_a_row: number;
   readonly loop: string;
+  /** Its notice: the same id on every read until a wake succeeds. */
+  readonly notice: string;
+  /** runx paused it: nothing runs until the person retries or skips. */
+  readonly paused: boolean;
   /** When it's tried again. */
   readonly retry_at?: string;
   /** Since the first of them. */
@@ -5121,12 +5125,16 @@ export type WaitedRequestContract = {
 
 export type WaitingProposalContract = {
   readonly loop: string;
+  /** Its notice: the same id on every read while it's proposed. */
+  readonly notice: string;
   readonly proposal: LoopProposalContract;
   readonly workspace: string;
 };
 
 /** One request a run waits on the person for, in full. */
 export type WaitingRequestContract = {
+  /** Its notice: the same id on every read while the run waits on it. */
+  readonly notice: string;
   /** What the model wrote in the round that asked, when a model asked. */
   readonly said?: string;
   /** When the run began waiting on it. */

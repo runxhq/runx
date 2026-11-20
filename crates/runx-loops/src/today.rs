@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Utc};
+use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
     Changed, DayTally, FailingLoop, LoopStateName, NextWake, Overdue, RunCall, RunRound, RunStep,
     Through, TodayView, TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest,
@@ -66,15 +67,26 @@ pub fn today_part(
             runs_of.insert(open.run.to_string(), loop_name.to_string());
         }
         proposals.extend(summary.proposals.iter().map(|proposal| WaitingProposal {
+            notice: notice(
+                "proposal",
+                &[workspace, loop_name.as_str(), proposal.id.as_str()],
+            ),
             workspace: workspace.into(),
             loop_name: loop_name.clone(),
             proposal: proposal.clone(),
         }));
+        // A loop runx paused waits on the person as much as a failing one.
         if matches!(
             summary.state,
-            LoopStateName::Failing | LoopStateName::CouldntRun
+            LoopStateName::Failing | LoopStateName::CouldntRun | LoopStateName::Paused
         ) {
+            let since = state
+                .troubled_since
+                .clone()
+                .or_else(|| state.last.as_ref().map(|last| last.at.clone()))
+                .unwrap_or_else(|| stamp(now));
             failing.push(FailingLoop {
+                notice: notice("failing", &[workspace, loop_name.as_str(), &since]),
                 workspace: workspace.into(),
                 loop_name: loop_name.clone(),
                 why: summary
@@ -82,14 +94,10 @@ pub fn today_part(
                     .clone()
                     .unwrap_or_else(|| "it failed".to_owned())
                     .into(),
-                since: state
-                    .troubled_since
-                    .clone()
-                    .or_else(|| state.last.as_ref().map(|last| last.at.clone()))
-                    .unwrap_or_else(|| stamp(now))
-                    .into(),
+                since: since.into(),
                 in_a_row: state.failures.max(state.couldnts).max(state.outages),
                 retry_at: summary.retry_at.clone(),
+                paused: summary.state == LoopStateName::Paused,
             });
         }
         if state.outages > 0
@@ -258,7 +266,16 @@ fn waiting(
         let view = run_view(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
         let mut requests = asked
             .into_iter()
-            .map(|waited| request(waited, &glance.waiting, &view.steps, &read.run.updated_at))
+            .map(|waited| {
+                request(
+                    workspace,
+                    &run_id,
+                    waited,
+                    &glance.waiting,
+                    &view.steps,
+                    &read.run.updated_at,
+                )
+            })
             .collect::<Vec<_>>();
         requests.sort_by(|left, right| left.since.cmp(&right.since));
         waiting.push(WaitingRun {
@@ -274,9 +291,20 @@ fn waiting(
     Ok(waiting)
 }
 
-/// `waited`, with when the run began waiting on it, and the round or step
-/// that asked.
+/// An item's notice: the digest of its kind and what makes it that item,
+/// the same on every read while it stands. A request's run is part of it,
+/// since a root run's request address is its id alone and two runs can ask
+/// the same thing.
+fn notice(kind: &str, identity: &[&str]) -> NonEmptyString {
+    runx_contracts::sha256_prefixed(serde_json::json!([kind, identity]).to_string().as_bytes())
+        .into()
+}
+
+/// `waited` of run `run_id` in `workspace`, with when the run began waiting
+/// on it, and the round or step that asked.
 fn request(
+    workspace: &str,
+    run_id: &str,
     waited: WaitedRequest,
     since: &BTreeMap<String, String>,
     steps: &[RunStep],
@@ -285,6 +313,10 @@ fn request(
     let address = waited.address.to_string();
     let (said, trail, asking) = asked_by(steps, &address);
     WaitingRequest {
+        notice: notice(
+            "waits",
+            &[workspace, run_id, &address, waited.request_digest.as_str()],
+        ),
         since: since
             .get(&address)
             .cloned()

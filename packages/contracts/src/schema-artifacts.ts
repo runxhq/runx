@@ -4675,7 +4675,7 @@ export const runxSchemaArtifacts = {
       },
       "FailingLoop": {
         "additionalProperties": false,
-        "description": "A loop whose wakes fail, or that couldn't run.",
+        "description": "A loop whose wakes fail, or that couldn't run, or that runx paused for it: then it waits on the person to retry or skip.",
         "properties": {
           "in_a_row": {
             "description": "Failures, or couldn't-runs, in a row.",
@@ -4685,6 +4685,15 @@ export const runxSchemaArtifacts = {
           "loop": {
             "minLength": 1,
             "type": "string"
+          },
+          "notice": {
+            "description": "Its notice: the same id on every read until a wake succeeds.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "paused": {
+            "description": "runx paused it: nothing runs until the person retries or skips.",
+            "type": "boolean"
           },
           "retry_at": {
             "description": "When it's tried again.",
@@ -4705,11 +4714,13 @@ export const runxSchemaArtifacts = {
           }
         },
         "required": [
+          "notice",
           "workspace",
           "loop",
           "why",
           "since",
-          "in_a_row"
+          "in_a_row",
+          "paused"
         ],
         "title": "FailingLoop",
         "type": "object"
@@ -14808,6 +14819,11 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "notice": {
+            "description": "Its notice: the same id on every read while it's proposed.",
+            "minLength": 1,
+            "type": "string"
+          },
           "proposal": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopProposal"
           },
@@ -14817,6 +14833,7 @@ export const runxSchemaArtifacts = {
           }
         },
         "required": [
+          "notice",
           "workspace",
           "loop",
           "proposal"
@@ -14828,6 +14845,11 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "One request a run waits on the person for, in full.",
         "properties": {
+          "notice": {
+            "description": "Its notice: the same id on every read while the run waits on it.",
+            "minLength": 1,
+            "type": "string"
+          },
           "said": {
             "description": "What the model wrote in the round that asked, when a model asked.",
             "type": "string"
@@ -14854,6 +14876,7 @@ export const runxSchemaArtifacts = {
           }
         },
         "required": [
+          "notice",
           "waited",
           "since"
         ],
