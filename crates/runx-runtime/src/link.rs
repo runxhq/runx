@@ -278,6 +278,34 @@ pub enum NoticeKind {
     Failing,
 }
 
+/// What waits on the person in `today`, as the home announces it: each
+/// run's requests, each proposal, and each loop failing or paused for its
+/// failures, by its notice alone.
+#[must_use]
+pub fn attention(today: &runx_contracts::views::TodayView) -> Vec<Attention> {
+    let waits = today.waiting.iter().flat_map(|run| {
+        run.requests
+            .iter()
+            .map(|request| (&request.notice, NoticeKind::Waits))
+    });
+    let proposals = today
+        .proposals
+        .iter()
+        .map(|proposal| (&proposal.notice, NoticeKind::Proposal));
+    let failing = today
+        .failing
+        .iter()
+        .map(|failing| (&failing.notice, NoticeKind::Failing));
+    waits
+        .chain(proposals)
+        .chain(failing)
+        .map(|(notice, kind)| Attention {
+            notice: notice.to_string(),
+            kind,
+        })
+        .collect()
+}
+
 /// What waits on the person now, once the always-on has said: none until
 /// then, so the relay never hears an empty set that isn't so.
 type Attending = Arc<std::sync::Mutex<Option<Vec<Attention>>>>;

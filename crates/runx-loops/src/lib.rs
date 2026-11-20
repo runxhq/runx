@@ -14,6 +14,7 @@ mod context;
 mod edits;
 mod feeds;
 mod file;
+pub mod home;
 mod pass;
 mod proposals;
 mod records;
