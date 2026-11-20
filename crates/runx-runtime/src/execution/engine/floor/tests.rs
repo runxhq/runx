@@ -3,7 +3,7 @@ use runx_contracts::{
     StandingEdits, StandingOperations,
 };
 
-use super::{Change, covering, covers, local_presents};
+use super::{Change, covering, covers, local_presented};
 use crate::capability::LocalEffect;
 use crate::kernel::operation::OperationWrite;
 
@@ -369,7 +369,8 @@ fn only_an_append_to_a_said_stream_on_private_keeps_the_persons_words()
 
 /// runx's own effects read as what they are: an edit as the change it makes,
 /// with each file's diff, and a process as the command it runs, with the
-/// input it reads left unmapped and shown.
+/// input it reads left unmapped and shown. The tag that chose the reading
+/// is what the reading says, never a value shown beside it.
 #[test]
 fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -377,9 +378,8 @@ fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
         "kind": "edit",
         "files": [{"path": "README.md", "diff": "+hello\n", "after_digest": "sha256:a"}],
     }))?;
-    let presented = local_presents(&edit)
-        .ok_or("an edit reads as a change")?
-        .present(&edit);
+    let presented = local_presented(&edit).ok_or("an edit reads as a change")?;
+    assert!(presented.unmapped.is_empty(), "{presented:?}");
     let runx_contracts::Content::Change { files } = &presented.content else {
         return Err(format!("{presented:?}").into());
     };
@@ -391,9 +391,7 @@ fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
         "argv": ["git", "push"],
         "input": {"branch": "main"},
     }))?;
-    let presented = local_presents(&process)
-        .ok_or("a process reads as a command")?
-        .present(&process);
+    let presented = local_presented(&process).ok_or("a process reads as a command")?;
     assert_eq!(
         presented.content,
         runx_contracts::Content::Command {
@@ -402,6 +400,10 @@ fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
             env: Vec::new(),
         }
     );
-    assert!(presented.unmapped.contains_key("/input"), "{presented:?}");
+    assert_eq!(
+        presented.unmapped.keys().collect::<Vec<_>>(),
+        ["/input"],
+        "{presented:?}"
+    );
     Ok(())
 }

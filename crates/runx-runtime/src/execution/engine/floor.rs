@@ -199,15 +199,16 @@ pub(super) fn hold<A>(
         revisable: Vec::new(),
     };
     let stale = changed(&effect);
-    let presents = local_presents(&effect.payload);
+    let presented = local_presented(&effect.payload);
     crate::approval::carry_payload(
         &mut gate,
         effect.payload,
-        presents.as_ref(),
+        None,
         &crate::paths::RunxPaths::resolve(&options.env, workflow_dir).artifacts(),
         options.run.run_id(),
     )
     .map_err(|message| RuntimeError::effect_state("carrying a local effect", message))?;
+    gate.presented = presented;
     let resolution = match crate::approval::request_approval(host, request_id.clone(), gate.clone())
     {
         Ok(resolution) => resolution,
@@ -328,6 +329,15 @@ fn local_effect<A>(
         ))),
         _ => Ok(None),
     }
+}
+
+/// runx's own local effect as the person asked about it reads it. Its tag
+/// chose how it reads, and the change or the command it's drawn as says it,
+/// so it isn't shown again beside them as a value nothing drew.
+fn local_presented(payload: &JsonValue) -> Option<runx_contracts::Presented> {
+    let mut presented = local_presents(payload)?.present(payload);
+    presented.unmapped.remove("/kind");
+    Some(presented)
 }
 
 /// How runx's own local effect reads to the person asked about it: a file
