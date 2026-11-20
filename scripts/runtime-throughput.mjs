@@ -38,7 +38,6 @@ let cachedNativeCliProbe;
 const runtimeBench = {
   package: "runx-runtime",
   bench: "workflow_throughput",
-  features: "agent,probe-fixtures",
   workloads: new Set([
     "workflow_planning",
     "workflow_receipt_sealing",
@@ -313,9 +312,14 @@ function buildCargoBench(bench) {
     "-p",
     bench.package,
   ];
-  if (bench.features) {
-    args.push("--features", bench.features);
-  }
+  const metadata = JSON.parse(commandOutput("cargo", [
+    "metadata", "--manifest-path", "crates/Cargo.toml", "--no-deps", "--format-version", "1",
+  ]));
+  const target = metadata.packages.find(({ name }) => name === bench.package)
+    ?.targets.find(({ name, kind }) => name === bench.bench && kind.includes("bench"));
+  if (!target) throw new Error(`Cargo has no bench ${bench.bench} in ${bench.package}`);
+  const features = target["required-features"] ?? [];
+  if (features.length) args.push("--features", features.join(","));
   args.push("--bench", bench.bench, "--no-run", "--message-format=json");
   const result = spawnSync("cargo", args, {
     cwd: repoRoot,
