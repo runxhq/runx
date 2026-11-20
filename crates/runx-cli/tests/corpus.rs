@@ -60,6 +60,12 @@ const STORED: &[Stored] = &[
         ended: digested,
     },
     Stored {
+        name: "child_sealed",
+        make: child_sealed,
+        first: |root, run| started_again(root, run, "script-demo"),
+        ended: child_ran_once,
+    },
+    Stored {
         name: "act_claimed",
         make: |root, run| job_killed(root, run, "before_admission"),
         first: job_again,
@@ -175,6 +181,48 @@ fn answered_in_inbox(root: &Path, run: &str) -> TestResult {
     } else {
         Err(format!("its answer wasn't delivered: {answered}").into())
     }
+}
+
+/// A script whose child skill sealed, its run killed before it recorded the
+/// child's result.
+fn child_sealed(root: &Path, run: &str) -> TestResult {
+    crate::crash_points::write_skills(
+        root,
+        crate::crash_points::DIGEST_THEN_CONFIRM,
+        "          digested: {type: number}\n          confirmed: {type: number}\n",
+    )?;
+    let killed = runx(root)
+        .args([
+            "skill",
+            "script-demo",
+            "-i",
+            "value=stored",
+            "--run-id",
+            run,
+            "--json",
+        ])
+        .env("RUNX_CRASH_AT", "after_execution@prepare/1")
+        .output()?;
+    crate::crash_points::crashed(&killed);
+    Ok(())
+}
+
+/// Run `run` of `skill` started again by its id, as a crash's recovery
+/// starts it.
+fn started_again(root: &Path, run: &str, skill: &str) -> TestResult<Value> {
+    let again = runx(root)
+        .args([
+            "skill",
+            skill,
+            "-i",
+            "value=stored",
+            "--run-id",
+            run,
+            "--json",
+        ])
+        .output()?;
+    Ok(serde_json::from_slice(&again.stdout)
+        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&again.stdout)))?)
 }
 
 /// The compute fixture's job, its run killed at `boundary` of its start.
@@ -340,6 +388,19 @@ fn one_job(root: &Path, ended: &Value) -> TestResult {
     match crate::crash_points::provider_lines(root, "starts")?.len() {
         1 => Ok(()),
         starts => Err(format!("the provider started {starts} jobs").into()),
+    }
+}
+
+/// Its child, sealed before the crash, ran nothing again: its two steps are
+/// the ones it ran then.
+fn child_ran_once(root: &Path, ended: &Value) -> TestResult {
+    completed(ended)?;
+    let run = ended["run_id"].as_str().ok_or("it names no run")?;
+    let history = runx(root).args(["history", run, "--json"]).output()?;
+    let history: Value = serde_json::from_slice(&history.stdout)?;
+    match crate::crash_points::steps(&history, &format!("{run}/prepare/1")) {
+        2 => Ok(()),
+        steps => Err(format!("its child ran {steps} steps").into()),
     }
 }
 

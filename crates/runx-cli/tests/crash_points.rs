@@ -15,7 +15,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// `confirm-child` digests its value in two steps; `script-demo` makes the
 /// calls `script` makes, under `calls` that admit both.
-fn write_skills(root: &Path, script: &str, outputs: &str) -> TestResult<PathBuf> {
+pub(crate) fn write_skills(root: &Path, script: &str, outputs: &str) -> TestResult<PathBuf> {
     let child = root.join("confirm-child");
     fs::create_dir_all(&child)?;
     fs::write(
@@ -84,7 +84,7 @@ const WRITE_THEN_DIGEST: &str = r#"export default async function (ctx, { value }
 }
 "#;
 
-const DIGEST_THEN_CONFIRM: &str = r#"export default async function (ctx, { value }) {
+pub(crate) const DIGEST_THEN_CONFIRM: &str = r#"export default async function (ctx, { value }) {
   const digested = await ctx.tool("data.digest", { value, encoding: "utf8_text" });
   const confirmed = await ctx.skill("../confirm-child", { value });
   return { digested: Object.keys(digested).length, confirmed: Object.keys(confirmed).length };
@@ -165,7 +165,7 @@ fn calls(read: &serde_json::Value, stream: &str) -> Vec<(u64, String)> {
 }
 
 /// How many step events `stream` records.
-fn steps(read: &serde_json::Value, stream: &str) -> usize {
+pub(crate) fn steps(read: &serde_json::Value, stream: &str) -> usize {
     read["events"]
         .as_array()
         .into_iter()

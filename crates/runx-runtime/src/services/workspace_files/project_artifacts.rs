@@ -125,7 +125,15 @@ pub(super) fn project_artifact_source(
     let root = artifacts
         .canonicalize()
         .map_err(|error| format!("resolving project artifact root: {error}"))?;
-    let candidate = Path::new(artifact_path);
+    let recorded = Path::new(artifact_path);
+    let placed;
+    let candidate = if recorded.starts_with(artifacts) || recorded.starts_with(&root) {
+        recorded
+    } else {
+        placed = moved(&root, recorded, artifact.digest.as_str())
+            .ok_or("project artifact escapes the project artifact root")?;
+        placed.as_path()
+    };
     if !candidate.is_absolute()
         || candidate
             .components()
@@ -140,7 +148,7 @@ pub(super) fn project_artifact_source(
     let relative = path
         .strip_prefix(&root)
         .map_err(|_| "project artifact escapes the project artifact root".to_owned())?;
-    if fs::symlink_metadata(artifact_path)
+    if fs::symlink_metadata(candidate)
         .map_err(|error| format!("checking project artifact: {error}"))?
         .file_type()
         .is_symlink()
@@ -153,6 +161,29 @@ pub(super) fn project_artifact_source(
         return Err("project artifact byte count differs from its descriptor".to_owned());
     }
     Ok(source)
+}
+
+/// Where a project artifact recorded under another root is now, for a
+/// workspace moved or restored elsewhere: by the layout every project
+/// artifact is written in, `skill-runs/<run>/<kind>/<label>-<digest>.json`,
+/// its last four parts under `root`, when they are that layout and name
+/// `digest`.
+fn moved(root: &Path, recorded: &Path, digest: &str) -> Option<std::path::PathBuf> {
+    let parts = recorded.components().collect::<Vec<_>>();
+    let tail = parts.get(parts.len().checked_sub(4)?..)?;
+    let names = tail
+        .iter()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+    (names[0] == "skill-runs" && names[3].ends_with(&format!("-{hex}.json"))).then(|| {
+        names
+            .iter()
+            .fold(root.to_path_buf(), |at, name| at.join(name))
+    })
 }
 
 /// Whether `value` is a project artifact's descriptor: a `runx.artifact.v1`
