@@ -29,6 +29,7 @@ const nativeCliSampleCount = 20;
 // A request workload's arrivals are held at this rate, one request at a time,
 // whatever each takes; a request that runs past its slot delays the next, and
 // the next one's latency counts that wait.
+const sleepWord = new Int32Array(new SharedArrayBuffer(4));
 const defaultArrivalPerSecond = 10;
 const requestTimeoutMs = 10_000;
 // Journey 1's sizes: one skill alone, then workspaces of 10, 100 and 1,000
@@ -533,7 +534,6 @@ function criterionSampleCount(estimatesPath) {
   return sample.times.length;
 }
 
-const sleepWord = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(milliseconds) {
   Atomics.wait(sleepWord, 0, 0, milliseconds);
 }
