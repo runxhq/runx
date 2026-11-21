@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::file::{Calls, LoopFile, LoopName};
 use crate::pass::{fresh, stamp};
-use crate::records::{InboxEvent, Proposal, RecordEvent};
+use crate::records::{Ending, InboxEvent, Proposal, RecordEvent};
 use crate::{LoopError, Loops, context};
 
 /// The workspace's conversation's name: "Tell runx" is a message to it.
@@ -307,7 +307,7 @@ pub(crate) fn message_answers(
     use std::collections::BTreeMap;
     let mut took: Vec<(u64, u64, String)> = Vec::new();
     let mut replies: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut ended: BTreeMap<String, String> = BTreeMap::new();
+    let mut ended: BTreeMap<String, Ending> = BTreeMap::new();
     loops.each_fact(name, |_, event| match event {
         RecordEvent::Woke {
             run, from, through, ..
@@ -322,7 +322,7 @@ pub(crate) fn message_answers(
             replies.insert(run, (at, text));
         }
         RecordEvent::Settled { run, ending, .. } => {
-            ended.insert(run, ending.outcome().to_owned());
+            ended.insert(run, ending);
         }
         _ => {}
     })?;
@@ -350,10 +350,10 @@ pub(crate) fn message_answers(
                 at: at.clone().into(),
                 text: text.clone(),
             },
-            (None, Some(outcome)) => MessageAnswer::Unanswered {
+            (None, Some(ending)) => MessageAnswer::Unanswered {
                 loop_name,
                 run: run_text,
-                why: format!("its run ended {outcome} without a reply"),
+                why: unanswered(ending),
             },
             (None, None) => MessageAnswer::Answering {
                 loop_name,
@@ -363,6 +363,32 @@ pub(crate) fn message_answers(
         answers.insert(version, answer);
     }
     Ok(answers)
+}
+
+/// Why a run that took the person's message ended without replying, in
+/// their words: how it ended, never the receipt's label for it.
+fn unanswered(ending: &Ending) -> String {
+    let said = |why: &str| why.trim().trim_end_matches('.').to_owned();
+    match ending {
+        Ending::Closed { .. } => "You stopped it before it replied.".to_owned(),
+        Ending::Refused { reason, .. } => format!("runx refused it: {}.", said(reason)),
+        Ending::Failed { outcome, .. } | Ending::FailedAfterChange { outcome, .. }
+            if outcome == "timed_out" =>
+        {
+            "It ran out of time before it replied.".to_owned()
+        }
+        Ending::Failed { why: Some(why), .. }
+        | Ending::FailedAfterChange { why: Some(why), .. } => {
+            format!("It failed before it replied: {}.", said(why))
+        }
+        Ending::Unavailable { why: Some(why), .. } => {
+            format!(
+                "Its model couldn't answer before it replied: {}.",
+                said(why)
+            )
+        }
+        _ => "It ended without a reply.".to_owned(),
+    }
 }
 
 /// Whether method `method` of the package at `skill` answers messages.
@@ -458,4 +484,51 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
             .as_array()
             .is_some_and(|failing| !failing.is_empty());
     (troubled, name, line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message its run ended without answering says how in the person's
+    /// words, never the receipt's label for the ending.
+    #[test]
+    fn an_unanswered_message_says_how_its_run_ended_in_the_persons_words() {
+        let failed = |outcome: &str, why: Option<&str>| Ending::Failed {
+            outcome: outcome.to_owned(),
+            why: why.map(str::to_owned),
+        };
+        let said = [
+            (
+                Ending::Closed {
+                    outcome: "host_closed".to_owned(),
+                },
+                "You stopped it before it replied.",
+            ),
+            (
+                failed("failed", Some("its model called no tool.")),
+                "It failed before it replied: its model called no tool.",
+            ),
+            (
+                failed("timed_out", Some("it ran 30 minutes")),
+                "It ran out of time before it replied.",
+            ),
+            (
+                Ending::Refused {
+                    outcome: "refused".to_owned(),
+                    reason: "its day budget is spent".to_owned(),
+                },
+                "runx refused it: its day budget is spent.",
+            ),
+            (
+                Ending::Answered {
+                    outcome: "completed".to_owned(),
+                },
+                "It ended without a reply.",
+            ),
+        ];
+        for (ending, words) in said {
+            assert_eq!(unanswered(&ending), words, "{ending:?}");
+        }
+    }
 }
