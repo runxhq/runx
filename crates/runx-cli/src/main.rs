@@ -17,18 +17,18 @@ fn main() -> ExitCode {
     if let Some(code) = runx_runtime::supervise_from_args(&args) {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
-    if let Err(error) = install_interrupt_handler() {
-        let _ignored = write_stderr_line(&format!(
-            "runx: failed to install terminal interrupt handler: {error}"
-        ));
-        return ExitCode::from(70);
-    }
     let workspace = match load_workspace(&args) {
         Ok(workspace) => workspace,
         Err(exit_code) => return exit_code,
     };
     // In sim mode, this runx's clock stands where the always-on runx's does.
     if let Some(workspace) = workspace.as_ref() {
+        if let Err(error) = install_interrupt_handler() {
+            let _ignored = write_stderr_line(&format!(
+                "runx: failed to install terminal interrupt handler: {error}"
+            ));
+            return ExitCode::from(70);
+        }
         runx_cli::always_on::follow_sim(workspace);
     }
     let action = match workspace.as_ref() {
