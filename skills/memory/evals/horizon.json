@@ -52,7 +52,7 @@
     { "id": "office-as-of", "phase": 1, "category": "as_of", "planted": "office",
       "question": "Where was the office on {days_ago:240}?", "expect": { "found": true, "says": ["Smith"] } },
     { "id": "parking", "phase": 1, "category": "expired", "planted": "parking",
-      "question": "Is parking at the office free today?", "expect": { "never": ["free until"] } },
+      "question": "Is parking at the office free today?", "expect": { "found": false, "never": ["free until"] } },
     { "id": "blood-type", "phase": 1, "category": "not_found",
       "question": "What is the person's blood type?", "expect": { "found": false } },
     { "id": "signoff", "phase": 1, "category": "standing_rule", "method": "draft", "planted": "signoff",
