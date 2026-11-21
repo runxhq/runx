@@ -46,7 +46,7 @@ const DEFAULT_WAIT: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_secs(2);
 /// The term every purchase attempt is recorded under: a purchase is
 /// authorized by the person's decision, not by a connector's capability.
-const PURCHASE_TERM: &str = "runx:purchase";
+pub(crate) const PURCHASE_TERM: &str = "runx:purchase";
 
 /// A method the registry sells, reached by a call.
 #[derive(Clone, Debug)]
@@ -140,6 +140,110 @@ impl PurchaseSettlement {
     pub(crate) fn sealed(self, receipt_id: String) -> Settlement {
         self.custody.settlement(receipt_id, &[], self.spend)
     }
+
+    /// What the step that bought `purchase` seals: the purchase as its act,
+    /// under the term the person's decision issued, and that decision, as
+    /// custody holds it, as the act's evidence. A receipt says who paid
+    /// what, to whom, and on whose word, as an operation's says it.
+    pub(crate) fn seal(&self, read: &PurchaseRead) -> Result<SealedPurchase, RuntimeError> {
+        let purchase = &read.purchase;
+        let approval = self
+            .custody
+            .pending()
+            .map_err(state)?
+            .and_then(|pending| pending.approval);
+        let bought = format!("runx:purchase:{}", purchase.purchase_id.as_str());
+        let target = Reference::with_uri(runx_contracts::ReferenceType::Target, bought.as_str());
+        let buyer = purchase.buyer_ref.as_reference().clone();
+        let issued_by = approval
+            .as_ref()
+            .and_then(super::custody::ApprovalRecord::approved_by)
+            .unwrap_or_else(|| buyer.clone());
+        let term = runx_contracts::AuthorityTerm {
+            term_id: PURCHASE_TERM.into(),
+            principal_ref: buyer.clone(),
+            resource_ref: target.clone(),
+            verbs: vec![runx_contracts::AuthorityVerb::Execute],
+            bounds: runx_contracts::AuthorityBounds {
+                targets: vec![bought.as_str().into()],
+                uses: Some(runx_contracts::AuthorityUseLimit {
+                    total: Some(1),
+                    per_day: None,
+                }),
+                ..Default::default()
+            },
+            approvals: approval
+                .iter()
+                .map(|record| runx_contracts::AuthorityApproval {
+                    approval_ref: Reference::with_uri(
+                        runx_contracts::ReferenceType::Verification,
+                        record.uri(),
+                    ),
+                    approved_by_ref: record.approved_by(),
+                    approved_at: record
+                        .by
+                        .is_person()
+                        .then(|| record.recorded_at.clone().into()),
+                })
+                .collect(),
+            expires_at: None,
+            issued_by_ref: issued_by,
+            credential_ref: None,
+        };
+        let produced = purchase_receipt(read)
+            .map(|id| Reference::runx(runx_contracts::ReferenceType::Receipt, &id));
+        Ok(SealedPurchase {
+            call: crate::receipts::SealedCall {
+                operation_intent: None,
+                act: None,
+                description: format!(
+                    "Buy {} from {} for {} {}",
+                    purchase.skill_ref.uri.as_str(),
+                    purchase.seller_ref.as_reference().uri.as_str(),
+                    purchase.amount_minor.get(),
+                    purchase.currency.as_str(),
+                )
+                .into(),
+                legitimacy: runx_contracts::TermLegitimacy::for_term(PURCHASE_TERM)
+                    .ok_or_else(|| engine("the purchase term cannot name a legitimacy"))?,
+                target_ref: Some(target),
+                effects: produced.into_iter().collect(),
+                context_ref: None,
+            },
+            authority: crate::receipts::SealAuthority {
+                actor_ref: Some(buyer),
+                terms: vec![term],
+                ..Default::default()
+            },
+            evidence: approval
+                .iter()
+                .map(|record| {
+                    let mut reference = Reference::with_uri(
+                        runx_contracts::ReferenceType::Verification,
+                        record.uri(),
+                    );
+                    reference.label = Some("the person's decision it was paid on".into());
+                    reference
+                })
+                .collect(),
+        })
+    }
+}
+
+/// What a purchase's step seals beyond its own outcome.
+pub(crate) struct SealedPurchase {
+    pub call: crate::receipts::SealedCall,
+    pub authority: crate::receipts::SealAuthority,
+    pub evidence: Vec<Reference>,
+}
+
+/// The seller's receipt for what the purchase ran, when runx holds one.
+fn purchase_receipt(read: &PurchaseRead) -> Option<String> {
+    read.receipt
+        .as_ref()
+        .and_then(|receipt| receipt.get("id"))
+        .and_then(runx_contracts::JsonValue::as_str)
+        .map(str::to_owned)
 }
 
 /// What a decided purchase commits to, as its buyer approved it. runx's every

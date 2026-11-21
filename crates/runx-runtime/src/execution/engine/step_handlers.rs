@@ -477,11 +477,18 @@ where
     )?;
     let projection = crate::adapter_pipeline::AdapterProjection::from_started(started);
     let observations = crate::observations::Observations::default();
+    let mut admission_refs = admission_refs;
+    let mut sealed = None;
     let (output, settlement) = match bought {
         Bought::Fulfilled {
             purchase,
             settlement,
         } => {
+            // The purchase is the step's act, under the term the person's
+            // decision issued, and that decision its evidence.
+            let seal = settlement.seal(&purchase)?;
+            admission_refs.extend(seal.evidence);
+            sealed = Some((seal.call, seal.authority));
             let value = serde_json::to_value(&*purchase)
                 .and_then(serde_json::from_value)
                 .map_err(|source| RuntimeError::json("reporting the purchase", source))?;
@@ -503,6 +510,9 @@ where
             None,
         ),
     };
+    let (call, sealed_authority) = sealed.map_or((None, None), |(call, authority)| {
+        (Some(call), Some(authority))
+    });
     let mut run = seal_effect_step(
         EffectStepSeal {
             runtime,
@@ -513,7 +523,8 @@ where
             admission_refs,
             authority: authority.as_ref(),
             skill: paid.skill_id.clone(),
-            call: None,
+            call,
+            sealed_authority,
         },
         output,
         None,
@@ -1788,6 +1799,7 @@ where
             authority: authority.as_ref(),
             skill: format!("tool:{tool}"),
             call: None,
+            sealed_authority: None,
         },
         output,
         tool_result.outputs.as_ref(),
@@ -1882,6 +1894,9 @@ struct EffectStepSeal<'a, A> {
     skill: String,
     /// The governed call an operation step made.
     call: Option<crate::receipts::SealedCall>,
+    /// The authority a step seals that no effect admission names, as a
+    /// purchase's term and the person's decision that issued it.
+    sealed_authority: Option<crate::receipts::SealAuthority>,
 }
 
 /// Project, gate, seal, finalize and persist a step whose output an effect
@@ -1905,6 +1920,7 @@ where
         authority,
         skill,
         call,
+        sealed_authority,
     } = seal;
     let evaluator = || verdict::evaluator(runtime, workflow_dir, step);
     let evaluating = Evaluating::Step(&evaluator);
@@ -1932,10 +1948,13 @@ where
     }
     let ephemeral_contract = build_ephemeral_step_output(step, &output, None, artifacts);
     let effect_claim = contract_output_claim(&projection);
-    let seal_authority = authority
-        .map(|authority| authority.authority(&runtime.options.effects))
-        .transpose()?
-        .unwrap_or_default();
+    let seal_authority = match sealed_authority {
+        Some(sealed) => sealed,
+        None => authority
+            .map(|authority| authority.authority(&runtime.options.effects))
+            .transpose()?
+            .unwrap_or_default(),
+    };
     let receipt = seal_executed_step(
         StepSeal {
             scope: runtime.scope(workflow_name),
@@ -2200,6 +2219,7 @@ where
             authority: Some(&authority),
             skill,
             call: Some(call),
+            sealed_authority: None,
         },
         output,
         None,

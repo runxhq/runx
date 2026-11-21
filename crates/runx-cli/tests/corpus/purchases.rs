@@ -861,5 +861,40 @@ fn resumed(moment: Moment, root: &Path, this: &Value) -> TestResult {
         return Err(format!("custody {custody} went {types:?}").into());
     }
     super::store_verifies(root).map_err(|error| format!("as resumed: {error}"))?;
-    super::receipts_verify(root, &run)
+    super::receipts_verify(root, &run)?;
+    purchase_sealed(root)
+}
+
+/// The bought step's receipt seals the purchase as its act, under the term
+/// the person's decision issued, with that decision as its approval: who
+/// paid what, to whom, and on whose word.
+fn purchase_sealed(root: &Path) -> TestResult {
+    let dir = root.join(".runx/receipts");
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let receipt: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let bought = receipt["subject"]["kind"] == "step"
+            && receipt["subject"]["ref"]["uri"]
+                .as_str()
+                .is_some_and(|uri| uri.ends_with("#buy"));
+        if !bought {
+            continue;
+        }
+        let (act, term) = (&receipt["acts"][0], &receipt["authority"]["terms"][0]);
+        return if act["intent"]["legitimacy"] == "runx:authority_term:runx:purchase"
+            && act["target_refs"][0]["uri"]
+                .as_str()
+                .is_some_and(|uri| uri.starts_with("runx:purchase:"))
+            && term["term_id"] == "runx:purchase"
+            && term["approvals"][0]["approved_by_ref"]["type"] == "principal"
+        {
+            Ok(())
+        } else {
+            Err(format!("the purchase's receipt seals no purchase and decision: {receipt}").into())
+        };
+    }
+    Err(format!("no receipt for the buy step in {}", dir.display()).into())
 }
