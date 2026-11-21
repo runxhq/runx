@@ -177,7 +177,12 @@ fn respond(
             json!({"status": "success", "principal": {"principal_id": BUYER}}),
         ));
     }
-    if method == "POST" && path == ROUTE && accept.contains("quote_purchase") {
+    // Cloud answers runx's quote only under this profile, byte for byte.
+    if method == "POST"
+        && path == ROUTE
+        && accept
+            == "application/json; profile=\"https://schemas.runx.ai/runx/payment/quote-purchase/result/v1.json\""
+    {
         // A quote under a key Cloud has seen is the purchase it admitted then.
         let id = match state["quotes"][key].as_str() {
             Some(id) => id.to_owned(),

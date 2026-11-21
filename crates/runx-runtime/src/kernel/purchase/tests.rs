@@ -244,10 +244,8 @@ impl RuntimeHttpTransport for Runx {
                             .find(|h| h.name == "accept")
                             .unwrap()
                             .value,
-                        format!(
-                            "application/json; profile=\"{}\"",
-                            runx_contracts::QUOTE_PURCHASE_RESULT_SCHEMA
-                        )
+                        // Cloud's `quotePurchaseMediaType`, byte for byte.
+                        "application/json; profile=\"https://schemas.runx.ai/runx/payment/quote-purchase/result/v1.json\""
                     );
                     body(402, &self.quote.lock().unwrap())
                 } else {
@@ -1098,6 +1096,51 @@ fn a_purchase_paid_from_the_balance_names_the_balance_and_counts_against_the_lim
         project.committed(),
         50_000,
         "the run's limit counts the price whichever method pays"
+    );
+}
+
+#[test]
+fn a_skill_bought_from_outside_the_workspace_is_paid_with_the_persons_grant() {
+    let project = Project::new();
+    let fetched = tempfile::tempdir().unwrap();
+    let mut env = project.env.clone();
+    env.insert(
+        crate::paths::RUNX_CWD_ENV.to_owned(),
+        project.root.path().to_string_lossy().into_owned(),
+    );
+    let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
+    let paid = Project::paid();
+    let hosted = HostedClient::with_transport(Arc::new(runx.clone()));
+    let Err(RuntimeError::ResolutionPending { request, .. }) = buy(
+        &PurchaseCall {
+            paid: &paid,
+            inputs: &JsonObject::new(),
+            run_id: "run_1",
+            step_id: "purchase",
+            address: "purchase",
+            limit: None,
+            env: &env,
+            cwd: fetched.path(),
+            hosted: &hosted,
+            clock: &crate::RunClock::Fixed(RUN_CLOCK.to_owned()),
+            claim: None,
+            attempt: 1,
+        },
+        &mut Buyer::pending(),
+    ) else {
+        panic!("the purchase waits on the person's decision");
+    };
+    let ResolutionRequest::Purchase { purchase, .. } = *request else {
+        panic!("the request is a purchase");
+    };
+    assert_eq!(
+        purchase
+            .methods
+            .iter()
+            .map(PurchaseMethod::choice)
+            .collect::<Vec<_>>(),
+        vec![project.choice(&quote(NETWORK, 5), 0)],
+        "the person's wallet pays a skill fetched outside their workspace"
     );
 }
 

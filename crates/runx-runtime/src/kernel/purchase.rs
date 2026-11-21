@@ -1000,7 +1000,12 @@ fn quote(
             &request.route,
             Some(request.body.clone()),
             Some(key),
-            &format!("application/json; profile=\"{QUOTE_PURCHASE_RESULT_SCHEMA}\""),
+            // The profile is the quote result's schema id, as Cloud
+            // negotiates it: any other answer is a rail's challenge.
+            &format!(
+                "application/json; profile=\"{}\"",
+                runx_contracts::schema::schema_id_url(QUOTE_PURCHASE_RESULT_SCHEMA)
+            ),
         )
         .map_err(|error| Unquoted::Unreached(format!("runx could not quote: {error}")))?;
     if passing(response.status) {
@@ -1164,7 +1169,11 @@ fn methods(
     let records = super::instances::Instances::new(Arc::clone(store))
         .list()
         .map_err(state)?;
-    let scope = super::connectors::ConnectorScope::at(call.cwd).ok();
+    // What pays is the person's, so its connectors are their workspace's,
+    // never the seller's package's: a skill bought where it was fetched
+    // reaches no grant of the buyer's.
+    let paths = crate::paths::RunxPaths::resolve(call.env, call.cwd);
+    let scope = super::connectors::ConnectorScope::in_project(paths.workspace(), &paths).ok();
     let now = runx_core::policy::parse_rfc3339_moment(at)
         .ok_or_else(|| engine("the call's time cannot be read"))?;
     let mut methods = Vec::new();
