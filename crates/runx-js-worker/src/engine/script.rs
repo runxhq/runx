@@ -168,17 +168,8 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
         .eval(Source::from_bytes(CLOCK_GUARD))
         .map_err(|error| engine_failure("installing the script's clock guard", error))?;
 
-    let parsed = parse_modules(request.modules, &loader, &mut context)?;
-    let entry = parsed.get(request.entry_module).ok_or_else(|| {
-        EngineError::new(
-            WorkerFailureCode::ModuleRejected,
-            format!(
-                "entry module {:?} is absent from the validated bundle",
-                request.entry_module
-            ),
-        )
-    })?;
-    settle_module(entry, &jobs, &mut context)?;
+    let entry = parse_modules(request.entry_module, request.modules, &loader, &mut context)?;
+    settle_module(&entry, &jobs, &mut context)?;
     let exported = entry
         .namespace(&mut context)
         .get(js_string!(request.export_name), &mut context)

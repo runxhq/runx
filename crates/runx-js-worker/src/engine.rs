@@ -82,14 +82,8 @@ pub(crate) fn evaluate(
         .map_err(|error| engine_failure("creating JavaScript context", error))?;
     configure_context(&mut context, limits)?;
 
-    let parsed = parse_modules(modules, &loader, &mut context)?;
-    let entry = parsed.get(entry_module).ok_or_else(|| {
-        EngineError::new(
-            WorkerFailureCode::ModuleRejected,
-            format!("entry module {entry_module:?} is absent from the validated bundle"),
-        )
-    })?;
-    settle_module(entry, &jobs, &mut context)?;
+    let entry = parse_modules(entry_module, modules, &loader, &mut context)?;
+    settle_module(&entry, &jobs, &mut context)?;
     let exported = entry
         .namespace(&mut context)
         .get(js_string!(export_name), &mut context)
@@ -120,13 +114,12 @@ pub(crate) fn evaluate(
                 "JavaScript result is not JSON-compatible",
             )
         })?;
-    let output_bytes = serde_json::to_vec(&output)
+    let output_bytes = crate::json_size(&output)
         .map_err(|error| EngineError::new(WorkerFailureCode::OutputRejected, error.to_string()))?;
-    if output_bytes.len() > limits.output_bytes {
+    if output_bytes > limits.output_bytes {
         return Err(EngineError::limit(format!(
             "JavaScript output is {} bytes; limit is {} bytes",
-            output_bytes.len(),
-            limits.output_bytes
+            output_bytes, limits.output_bytes
         )));
     }
     Ok(output)
@@ -180,11 +173,12 @@ fn configure_context(context: &mut Context, limits: InvocationLimits) -> Result<
 }
 
 fn parse_modules(
+    entry_module: &str,
     modules: &BTreeMap<String, String>,
     loader: &MapModuleLoader,
     context: &mut Context,
-) -> Result<BTreeMap<String, Module>, EngineError> {
-    let mut parsed = BTreeMap::new();
+) -> Result<Module, EngineError> {
+    let mut entry = None;
     for (path, source) in modules {
         let virtual_path = virtual_path(path);
         let module = Module::parse(
@@ -198,10 +192,17 @@ fn parse_modules(
                 format!("parsing JavaScript module {path:?}: {error}"),
             )
         })?;
-        loader.insert(virtual_path.to_string_lossy(), module.clone());
-        parsed.insert(path.clone(), module);
+        if path == entry_module {
+            entry = Some(module.clone());
+        }
+        loader.insert(virtual_path.to_string_lossy(), module);
     }
-    Ok(parsed)
+    entry.ok_or_else(|| {
+        EngineError::new(
+            WorkerFailureCode::ModuleRejected,
+            format!("entry module {entry_module:?} is absent from the validated bundle"),
+        )
+    })
 }
 
 fn settle_module(

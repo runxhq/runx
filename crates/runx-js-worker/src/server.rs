@@ -243,13 +243,12 @@ fn spooled(response: WorkerResponse, output_bytes: usize) -> (WorkerResponse, Op
     else {
         return (response, None);
     };
-    let mut counted = Counted(0);
-    let json = serde_json::to_writer(&mut counted, &output)
-        .and_then(|()| {
-            if counted.0 <= output_bytes {
+    let json = crate::json_size(&output)
+        .and_then(|size| {
+            if size <= output_bytes {
                 return Ok(None);
             }
-            let mut json = Vec::with_capacity(counted.0);
+            let mut json = Vec::with_capacity(size);
             serde_json::to_writer(&mut json, &output)?;
             Ok(Some(json))
         })
@@ -292,21 +291,6 @@ fn spooled(response: WorkerResponse, output_bytes: usize) -> (WorkerResponse, Op
             ),
             None,
         ),
-    }
-}
-
-/// A writer that keeps nothing and counts what it's given: an output's JSON
-/// measured without being held.
-struct Counted(usize);
-
-impl std::io::Write for Counted {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(bytes.len());
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }
 

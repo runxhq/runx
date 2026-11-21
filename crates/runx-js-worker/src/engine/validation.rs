@@ -8,12 +8,12 @@ pub(super) fn validate_input(
     inputs: &serde_json::Value,
     maximum: usize,
 ) -> Result<(), EngineError> {
-    let bytes = serde_json::to_vec(inputs)
+    let bytes = crate::json_size(inputs)
         .map_err(|error| EngineError::new(WorkerFailureCode::InvalidRequest, error.to_string()))?;
-    if bytes.len() > maximum {
+    if bytes > maximum {
         return Err(EngineError::limit(format!(
             "JavaScript input is {} bytes; limit is {maximum} bytes",
-            bytes.len()
+            bytes
         )));
     }
     if contains_unsafe_integer(inputs) {
@@ -56,13 +56,12 @@ pub(super) fn validate_bundle(
             "entry module is not present in the supplied bundle",
         ));
     }
-    let input_bytes = serde_json::to_vec(modules)
+    let input_bytes = crate::json_size(modules)
         .map_err(|error| EngineError::new(WorkerFailureCode::InvalidRequest, error.to_string()))?;
-    if input_bytes.len() > limits.source_bytes {
+    if input_bytes > limits.source_bytes {
         return Err(EngineError::limit(format!(
             "JavaScript module bundle is {} bytes; limit is {} bytes",
-            input_bytes.len(),
-            limits.source_bytes
+            input_bytes, limits.source_bytes
         )));
     }
     for (path, source) in modules {
