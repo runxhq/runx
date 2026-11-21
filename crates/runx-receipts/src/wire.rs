@@ -7,6 +7,7 @@
 //! and the two would disagree about the same receipt. So a document is read
 //! as a receipt only when it is that one form.
 
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -33,10 +34,8 @@ pub fn decode_receipt(document: &[u8]) -> Result<Receipt, ReceiptDecodeError> {
 
 /// Read a receipt from a parsed JSON document in its wire form.
 pub fn decode_receipt_value(value: Value) -> Result<Receipt, ReceiptDecodeError> {
-    let receipt = serde_json::from_value::<Receipt>(value.clone()).map_err(|error| {
-        ReceiptDecodeError::Shape {
-            message: error.to_string(),
-        }
+    let receipt = Receipt::deserialize(&value).map_err(|error| ReceiptDecodeError::Shape {
+        message: error.to_string(),
     })?;
     let written = serde_json::to_value(&receipt).map_err(|error| ReceiptDecodeError::Shape {
         message: error.to_string(),
@@ -57,6 +56,7 @@ pub fn decode_receipt_value(value: Value) -> Result<Receipt, ReceiptDecodeError>
 /// The first JSON pointer where `read` and `written` differ, and how.
 fn first_difference(read: &Value, written: &Value, path: String) -> Option<(String, &'static str)> {
     match (read, written) {
+        (read, written) if read == written => None,
         (Value::Object(read), Value::Object(written)) => {
             if let Some(key) = read.keys().find(|key| !written.contains_key(*key)) {
                 return Some((pointer(&path, key), "a value the receipt does not write"));
@@ -78,7 +78,6 @@ fn first_difference(read: &Value, written: &Value, path: String) -> Option<(Stri
             .find_map(|(index, (read, written))| {
                 first_difference(read, written, format!("{path}/{index}"))
             }),
-        (read, written) if read == written => None,
         _ => Some((path, "a value written in another form")),
     }
 }

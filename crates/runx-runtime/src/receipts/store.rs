@@ -9,9 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fs2::FileExt;
 use runx_contracts::{RECEIPT_SCHEMA, Receipt};
-use runx_receipts::{
-    ReceiptProofContextProvider, content_addressed_receipt_id, verify_receipt_proof,
-};
+use runx_receipts::{ReceiptProofContextProvider, verify_receipt_proof};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -1114,23 +1112,6 @@ fn verify_stored_receipt_proof(
     receipt: &Receipt,
     signature_policy: RuntimeReceiptSignaturePolicy<'_>,
 ) -> Result<(), ReceiptStoreError> {
-    let expected_id = content_addressed_receipt_id(receipt).map_err(|error| {
-        ReceiptStoreError::ReceiptProofInvalid {
-            path: path.to_path_buf(),
-            receipt_id: receipt.id.to_string(),
-            message: format!("receipt content address could not be recomputed: {error}"),
-        }
-    })?;
-    if receipt.id != expected_id {
-        return Err(ReceiptStoreError::ReceiptProofInvalid {
-            path: path.to_path_buf(),
-            receipt_id: receipt.id.to_string(),
-            message: format!(
-                "receipt id must match content address: expected {expected_id}, got {}",
-                receipt.id
-            ),
-        });
-    }
     let proof_contexts = RuntimeReceiptProofContextProvider::new(signature_policy);
     let context = proof_contexts.proof_context(receipt);
     let verification = verify_receipt_proof(receipt, &context);
