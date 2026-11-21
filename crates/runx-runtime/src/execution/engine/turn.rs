@@ -143,7 +143,8 @@ pub trait Turn {
 
     /// Admit a new call as `call` makes it, without executing it. A call that
     /// settles at admission (refused, held on the floor, made before under
-    /// its `call_id`, or one that reaches nothing and runs at once) returns
+    /// its `call_id`, which is taken further by its act's evidence while it
+    /// stands claimed, or one that reaches nothing and runs at once) returns
     /// its result; one that reaches the world is claimed in the run's record,
     /// its index reserved, and returned to execute apart from the turn's
     /// driver.
@@ -3748,6 +3749,7 @@ where
                 .recorded()?
                 .iter()
                 .find(|known| known.call_id.as_deref() == Some(call_id.as_str()))
+                .cloned()
             {
                 let digest = crate::execution::run_record::call_input_digest;
                 if known.target != target
@@ -3760,10 +3762,18 @@ where
                         ),
                     });
                 }
-                return self
-                    .ledger
-                    .result(&Made::of(known), &known.outcome, &known.outputs)
-                    .map(|result| Admission::Settled(Box::new(result)));
+                // A call claimed and never settled, made again as a host
+                // makes it once runx is back, is taken further as any claimed
+                // call is: by what custody holds of its act, with nobody
+                // asked. Only what that can't settle waits on the person's
+                // retry.
+                let result = match known.outcome {
+                    CallOutcome::Claimed(_) => self.ledger.further(host, known.index)?,
+                    _ => self
+                        .ledger
+                        .result(&Made::of(&known), &known.outcome, &known.outputs)?,
+                };
+                return Ok(Admission::Settled(Box::new(result)));
             }
         }
         let index = self
