@@ -239,12 +239,14 @@ fn decided(
     }
     // A run that moved in the day may have been decided in it: one outside
     // any loop answered, and any run closed, which seals it as declined or
-    // superseded.
+    // superseded. One started after the day ended can't have been, so a day
+    // further back reads the runs of its own day, never every run since.
     let moved = list_runs(
         &loops.env,
         &loops.cwd,
         &RunFilter {
             moved_since: Some(stamp(day.from)),
+            until: Some(stamp(day.until)),
             limit: Some(usize::MAX),
             ..RunFilter::default()
         },
