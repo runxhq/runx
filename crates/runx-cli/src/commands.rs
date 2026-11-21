@@ -703,7 +703,7 @@ fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String,
                 drive: DrivePolicy::unattended(),
             },
             args.method.as_str(),
-            &args.package_digest.to_string(),
+            args.package_digest.as_ref(),
         )
         .map_err(|error| error.to_string())?;
     Ok(id)
