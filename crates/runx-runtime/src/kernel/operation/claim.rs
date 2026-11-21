@@ -23,6 +23,7 @@ use runx_contracts::{JsonObject, JsonValue, OperationIntent};
 
 use super::call::OperationCall;
 use super::{AttemptPlan, OperationAdmission, OperationEffect, Tools, execute, invalid, state};
+use crate::RuntimeError;
 use crate::effects::{EffectStepRequest, RuntimeEffect, RuntimeEffectError};
 use crate::kernel::admission::AdmissionDecision;
 
@@ -31,6 +32,9 @@ pub(crate) enum Refusal {
     /// The key moved since the caller read it: the write's decision no
     /// longer stands.
     Moved(String),
+    /// The claim's append may have landed, and recovery can't say yet: the
+    /// write holds, as any act in flight does, and waits on its retry.
+    Unsettled(String),
     /// The store couldn't take the claim; nothing was sent.
     Failed(String),
 }
@@ -146,7 +150,8 @@ impl OperationEffect {
 
 /// Make the claim, through the kernel's one path for every call: committed,
 /// or replayed because this decision's claim landed before, lets the write go
-/// on; a key that moved refuses it.
+/// on; a key that moved refuses it; an append whose outcome isn't known yet
+/// holds it.
 pub(super) fn make(
     claim: &OperationAdmission,
     step_id: &str,
@@ -162,7 +167,11 @@ pub(super) fn make(
         tools,
         &mut None,
     )
-    .map_err(|error| Refusal::Failed(format!("the claim couldn't be made: {error}")))?;
+    .map_err(|error| match error {
+        RuntimeError::ProviderEffectUnknown { reason, .. }
+        | RuntimeError::ProviderReadbackPending { reason, .. } => Refusal::Unsettled(reason),
+        error => Refusal::Failed(format!("the claim couldn't be made: {error}")),
+    })?;
     let result = outcome
         .value
         .as_object()

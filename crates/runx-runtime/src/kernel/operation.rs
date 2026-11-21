@@ -604,6 +604,22 @@ impl OperationAdmission {
         )
     }
 
+    /// Whether sending the write again under its key is itself the read of
+    /// what landed. runx's own store decides an append by its idempotency
+    /// key in the step that would commit it, one transaction or one script:
+    /// it replays the event held under the key, and commits only when none
+    /// is (`drivers/store.rs`, `append_in`). So an append in flight is taken
+    /// further with nobody asked, sent again under its recorded key. Only the
+    /// store's own driver is trusted so, never a guarantee a connector
+    /// declares.
+    fn replays_by_key(&self) -> bool {
+        self.mutation()
+            && matches!(
+                self.admitted.operation().implementation,
+                Some(Implementation::Store(_))
+            )
+    }
+
     /// The implementation that runs: any kind locally; only declared
     /// requests on the hosted placement, whose private drivers are opaque.
     fn implementation_digest(&self) -> Option<String> {
@@ -1481,12 +1497,16 @@ pub(crate) fn execute(
     // or no attempt at all, since custody records each before anything is
     // sent, so the act never reached its provider or its provider refused
     // it. A write its provider can find by key is read back by it, and only
-    // what's found settles it. Anything else waits on its retry, and nothing
-    // is sent.
+    // what's found settles it. An append to runx's own store is sent again
+    // under its key, which replays what landed. Anything else waits on its
+    // retry, and nothing is sent.
     let finds_by_key = admitted.operation().finds_by_key();
     let settles = match (&context.admitted.custody, &context.admitted.pending) {
         (_, Some(pending)) => {
-            pending.readback.is_some() || pending.acknowledgement.is_some() || finds_by_key
+            pending.readback.is_some()
+                || pending.acknowledgement.is_some()
+                || finds_by_key
+                || context.replays_by_key()
         }
         (Some(_), None) => true,
         (None, None) => false,
@@ -1595,6 +1615,11 @@ pub(crate) fn execute(
                 step_id: step_id.to_owned(),
                 reason,
             },
+            // The append may have landed: the write holds with its claim
+            // standing, as any act in flight does, and nothing of it is sent.
+            claim::Refusal::Unsettled(reason) => {
+                unknown(format!("its claim's append hasn't settled: {reason}"))
+            }
             claim::Refusal::Failed(reason) => preflight(reason),
         })?;
     }
@@ -2005,10 +2030,12 @@ fn dispatch(
         acknowledged,
         unacknowledged,
         // With nobody asked, an attempt that may have landed is never sent
-        // again: only what's found under its key settles it.
+        // again: only what's found under its key settles it, which a resend
+        // to runx's own store finds.
         resend_safe: context.resend_safe()
-            && !(unacknowledged
-                && context.reconciliation == Some(crate::effects::Reconciliation::Evidence)),
+            && (context.replays_by_key()
+                || !(unacknowledged
+                    && context.reconciliation == Some(crate::effects::Reconciliation::Evidence))),
         finds_by_key: operation.finds_by_key(),
         may_charge: operation.is_metered(),
     };
