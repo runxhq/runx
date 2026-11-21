@@ -10,9 +10,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome, RunState};
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
-use runx_runtime::registry::resolve::{
-    AbsentPins, Holder, SkillResolverOptions, resolve_skill_ref_details,
-};
+use runx_runtime::registry::resolve::resolve_skill_path;
 use runx_runtime::{HostEvents, HostName, RunAuthority, StreamScope};
 use serde_json::{Map, Value, json};
 
@@ -1031,20 +1029,11 @@ impl Loops {
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
     /// the owner its streams are kept under.
     fn bind(&self, calls: &Calls) -> Result<Bound, String> {
-        let resolved = resolve_skill_ref_details(
-            std::path::Path::new(&calls.skill),
-            &self.cwd,
-            SkillResolverOptions {
-                env: &self.env,
-                registry: None,
-                expected_digest: None,
-                absent_pins: AbsentPins::Fail,
-                holder: Holder::Project,
-            },
-        )?;
-        let owner = runx_runtime::stream_owner(&self.env, &resolved.runnable_path)?;
+        let skill_path =
+            resolve_skill_path(std::path::Path::new(&calls.skill), &self.cwd, &self.env)?;
+        let owner = runx_runtime::stream_owner(&self.env, &skill_path)?;
         Ok(Bound {
-            skill_path: resolved.runnable_path,
+            skill_path,
             owner,
             method: calls.method.clone(),
         })

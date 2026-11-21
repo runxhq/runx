@@ -124,9 +124,29 @@ pub fn resolve_skill_ref_details(
     cwd: &Path,
     options: SkillResolverOptions<'_>,
 ) -> Result<ResolvedSkillRef, String> {
-    let resolved = resolve_skill_ref(skill_ref, cwd, options)?;
+    let resolved = resolve_skill_ref(skill_ref, cwd, options, false)?;
     fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
     Ok(resolved)
+}
+
+/// Resolve a workspace command's callable package. A versioned registry
+/// reference already installed in the workspace uses those verified bytes.
+/// Missing packages and nested dependencies use the same resolver.
+pub fn resolve_skill_path(
+    skill_ref: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
+    let options = SkillResolverOptions {
+        env,
+        registry: None,
+        expected_digest: None,
+        absent_pins: AbsentPins::Fail,
+        holder: Holder::Project,
+    };
+    let resolved = resolve_skill_ref(skill_ref, cwd, options, true)?;
+    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
+    Ok(resolved.runnable_path)
 }
 
 /// A skill arrives when run, and so does every registry skill its methods
@@ -193,6 +213,7 @@ fn resolve_skill_ref(
     skill_ref: &Path,
     cwd: &Path,
     options: SkillResolverOptions<'_>,
+    use_installed: bool,
 ) -> Result<ResolvedSkillRef, String> {
     let local_path = crate::RunxPaths::resolve(options.env, cwd).existing_input(skill_ref);
     if local_path.exists() {
@@ -231,6 +252,15 @@ fn resolve_skill_ref(
                 "Registry ref '{raw_ref}' names no publisher. A registry ref is '<publisher>/<name>'; run a root name as `runx skill {}`.",
                 parsed.skill_id
             ));
+        }
+        if use_installed && parsed.version.is_some() {
+            let paths = crate::RunxPaths::resolve(options.env, cwd);
+            if let Some(directory) =
+                crate::execution::workflow::installed_registry_skill(&raw_ref, &paths)
+                    .map_err(|error| error.to_string())?
+            {
+                return Ok(local_resolved(SkillRefKind::Installed, directory));
+            }
         }
         return resolve_registry_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, options)
             .map_err(String::from);
@@ -598,6 +628,7 @@ mod tests {
                     absent_pins: AbsentPins::Fail,
                     holder: Holder::Project,
                 },
+                false,
             )?;
             assert!(
                 resolved.runnable_path.ends_with("skills/acme/echo"),

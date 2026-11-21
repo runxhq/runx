@@ -12,7 +12,7 @@ use runx_contracts::{Actor, Answerers, JsonObject, ResumeDocument};
 use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
 use runx_runtime::adapters::mcp::ControlRefusal;
-use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest};
+use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, SkillRunRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -33,8 +33,22 @@ pub(crate) enum Command {
     Answer(AnswerArgs),
     RunClose(CloseArgs),
     Seen(SeenArgs),
+    SkillRun(SkillRunArgs),
     SkillInstall(InstallArgs),
     SkillRemove(SkillArgs),
+}
+
+/// A one-off run of the exact package and method a person selected.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SkillRunArgs {
+    skill: NonEmptyString,
+    method: NonEmptyString,
+    package_digest: runx_contracts::Digest,
+    /// One client-generated UUID per submission, kept across retries.
+    submission: NonEmptyString,
+    #[serde(default)]
+    inputs: JsonObject,
 }
 
 /// A loop, by its name in its workspace.
@@ -249,6 +263,11 @@ pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
             SeenArgs::accepted_schema(),
         ),
         (
+            "skill_run",
+            "Submit one standalone run of the selected skill and method.",
+            SkillRunArgs::accepted_schema(),
+        ),
+        (
             "skill_install",
             "Install a registry skill in a workspace, verified as it's written.",
             InstallArgs::accepted_schema(),
@@ -270,6 +289,8 @@ pub(crate) struct Executed {
     pub at: Position,
     /// The run the command answered, which its host drives on.
     pub drive: Option<String>,
+    /// The new run a skill submission admitted.
+    pub run: Option<String>,
 }
 
 impl Command {
@@ -290,6 +311,7 @@ impl Command {
             Self::Answer(_) => "answer",
             Self::RunClose(_) => "run_close",
             Self::Seen(_) => "seen",
+            Self::SkillRun(_) => "skill_run",
             Self::SkillInstall(_) => "skill_install",
             Self::SkillRemove(_) => "skill_remove",
         }
@@ -326,6 +348,7 @@ pub(crate) fn execute(
         why: error.to_string(),
     };
     let mut drive = None;
+    let mut submitted = None;
     let said = match command {
         Command::LoopNew(NewArgs {
             name,
@@ -473,6 +496,13 @@ pub(crate) fn execute(
             crate::seen::mark(workspace, &person()?, through)?;
             format!("seen through {through}")
         }
+        Command::SkillRun(args) => {
+            person()?;
+            let id = submit_skill(workspace, args)?;
+            drive = Some(id.clone());
+            submitted = Some(id);
+            format!("started {}#{}", args.skill, args.method)
+        }
         Command::SkillInstall(InstallArgs { skill, version }) => {
             person()?;
             install(
@@ -491,6 +521,7 @@ pub(crate) fn execute(
         said,
         at: position(&loops)?,
         drive,
+        run: submitted,
     })
 }
 
@@ -612,6 +643,72 @@ pub(crate) fn drive_on(workspace: &WorkspaceEnv, run: &str) -> Result<ResumeRequ
     })
 }
 
+const SKILL_SUBMISSION_PREFIX: &str = "run_ui_";
+
+pub(crate) fn is_skill_submission(run: &str) -> bool {
+    run.strip_prefix(SKILL_SUBMISSION_PREFIX)
+        .is_some_and(is_submission_uuid)
+}
+
+fn is_submission_uuid(submission: &str) -> bool {
+    submission.len() == 36
+        && submission.bytes().enumerate().all(|(i, byte)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+            }
+        })
+}
+
+fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String, ControlRefusal> {
+    let submission = args.submission.as_str();
+    if !is_submission_uuid(submission) {
+        return Err("skill submission must be a UUID".to_owned().into());
+    }
+    let id = format!("{SKILL_SUBMISSION_PREFIX}{submission}");
+    let path = runx_runtime::registry::resolve::resolve_skill_path(
+        std::path::Path::new(args.skill.as_str()),
+        workspace.cwd(),
+        workspace.env(),
+    )
+    .map_err(|why| ControlRefusal {
+        why,
+        field: Some("/skill".to_owned()),
+    })?;
+    runx_runtime::check_method_inputs(&path, args.method.as_str(), &args.inputs).map_err(
+        |why| ControlRefusal {
+            why,
+            field: Some("/inputs".to_owned()),
+        },
+    )?;
+    let authority = runx_runtime::saved_authorities::standing(workspace.paths())
+        .map_err(|error| error.to_string())?;
+    let orchestrator =
+        crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
+    orchestrator
+        .submit_skill(
+            &SkillRunRequest {
+                skill_path: path,
+                run_id: Some(id.clone()),
+                inputs: args.inputs.clone().into_iter().collect(),
+                run_authority: authority,
+                act: None,
+                current_context: Vec::new(),
+                historical_context: Vec::new(),
+                receipt_dir: None,
+                answers: None,
+                env: workspace.env().clone(),
+                cwd: workspace.cwd().to_path_buf(),
+                drive: DrivePolicy::unattended(),
+            },
+            args.method.as_str(),
+            &args.package_digest.to_string(),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(id)
+}
+
 /// Install registry skill `skill` in `workspace`, and what runx says of it.
 fn install(workspace: &WorkspaceEnv, skill: &str, version: Option<&str>) -> Result<String, String> {
     let target = runx_runtime::registry::resolve::resolve_registry_target(None, workspace.env())
@@ -702,6 +799,7 @@ pub(crate) fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Com
         "answer" => Command::Answer(args(tool, arguments)?),
         "run_close" => Command::RunClose(args(tool, arguments)?),
         "seen" => Command::Seen(args(tool, arguments)?),
+        "skill_run" => Command::SkillRun(args(tool, arguments)?),
         "skill_install" => Command::SkillInstall(args(tool, arguments)?),
         "skill_remove" => Command::SkillRemove(args(tool, arguments)?),
         other => return Err(format!("runx has no tool {other}")),

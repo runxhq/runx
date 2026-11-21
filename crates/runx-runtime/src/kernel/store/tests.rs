@@ -314,6 +314,11 @@ fn blobs_commit_with_their_event_and_are_stored_once() {
         .unwrap();
     let value: serde_json::Value = store.blob_json(&digest).unwrap();
     assert_eq!(value["step"], "plan");
+    let bytes = store.blob(&digest).unwrap();
+    let size = i64::try_from(bytes.len()).unwrap();
+    assert_eq!(store.blob_up_to(&digest, size - 1).unwrap(), None);
+    assert_eq!(store.blob_up_to(&digest, size).unwrap(), Some(bytes));
+
     let count: i64 = store
         .lock()
         .query_row("SELECT count(*) FROM kernel_blobs", [], |row| row.get(0))

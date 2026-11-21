@@ -43,6 +43,16 @@ impl BoundRun {
     /// Start the run, or continue it with the answers its request brings, and
     /// drive it as far as it goes.
     pub(crate) fn execute(&self) -> Result<RunResult, SkillRunError> {
+        self.run(false)
+    }
+
+    /// Commit the admitted run without carrying out its steps. The host
+    /// drives the same recorded run after acknowledging the submission.
+    pub(crate) fn submit(&self) -> Result<RunResult, SkillRunError> {
+        self.run(true)
+    }
+
+    fn run(&self, submits: bool) -> Result<RunResult, SkillRunError> {
         let answers = match &self.request.answers {
             Some(answers) => {
                 ResolutionAnswers::from_document(answers.document.clone(), &answers.by)?
@@ -50,6 +60,7 @@ impl BoundRun {
             None => ResolutionAnswers::default(),
         };
         let mut host = RunHost::new(answers);
+        host.submits = submits;
         #[cfg(feature = "agent")]
         {
             host.managed = self
@@ -92,7 +103,7 @@ impl BoundRun {
         let log = if host.executes() { log.reading() } else { log };
         // A change a crash left half-applied is rolled back before the run
         // goes further.
-        if host.recovers() {
+        if !host.submits && host.recovers() {
             crate::filesystem::recover(
                 log.store(),
                 log.run_id(),
@@ -170,6 +181,9 @@ impl BoundRun {
                     )
                 }
             };
+        if host.submits && existing.is_some() {
+            return Ok(RunResult::accepted(log.run_id()));
+        }
         if let Some(record) = existing.as_ref().filter(|record| record.sealed.is_some()) {
             return self.restore_sealed_run(&log, record.clone());
         }
@@ -281,6 +295,9 @@ impl BoundRun {
         // as its step's admission would.
         if let Some(refusal) = start.refusal {
             return run.seal_stopped(refusal);
+        }
+        if host.submits {
+            return Ok(RunResult::accepted(log.run_id()));
         }
         let suspension = existing
             .as_ref()
@@ -651,7 +668,7 @@ impl Driven<'_> {
         let result = workflow_run_result(&run)?;
         self.log.record_sealed(
             &run.receipt,
-            None,
+            Some(&result),
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_deref(),
@@ -779,6 +796,7 @@ pub(super) enum TurnActed {
 /// suspends the run where it asks.
 pub(super) struct RunHost {
     answers: ResolutionAnswers,
+    submits: bool,
     /// The answers turns are given while the run is driven, by address, and
     /// who gave each.
     given: BTreeMap<String, (runx_contracts::Actor, JsonValue)>,
@@ -807,6 +825,7 @@ impl RunHost {
     fn new(answers: ResolutionAnswers) -> Self {
         Self {
             answers,
+            submits: false,
             given: BTreeMap::new(),
             act: None,
             records: false,

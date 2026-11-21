@@ -12801,7 +12801,12 @@ export const runxSchemaArtifacts = {
         "description": "One skill a loop can call.",
         "properties": {
           "calls": {
-            "description": "What a loop file writes to call it, before `#<method>`: the package for one runx bundles or a registry signed, and the path from its workspace for a workspace's own, such as `./skills/brief`.",
+            "description": "What a loop file writes to call it, before `#<method>`: the package for one runx bundles, the exact version for an installed registry skill, or a workspace path such as `./skills/brief`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "default_method": {
+            "description": "The method a bare skill reference selects.",
             "minLength": 1,
             "type": "string"
           },
@@ -12835,6 +12840,10 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "package_digest": {
+            "minLength": 1,
+            "type": "string"
+          },
           "template": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopTemplate",
             "description": "The loop it ships to start from, when it ships one."
@@ -12857,6 +12866,7 @@ export const runxSchemaArtifacts = {
           "name",
           "package",
           "calls",
+          "package_digest",
           "methods"
         ],
         "title": "Skill",
@@ -13080,6 +13090,10 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "One method of a skill, and what a run of it can do, its child skills' calls included.",
         "properties": {
+          "input_schema": {
+            "additionalProperties": {},
+            "type": "object"
+          },
           "inputs": {
             "items": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MethodInput"
@@ -13101,11 +13115,21 @@ export const runxSchemaArtifacts = {
           "spends": {
             "description": "Whether a run can move money.",
             "type": "boolean"
+          },
+          "step_outputs": {
+            "description": "Output names declared by the method's own steps.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "name",
           "inputs",
+          "input_schema",
+          "step_outputs",
           "pauses",
           "spends"
         ],
@@ -18899,6 +18923,13 @@ export const runxSchemaArtifacts = {
       "line": {
         "description": "The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote.",
         "type": "string"
+      },
+      "result": {
+        "description": "The exact public result recorded at seal, when it fits the view."
+      },
+      "result_too_large": {
+        "const": true,
+        "type": "boolean"
       },
       "run": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"

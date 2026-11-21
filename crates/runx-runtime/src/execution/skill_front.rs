@@ -489,6 +489,49 @@ fn bind_pinned(
     )
 }
 
+/// A retransmitted submission acknowledges the existing run, even while
+/// its driver holds it. A changed request cannot take over the same id.
+pub(crate) fn submitted_run(
+    request: &SkillRunRequest,
+    method: &str,
+    package_digest: &str,
+) -> Result<Option<RunResult>, SkillRunError> {
+    use crate::execution::run_record::{Origin, RunLog, validate_run_id};
+    let Some(run_id) = request.run_id.as_deref() else {
+        return Ok(None);
+    };
+    let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
+    let store = crate::kernel::store::KernelStore::for_project(&paths)
+        .map_err(crate::execution::run_record::RunRecordError::from)?;
+    let log = RunLog::open(store, validate_run_id(run_id)?)?.reading();
+    let Some(record) = log.load()? else {
+        return Ok(None);
+    };
+    let Origin::Run(started) = record.origin else {
+        return Err(invalid("a submission must name a root run"));
+    };
+    if started.method != method || started.package_digest != package_digest {
+        return Err(invalid(
+            "this submission already named a different skill or method",
+        ));
+    }
+    let loaded = crate::load_validated_skill_package(&request.skill_path)?;
+    let manifest = loaded
+        .manifest()
+        .ok_or_else(|| invalid("skill has no methods"))?;
+    let definition = selected_method(manifest, Some(method))?;
+    let inputs = crate::input_contract::materialize_complete_method_inputs(
+        &definition.inputs,
+        &definition.input_constraints,
+        &request.inputs,
+    )
+    .map_err(|error| error.into_runtime_error())?;
+    if inputs != record.inputs {
+        return Err(invalid("this submission already named different inputs"));
+    }
+    Ok(Some(RunResult::accepted(run_id)))
+}
+
 /// The package and closure digests run `run_id`'s record says it started
 /// under, when it has started. A run started again by its id goes on only as
 /// a resume would: one an earlier runx started is refused before anything is

@@ -12,7 +12,7 @@ use runx_contracts::views::{
 };
 use runx_contracts::{ModelCallSent, RunCallOutcome, RunEventFact, RunRead};
 
-use super::{RunRecordError, glance, read_run};
+use super::{RunEvent, RunRecordError, glance, read_run};
 use crate::kernel::store::KernelStore;
 use crate::paths::RunxPaths;
 
@@ -60,11 +60,30 @@ pub fn run_view(
         call.subject = subject(env, cwd, run_id, call.address.as_str());
     }
     let findings = findings(&steps);
+    // Inline the result independently of the trace. Keep a large result in
+    // its sealed record instead of exceeding the control transport frame.
+    let mut result = None;
+    let mut result_too_large = false;
+    if run.state == runx_contracts::RunState::Sealed
+        && let Some(latest) = super::standing_event(&store, run_id)?
+        && let RunEvent::Sealed(seal) = latest.event
+        && let Some(digest) = &seal.terminal_result
+    {
+        if let Some(bytes) = store.blob_up_to(digest, 256 * 1024)? {
+            result = Some(serde_json::from_slice(&bytes).map_err(|error| {
+                super::read::invalid(run_id, format!("the sealed result: {error}"))
+            })?);
+        } else {
+            result_too_large = true;
+        }
+    }
     Ok(RunView {
         schema: RunViewSchema::V1,
         at,
         run,
         line: glance.line(),
+        result,
+        result_too_large,
         waiting,
         waiting_since: glance.waiting_since().cloned(),
         wake: None,

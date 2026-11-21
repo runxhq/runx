@@ -548,6 +548,92 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     Ok(())
 }
 
+/// A linked person can submit one run, find it again across a command
+/// retry, and see its exact output after answering the run's approval.
+#[test]
+fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult {
+    let root = temp_root("runx-link-skill-run");
+    fs::create_dir_all(&root)?;
+    write_asking_loop(&root)?;
+    assert!(runx(&root, &["start", "asking"]).status()?.success());
+    let checked = linked(&root, &[]).and_then(|(socket, code)| {
+        let mut session = Session::open(socket, &code)?;
+        let workspace = session.read("runx://loops")?["workspace"].clone();
+        let view = session.read("runx://skills")?;
+        let asker = view["skills"]
+            .as_array()
+            .ok_or("skills")?
+            .iter()
+            .find(|entry| entry["name"] == "asker")
+            .ok_or("asker")?;
+        assert_eq!(asker["default_method"], "write");
+        assert_eq!(asker["methods"][0]["step_outputs"], json!([]));
+        let args = json!({"workspace": workspace, "skill": asker["calls"], "method": "write",
+            "package_digest": asker["package_digest"],
+            "submission": "00000000-0000-4000-8000-000000000001", "inputs": {}});
+        let start = session.call("skill_run", args.clone())?;
+        let id = start["structuredContent"]["run"]
+            .as_str()
+            .ok_or_else(|| start.to_string())?;
+        let uri = format!(
+            "runx://runs/{}/{id}",
+            workspace.as_str().ok_or("workspace")?
+        );
+        let again = session.call("skill_run", args)?;
+        assert_eq!(again["structuredContent"]["run"], id, "{again}");
+        let pending = (0..100)
+            .find_map(|_| {
+                let read = session.read(&uri).ok()?;
+                if read["run"]["state"] == "paused" {
+                    Some(read)
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    None
+                }
+            })
+            .ok_or("run never waited for approval")?;
+        assert!(!root.join("told.txt").exists());
+        let request = &pending["waiting"][0];
+        let address = request["address"].as_str().ok_or("approval address")?;
+        let approved = session.call(
+            "answer",
+            json!({
+                "workspace": workspace, "run": id, "answers": {"approvals": {
+                    (address): {"request_digest": request["request_digest"], "approved": true}
+                }}
+            }),
+        )?;
+        assert_ne!(approved["isError"], true, "{approved}");
+        let sealed = (0..100)
+            .find_map(|_| {
+                let read = session.read(&uri).ok()?;
+                if read["run"]["state"] == "sealed" {
+                    Some(read)
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    None
+                }
+            })
+            .ok_or("run never sealed")?;
+        assert_eq!(sealed["run"]["outcome"], "completed", "{sealed}");
+        assert!(sealed.get("result").is_some(), "{sealed}");
+        assert!(sealed.get("wake").is_none(), "{sealed}");
+        let settings = session.read("runx://settings")?;
+        assert!(!settings.to_string().contains("can't go on"), "{settings}");
+        assert_eq!(fs::read_to_string(root.join("told.txt"))?, "told");
+        assert_eq!(
+            session.read("runx://loops")?["loops"]
+                .as_array()
+                .ok_or("loops")?
+                .len(),
+            1
+        );
+        Ok(())
+    });
+    assert!(runx(&root, &["off"]).status()?.success());
+    checked
+}
+
 /// A linked person browses the registry runx installs from, installs a skill
 /// into a workspace and sees it there, is refused its removal while a loop
 /// calls it, and removes it once none does.

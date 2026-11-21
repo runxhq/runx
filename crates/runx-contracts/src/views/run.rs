@@ -26,6 +26,11 @@ pub struct RunView {
     /// else why it stopped short, else what its model last wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// The exact public result recorded at seal, when it fits the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<crate::JsonValue>,
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub result_too_large: bool,
     /// Every request it waits on, in full.
     pub waiting: Vec<WaitedRequest>,
     /// Since when it has waited on the person, while it does.

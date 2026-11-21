@@ -201,9 +201,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&staged, path).map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
-/// Serve `workspace`'s loops from now on: a started loop's workspace joins
-/// the list, and the always-on runx is rung.
+/// Serve `workspace` from now on: it joins the list, and the always-on runx
+/// is rung.
 pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
+    if !workspace.paths().workspace_found() {
+        return Ok(());
+    }
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     // Where it lies, its own state and receipt roots among it, so the host
@@ -426,7 +429,7 @@ pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> Exi
             foreground: false,
             at_login,
             sim,
-        } => start(workspace, at_login, sim),
+        } => serve_workspace(workspace).and_then(|()| start(workspace, at_login, sim)),
         AlwaysOnPlan::Off => stop(workspace),
         AlwaysOnPlan::Status => status(workspace),
     };
@@ -1476,10 +1479,58 @@ fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest)
         let driven = crate::runtime::local_orchestrator(workspace.env())
             .map_err(|error| error.to_string())
             .and_then(|orchestrator| {
-                orchestrator
-                    .resume(&resume)
-                    .map_err(|error| error.to_string())
+                if crate::commands::is_skill_submission(&run)
+                    && let Ok(read) = runx_runtime::run_record::read_run(
+                        workspace.env(),
+                        workspace.cwd(),
+                        &run,
+                        None,
+                    )
+                    && read.run.state == runx_contracts::RunState::Running
+                    && read.run.driver == runx_contracts::RunDriver::Managed
+                {
+                    let started = read.run;
+                    match orchestrator.run_skill_with_binding(
+                        &runx_runtime::SkillRunRequest {
+                            current_context: Vec::new(),
+                            historical_context: Vec::new(),
+                            run_authority: None,
+                            act: None,
+                            skill_path: workspace.paths().in_workspace(started.skill_path.as_str()),
+                            receipt_dir: None,
+                            run_id: Some(run.clone()),
+                            answers: None,
+                            inputs: BTreeMap::new(),
+                            env: workspace.env().clone(),
+                            cwd: workspace.cwd().to_path_buf(),
+                            drive: resume.drive.clone(),
+                        },
+                        Some(started.method.as_str()),
+                        Some(started.package_digest.as_str()),
+                        Some(started.closure_digest.as_str()),
+                    ) {
+                        Err(runx_runtime::orchestrator::OrchestratorError::SkillRun(error))
+                            if matches!(
+                                error.runtime_error(),
+                                Some(runx_runtime::RuntimeError::RunRecord(
+                                    runx_runtime::run_record::RunRecordError::Driven { .. }
+                                ))
+                            ) =>
+                        {
+                            Ok(None)
+                        }
+                        result => result.map(Some).map_err(|error| error.to_string()),
+                    }
+                } else {
+                    orchestrator
+                        .resume(&resume)
+                        .map(Some)
+                        .map_err(|error| error.to_string())
+                }
             });
+        if matches!(driven, Ok(None)) {
+            return;
+        }
         run_troubled(
             &bell,
             workspace.cwd(),
@@ -1520,6 +1571,23 @@ fn drive_what_was_answered(home: &WorkspaceEnv, bell: &Ringer) {
         }
     };
     for workspace in served {
+        // A recorded submission can outlive the host between admission and
+        // dispatch. Recover that same run through its bound record.
+        let running = runx_runtime::run_record::list_runs(
+            workspace.env(),
+            workspace.cwd(),
+            &runx_runtime::run_record::RunFilter {
+                state: Some("running".to_owned()),
+                ..Default::default()
+            },
+        );
+        if let Ok(running) = running {
+            for entry in running.runs {
+                if crate::commands::is_skill_submission(entry.run_id.as_str()) {
+                    drive_on(bell, &workspace, entry.run_id.as_str());
+                }
+            }
+        }
         let answered = crate::loops::open(&workspace)
             .and_then(|loops| runx_loops::answered_runs(&loops).map_err(|error| error.to_string()));
         match answered {

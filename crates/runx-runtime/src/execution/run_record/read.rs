@@ -1097,7 +1097,7 @@ fn reason(text: String) -> NonEmptyString {
     NonEmptyString::new(text).unwrap_or_else(|| "the call gave no reason".into())
 }
 
-fn invalid(run_id: &str, reason: String) -> RunRecordError {
+pub(super) fn invalid(run_id: &str, reason: String) -> RunRecordError {
     RunRecordError::Invalid {
         run_id: run_id.to_owned(),
         reason,

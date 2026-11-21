@@ -177,6 +177,10 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
                 description: package.skill.description.clone(),
                 mark: mark(&loaded),
                 template: template(&loaded),
+                package_digest: loaded.package.package_digest.as_str().into(),
+                default_method: manifest
+                    .default_method()
+                    .map(|method| method.name.as_str().into()),
                 methods,
                 loops: Vec::new(),
             },
@@ -219,7 +223,10 @@ fn weighed_skill(
                 "./{}",
                 crate::path_util::project_path(paths.workspace(), &loaded.package_root)
             ),
-            _ => identity.name(),
+            PackageIdentity::Signed(signed) => {
+                format!("registry:{}@{}", signed.name, signed.version)
+            }
+            PackageIdentity::Bundled { .. } => identity.name(),
         }
         .into(),
         package: identity.name().into(),
@@ -229,6 +236,10 @@ fn weighed_skill(
         description: loaded.package.skill.description.clone(),
         mark: mark(&loaded),
         template: template(&loaded),
+        package_digest: loaded.package.package_digest.as_str().into(),
+        default_method: manifest
+            .default_method()
+            .map(|method| method.name.as_str().into()),
         methods: methods(&loaded, env, true)?.0,
         loops: Vec::new(),
     };
@@ -305,6 +316,17 @@ fn methods(
                         required: input.required,
                         description: input.description.clone(),
                     })
+                    .collect(),
+                input_schema: method.input_schema(),
+                step_outputs: method
+                    .workflow
+                    .steps
+                    .iter()
+                    .filter_map(|step| step.outputs.as_ref())
+                    .flat_map(|fields| fields.keys())
+                    .map(|field| field.as_str().into())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
                     .collect(),
                 pauses,
                 spends,

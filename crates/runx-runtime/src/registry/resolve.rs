@@ -11,7 +11,7 @@ mod target;
 
 pub use skill::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
-    resolve_skill_ref_details,
+    resolve_skill_path, resolve_skill_ref_details,
 };
 pub use target::{RegistryTarget, resolve_registry_target};
 

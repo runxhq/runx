@@ -687,7 +687,7 @@ struct SealedEvent {
     receipt_id: String,
     /// Blob: the run's receipt.
     receipt: String,
-    /// Blob: the public result of a run that stopped short of completion.
+    /// Blob: the public result the run sealed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terminal_result: Option<String>,
     /// The deciding layer's reason, also when no step ran.

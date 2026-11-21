@@ -3937,6 +3937,9 @@ export type RunViewContract = {
   readonly findings?: readonly FindingContract[];
   /** The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote. */
   readonly line?: string;
+  /** The exact public result recorded at seal, when it fits the view. */
+  readonly result?: unknown;
+  readonly result_too_large?: true;
   readonly run: RunReadSummaryContract;
   readonly schema: RunViewSchemaContract;
   /** Its steps, each attempt in the order it began. */
@@ -4230,8 +4233,10 @@ export type SimClockContract = {
 
 /** One skill a loop can call. */
 export type SkillContract = {
-  /** What a loop file writes to call it, before `#<method>`: the package for one runx bundles or a registry signed, and the path from its workspace for a workspace's own, such as `./skills/brief`. */
+  /** What a loop file writes to call it, before `#<method>`: the package for one runx bundles, the exact version for an installed registry skill, or a workspace path such as `./skills/brief`. */
   readonly calls: string;
+  /** The method a bare skill reference selects. */
+  readonly default_method?: string;
   readonly description?: string;
   /** The loops that call it. */
   readonly loops?: readonly SkillLoopContract[];
@@ -4241,6 +4246,7 @@ export type SkillContract = {
   readonly name: string;
   /** Who it is: `runx/<name>` for one runx bundles, `<publisher>/<name>` for one a registry signed, `project:<name>` for a workspace's own. */
   readonly package: string;
+  readonly package_digest: string;
   /** The loop it ships to start from, when it ships one. */
   readonly template?: LoopTemplateContract;
   /** How far the registry vouches for its publisher, as a decision here reads it now: `first_party` for one runx bundles, and for a signed one the statement kept in the home while it holds, else `community`. Absent for a workspace's own. */
@@ -4413,6 +4419,9 @@ export type SkillManualContract = {
 
 /** One method of a skill, and what a run of it can do, its child skills' calls included. */
 export type SkillMethodContract = {
+  readonly input_schema: {
+    readonly [key: string]: unknown;
+  };
   readonly inputs: readonly MethodInputContract[];
   readonly name: string;
   /** Whether a run can stop and wait on a person: it asks, or its writes wait on an approval. */
@@ -4421,6 +4430,8 @@ export type SkillMethodContract = {
   readonly purpose?: string;
   /** Whether a run can move money. */
   readonly spends: boolean;
+  /** Output names declared by the method's own steps. */
+  readonly step_outputs: readonly string[];
 };
 
 export type SkillOutputContract = {

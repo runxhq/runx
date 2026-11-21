@@ -36,6 +36,13 @@
       "description": "The run in one line, from its own record: what it told the person, else why it stopped short, else what its model last wrote.",
       "type": "string"
     },
+    "result": {
+      "description": "The exact public result recorded at seal, when it fits the view."
+    },
+    "result_too_large": {
+      "const": true,
+      "type": "boolean"
+    },
     "run": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"
     },

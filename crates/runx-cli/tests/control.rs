@@ -490,6 +490,17 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
         "{reflect}"
     );
     assert!(reflect.get("workspace").is_none(), "{reflect}");
+    assert!(
+        reflect["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|method| {
+                method["name"] == "reflect"
+                    && method["step_outputs"]
+                        .as_array()
+                        .is_some_and(|outputs| outputs.contains(&json!("loop")))
+            })),
+        "{reflect}"
+    );
     assert!(skill("runx/revert").is_err(), "{skills}");
     let asker = skill("project:asker")?;
     assert_eq!(asker["workspace"], workspace.as_str(), "{asker}");
@@ -497,7 +508,11 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
     assert!(asker.get("tier").is_none(), "{asker}");
     assert_eq!(
         asker["methods"],
-        json!([{"name": "write", "inputs": [], "pauses": true, "spends": false}]),
+        json!([{
+            "name": "write", "inputs": [], "pauses": true, "spends": false,
+            "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+            "step_outputs": [],
+        }]),
         "{asker}"
     );
     assert_eq!(
@@ -511,6 +526,8 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
         json!([{
             "name": "keep",
             "inputs": [],
+            "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+            "step_outputs": [],
             "pauses": true,
             "spends": false,
         }, {
@@ -520,6 +537,8 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
                 {"name": "note", "type": "string", "required": false},
                 {"name": "url", "type": "string", "required": true},
             ],
+            "input_schema": {"type": "object", "properties": {"note": {"type": "string"}, "url": {"type": "string"}}, "required": ["url"], "additionalProperties": false},
+            "step_outputs": [],
             "pauses": true,
             "spends": true,
         }]),

@@ -412,6 +412,40 @@ impl LocalOrchestrator {
         Ok(output)
     }
 
+    /// Admit a standalone run so a host can acknowledge it before driving
+    /// its work. Submission and direct invocation share the bound run.
+    pub fn submit_skill(
+        &self,
+        request: &SkillRunRequest,
+        method: &str,
+        expected_package_digest: &str,
+    ) -> Result<RunResult, OrchestratorError> {
+        let overrides = super::skill_front::SkillRunOverrides {
+            method: Some(method.to_owned()),
+            ..Default::default()
+        };
+        if let Some(run) =
+            super::skill_front::submitted_run(request, method, expected_package_digest)?
+        {
+            return Ok(run);
+        }
+        let result = super::skill_front::bind_skill_run(
+            request,
+            &overrides,
+            &self.effects,
+            Some(expected_package_digest),
+            None,
+        )
+        .and_then(|run| run.submit());
+        match result {
+            Err(error) if error.is_driven() => {
+                super::skill_front::submitted_run(request, method, expected_package_digest)?
+                    .ok_or_else(|| error.into())
+            }
+            result => Ok(result?),
+        }
+    }
+
     /// Continue a paused run with the answers its host brings.
     pub fn resume(&self, request: &ResumeRequest) -> Result<RunResult, OrchestratorError> {
         let continuation = super::skill_front::Continuation {

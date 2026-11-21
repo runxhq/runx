@@ -867,18 +867,34 @@ impl KernelStore {
 
     /// The bytes committed under `digest`, verified against it.
     pub(crate) fn blob(&self, digest: &str) -> Result<Vec<u8>, KernelStoreError> {
+        self.blob_up_to(digest, i64::MAX)?
+            .ok_or_else(|| KernelStoreError::BlobIntegrity {
+                digest: digest.to_owned(),
+            })
+    }
+
+    /// Read and verify a blob only if it fits. SQLite can read a blob's length
+    /// without transferring its content. A missing row is still an integrity error.
+    pub(crate) fn blob_up_to(
+        &self,
+        digest: &str,
+        limit: i64,
+    ) -> Result<Option<Vec<u8>>, KernelStoreError> {
         let data = self
             .lock()
             .query_row(
-                "SELECT data FROM kernel_blobs WHERE digest = ?1",
-                params![digest],
-                |row| row.get::<_, Vec<u8>>(0),
+                "SELECT CASE WHEN length(data) <= ?2 THEN data END FROM kernel_blobs WHERE digest = ?1",
+                params![digest, limit],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
             )
             .optional()
             .map_err(|source| self.database("reading a blob", source))?;
         crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
         match data {
-            Some(data) if runx_contracts::sha256_prefixed(&data) == digest => Ok(data),
+            Some(None) => Ok(None),
+            Some(Some(bytes)) if runx_contracts::sha256_prefixed(&bytes) == digest => {
+                Ok(Some(bytes))
+            }
             _ => Err(KernelStoreError::BlobIntegrity {
                 digest: digest.to_owned(),
             }),

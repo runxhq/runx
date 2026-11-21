@@ -65,6 +65,7 @@ pub fn run_native_link(plan: LinkPlan, workspace: &WorkspaceEnv) -> ExitCode {
 /// the first time, and say how its links stand.
 fn link(workspace: &WorkspaceEnv, address: Option<&str>) -> Result<String, String> {
     let issued = runx_runtime::link::issue_code(workspace, address)?;
+    crate::always_on::serve_workspace(workspace)?;
     // The always-on runx holds the relay's connection and tells it the code.
     crate::always_on::start_for_link(workspace)?;
     let clients = runx_runtime::link::linked_clients(workspace)?;

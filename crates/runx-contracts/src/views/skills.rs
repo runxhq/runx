@@ -41,8 +41,8 @@ pub struct Skill {
     /// for one a registry signed, `project:<name>` for a workspace's own.
     pub package: NonEmptyString,
     /// What a loop file writes to call it, before `#<method>`: the package
-    /// for one runx bundles or a registry signed, and the path from its
-    /// workspace for a workspace's own, such as `./skills/brief`.
+    /// for one runx bundles, the exact version for an installed registry skill,
+    /// or a workspace path such as `./skills/brief`.
     pub calls: NonEmptyString,
     /// The workspace that holds it; absent for one runx bundles, which every
     /// workspace can call.
@@ -64,6 +64,10 @@ pub struct Skill {
     /// The loop it ships to start from, when it ships one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<LoopTemplate>,
+    pub package_digest: NonEmptyString,
+    /// The method a bare skill reference selects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_method: Option<NonEmptyString>,
     pub methods: Vec<SkillMethod>,
     /// The loops that call it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -72,7 +76,7 @@ pub struct Skill {
 
 /// One method of a skill, and what a run of it can do, its child skills'
 /// calls included.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillMethod {
     pub name: NonEmptyString,
@@ -80,6 +84,9 @@ pub struct SkillMethod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     pub inputs: Vec<MethodInput>,
+    pub input_schema: crate::JsonObject,
+    /// Output names declared by the method's own steps.
+    pub step_outputs: Vec<NonEmptyString>,
     /// Whether a run can stop and wait on a person: it asks, or its writes
     /// wait on an approval.
     pub pauses: bool,
