@@ -142,6 +142,18 @@ fn a_schema_response_repairs_an_invalid_answer_without_recording_a_tool_call()
     let requests = finish_server(server)?;
     for request in &requests {
         assert!(request.get("tools").is_none());
+        let instruction = request["messages"]
+            .as_array()
+            .and_then(|lines| lines.last())
+            .and_then(|line| line["content"].as_str())
+            .ok_or("schema instruction")?;
+        let (_, shown) = instruction
+            .split_once('\n')
+            .ok_or("schema in model context")?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(shown)?,
+            request["response_format"]["json_schema"]["schema"]
+        );
         assert_eq!(
             request["response_format"]["json_schema"]["schema"],
             serde_json::to_value(&schema)?

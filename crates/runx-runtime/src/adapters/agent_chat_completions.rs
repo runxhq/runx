@@ -231,10 +231,15 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
             _ => None,
         };
         let mut body = if let Some(tool) = final_schema {
-            messages.push(json!({"role": "user", "content": "Submit the result as a JSON object matching the response schema."}));
+            // Some servers constrain decoding without showing the schema to the
+            // model. It needs the field names and descriptions to choose values.
+            let schema = json!(tool.input_schema);
+            messages.push(json!({"role": "user", "content": format!(
+                "Submit one JSON object following this JSON Schema:\n{schema}"
+            )}));
             json!({
                 "response_format": {"type":"json_schema","json_schema":{
-                    "name": wire_tool_name(&tool.name), "strict":true, "schema": tool.input_schema,
+                    "name": wire_tool_name(&tool.name), "strict":true, "schema": schema,
                 }},
             })
         } else {
