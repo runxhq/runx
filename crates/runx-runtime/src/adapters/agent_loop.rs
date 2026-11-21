@@ -658,7 +658,7 @@ impl From<ModelMeterError> for TurnStop {
 /// `usage`, which a call that reports none leaves at none.
 fn next_reply_resilient<M, T>(
     (model, executor): (&M, &mut T),
-    tools: &AgentToolNameMap,
+    (tools, completion): (&AgentToolNameMap, Option<&str>),
     transcript: &[AgentTurn],
     (max_resamples, limits, wait): (u32, &DriveLimits, &Waiter),
     ask: &ModelAsk,
@@ -682,7 +682,7 @@ where
         if reply.schema_response || !reply.tool_uses.is_empty() {
             return Ok(reply);
         }
-        if let Some(completion) = completed_in_words(tools, ask, &reply) {
+        if let Some(completion) = completed_in_words(tools, completion, &reply) {
             let mut reply = reply;
             reply.tool_uses.push(completion);
             return Ok(reply);
@@ -691,21 +691,22 @@ where
     Err(TurnStop::EmptyTurns)
 }
 
-/// A model that answers in words where its turn may only complete, when the
-/// completion's one required field is text, completes with those words: the
-/// way a mediocre model finishes, and one its provider couldn't be made to
-/// put in the tool. Any other shape of answer is still asked for again.
+/// A model that answers in words and calls nothing, where its turn's
+/// `completion` is offered and that completion's one required field is text,
+/// completes with those words: the way a mediocre model finishes, on its
+/// last round or before it, and one its provider couldn't be made to put in
+/// the tool. Asking a local model again only gets the same words. Any other
+/// shape of answer is still asked for again.
 fn completed_in_words(
     tools: &AgentToolNameMap,
-    ask: &ModelAsk,
+    completion: Option<&str>,
     reply: &ModelReply,
 ) -> Option<AgentToolUse> {
-    let [tool] = tools.definitions() else {
-        return None;
-    };
-    if ask.required_tool.as_deref() != Some(tool.name.as_str()) {
-        return None;
-    }
+    let completion = completion?;
+    let tool = tools
+        .definitions()
+        .iter()
+        .find(|tool| tool.name == completion)?;
     let text = reply
         .text
         .as_deref()
@@ -942,9 +943,14 @@ where
             pricing: config.pricing,
             parts,
         };
+        // A turn that forwards its result completes through that tool alone.
+        let completion = executor
+            .forward_tool()
+            .is_none()
+            .then(|| config.final_result_tool.clone());
         let reply = match next_reply_resilient(
             (model, executor),
-            &offered,
+            (&offered, completion.as_deref()),
             &transcript,
             (
                 config.max_empty_turn_resamples,
@@ -2305,34 +2311,31 @@ mod tests {
         );
     }
 
-    /// Where a turn may only complete and its answer's one required field is
-    /// text, the model's words are that answer; where the answer needs more,
-    /// or other tools are offered, they aren't.
+    /// Where a turn's completion is offered and its answer's one required
+    /// field is text, the model's words, calling nothing, are that answer,
+    /// whatever else is offered beside it; where the answer needs more, the
+    /// turn forwards its result instead, or there are no words, they aren't.
     #[test]
-    fn words_complete_a_final_turn_whose_one_required_field_is_text()
+    fn words_complete_a_turn_whose_one_required_field_is_text()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::super::agent_tool_definitions::AgentToolDefinition;
-        let finishing =
-            |schema: serde_json::Value| -> Result<AgentToolNameMap, Box<dyn std::error::Error>> {
-                Ok(AgentToolNameMap::new(vec![AgentToolDefinition {
-                    name: FINAL.to_owned(),
-                    description: String::new(),
-                    input_schema: JsonValue::from_serialize(&schema)?,
-                }])?)
-            };
-        let ask = ModelAsk {
-            output_tokens: 256,
-            required_tool: Some(FINAL.to_owned()),
+        let tool = |name: &str,
+                    schema: serde_json::Value|
+         -> Result<AgentToolDefinition, Box<dyn std::error::Error>> {
+            Ok(AgentToolDefinition {
+                name: name.to_owned(),
+                description: String::new(),
+                input_schema: JsonValue::from_serialize(&schema)?,
+            })
         };
+        let reply_only = serde_json::json!({"type": "object", "required": ["reply"], "properties": {"reply": {"type": "string"}, "heard": {"type": "array"}}});
         let words = ModelReply {
             text: Some("\n\nReflect fails at its observe step.".to_owned()),
             ..ModelReply::default()
         };
-        let reply_only = finishing(
-            serde_json::json!({"type": "object", "required": ["reply"], "properties": {"reply": {"type": "string"}, "run": {"type": "array"}}}),
-        )?;
+        let finishing = AgentToolNameMap::new(vec![tool(FINAL, reply_only.clone())?])?;
         let completion =
-            completed_in_words(&reply_only, &ask, &words).ok_or("words didn't complete")?;
+            completed_in_words(&finishing, Some(FINAL), &words).ok_or("words didn't complete")?;
         assert_eq!(completion.name, FINAL);
         assert_eq!(
             completion.input,
@@ -2340,16 +2343,22 @@ mod tests {
                 &serde_json::json!({"reply": "Reflect fails at its observe step."})
             )?
         );
-        let two = finishing(
+        // Before its last round, with its tools offered beside the completion.
+        let working = AgentToolNameMap::new(vec![
+            tool("fs.read", serde_json::json!({"type": "object"}))?,
+            tool(FINAL, reply_only)?,
+        ])?;
+        assert_eq!(
+            completed_in_words(&working, Some(FINAL), &words).map(|completion| completion.input),
+            Some(completion.input)
+        );
+        let two = AgentToolNameMap::new(vec![tool(
+            FINAL,
             serde_json::json!({"type": "object", "required": ["reply", "run"], "properties": {"reply": {"type": "string"}, "run": {"type": "array"}}}),
-        )?;
-        assert!(completed_in_words(&two, &ask, &words).is_none());
-        let free = ModelAsk {
-            required_tool: None,
-            ..ask.clone()
-        };
-        assert!(completed_in_words(&reply_only, &free, &words).is_none());
-        assert!(completed_in_words(&reply_only, &ask, &ModelReply::default()).is_none());
+        )?])?;
+        assert!(completed_in_words(&two, Some(FINAL), &words).is_none());
+        assert!(completed_in_words(&finishing, None, &words).is_none());
+        assert!(completed_in_words(&finishing, Some(FINAL), &ModelReply::default()).is_none());
         Ok(())
     }
 

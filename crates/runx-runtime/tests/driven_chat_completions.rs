@@ -1830,8 +1830,8 @@ fn a_managed_turn_that_fails_still_names_the_calls_it_made()
         skill_dir.join("run.yaml"),
         "minimum_runx: 0.12.0\nmethods:\n  proof:\n    steps:\n      - id: verify\n        agent: proof\n        calls:\n          tools: [data.digest]\n        outputs:\n          status: {type: string}\n",
     )?;
-    // The model digests once, then stops calling tools; the provider is gone
-    // before the loop's resamples run out.
+    // The model digests once, then answers with nothing; the provider is
+    // gone before the loop's resamples run out.
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
     let server = std::thread::spawn(move || {
@@ -1839,7 +1839,7 @@ fn a_managed_turn_that_fails_still_names_the_calls_it_made()
             listener,
             [
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-digest","type":"function","function":{"name":"data_digest","arguments":"{\"value\":\"proof\",\"encoding\":\"utf8_text\"}"}}]}}]}),
-                json!({"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}),
+                json!({"choices":[{"finish_reason":"stop","message":{"content":""}}]}),
             ],
         )
     });
@@ -1916,13 +1916,13 @@ fn a_child_whose_driven_turn_fails_stops_its_parent_for_the_same_reason()
         parent_dir.join("run.yaml"),
         "minimum_runx: 0.12.0\nmethods:\n  default:\n    steps:\n      - id: invoke\n        skill: ../agent-child\n",
     )?;
-    // The model stops without finalizing, so the child's driven turn fails.
+    // The model answers with nothing, so the child's driven turn fails.
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
     let server = std::thread::spawn(move || {
         serve_responses(
             listener,
-            [json!({"choices":[{"finish_reason":"stop","message":{"content":"done"}}]})],
+            [json!({"choices":[{"finish_reason":"stop","message":{"content":""}}]})],
         )
     });
     let mut env = BTreeMap::from([
