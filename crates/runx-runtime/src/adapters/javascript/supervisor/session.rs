@@ -147,6 +147,11 @@ impl WorkerSession {
             terminated: false,
             source_digest: String::new(),
         };
+        // The hello frame fits in the stdin pipe before the child reads it.
+        // Start its part of the handshake while the host starts its readers.
+        session.write_request(&WorkerRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        })?;
         session.response_reader = Some(
             thread::Builder::new()
                 .name("runx-js-worker-reader".to_owned())
@@ -162,9 +167,6 @@ impl WorkerSession {
                     RuntimeError::io("starting JavaScript worker stderr capture", source)
                 })?,
         );
-        session.write_request(&WorkerRequest::Hello {
-            protocol_version: PROTOCOL_VERSION,
-        })?;
         let ready = session
             .receive_response(WORKER_START_TIMEOUT)
             .map_err(|error| {
