@@ -25,12 +25,12 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use super::jobs::BoundedJobExecutor;
 use super::validation::{validate_bundle, validate_input};
 use super::{
-    EngineError, WorkerHost, configure_context, engine_failure, parse_modules, settle_module,
+    EngineError, WorkerHost, collect_when_full, configure_context, engine_failure, parse_modules,
+    settle_module,
 };
 use crate::protocol::{
-    InvocationLimits, JAVASCRIPT_HEAP_BYTES, ReuseAsk, ScriptCall, ScriptCallOutcome,
-    ScriptCallTarget, ScriptContext, ScriptEnding, ScriptInputReference, ScriptReference,
-    ScriptSettlement, WorkerFailureCode,
+    InvocationLimits, ReuseAsk, ScriptCall, ScriptCallOutcome, ScriptCallTarget, ScriptContext,
+    ScriptEnding, ScriptInputReference, ScriptReference, ScriptSettlement, WorkerFailureCode,
 };
 
 /// What a script's `ctx` sees of the clock: nothing but `ctx.now()`, which
@@ -109,20 +109,6 @@ pub(crate) struct ScriptPass<'a> {
     pub(crate) context: &'a serde_json::Value,
     /// How much of the worker's memory is in use.
     pub(crate) allocated: fn() -> usize,
-}
-
-/// Past this much of the worker's memory in use, a script's heap is collected
-/// after each settlement. The collector counts only its own objects, never
-/// the strings and arrays they own, so what a script read and let go would
-/// otherwise stay until the worker's memory ran out.
-const COLLECT_PAST_BYTES: usize = (JAVASCRIPT_HEAP_BYTES / 2) as usize;
-
-/// Collect the heap when the worker's memory in use is past
-/// [`COLLECT_PAST_BYTES`].
-fn collect_when_full(allocated: fn() -> usize) {
-    if allocated() > COLLECT_PAST_BYTES {
-        boa_gc::force_collect();
-    }
 }
 
 /// A script that waits on its calls, kept running between settlements, so a

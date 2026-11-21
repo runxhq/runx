@@ -28,6 +28,18 @@ pub enum WorkerServerError {
 /// when it fills.
 pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     crate::limits::install().map_err(|error| WorkerServerError::Limits(error.to_string()))?;
+    // Pure invocations execute one at a time on the server's bounded Boa stack.
+    // A script that suspends still owns a separate stack until it ends.
+    thread::Builder::new()
+        .name("runx-js-worker".to_owned())
+        .stack_size(JAVASCRIPT_STACK_BYTES)
+        .spawn(move || serve_requests(allocated))
+        .map_err(WorkerServerError::Thread)?
+        .join()
+        .map_err(|_| WorkerServerError::InvocationThreadPanicked)?
+}
+
+fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
@@ -182,43 +194,26 @@ pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
             break;
         }
 
-        let response = on_invocation_thread(move || {
-            match evaluate(
-                &entry_module,
-                &export_name,
-                &modules,
-                inputs,
-                environment,
-                limits,
-            ) {
-                Ok(output) => WorkerResponse::Result {
-                    protocol_version: PROTOCOL_VERSION,
-                    invocation_id,
-                    output,
-                },
-                Err(error) => engine_failure(invocation_id, &error),
-            }
-        })?;
+        let response = match evaluate(
+            &entry_module,
+            &export_name,
+            &modules,
+            inputs,
+            environment,
+            limits,
+        ) {
+            Ok(output) => WorkerResponse::Result {
+                protocol_version: PROTOCOL_VERSION,
+                invocation_id,
+                output,
+            },
+            Err(error) => engine_failure(invocation_id, &error),
+        };
+        crate::engine::collect_when_full(allocated);
         write_frame(&mut writer, &response, MAX_FRAME_BYTES)?;
     }
 
     Ok(())
-}
-
-/// Run `work` on a thread of its own. The thread exists solely to give Boa
-/// the bounded 4 MiB stack that the process main thread cannot acquire
-/// retroactively; the immediate join is intentional, since one worker
-/// process executes one invocation at a time.
-fn on_invocation_thread(
-    work: impl FnOnce() -> WorkerResponse + Send + 'static,
-) -> Result<WorkerResponse, WorkerServerError> {
-    thread::Builder::new()
-        .name("runx-js-invocation".to_owned())
-        .stack_size(JAVASCRIPT_STACK_BYTES)
-        .spawn(work)
-        .map_err(WorkerServerError::Thread)?
-        .join()
-        .map_err(|_| WorkerServerError::InvocationThreadPanicked)
 }
 
 /// The JSON of an output a script returned past what its answer carries,

@@ -10,7 +10,7 @@ use boa_engine::object::IntegrityLevel;
 use boa_engine::{Context, JsError, JsValue, Module, Source, js_string};
 use thiserror::Error;
 
-use crate::protocol::{InvocationLimits, WorkerFailureCode};
+use crate::protocol::{InvocationLimits, JAVASCRIPT_HEAP_BYTES, WorkerFailureCode};
 
 mod globals;
 mod jobs;
@@ -25,6 +25,14 @@ const LOOP_ITERATION_LIMIT: u64 = 10_000_000;
 const RECURSION_LIMIT: usize = 1_024;
 const BACKTRACE_LIMIT: usize = 32;
 const ERROR_MESSAGE_BYTES: usize = 4_096;
+
+/// Boa counts its objects but excludes allocations those objects own. Use
+/// the worker allocator's total to collect before the heap cap is reached.
+pub(crate) fn collect_when_full(allocated: fn() -> usize) {
+    if allocated() > (JAVASCRIPT_HEAP_BYTES / 2) as usize {
+        boa_gc::force_collect();
+    }
+}
 
 /// The engine's host: every default, except that local time is UTC, so a
 /// script reads nothing of the machine it runs on, its time zone included.
