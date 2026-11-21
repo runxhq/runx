@@ -75,6 +75,7 @@ pub fn loops_view(
         at,
         loops: summaries,
         host: host.status.clone(),
+        conversation: crate::CONVERSATION.into(),
     })
 }
 
@@ -122,6 +123,7 @@ pub fn loop_view(
         answered_through: state.position,
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
+        messages_to: loops.messages_to(name)?.as_str().into(),
     })
 }
 
@@ -244,10 +246,9 @@ pub(crate) fn state_name(
         Status::Running if state.couldnt.is_some() => {
             (LoopStateName::CouldntRun, state.couldnt.clone())
         }
-        Status::Running if state.failures > 0 => (
-            LoopStateName::Failing,
-            state.last.as_ref().map(|last| failed(&last.ending)),
-        ),
+        Status::Running if state.failures > 0 => {
+            (LoopStateName::Failing, state.failed.as_ref().map(failed))
+        }
         Status::Running => (LoopStateName::Running, None),
     }
 }
@@ -376,6 +377,18 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
             .collect(),
         inputs,
         authority: file.authority.clone(),
+        reads_memory: file
+            .memory
+            .read
+            .iter()
+            .map(|level| level.as_str().to_owned())
+            .collect(),
+        keeps_memory: file
+            .memory
+            .keep
+            .iter()
+            .map(|kind| kind.as_str().to_owned())
+            .collect(),
     })
 }
 

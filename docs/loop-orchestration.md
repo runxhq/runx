@@ -57,9 +57,26 @@ runx run
 ## runx's Loops
 
 A loop file names one entry method of a skill, its brief and inputs, what
-wakes it (`on`), the authority its runs act under, and its policy. `runx loop
-new <skill> <name>` copies a skill's template; `runx start <name>` starts it,
-once its inputs are what the method takes.
+wakes it (`on`), the authority its runs act under, the memory they read and
+keep, and its policy. `runx loop new <skill> <name>` copies a skill's
+template; `runx start <name>` starts it, once its inputs are what the method
+takes.
+
+- **Memory** a loop's runs read and keep is its file's to say:
+  `memory: {read: [personal, workspace], keep: [said, observed]}`. runx makes
+  it the run's terms on memory's streams, for the loop's own skill and memory
+  alone. The person's words are kept only as memory asks them to confirm, and
+  observations only in the workspace's. A file that declares more waits for
+  a start.
+- **The conversation** is the loop named `runx`, which runx makes from
+  `runx/agent`'s template the first time anything is said to it: "Tell runx"
+  is a message to it. Its turn reads what was said before, every loop's state
+  and the record of runs, and the person's memory; it replies, wakes a loop
+  they ask to run, proposes a change to a loop or a new one, and builds or
+  changes skills through `runx/skill-lab`, each change waiting on them.
+- **A message** said to a loop wakes it only when its method declares
+  `answers: messages`, and its run replies. A message to any other loop goes
+  to the conversation, about that loop, so nothing said is dropped.
 
 - **What wakes it** goes into its **inbox**, each event once under its
   identity: a clock time (`every`, `at`, `cron`), a page of a connector's

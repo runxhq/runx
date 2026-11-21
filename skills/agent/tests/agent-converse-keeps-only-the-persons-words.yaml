@@ -1,0 +1,21 @@
+name: agent-converse-keeps-only-the-persons-words
+method: converse
+host:
+  answers:
+    converse:
+      reply: Reflect fails reading a run its store no longer holds.
+      run: []
+      heard:
+        - about: tidy
+          said: tidy's notices are noise
+expect:
+  status: sealed
+  step_outputs:
+    answer:
+      subset:
+        loop:
+          reply: Reflect fails reading a run its store no longer holds.
+        unquoted:
+          - about: tidy
+            said: tidy's notices are noise
+            why: the person's message doesn't hold these words

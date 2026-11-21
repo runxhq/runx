@@ -84,7 +84,7 @@ fn lane(
     loops.each_fact(name, |_, event| match event {
         RecordEvent::Proposed {
             run,
-            proposal: Proposal::Notice { text, .. },
+            proposal: Proposal::Notice { text, .. } | Proposal::Reply { text },
             ..
         } => {
             told.insert(run, text);
@@ -234,18 +234,37 @@ fn lane(
         }
     }
     coming.sort_by(|left, right| left.at.cmp(&right.at));
+    // Its messages with how each is answered: those it took, and those said
+    // about it that the conversation took.
     let mut messages = Vec::new();
-    loops.each_inbox(name, |at, event| {
-        if let InboxEvent::Message { by, text, .. } = event
-            && instant(at).is_some_and(|at| range.holds(at))
-        {
-            messages.push(LoopMessage {
-                at: at.into(),
+    let mut inboxes = vec![(name.clone(), false)];
+    if name.as_str() != crate::CONVERSATION {
+        inboxes.push((LoopName::new(crate::CONVERSATION)?, true));
+    }
+    for (inbox, about_only) in inboxes {
+        let mut answers = crate::conversation::message_answers(loops, &inbox)?;
+        loops.each_inbox(&inbox, |version, at, event| {
+            if let InboxEvent::Message {
+                identity,
                 by,
                 text,
-            });
-        }
-    })?;
+                about,
+            } = event
+                && (!about_only || about.as_deref() == Some(name.as_str()))
+                && instant(at).is_some_and(|at| range.holds(at))
+            {
+                messages.push(LoopMessage {
+                    id: identity.into(),
+                    at: at.into(),
+                    by,
+                    text,
+                    about: about.map(Into::into),
+                    answer: answers.remove(&version),
+                });
+            }
+        })?;
+    }
+    messages.sort_by(|left, right| left.at.cmp(&right.at));
     Ok(ScheduleLane {
         workspace: workspace.into(),
         name: name.as_str().into(),
@@ -280,7 +299,7 @@ pub fn told(loops: &Loops, run: &str) -> Result<Option<String>, LoopError> {
         loops.each_fact(&name, |_, event| {
             if let RecordEvent::Proposed {
                 run: by,
-                proposal: Proposal::Notice { text, .. },
+                proposal: Proposal::Notice { text, .. } | Proposal::Reply { text },
                 ..
             } = event
                 && by == run

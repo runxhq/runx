@@ -20,6 +20,11 @@
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopFileView",
       "description": "The file it runs; absent when it runs none that validates."
     },
+    "messages_to": {
+      "description": "The loop whose run answers what the person says on this loop's page: this one, when its method answers messages, else the workspace's conversation, which answers it about this loop.",
+      "minLength": 1,
+      "type": "string"
+    },
     "notices": {
       "description": "Every notice it keeps, newest last; its summary holds the latest.",
       "items": {
@@ -54,7 +59,8 @@
     "workspace",
     "at",
     "summary",
-    "answered_through"
+    "answered_through",
+    "messages_to"
   ],
   "title": "LoopView",
   "type": "object",

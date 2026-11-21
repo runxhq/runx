@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use runx_contracts::Actor;
 
-use crate::records::{Ending, Proposal, RecordEvent};
+use crate::records::{Action, Ending, Proposal, RecordEvent};
 
 /// Whether a loop runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -143,6 +143,9 @@ pub struct LoopState {
     pub people: BTreeMap<String, PersonRun>,
     /// Failures in a row, and when the wake is tried again.
     pub failures: u32,
+    /// How the last of those failed wakes ended: why the loop is failing,
+    /// whatever a person's run on it did since.
+    pub failed: Option<Ending>,
     pub retry_at: Option<DateTime<Utc>>,
     /// Why the loop last couldn't run, and how many times in a row, until a
     /// run starts.
@@ -193,6 +196,19 @@ impl LoopState {
         if self.failures == 0 && self.couldnts == 0 && self.outages == 0 {
             self.troubled_since = None;
         }
+    }
+
+    /// Keep what run `run` told the person, the latest `NOTICES` of them.
+    fn notice(&mut self, id: &str, run: &str, text: &str, action: Option<Action>, at: &str) {
+        self.notices.push(Notice {
+            id: id.to_owned(),
+            run: run.to_owned(),
+            text: text.to_owned(),
+            action,
+            at: at.to_owned(),
+        });
+        let excess = self.notices.len().saturating_sub(NOTICES);
+        self.notices.drain(..excess);
     }
 
     fn fold(&mut self, version: u64, event: &RecordEvent) {
@@ -314,6 +330,7 @@ impl LoopState {
                         match ending {
                             Ending::Failed { .. } => {
                                 self.failures += 1;
+                                self.failed = Some(ending.clone());
                                 self.troubled_since.get_or_insert_with(|| at.clone());
                                 self.retry_at = retry_at.as_deref().and_then(instant);
                             }
@@ -366,17 +383,12 @@ impl LoopState {
                         }
                     }
                     Proposal::Notice { text, action } => {
-                        self.notices.push(Notice {
-                            id: id.clone(),
-                            run: run.clone(),
-                            text: text.clone(),
-                            action: action.clone(),
-                            at: at.clone(),
-                        });
-                        let excess = self.notices.len().saturating_sub(NOTICES);
-                        self.notices.drain(..excess);
+                        self.notice(id, run, text, action.clone(), at);
                     }
-                    Proposal::Done { .. } => {}
+                    // A reply is something its run told the person, as a
+                    // notice is, in answer to what they said.
+                    Proposal::Reply { text } => self.notice(id, run, text, None, at),
+                    Proposal::Done { .. } | Proposal::Run { .. } => {}
                     Proposal::Change { .. } | Proposal::NewLoop { .. } => {
                         self.proposals.insert(
                             id.clone(),

@@ -58,13 +58,52 @@ pub struct ScheduleLane {
     pub messages: Vec<LoopMessage>,
 }
 
-/// A message the person sent a loop.
+/// A message the person sent a loop, and how it's answered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopMessage {
+    /// The message's identity in the inbox that took it, stable for its life.
+    pub id: NonEmptyString,
     pub at: NonEmptyString,
     pub by: Actor,
     pub text: String,
+    /// The loop it's about, when it was said to a loop whose method answers
+    /// no message and the workspace's conversation took it: in that loop's
+    /// lane, and in the conversation's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<NonEmptyString>,
+    /// The run that took it and what it said back; absent while no run has
+    /// taken it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<MessageAnswer>,
+}
+
+/// How a message is answered, by the run of the loop that took it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageAnswer {
+    /// Its run is still going.
+    Answering {
+        #[serde(rename = "loop")]
+        loop_name: NonEmptyString,
+        run: NonEmptyString,
+    },
+    /// Its run replied.
+    Replied {
+        #[serde(rename = "loop")]
+        loop_name: NonEmptyString,
+        run: NonEmptyString,
+        at: NonEmptyString,
+        text: String,
+    },
+    /// Its run ended without a reply, `why` saying how it ended: a failed
+    /// one takes the message again when it's tried again.
+    Unanswered {
+        #[serde(rename = "loop")]
+        loop_name: NonEmptyString,
+        run: NonEmptyString,
+        why: String,
+    },
 }
 
 /// One run of the loop: what woke it, when, how it stands or ended.

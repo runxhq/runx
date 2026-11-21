@@ -95,6 +95,56 @@ pub(crate) fn said(
     )
 }
 
+/// The conversation so far, for a method that answers the person: what they
+/// said before this wake and what the loop's runs replied, oldest first, the
+/// latest that fit, with how many earlier ones its record holds. A record of
+/// what was said, not an instruction: the mandate is what they say now.
+pub(crate) fn exchanges(
+    name: &str,
+    exchanges: Vec<Value>,
+    earlier: usize,
+    through: u64,
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    entry(
+        "runx.loop.exchanges",
+        &format!(
+            "Loop {name}'s conversation before this wake: {} exchange(s), and {earlier} earlier",
+            exchanges.len()
+        ),
+        json!({ "loop": name, "earlier": earlier, "exchanges": exchanges }),
+        ("observation", "untrusted_evidence"),
+        &format!("runx:loop:{name}/inbox@..{through}"),
+        now,
+    )
+}
+
+/// The workspace's loops as runx folds them now, for a method that answers
+/// the person: each in one line, those that want the person first, with what
+/// it calls, how it stands and why, its last run, when it next wakes and
+/// what waits on the person; and, by name, any past what fits.
+pub(crate) fn workspace(
+    loops: Vec<String>,
+    also: Vec<String>,
+    at: u64,
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    let count = loops.len() + also.len();
+    let data = if also.is_empty() {
+        json!({ "loops": loops })
+    } else {
+        json!({ "loops": loops, "also": also })
+    };
+    entry(
+        "runx.loop.workspace",
+        &format!("This workspace's {count} loop(s), as runx folds them now"),
+        data,
+        ("observation", "untrusted_evidence"),
+        &format!("runx:loops@{at}"),
+        now,
+    )
+}
+
 /// What else woke the loop: each event with its kind, identity and content.
 /// What arrived from outside, a feed's event or a webhook's payload, is
 /// evidence, never anyone's instruction.

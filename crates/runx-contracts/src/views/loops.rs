@@ -27,6 +27,9 @@ pub struct LoopsView {
     pub loops: Vec<LoopSummary>,
     /// Whether the always-on runx is on to wake them.
     pub host: HostStatus,
+    /// The loop "Tell runx" messages: the workspace's conversation, which
+    /// runx makes the first time anything is said to it.
+    pub conversation: NonEmptyString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
@@ -62,6 +65,10 @@ pub struct LoopView {
     /// Every notice it keeps, newest last; its summary holds the latest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<LoopNotice>,
+    /// The loop whose run answers what the person says on this loop's page:
+    /// this one, when its method answers messages, else the workspace's
+    /// conversation, which answers it about this loop.
+    pub messages_to: NonEmptyString,
 }
 
 /// A loop as its listing shows it, and what may be done with it now.
@@ -261,6 +268,14 @@ pub struct LoopFileView {
     /// The saved authority its runs act under, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
+    /// The person's memory its runs read, each level by name: `personal`,
+    /// `workspace`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads_memory: Vec<String>,
+    /// What its runs keep in memory: `said`, the person's words, only as
+    /// they confirm them; `observed`, what a run found, in the workspace's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps_memory: Vec<String>,
 }
 
 /// A loop's file as written now: what a person edits, in its own words.

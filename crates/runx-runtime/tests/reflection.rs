@@ -307,6 +307,67 @@ fn survey_lays_out_its_checks_from_the_record_before_anything_is_judged() -> Tes
     Ok(())
 }
 
+/// What the person said, as the run that answered them heard it, is survey's
+/// to judge: about greet, it's judged against greet's runs in the window and
+/// fixed in greet's package, and grouped by its cause.
+#[test]
+fn what_the_person_said_is_judged_against_the_runs_of_what_it_was_about() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    record(root)?;
+    let listen = root.join("skills/listen");
+    crate::support::write_test_skill_package(
+        &listen,
+        "---\nname: listen\ndescription: Hears the person.\n---\n# listen\n",
+        "minimum_runx: 0.12.0\nmethods:\n  converse:\n    steps:\n      - id: answer\n        script: {module: listen.mjs, export: answer}\n        max_calls: 1\n        outputs:\n          heard: {type: array, items: {type: object}}\n",
+    )?;
+    std::fs::write(
+        listen.join("listen.mjs"),
+        "export function answer() {\n  return { heard: [{ about: \"greet\", said: \"greet's hello is too long\", on: \"greet\" }] };\n}\n",
+    )?;
+    let heard = run(root, listen, "converse", serde_json::json!({}), None)?;
+    assert_eq!(heard["status"], "sealed", "{heard}");
+
+    let surveyed = survey(root)?;
+    let said = surveyed["resistance"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["kind"] == "said"))
+        .ok_or_else(|| format!("no said item: {surveyed}"))?;
+    assert_eq!(said["about"], "greet");
+    assert_eq!(said["said"], "greet's hello is too long");
+    assert_eq!(said["skill"], "greet", "{said}");
+    assert_eq!(said["skill_path"], "skills/greet", "{said}");
+    assert_eq!(said["run"], heard["run_id"], "{said}");
+    // Greet's runs in the window, newest first: asks, broken and hello.
+    let subject = said["subject"]["runs"]
+        .as_array()
+        .ok_or("its subject's runs")?;
+    assert_eq!(subject.len(), 3, "{said}");
+    assert!(
+        surveyed["criteria"]["criteria"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|check| check["question"]
+                .as_str()
+                .is_some_and(|question| question.starts_with(
+                    "Is what the person said about greet, \"greet's hello is too long\""
+                ))),
+        "{surveyed}"
+    );
+    assert!(
+        surveyed["patterns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|pattern| pattern["kind"] == "said"
+                && pattern["skill"] == "greet"
+                && pattern["count"] == 1),
+        "{surveyed}"
+    );
+    Ok(())
+}
+
 /// `reflect#reflect` in the workspace at `root`, its turns worked by the
 /// scripted model at `endpoint`, as runx drives them.
 #[cfg(all(feature = "agent", feature = "scripted-model"))]
@@ -483,11 +544,42 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
         "the unresolved run survives the reader's mark: {next}"
     );
     assert_eq!(waiting[0]["kind"], "sealed_blocked");
-    assert!(
-        first["result"]["loop"]["notices"][0]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("1 run still needs reflection"))
+    // The report keeps the section that cites what the reflection holds and
+    // drops the one that doesn't, saying why; its headline leads the notice,
+    // what code counted under it.
+    let report = &first["result"]["report"];
+    assert_eq!(
+        report["headline"], "Greet's broken method is stopped by its guard every time it runs.",
+        "{report}"
     );
+    assert_eq!(
+        report["sections"].as_array().map(Vec::len),
+        Some(1),
+        "{report}"
+    );
+    assert_eq!(report["sections"][0]["title"], "The guard stops broken");
+    assert_eq!(
+        report["dropped"][0]["title"], "An unfounded claim",
+        "{report}"
+    );
+    assert!(
+        report["dropped"][0]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("doesn't hold")),
+        "{report}"
+    );
+    let notice = first["result"]["loop"]["notices"][0]["text"]
+        .as_str()
+        .ok_or("the loop's notice")?;
+    assert!(
+        notice.starts_with("Greet's broken method is stopped by its guard every time it runs.\n"),
+        "{notice}"
+    );
+    assert!(notice.contains("1 run still needs reflection"), "{notice}");
+    // The reader's mark remembers each cause it saw: the next window knows
+    // the stopped run's came before.
+    assert_eq!(next["patterns"][0]["kind"], "sealed_blocked", "{next}");
+    assert_eq!(next["patterns"][0]["before"]["windows"], 1, "{next}");
     let recovery = reflection_model(Diagnoses::Faithful)?;
     let endpoint = recovery.endpoint().to_owned();
     let recovered = drive(root, &endpoint, reflect(root, &endpoint)?, |_| {
@@ -665,6 +757,18 @@ fn reflection_model(
                 fields.remove("schema");
             }
             return complete(repair);
+        }
+        // The report: one section on the window's first cause, citing its
+        // evidence, and one citing a receipt nothing holds.
+        if offered.get("headline").is_some() {
+            let cause = inputs["facts"]["patterns"][0]["evidence"][0].clone();
+            return complete(serde_json::json!({
+                "headline": "Greet's broken method is stopped by its guard every time it runs.",
+                "sections": [
+                    {"title": "The guard stops broken", "body": "Every run of broken stops at its guard.", "evidence": [cause]},
+                    {"title": "An unfounded claim", "body": "Something the record never showed.", "evidence": ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]},
+                ],
+            }));
         }
         if let Some(resistance) = inputs.get("resistance") {
             // Misdirected, the stopped run's diagnosis cites a receipt no

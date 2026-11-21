@@ -16,7 +16,7 @@ methods:
     inputs:
       reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, description: "Who reflects, such as a loop. Marks are per reader." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
-    result_from: [judge, propose, promote, observe, decide, decision, keep]
+    result_from: [judge, propose, promote, observe, decide, decision, report, keep]
     steps:
       - id: survey
         skill: .#survey
@@ -79,12 +79,24 @@ methods:
       - id: decision
         tool: verdict.decide
         inputs: { verdict: $steps.decide.verdict, subject: $steps.survey.subject, criteria_ref: runx/reflect, criteria: $steps.survey.criteria }
+      - id: report
+        # The reflection the person reads, written by a fresh turn from what
+        # code found, grouped by cause, and kept only where it cites what the
+        # reflection holds. A window with nothing to say asks no model.
+        script: { module: reflect.mjs, export: report }
+        inputs: { survey: $steps.survey, findings: $steps.judge.findings, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed }
+        calls:
+          skills: [.#write-report]
+        max_calls: 4
+        effects: none
+        outputs:
+          report: { type: object, description: "headline and sections, each citing its evidence, with any section dropped and why; or quiet, a window with nothing to say; or unavailable, why there's no report." }
       - id: keep
         # Each rule the repository holds closed through memory's disable,
         # whose own gate asks the person, and the mark, moved past the window
-        # the verdict covers.
+        # the verdict covers, remembering each cause it saw.
         script: { module: reflect.mjs, export: keep }
-        inputs: { reader: $input.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, verdict: $steps.decide.verdict }
+        inputs: { reader: $input.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, verdict: $steps.decide.verdict, report: $steps.report.report }
         calls:
           skills: [runx/memory#disable]
           tools: [data.digest]
@@ -151,7 +163,7 @@ methods:
         inputs: { reader: $input.reader, until: $input.until }
         calls:
           operations: [store/key.inspect]
-          tools: [run.list, run.read, verdict.criteria, data.digest, git.log, git.show]
+          tools: [run.list, run.read, verdict.criteria, data.digest, git.log, git.show, fs.read]
           skills: [runx/memory#index]
         max_calls: 400
         effects: none
@@ -159,15 +171,16 @@ methods:
           criteria: { type: object, packet: runx.criteria.v1, description: "One check per item, and survey's own, that every run was read to its end. The same record gives the same set, by digest." }
           subject: { type: object, description: "The window judged, { ref, revision }: its revision the digest of the window's runs and the workspace's HEAD." }
           head: { type: string, description: The workspace's HEAD commit the checks are bound to. }
-          resistance: { type: array, items: { type: object }, description: "Every refused, declined and failed call, failed step, declined ask with its reason, unmet verdict, and run that sealed other than completed, each with its evidence." }
+          resistance: { type: array, items: { type: object }, description: "Every refused, declined and failed call, failed step, declined ask with its reason, unmet verdict, run that sealed other than completed, and what the person said about how something should work, as the run that answered them heard it, each with its evidence: a said item with its subject's runs in the window." }
           sampled: { type: array, items: { type: object }, description: "Each owned skill's latest successful run and the invoked method's recorded purpose when declared." }
           unheld: { type: array, items: { type: object }, description: "Each standing said:workspace entry AGENTS.md doesn't hold at HEAD, by its words or its handle." }
           held: { type: array, items: { type: object }, description: "Each standing said:workspace entry AGENTS.md holds at HEAD as promotion writes it, its words, date and handle, which keep closes." }
           edited: { type: array, items: { type: object }, description: "Each standing said:workspace entry whose handle AGENTS.md holds at HEAD under other words, with the line that holds it: its memory stays active." }
-          mark: { type: object, description: "Where the mark moves once a verdict covers the window, and the runs still owed: unsealed or unresolved." }
+          mark: { type: object, description: "Where the mark moves once a verdict covers the window, the runs still owed, unsealed or unresolved, each cause the reader has seen, and the headline its last report told." }
           read_to_end: { type: boolean, description: "Every run in the window was read to its last event. False when the calls ran out first." }
           runs: { type: integer, description: How many runs the window read. }
           gone: { type: array, items: { type: object }, description: "Each run owed at the mark that this workspace no longer holds, its store set aside or moved, with why it can't be read: owed no longer." }
+          patterns: { type: array, items: { type: object }, description: "The resistance grouped by cause, most first: each cause's kind, skill, example reason and evidence, its count, runs and dates, and what the reader's mark saw of it before." }
   diagnose:
     description: Say why one recorded resistance happened, from its cited event.
     inputs:
@@ -272,3 +285,27 @@ methods:
               met: { type: [boolean, "null"], description: "Whether the run met its purpose, or null if the evidence cannot decide." }
               summary: { type: string, description: "What it did, against what the purpose asks." }
               evidence: { type: array, items: { type: string }, description: "The receipts and event addresses that show it." }
+  write-report:
+    description: Write the reflection the person reads from what reflection found, grouped by cause, every claim citing its evidence.
+    inputs:
+      facts: { type: object, description: "What code found: the window, the causes with their counts, what was seen before and what was done, what the person said and what came of it, the successes checked and the rules promoted, each with its evidence." }
+    result_from: [report]
+    steps:
+      - id: report
+        agent: report
+        requires: [fresh_context]
+        context: {inherit: false}
+        inputs: $input
+        calls: {script: false}
+        outputs:
+          headline: { type: string, minLength: 1, maxLength: 240, description: "The single most important thing this reflection found, in one plain sentence." }
+          sections:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [title, body, evidence]
+              properties:
+                title: { type: string, description: "What the section is about, in a few words." }
+                body: { type: string, description: "What happened, why, and what to do about it." }
+                evidence: { type: array, items: { type: string }, description: "The exact evidence it rests on, copied from the facts." }

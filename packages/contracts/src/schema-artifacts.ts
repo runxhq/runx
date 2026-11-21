@@ -6529,6 +6529,22 @@ export const runxSchemaArtifacts = {
             "minProperties": 1,
             "type": "object"
           },
+          "keeps_memory": {
+            "description": "What its runs keep in memory: `said`, the person's words, only as they confirm them; `observed`, what a run found, in the workspace's.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "reads_memory": {
+            "description": "The person's memory its runs read, each level by name: `personal`, `workspace`.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "wakes_on": {
             "items": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Trigger"
@@ -6546,8 +6562,17 @@ export const runxSchemaArtifacts = {
       },
       "LoopMessage": {
         "additionalProperties": false,
-        "description": "A message the person sent a loop.",
+        "description": "A message the person sent a loop, and how it's answered.",
         "properties": {
+          "about": {
+            "description": "The loop it's about, when it was said to a loop whose method answers no message and the workspace's conversation took it: in that loop's lane, and in the conversation's.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "answer": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MessageAnswer",
+            "description": "The run that took it and what it said back; absent while no run has taken it."
+          },
           "at": {
             "minLength": 1,
             "type": "string"
@@ -6555,11 +6580,17 @@ export const runxSchemaArtifacts = {
           "by": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Actor"
           },
+          "id": {
+            "description": "The message's identity in the inbox that took it, stable for its life.",
+            "minLength": 1,
+            "type": "string"
+          },
           "text": {
             "type": "string"
           }
         },
         "required": [
+          "id",
           "at",
           "by",
           "text"
@@ -7319,6 +7350,97 @@ export const runxSchemaArtifacts = {
         ],
         "title": "MemoryViewSchema",
         "type": "string"
+      },
+      "MessageAnswer": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "Its run is still going.",
+            "properties": {
+              "as": {
+                "const": "answering",
+                "type": "string"
+              },
+              "loop": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "run": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "loop",
+              "run"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Its run replied.",
+            "properties": {
+              "as": {
+                "const": "replied",
+                "type": "string"
+              },
+              "at": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "loop": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "run": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "loop",
+              "run",
+              "at",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Its run ended without a reply, `why` saying how it ended: a failed one takes the message again when it's tried again.",
+            "properties": {
+              "as": {
+                "const": "unanswered",
+                "type": "string"
+              },
+              "loop": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "run": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as",
+              "loop",
+              "run",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "How a message is answered, by the run of the loop that took it.",
+        "title": "MessageAnswer"
       },
       "MethodInput": {
         "additionalProperties": false,
@@ -9552,6 +9674,46 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
+            "description": "Answer the person's messages the run's wake took, in their conversation with the loop: only from a method that answers messages.",
+            "properties": {
+              "kind": {
+                "const": "reply",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Wake loop `name` of the same workspace now, as the person's \"run now\" would, its record saying this run asked: only from the workspace's conversation.",
+            "properties": {
+              "kind": {
+                "const": "run",
+                "type": "string"
+              },
+              "loop": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "loop",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "Stop the loop.",
             "properties": {
               "kind": {
@@ -9570,7 +9732,7 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "Change the loop's brief or inputs, when a person accepts it.",
+            "description": "Change the loop's brief or inputs, when a person accepts it: this loop's, or, from the workspace's conversation, loop `target`'s.",
             "properties": {
               "brief": {
                 "type": "string"
@@ -9581,6 +9743,9 @@ export const runxSchemaArtifacts = {
               },
               "kind": {
                 "const": "change",
+                "type": "string"
+              },
+              "loop": {
                 "type": "string"
               },
               "why": {
@@ -17082,6 +17247,11 @@ export const runxSchemaArtifacts = {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopFileView",
         "description": "The file it runs; absent when it runs none that validates."
       },
+      "messages_to": {
+        "description": "The loop whose run answers what the person says on this loop's page: this one, when its method answers messages, else the workspace's conversation, which answers it about this loop.",
+        "minLength": 1,
+        "type": "string"
+      },
       "notices": {
         "description": "Every notice it keeps, newest last; its summary holds the latest.",
         "items": {
@@ -17116,7 +17286,8 @@ export const runxSchemaArtifacts = {
       "workspace",
       "at",
       "summary",
-      "answered_through"
+      "answered_through",
+      "messages_to"
     ],
     "title": "LoopView",
     "type": "object",
@@ -17135,6 +17306,11 @@ export const runxSchemaArtifacts = {
           "type": "integer"
         },
         "type": "object"
+      },
+      "conversation": {
+        "description": "The loop \"Tell runx\" messages: the workspace's conversation, which runx makes the first time anything is said to it.",
+        "minLength": 1,
+        "type": "string"
       },
       "host": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HostStatus",
@@ -17160,7 +17336,8 @@ export const runxSchemaArtifacts = {
       "workspace",
       "at",
       "loops",
-      "host"
+      "host",
+      "conversation"
     ],
     "title": "LoopsView",
     "type": "object",

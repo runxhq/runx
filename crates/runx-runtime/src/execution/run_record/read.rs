@@ -245,6 +245,26 @@ pub fn read_run(
     run_id: &str,
     after: Option<&str>,
 ) -> Result<RunRead, RunRecordError> {
+    read_run_page(env, cwd, run_id, after, PAGE)
+}
+
+/// How run `run_id` stands or ended, why, and what it waits on, with none of
+/// its events: its cursor reads them from its start.
+pub fn read_run_summary(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<RunRead, RunRecordError> {
+    read_run_page(env, cwd, run_id, None, 0)
+}
+
+fn read_run_page(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+    after: Option<&str>,
+    page_size: usize,
+) -> Result<RunRead, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
@@ -257,9 +277,9 @@ pub fn read_run(
     if after > store.tree_sequence::<RunEvent>(run_id)? {
         return Err(RunRecordError::InvalidCursor);
     }
-    let mut page = store.tree_after::<RunEvent>(run_id, after, PAGE + 1)?;
-    let more = page.len() > PAGE;
-    page.truncate(PAGE);
+    let mut page = store.tree_after::<RunEvent>(run_id, after, page_size + 1)?;
+    let more = page.len() > page_size;
+    page.truncate(page_size);
     let reached = page.last().map_or(after, |event| event.sequence);
     let events = page
         .into_iter()

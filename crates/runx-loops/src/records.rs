@@ -58,11 +58,14 @@ pub enum InboxEvent {
     },
     /// The person's "run now".
     Manual { identity: String, by: Actor },
-    /// A message from the person.
+    /// A message from the person: to this loop, or, in the conversation's
+    /// inbox, about the loop `about` names, whose method answers none.
     Message {
         identity: String,
         by: Actor,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
     },
     /// An event from a connector's feed (E4).
     Feed {

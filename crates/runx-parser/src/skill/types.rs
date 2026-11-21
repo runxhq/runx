@@ -141,10 +141,25 @@ pub struct SkillMethodDefinition {
     /// What the method charges, when it's sold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<runx_contracts::PaidSkillOfferTerms>,
+    /// Whom the method answers, when a loop calls it: `messages`, the
+    /// person's messages to that loop, which then wake it as theirs, and
+    /// its result replies to. A loop whose method answers none takes no
+    /// message: what the person says about it goes to the workspace's
+    /// conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
     /// The method's steps, as the workflow the engine runs. Its name is the
     /// skill's.
     pub workflow: crate::Workflow,
     pub raw: JsonObject,
+}
+
+/// What a method answers (`answers` on a method).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answers {
+    /// The person's messages to the loop that calls it.
+    Messages,
 }
 
 impl SkillMethodDefinition {

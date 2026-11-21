@@ -10,7 +10,7 @@ use chrono::{DateTime, Local, Utc};
 use runx_contracts::loops::{Ending, LoopNameText, Proposal};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{FailingWhat, LiveRun, LoopStateName, LoopSummary, Trigger, WaitsOn};
-use runx_loops::{LoopFile, LoopName, Loops};
+use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
 use serde_json::{Map, Value};
 
@@ -211,7 +211,9 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             skill,
             name: loop_name,
         } => {
-            let path = new_loop(&loops, workspace, skill, &name(loop_name)?)?;
+            let path = loops
+                .from_template(skill, &name(loop_name)?)
+                .map_err(|error| error.to_string())?;
             // A first loop makes its directory a workspace: read it again as
             // one.
             let workspace = WorkspaceEnv::load_located(&workspace.location())
@@ -358,46 +360,6 @@ fn token(
     Ok(format!(
         "{name}'s webhook {webhook} takes a POST of a JSON payload at\n  {at}\nThe token is shown this once: `runx loop token {name} {webhook}` makes a new one, and the address before stops working. A sender on another machine needs a public HTTPS address in front of this one.\n"
     ))
-}
-
-/// Copy the skill's loop template to `loops/<name>.yaml`.
-fn new_loop(
-    loops: &Loops,
-    workspace: &WorkspaceEnv,
-    skill: &str,
-    name: &LoopName,
-) -> Result<std::path::PathBuf, String> {
-    let target = name.path(loops.cwd());
-    if target.exists() {
-        return Err(format!("{} exists", target.display()));
-    }
-    let resolved = runx_runtime::registry::resolve::resolve_skill_ref_details(
-        std::path::Path::new(skill),
-        workspace.cwd(),
-        runx_runtime::registry::resolve::SkillResolverOptions {
-            env: workspace.env(),
-            registry: None,
-            expected_digest: None,
-            absent_pins: runx_runtime::registry::resolve::AbsentPins::Fail,
-            holder: runx_runtime::registry::resolve::Holder::Project,
-        },
-    )?;
-    let loaded = runx_runtime::load_validated_skill_package(&resolved.runnable_path)
-        .map_err(|error| error.to_string())?;
-    let package = &loaded.package;
-    let bytes = package
-        .loop_template
-        .as_deref()
-        .and_then(|path| package.file_bytes(path))
-        .ok_or_else(|| format!("{skill} ships no loop template"))?;
-    LoopFile::parse(bytes)
-        .map_err(|error| format!("{skill}'s loop template isn't a loop: {error}"))?;
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("making loops/: {error}"))?;
-    }
-    runx_runtime::durable::replace_file(&target, bytes)
-        .map_err(|error| format!("writing {}: {error}", target.display()))?;
-    Ok(target)
 }
 
 fn ago(at: &str, now: DateTime<Utc>) -> String {
@@ -588,7 +550,9 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
             .as_ref()
             .map(|action| format!(" -> `runx run {name} {}`", action.method))
             .unwrap_or_default();
-        lines.push(format!("told you: {}{action}", notice.text));
+        // A listing gives it in one line; the loop's page gives it whole.
+        let line = runx_runtime::run_record::first_line(&notice.text).unwrap_or_default();
+        lines.push(format!("told you: {line}{action}"));
     }
     for pending in &summary.proposals {
         let answer = if pending.outdated {
@@ -658,6 +622,8 @@ fn proposal_line(proposal: &Proposal) -> String {
         Proposal::NewLoop { name, why, .. } => format!("a new loop {name}: {why}"),
         Proposal::Wake { why, .. } => format!("a wake: {why}"),
         Proposal::Notice { text, .. } => text.clone(),
+        Proposal::Reply { text } => format!("replied: {text}"),
+        Proposal::Run { name, why } => format!("woke {name}: {why}"),
         Proposal::Done { why } => format!("done: {why}"),
     }
 }

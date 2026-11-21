@@ -1925,13 +1925,23 @@ export type LoopFileViewContract = {
   readonly inputs?: {
     readonly [key: string]: unknown;
   };
+  /** What its runs keep in memory: `said`, the person's words, only as they confirm them; `observed`, what a run found, in the workspace's. */
+  readonly keeps_memory?: readonly string[];
+  /** The person's memory its runs read, each level by name: `personal`, `workspace`. */
+  readonly reads_memory?: readonly string[];
   readonly wakes_on?: readonly TriggerContract[];
 };
 
-/** A message the person sent a loop. */
+/** A message the person sent a loop, and how it's answered. */
 export type LoopMessageContract = {
+  /** The loop it's about, when it was said to a loop whose method answers no message and the workspace's conversation took it: in that loop's lane, and in the conversation's. */
+  readonly about?: string;
+  /** The run that took it and what it said back; absent while no run has taken it. */
+  readonly answer?: MessageAnswerContract;
   readonly at: string;
   readonly by: ActorContract;
+  /** The message's identity in the inbox that took it, stable for its life. */
+  readonly id: string;
   readonly text: string;
 };
 
@@ -1996,6 +2006,8 @@ export type LoopsViewContract = {
   readonly at: {
     readonly [key: string]: number;
   };
+  /** The loop "Tell runx" messages: the workspace's conversation, which runx makes the first time anything is said to it. */
+  readonly conversation: string;
   /** Whether the always-on runx is on to wake them. */
   readonly host: HostStatusContract;
   readonly loops: readonly LoopSummaryContract[];
@@ -2050,6 +2062,8 @@ export type LoopViewContract = {
   };
   /** The file it runs; absent when it runs none that validates. */
   readonly file?: LoopFileViewContract;
+  /** The loop whose run answers what the person says on this loop's page: this one, when its method answers messages, else the workspace's conversation, which answers it about this loop. */
+  readonly messages_to: string;
   /** Every notice it keeps, newest last; its summary holds the latest. */
   readonly notices?: readonly LoopNoticeContract[];
   /** A revision of its file that widens what it may do, waiting for a start. */
@@ -2210,6 +2224,24 @@ export type MemoryViewContract = {
 };
 
 export type MemoryViewSchemaContract = "runx.memory.v1";
+
+/** How a message is answered, by the run of the loop that took it. */
+export type MessageAnswerContract = {
+  readonly as: "answering";
+  readonly loop: string;
+  readonly run: string;
+} | {
+  readonly as: "replied";
+  readonly at: string;
+  readonly loop: string;
+  readonly run: string;
+  readonly text: string;
+} | {
+  readonly as: "unanswered";
+  readonly loop: string;
+  readonly run: string;
+  readonly why: string;
+};
 
 export type MethodInputContract = {
   /** What it's for, in its package's words. */
@@ -2939,6 +2971,13 @@ export type ProposalContract = {
   readonly kind: "notice";
   readonly text: string;
 } | {
+  readonly kind: "reply";
+  readonly text: string;
+} | {
+  readonly kind: "run";
+  readonly loop: string;
+  readonly why: string;
+} | {
   readonly kind: "done";
   readonly why: string;
 } | {
@@ -2947,6 +2986,7 @@ export type ProposalContract = {
     readonly [key: string]: unknown;
   };
   readonly kind: "change";
+  readonly loop?: string;
   readonly why: string;
 } | {
   readonly brief: string;

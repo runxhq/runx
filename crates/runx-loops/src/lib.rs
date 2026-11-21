@@ -11,6 +11,7 @@
 
 mod clock;
 mod context;
+mod conversation;
 mod edits;
 mod feeds;
 mod file;
@@ -30,11 +31,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use clock::{Due, next_after, now};
+pub use conversation::{CONVERSATION, Told};
 pub use edits::WrittenFile;
 pub use feeds::{Feed, Polled};
 pub use file::{
-    Calls, DayZone, LOOPS_DIR, Late, LoopFile, LoopName, OnFailure, Policy, Span, Spend, Trigger,
-    digest,
+    Calls, DayZone, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
+    OnFailure, Policy, Span, Spend, Trigger, digest,
 };
 pub use pass::{Passed, Waiting, stamp};
 pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};

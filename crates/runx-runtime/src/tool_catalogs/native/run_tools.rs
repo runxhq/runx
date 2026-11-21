@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use super::NativeInvocation;
 use super::capability::{NativeCapability, TypedNativeCapability};
 use crate::RuntimeError;
-use crate::execution::run_record::{RunFilter, list_runs, read_call_pinned, read_run};
+use crate::execution::run_record::{
+    RunFilter, list_runs, read_call_pinned, read_run, read_run_summary,
+};
 use crate::{
     CapabilityApproval, CapabilityArtifacts, CapabilityDefinition, CapabilityEffect,
     CapabilityField, CapabilityInput, CapabilityOutput,
@@ -112,6 +114,8 @@ struct RunReadInput {
     run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    events: Option<bool>,
 }
 
 impl CapabilityInput for RunReadInput {}
@@ -130,13 +134,17 @@ const READ_FIELDS: &[CapabilityField] = &[
         "A run of this workspace; without it, the run the call is made in, from its root.",
     ),
     field("after", "The cursor an earlier read returned."),
+    field(
+        "events",
+        "false reads only how the run stands or ended, why, and what it waits on, none of its events; its cursor reads them from the start.",
+    ),
 ];
 
 static READ: TypedNativeCapability<RunReadInput, RunReadOutput> = TypedNativeCapability::new(
     CapabilityDefinition {
         id: "run.read",
         source: "runx-runtime/runs",
-        summary: "Read one run's record: its summary, what it waits on, and its events and its child runs' in commit order.",
+        summary: "Read one run's record: how it stands or ended and why, what it waits on, and its events and its child runs' in commit order, or with events: false only the first two.",
         effect: CapabilityEffect::Read,
         approval: CapabilityApproval::None,
         artifacts: CapabilityArtifacts::Named {
@@ -279,13 +287,23 @@ fn read(invocation: &NativeInvocation<'_, RunReadInput>) -> Result<RunReadOutput
             ));
         }
     };
-    let mut run_read = read_run(
-        invocation.env,
-        invocation.skill_directory,
-        run_id,
-        invocation.inputs.after.as_deref(),
-    )
-    .map_err(|error| failed(error.to_string()))?;
+    let read = if invocation.inputs.events == Some(false) {
+        if invocation.inputs.after.is_some() {
+            return Err(failed(
+                "events: false reads a run's summary, which has no cursor to start after"
+                    .to_owned(),
+            ));
+        }
+        read_run_summary(invocation.env, invocation.skill_directory, run_id)
+    } else {
+        read_run(
+            invocation.env,
+            invocation.skill_directory,
+            run_id,
+            invocation.inputs.after.as_deref(),
+        )
+    };
+    let mut run_read = read.map_err(|error| failed(error.to_string()))?;
     // A skill reads what each model call cost and how it ended. Its exact
     // request and reply are local_only, so they belong to the operator's
     // history and never shape what this result may share.

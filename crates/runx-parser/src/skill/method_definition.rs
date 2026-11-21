@@ -18,6 +18,7 @@ const METHOD_FIELDS: &[&str] = &[
     "effects",
     "reach",
     "offer",
+    "answers",
 ];
 
 /// The JSON Schema keys a method's `input_constraints` may use: those that
@@ -69,6 +70,10 @@ pub(crate) fn validate_method_definition(
         offer: method
             .get("offer")
             .map(|offer| validate_offer(name, offer, &inputs))
+            .transpose()?,
+        answers: method
+            .get("answers")
+            .map(|answers| validate_answers(name, answers))
             .transpose()?,
         inputs,
         input_constraints,
@@ -239,6 +244,17 @@ fn named_inputs(schema: &JsonValue, named: &mut BTreeSet<String>) {
         if let Some(nested) = schema.get(key) {
             named_inputs(nested, named);
         }
+    }
+}
+
+/// `answers` names what the method answers: only `messages`, the person's
+/// messages to the loop that calls it.
+fn validate_answers(method: &str, value: &JsonValue) -> Result<super::Answers, ValidationError> {
+    match value.as_str() {
+        Some("messages") => Ok(super::Answers::Messages),
+        _ => Err(FIELDS.validation_error(format!(
+            "methods.{method}.answers must be messages: the person's messages to the loop that calls it."
+        ))),
     }
 }
 
@@ -422,6 +438,30 @@ mod tests {
         .ok_or("effects: free is not a value")?;
         assert!(
             refused.contains("effects must be one of none, ask and allow."),
+            "{refused}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_method_answers_only_the_persons_messages() -> Result<(), String> {
+        let steps =
+            serde_json::json!([{"id": "digest", "tool": "data.digest", "inputs": {"value": 1}}]);
+        let answers = |value: serde_json::Value| {
+            method(serde_json::json!({"answers": value, "steps": steps})).and_then(|method| {
+                validate_method_definition("demo", "converse", method, &JsonObject::new())
+                    .map_err(|error| error.to_string())
+            })
+        };
+        assert_eq!(
+            answers(serde_json::json!("messages"))?.answers,
+            Some(super::super::Answers::Messages)
+        );
+        let refused = answers(serde_json::json!("feeds"))
+            .err()
+            .ok_or("answers: feeds is not a value")?;
+        assert!(
+            refused.contains("methods.converse.answers must be messages"),
             "{refused}"
         );
         Ok(())

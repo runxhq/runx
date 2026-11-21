@@ -107,11 +107,12 @@ impl Loops {
         Ok(events)
     }
 
-    /// Each event of loop `name`'s inbox, in order, with when it committed.
+    /// Each event of loop `name`'s inbox, in order, with its version and
+    /// when it committed.
     pub(crate) fn each_inbox(
         &self,
         name: &LoopName,
-        mut each: impl FnMut(&str, InboxEvent),
+        mut each: impl FnMut(u64, &str, InboxEvent),
     ) -> Result<(), LoopError> {
         let keys = Keys::of(name);
         let mut after = 0;
@@ -124,7 +125,7 @@ impl Loops {
             for record in page {
                 let event: InboxEvent = join(&record.event_type, from_store(&record.data)?)
                     .map_err(|error| LoopError::json("reading a loop's inbox", &error))?;
-                each(&record.committed_at, event);
+                each(record.version, &record.committed_at, event);
             }
         }
     }

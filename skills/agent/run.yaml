@@ -23,7 +23,7 @@ methods:
           inherit: true
           entries: [$steps.recall.entries]
         calls:
-          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect]
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read]
           operations: [web/page.read, exa/search.query]
           skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
           load: [{catalog: {trust: verified}}, {project: true}]
@@ -47,7 +47,7 @@ methods:
           inherit: true
           entries: [$steps.recall.entries]
         calls:
-          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, fs.edit, fs.write, fs.apply_bundle, command.execute]
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
           operations: [web/page.read, exa/search.query]
           skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
           load: [{catalog: {trust: verified}}, {project: true}]
@@ -57,3 +57,84 @@ methods:
           summary:
             type: string
             description: What the turn did and found, what is still open, and what waits on the person.
+  converse:
+    description: Answer what the person tells runx in the workspace's conversation, from the record of its runs and loops, its files and their memory, doing what they ask as the turn's effects allow, and reply.
+    answers: messages
+    effects: ask
+    result_from: [answer]
+    steps:
+      - id: recall
+        skill: runx/memory#index
+        inputs:
+          levels: [{level: personal}, {level: workspace}]
+      - id: converse
+        agent: converse
+        context:
+          inherit: true
+          entries: [$steps.recall.entries]
+        calls:
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
+          operations: [web/page.read, exa/search.query]
+          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
+          load: [{catalog: {trust: verified}}, {project: true}]
+          ask: true
+        outputs:
+          reply:
+            type: string
+            minLength: 1
+            description: What you say back to the person, plainly. The answer first, then what you read to find it, then what you did and what waits on them.
+          run:
+            type: array
+            optional: true
+            items:
+              type: object
+              additionalProperties: false
+              required: [loop, why]
+              properties:
+                loop: {type: string, description: "A loop of this workspace, by its name."}
+                why: {type: string, description: "Why it runs now, in a few words."}
+            description: The loops to wake now, only those the person asked to run. Empty otherwise.
+          change:
+            type: object
+            optional: true
+            additionalProperties: false
+            required: [loop, why]
+            properties:
+              loop: {type: string, description: "The loop to change, by its name."}
+              brief: {type: string, description: "Its new brief, whole."}
+              inputs: {type: object, description: "Its new inputs, whole."}
+              why: {type: string, description: "Why, in the person's terms."}
+            description: A change to one loop's brief or inputs the person asked for. It waits for them to accept it.
+          new_loop:
+            type: object
+            optional: true
+            additionalProperties: false
+            required: [calls, name, brief, why]
+            properties:
+              calls: {type: string, description: "<skill>#<method>, such as ./skills/tidy#count."}
+              name: {type: string, description: "Its name: lowercase letters, digits and hyphens."}
+              brief: {type: string, description: "Its job, in words."}
+              inputs: {type: object, description: "Its method's inputs."}
+              on: {type: array, items: {type: object}, description: "What wakes it, such as {every: 1d} or {at: '08:00', tz: Australia/Hobart}."}
+              why: {type: string, description: "Why, in the person's terms."}
+            description: A new loop the person asked for. It waits for them to accept it and choose its authority.
+          heard:
+            type: array
+            optional: true
+            items:
+              type: object
+              additionalProperties: false
+              required: [about, said]
+              properties:
+                about: {type: string, description: "The loop, skill or run it's about, by its name or id."}
+                said: {type: string, description: "The person's words about it, copied exactly from their message."}
+            description: What the person said about how something here should work differently, a complaint, a correction or a wish, for reflection to learn from. Empty for a plain question.
+      - id: answer
+        script: {module: converse.mjs, export: answer}
+        inputs: {turn: $steps.converse}
+        max_calls: 1
+        effects: none
+        outputs:
+          loop: {type: object, description: "runx/loop.result.v1: the reply, and the loops to wake now."}
+          heard: {type: array, items: {type: object}, description: "What the person said about how something should work, each with what it's about and their exact words, and the loop whose page they said it on: only words their message holds."}
+          unquoted: {type: array, items: {type: object}, optional: true, description: "Each heard item the turn gave whose words the person's message doesn't hold, with why: kept for no one to learn from."}

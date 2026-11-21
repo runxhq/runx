@@ -20,15 +20,29 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<Action>,
     },
+    /// Answer the person's messages the run's wake took, in their
+    /// conversation with the loop: only from a method that answers messages.
+    Reply { text: String },
+    /// Wake loop `name` of the same workspace now, as the person's "run
+    /// now" would, its record saying this run asked: only from the
+    /// workspace's conversation.
+    Run {
+        #[serde(rename = "loop")]
+        name: String,
+        why: String,
+    },
     /// Stop the loop.
     Done { why: String },
-    /// Change the loop's brief or inputs, when a person accepts it.
+    /// Change the loop's brief or inputs, when a person accepts it: this
+    /// loop's, or, from the workspace's conversation, loop `target`'s.
     Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brief: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inputs: Option<JsonObject>,
         why: String,
+        #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
     },
     /// Make another loop, when a person accepts it and chooses its
     /// authority.

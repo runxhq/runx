@@ -166,7 +166,7 @@ impl Loops {
     }
 
     /// Write loop `name`'s file, whole or not at all.
-    fn write_whole(&self, name: &LoopName, bytes: &[u8]) -> Result<(), LoopError> {
+    pub(crate) fn write_whole(&self, name: &LoopName, bytes: &[u8]) -> Result<(), LoopError> {
         let path = name.path(self.cwd());
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)

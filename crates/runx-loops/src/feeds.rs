@@ -135,7 +135,7 @@ impl Loops {
             .transpose()
             .map_err(|error| LoopError::json("a feed's cursor", &error))?;
         let authority = self
-            .authority(&file, 0, crate::now())
+            .authority(&file, None, 0, crate::now())
             .map_err(LoopError::Refused)?;
         let page = self
             .orchestrator

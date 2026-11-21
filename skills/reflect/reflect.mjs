@@ -92,6 +92,13 @@ export function resisted(summary, records) {
       if (event.succeeded === false) {
         items.push(at(record, { kind: "failed_step", step: event.step_id, reason: event.reason ?? null, evidence: event.receipt_id }));
       }
+      // What the person said about how something should work, as the run
+      // that answered them heard it in their own words: resistance from them.
+      for (const heard of Array.isArray(event.output?.heard) ? event.output.heard : []) {
+        if (typeof heard?.about === "string" && typeof heard?.said === "string" && event.receipt_id) {
+          items.push(at(record, { kind: "said", step: event.step_id, about: heard.about, said: heard.said, ...(heard.on ? { on: heard.on } : {}), reason: heard.said, evidence: event.receipt_id }));
+        }
+      }
       for (const value of Object.values(event.output ?? {})) {
         const packet = packetOf(value);
         if (packet?.schema === "runx.approval.decision.v1" && packet.data?.approved === false) {
@@ -175,7 +182,9 @@ export function checksOf({ resistance, unheld, sampled }) {
     ...resistance.map((item, index) => ({
       id: `resisted_${index + 1}`,
       required: true,
-      question: `Is why the ${item.kind.replaceAll("_", " ")} at ${where(item)} happened found from its evidence, and kept as a fix with a case that fails on the old revision and passes on the fix, or as an observation with its sources?`.slice(0, 1024),
+      question: (item.kind === "said"
+        ? `Is what the person said about ${item.about}, "${item.said}", traced to what ${item.skill}'s runs did, and kept as a fix with a case that fails on the old revision and passes on the fix, or as an observation with its sources?`
+        : `Is why the ${item.kind.replaceAll("_", " ")} at ${where(item)} happened found from its evidence, and kept as a fix with a case that fails on the old revision and passes on the fix, or as an observation with its sources?`).slice(0, 1024),
     })),
     ...unheld.map((rule, index) => ({
       id: `unheld_${index + 1}`,
@@ -188,6 +197,80 @@ export function checksOf({ resistance, unheld, sampled }) {
       question: `Did run ${run.run} of ${run.skill}#${run.method} meet the invoked method's purpose, and is any shortfall kept as a fix with a case that fails before and passes after, or as a sourced observation?`.slice(0, 1024),
     })),
   ];
+}
+
+/** How many of a subject's runs a said item carries. */
+const SUBJECT_RUNS = 10;
+/** How many causes a reader's mark remembers, the latest seen kept. */
+const SEEN = 200;
+
+/**
+ * What an item resisted on, as one cause across runs: its kind, its skill
+ * and its reason with what differs from run to run taken out (ids, digests,
+ * times and numbers), so the same failure in two runs, or two windows, is one.
+ */
+export function signatureOf(item) {
+  const reason = String(item.reason ?? item.said ?? "")
+    .toLowerCase()
+    .replace(/sha256:[0-9a-f]+/g, "<digest>")
+    .replace(/\brun_[a-z0-9_-]+/g, "<run>")
+    .replace(/\d{4}-\d{2}-\d{2}t[\d:.]+z?/g, "<time>")
+    .replace(/\d+/g, "<n>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+  return `${item.kind}|${item.skill ?? ""}|${reason}`;
+}
+
+/** The skill a loop file's `calls` names: its package's last path segment. */
+export function skillOfCalls(text) {
+  const calls = /^calls:\s*(\S+)/m.exec(text ?? "")?.[1];
+  const skill = calls?.split("#")[0];
+  return skill ? skill.split("/").filter(Boolean).at(-1) : undefined;
+}
+
+/**
+ * The window's resistance grouped by cause, most runs first: each cause's
+ * kind, skill, an example reason and its evidence, how many items and which
+ * runs, the first and last date, and what the reader's mark saw of it before.
+ */
+export function patternsOf(resistance, seen = {}) {
+  const groups = new Map();
+  for (const item of resistance) {
+    const signature = signatureOf(item);
+    const group = groups.get(signature) ?? { signature, kind: item.kind, skill: item.skill, reason: item.reason ?? null, evidence: item.evidence, count: 0, runs: [], first: item.date, last: item.date };
+    group.count += 1;
+    if (!group.runs.includes(item.run) && group.runs.length < 5) group.runs.push(item.run);
+    if (item.date < group.first) group.first = item.date;
+    if (item.date > group.last) group.last = item.date;
+    groups.set(signature, group);
+  }
+  return [...groups.values()]
+    .map((group) => ({ ...group, before: seen[group.signature] ?? null }))
+    .sort((left, right) => right.count - left.count || (left.signature < right.signature ? -1 : 1));
+}
+
+/**
+ * What a reader's mark remembers once a window is kept: every cause it saw,
+ * with how often, in how many windows, and its first and last date, the
+ * latest `SEEN` of them.
+ */
+export function remembered(seen = {}, patterns = []) {
+  const next = { ...seen };
+  for (const pattern of patterns) {
+    const before = next[pattern.signature];
+    next[pattern.signature] = {
+      count: (before?.count ?? 0) + pattern.count,
+      windows: (before?.windows ?? 0) + 1,
+      first: before?.first && before.first < pattern.first ? before.first : pattern.first,
+      last: pattern.last,
+    };
+  }
+  return Object.fromEntries(
+    Object.entries(next)
+      .sort(([, left], [, right]) => (left.last < right.last ? 1 : left.last > right.last ? -1 : 0))
+      .slice(0, SEEN),
+  );
 }
 
 /**
@@ -335,6 +418,35 @@ export async function survey(ctx, { reader, until: given }) {
     atThrough.push(run.run_id);
   }
 
+  // What the person said is about a loop, a skill or a run: each said item
+  // is judged against that subject's runs in the window, and a fix is its
+  // package's.
+  for (const item of resistance.filter((entry) => entry.kind === "said")) {
+    if (!room(4)) break;
+    const named = item.about.trim();
+    let skill = listed.get(named)?.skill;
+    if (!skill && /^[a-z][a-z0-9-]{0,63}$/.test(named)) {
+      try {
+        skill = skillOfCalls((await read((await tool("fs.read", { path: `loops/${named}.yaml` })).file_read)).contents);
+      } catch (rejection) {
+        if (rejection?.code !== "failed") throw rejection;
+      }
+    }
+    skill ??= named;
+    const runs = [...listed.values()]
+      .filter((run) => run.skill === skill && run.state === "sealed")
+      .sort((left, right) => (later(left, right) ? -1 : later(right, left) ? 1 : 0))
+      .slice(0, SUBJECT_RUNS);
+    let skill_path = null;
+    if (runs[0]) skill_path = (await read((await tool("run.read", { run_id: runs[0].run_id })).run_read)).run.skill_path ?? null;
+    Object.assign(item, {
+      skill,
+      skill_path,
+      subject: { named, skill, runs: runs.map(({ run_id, outcome, receipt_id, created_at }) => ({ run: run_id, outcome, receipt_id, created_at })) },
+    });
+  }
+  const patterns = patternsOf(resistance, mark.seen ?? {});
+
   calls += 3;
   const memory = await ctx.skill("runx/memory#index", { levels: [{ level: "workspace" }] });
   const entries = await ctx.read(memory.entries);
@@ -370,10 +482,11 @@ export async function survey(ctx, { reader, until: given }) {
     unheld,
     held,
     edited,
-    mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort() },
+    mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort(), seen: mark.seen ?? {}, ...(mark.reported ? { reported: mark.reported } : {}) },
     read_to_end,
     runs: readRuns.length,
     gone,
+    patterns,
   };
 }
 
@@ -659,12 +772,22 @@ export async function judge(ctx, { survey }) {
       }
     }
     if (!finding && !decision) finding = approvalObservation(resistance, record, run.records);
+    // What the person said is judged against its subject's runs: each with
+    // how it ended and why, whose receipts a diagnosis may cite.
+    const linked = decision ? [decision.recorded.receipt_id] : [];
+    if (resistance.kind === "said") {
+      for (const subject of resistance.subject?.runs ?? []) {
+        const { run: summary } = await ctx.read((await ctx.tool("run.read", { run_id: subject.run })).run_read);
+        subject.why = summary.why ?? null;
+        if (subject.receipt_id) linked.push(subject.receipt_id);
+      }
+    }
     if (!finding) {
       ({ finding } = await ctx.skill(".#diagnose", {
         resistance, record, ...(invocation ? { invocation } : {}), ...(decision ? { decision } : {}),
       }));
     }
-    const result = kept(criterion, finding, run, decision ? [decision.recorded.receipt_id] : []);
+    const result = kept(criterion, finding, run, linked);
     if (gap) result.gap = gap;
     if (result.observation) Object.assign(result.observation, {
       ...(invocation ? { invocation } : {}), ...(decision ?? {}),
@@ -860,10 +983,14 @@ export async function propose(ctx, { survey, findings }) {
         draft = await ctx.skill("runx/skill-lab#draft", {
           objective: item.kind.startsWith("declined_")
             ? `Fix the ${item.skill} decision behind the declined proposal. Preserve the approval boundary.`
-            : `Fix ${item.skill}: ${finding.summary}`,
+            : item.kind === "said"
+              ? `Change ${item.skill} as the person asked: ${finding.summary}`
+              : `Fix ${item.skill}: ${finding.summary}`,
           target_dir,
           receipt_id: item.evidence,
-          receipt_summary: `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
+          receipt_summary: item.kind === "said"
+            ? `the person said about ${item.about}: "${item.said}"`
+            : `${item.kind} at ${item.stream}${item.step ? `#${item.step}` : ""}${item.reason ? `: ${item.reason}` : ""}`,
           evidence: { ...(observation ?? {}), ...(recorded ? { recorded } : {}), ...(correction ? { correction } : {}) },
           test_output: testOutput,
         });
@@ -1037,7 +1164,7 @@ export async function observe(ctx, { survey, findings }) {
  * covers, at the version survey read, so a concurrent reflection's move wins
  * and this one says it lost.
  */
-export async function keep(ctx, { reader, survey, proposals = [], promotion = null, observed = [], verdict }) {
+export async function keep(ctx, { reader, survey, proposals = [], promotion = null, observed = [], verdict, report = null }) {
   const closed = [];
   for (const rule of survey.held) {
     const key = (await ctx.tool("data.digest", { value: { close: rule.handle } })).digest_result.digest.slice(7);
@@ -1069,11 +1196,16 @@ export async function keep(ctx, { reader, survey, proposals = [], promotion = nu
     ...survey.sampled.filter((_, index) => assessed.get(`sampled_${index + 1}`) !== "met").map((item) => item.run),
   ])];
   const open = [...new Set([...survey.mark.open, ...unresolved])].sort();
+  // The mark remembers each cause it has seen, so the next window can say
+  // what came back, and the headline this one told, to see if it held.
+  const seen = remembered(survey.mark.seen ?? {}, survey.patterns ?? []);
+  const date = (through ?? "").slice(0, 10);
+  const reported = report?.headline ? { date, headline: report.headline } : survey.mark.reported;
   let mark;
   try {
     const moved = await ctx.operation(
       "store/events.append",
-      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open } },
+      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open, seen, ...(reported ? { reported } : {}) } },
       { idempotency_key: `mark:${reader}@${version}` },
     );
     // The store answers a version that moved as a conflict, not a refusal.
@@ -1088,7 +1220,107 @@ export async function keep(ctx, { reader, survey, proposals = [], promotion = nu
   // A rule whose handle the file holds under other words stays active, and
   // the person sees both: the rule as they said it, and what the file says.
   const edited = (survey.edited ?? []).map(({ handle, text, wording }) => ({ handle, said: text, file_says: wording }));
-  return { kept: { closed, edited, mark }, loop: windowNotice({ survey, proposals, promotion, observed, closed, unresolved, verdict }) };
+  return { kept: { closed, edited, mark }, loop: windowNotice({ survey, proposals, promotion, observed, closed, unresolved, verdict, report }) };
+}
+
+/**
+ * What the report's turn is given: what code found, grouped by cause, each
+ * with what was done about it and its evidence, never the raw record. The
+ * report may cite only evidence this holds.
+ */
+export function reportFacts({ survey, findings = [], proposals = [], promotion = null, observed = [] }) {
+  const by = new Map(findings.map((entry) => [entry.criterion, entry]));
+  const proposed = new Map(proposals.map((entry) => [entry.criterion, entry]));
+  const kept = new Set(observed.filter((entry) => entry.handle).map((entry) => entry.criterion));
+  const outcome = (criterion) => {
+    const proposal = proposed.get(criterion);
+    if (proposal?.applied) return "a fix was proven by its case and applied";
+    if (proposal?.declined !== undefined) return `a fix was declined: ${proposal.declined ?? "no reason given"}`;
+    if (kept.has(criterion)) return "kept as an observation";
+    if (proposal?.dropped) return `no fix: ${proposal.dropped}`;
+    if (by.get(criterion)?.dropped) return `no diagnosis kept: ${by.get(criterion).dropped}`;
+    return "nothing kept yet";
+  };
+  const items = survey.resistance.map((item, index) => ({ item, criterion: `resisted_${index + 1}` }));
+  const patterns = (survey.patterns ?? []).slice(0, 12).map((pattern) => {
+    const members = items.filter(({ item }) => signatureOf(item) === pattern.signature);
+    return {
+      kind: pattern.kind,
+      skill: pattern.skill,
+      example: pattern.reason,
+      count: pattern.count,
+      runs: pattern.runs,
+      first: pattern.first,
+      last: pattern.last,
+      before: pattern.before,
+      cause: members.map(({ criterion }) => by.get(criterion)?.finding?.summary).find(Boolean) ?? null,
+      outcome: members[0] ? outcome(members[0].criterion) : "nothing kept yet",
+      evidence: [pattern.evidence],
+    };
+  });
+  const said = items
+    .filter(({ item }) => item.kind === "said")
+    .map(({ item, criterion }) => ({
+      about: item.about,
+      said: item.said,
+      date: item.date,
+      skill: item.skill,
+      subject_runs: (item.subject?.runs ?? []).map(({ run, outcome: ended, why, created_at }) => ({ run, outcome: ended, why: why ?? null, created_at })),
+      finding: by.get(criterion)?.finding?.summary ?? null,
+      outcome: outcome(criterion),
+      evidence: [item.evidence, ...(item.subject?.runs ?? []).map((run) => run.receipt_id).filter(Boolean)],
+    }));
+  const checked = survey.sampled.map((run, index) => {
+    const entry = by.get(`sampled_${index + 1}`);
+    return { skill: run.skill, method: run.method, purpose: run.purpose, met: entry?.finding?.met ?? null, summary: entry?.finding?.summary ?? entry?.dropped ?? null, evidence: [run.evidence] };
+  });
+  return {
+    window: { runs: survey.runs ?? 0, read_to_end: survey.read_to_end !== false, gone: (survey.gone ?? []).length },
+    previously: survey.mark?.reported ?? null,
+    patterns,
+    said,
+    checked,
+    rules: (promotion?.promoted ?? []).map((rule) => rule.text),
+  };
+}
+
+/**
+ * The reflection the person reads: a fresh turn writes it from what code
+ * found, and only what it cites holds up. A section citing nothing, or what
+ * the reflection doesn't hold, is dropped and says why; with none left, there
+ * is no report, only the notice code writes. A window with nothing to say
+ * asks no model.
+ */
+export async function report(ctx, inputs) {
+  const facts = reportFacts(inputs);
+  if (facts.patterns.length === 0 && facts.said.length === 0 && facts.checked.length === 0) {
+    return { report: { quiet: true } };
+  }
+  const allowed = new Set([
+    ...facts.patterns.flatMap((pattern) => pattern.evidence),
+    ...facts.said.flatMap((entry) => entry.evidence),
+    ...facts.checked.flatMap((entry) => entry.evidence),
+  ].filter(Boolean));
+  let written;
+  try {
+    written = await ctx.skill(".#write-report", { facts });
+  } catch (rejection) {
+    if (rejection?.code !== "failed") throw rejection;
+    return { report: { unavailable: rejection.message ?? "the report's turn failed" } };
+  }
+  const sections = [];
+  const dropped = [];
+  for (const section of written.sections ?? []) {
+    const evidence = Array.isArray(section.evidence) ? section.evidence : [];
+    const unknown = evidence.filter((ref) => !allowed.has(ref));
+    if (evidence.length === 0) dropped.push({ title: section.title, why: "it cites no evidence" });
+    else if (unknown.length > 0) dropped.push({ title: section.title, why: `it cites what the reflection doesn't hold: ${unknown.join(", ")}` });
+    else sections.push({ title: section.title, body: section.body, evidence });
+  }
+  if (sections.length === 0) {
+    return { report: { unavailable: "none of what the report said cited what the reflection holds", dropped } };
+  }
+  return { report: { headline: written.headline.trim(), sections, ...(dropped.length > 0 ? { dropped } : {}) } };
 }
 
 function counted(count, one, many = `${one}s`) {
@@ -1100,7 +1332,7 @@ function counted(count, one, many = `${one}s`) {
  * what resisted and what was wrong, what was proven and applied, declined or
  * kept only as an observation, and the rules promoted and closed.
  */
-export function windowNotice({ survey, proposals, promotion, observed, closed, unresolved = [], verdict }) {
+export function windowNotice({ survey, proposals, promotion, observed, closed, unresolved = [], verdict, report = null }) {
   const applied = proposals.filter((proposal) => proposal.applied).length;
   const declined = proposals.filter((proposal) => proposal.declined !== undefined).length;
   const promoted = promotion?.promoted?.length ?? 0;
@@ -1120,5 +1352,8 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
       if (answer.verdict !== "met" && answer.failure?.actual) parts.push(answer.failure.actual);
     }
   }
-  return { changed: applied + promoted + closes + observed.length > 0, notices: [{ text: parts.join(" ") }] };
+  // The report's headline leads, what code counted under it; without a
+  // report the counts are the notice.
+  const text = report?.headline ? `${report.headline}\n${parts.join(" ")}` : parts.join(" ");
+  return { changed: applied + promoted + closes + observed.length > 0 || Boolean(report?.headline), notices: [{ text }] };
 }

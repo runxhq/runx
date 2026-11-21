@@ -16,9 +16,9 @@ pub(crate) use connectors::{bind_operation_steps, connector_requirements};
 pub use markdown::{agent_task_manual, agent_task_sections, parse_skill_markdown};
 pub use method_definition::validate_input_examples;
 pub use types::{
-    ArtifactPageFraming, ArtifactPageInput, ArtifactPageSource, InputMode, OutputArtifacts,
-    RawSkillIr, SkillInput, SkillMethodDefinition, ValidateSkillMode, ValidateSkillOptions,
-    ValidatedSkill, constrained_input_schema,
+    Answers, ArtifactPageFraming, ArtifactPageInput, ArtifactPageSource, InputMode,
+    OutputArtifacts, RawSkillIr, SkillInput, SkillMethodDefinition, ValidateSkillMode,
+    ValidateSkillOptions, ValidatedSkill, constrained_input_schema,
 };
 
 pub(crate) use catalog::validate_catalog_metadata;

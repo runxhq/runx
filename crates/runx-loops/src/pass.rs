@@ -398,7 +398,7 @@ impl Loops {
         };
         let (day, start, end) = file.day_zone().day_bounds(now)?;
         let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
-        let authority = match self.authority(file, reserved, now) {
+        let authority = match self.authority(file, Some(&bound.owner), reserved, now) {
             Ok(authority) => authority,
             Err(why) => return self.couldnt(name, state, file, now, why, passed),
         };
@@ -463,7 +463,7 @@ impl Loops {
         };
         let (said, batch) = (entries(said)?, entries(others)?);
         let now_text = stamp(now);
-        let mut current_context = Vec::with_capacity(3);
+        let mut current_context = Vec::with_capacity(5);
         if !said.is_empty() {
             current_context.push(context::said(
                 name.as_str(),
@@ -471,6 +471,13 @@ impl Loops {
                 (from, through),
                 &now_text,
             )?);
+        }
+        // A method that answers the person reads the conversation so far
+        // and the workspace's loops after what they said now.
+        if crate::conversation::method_answers(&bound.skill_path, &bound.method)
+            .map_err(LoopError::Runtime)?
+        {
+            current_context.extend(self.answering_context(name, from, now)?);
         }
         current_context.push(context::wake(
             name.as_str(),
@@ -604,14 +611,25 @@ impl Loops {
                 result,
                 spent,
             } => {
+                let told = self.took_message(name, live.from, live.through)?;
                 let proposals = crate::proposals::checked(
                     self,
-                    &live.run,
+                    &crate::proposals::Ran {
+                        run: &live.run,
+                        loop_name: name,
+                        told,
+                    },
                     &live.revision,
                     &file,
                     &result,
                     now,
                 )?;
+                // Each loop it wakes, before its settlement is recorded: a
+                // wake's identity is the run's, so a settlement tried again
+                // wakes each once.
+                for (target, wake) in &proposals.wakes {
+                    self.put(target, wake)?;
+                }
                 let mut record = vec![RecordEvent::Settled {
                     run: live.run.clone(),
                     ending: ending.clone(),
@@ -720,14 +738,22 @@ impl Loops {
                 spent,
             } = judged
             {
+                // A person's run of a method takes no message.
                 let proposals = crate::proposals::checked(
                     self,
-                    &person.run,
+                    &crate::proposals::Ran {
+                        run: &person.run,
+                        loop_name: name,
+                        told: false,
+                    },
                     &person.revision,
                     &file,
                     &result,
                     now,
                 )?;
+                for (target, wake) in &proposals.wakes {
+                    self.put(target, wake)?;
+                }
                 let mut record = vec![RecordEvent::Settled {
                     run: person.run.clone(),
                     ending: ending.clone(),
@@ -1065,16 +1091,23 @@ impl Loops {
     pub(crate) fn authority(
         &self,
         file: &LoopFile,
+        owner: Option<&str>,
         reserved: u64,
         now: DateTime<Utc>,
     ) -> Result<Option<RunAuthority>, String> {
         let paths = runx_runtime::RunxPaths::resolve(&self.env, &self.cwd);
-        let mut authority = match &file.authority {
+        let authority = match &file.authority {
             Some(name) => runx_runtime::saved_authorities::named(&paths, name, &stamp(now))
                 .map_err(|error| format!("its authority {name}: {error}"))?,
             None => runx_runtime::saved_authorities::standing(&paths)
                 .map_err(|error| error.to_string())?
                 .unwrap_or_default(),
+        };
+        // A run of the loop's skill reads and keeps the memory its file
+        // declares; nothing else that acts under the loop's authority does.
+        let mut authority = match owner {
+            Some(owner) => with_memory(authority, &file.memory, owner)?,
+            None => authority,
         };
         authority.max_spend_micro_usd = Some(
             authority
@@ -1220,21 +1253,6 @@ impl Loops {
         .map(|_| ())
     }
 
-    /// A message from the person, which wakes the loop.
-    pub fn message(&self, name: &LoopName, by: &Actor, text: &str) -> Result<(), LoopError> {
-        self.require(name)?;
-        let identity = fresh("message")?;
-        self.put(
-            name,
-            &InboxEvent::Message {
-                identity,
-                by: by.clone(),
-                text: text.to_owned(),
-            },
-        )
-        .map(|_| ())
-    }
-
     /// Put `event` in loop `name`'s inbox, once for its identity.
     pub(crate) fn put(&self, name: &LoopName, event: &InboxEvent) -> Result<Committed, LoopError> {
         let state = self.read(name)?;
@@ -1306,7 +1324,7 @@ impl Loops {
         self.read(name)
     }
 
-    fn require(&self, name: &LoopName) -> Result<(), LoopError> {
+    pub(crate) fn require(&self, name: &LoopName) -> Result<(), LoopError> {
         if self.written(name)?.is_none() && self.read(name)?.version == 0 {
             return Err(LoopError::Unknown(name.to_string()));
         }
@@ -1409,7 +1427,7 @@ impl Loops {
         let (day, start, end) = file.day_zone().day_bounds(now)?;
         let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
         let authority = self
-            .authority(&file, reserved, now)
+            .authority(&file, Some(&bound.owner), reserved, now)
             .map_err(LoopError::Refused)?;
         let reserved = authority
             .as_ref()
@@ -1488,6 +1506,41 @@ fn is_persons(event: &InboxEvent) -> bool {
 }
 
 /// The inputs `method` of the package at `skill_path` declares.
+/// `authority` with the terms on memory's streams the loop's file declares,
+/// for its package `owner` and memory alone, beside any it holds on the
+/// private store already.
+fn with_memory(
+    authority: RunAuthority,
+    memory: &crate::file::Memory,
+    owner: &str,
+) -> Result<RunAuthority, String> {
+    let terms = memory.terms(owner);
+    if terms.is_empty() {
+        return Ok(authority);
+    }
+    let mut value = serde_json::to_value(&authority).map_err(|error| error.to_string())?;
+    let delegations = value
+        .as_object_mut()
+        .ok_or("a run's authority isn't a map")?
+        .entry("delegations")
+        .or_insert_with(|| json!([]));
+    let list = delegations
+        .as_array_mut()
+        .ok_or("delegations aren't a list")?;
+    match list
+        .iter_mut()
+        .find(|delegation| delegation["connector"] == "private")
+    {
+        Some(private) => {
+            if let Some(held) = private["terms"].as_array_mut() {
+                held.extend(terms);
+            }
+        }
+        None => list.push(json!({"connector": "private", "terms": terms})),
+    }
+    serde_json::from_value(value).map_err(|error| format!("its memory's terms: {error}"))
+}
+
 pub(crate) fn declared_inputs(
     skill_path: &std::path::Path,
     method: &str,

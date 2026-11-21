@@ -8,3 +8,8 @@ inputs:
   reader: daily
 on:
   - {every: 1d}
+# It reads the workspace's memory, never the person's, keeps what it finds,
+# and closes a rule the repository holds at memory's own gate.
+memory:
+  read: [workspace]
+  keep: [said, observed]

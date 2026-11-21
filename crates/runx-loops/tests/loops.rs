@@ -48,6 +48,7 @@ fn write_skill(root: &Path) -> TestResult {
         r#"minimum_runx: 0.12.0
 methods:
   tick:
+    answers: messages
     inputs:
       label: {type: string}
       fail: {type: boolean, optional: true}
@@ -174,8 +175,14 @@ fn at(text: &str) -> TestResult<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
 }
 
-/// What run `run` returned, read back by its id.
+/// What run `run` of the ticker returned, read back by its id.
 fn result(root: &Path, run: &str) -> TestResult<serde_json::Value> {
+    sealed(root, run, "skills/ticker", "tick")
+}
+
+/// What run `run` of `method` of the skill at `skill` returned, read back by
+/// its id.
+fn sealed(root: &Path, run: &str, skill: &str, method: &str) -> TestResult<serde_json::Value> {
     let read = runx_runtime::run_record::read_run(&env(root), root, run, None)?;
     assert_eq!(
         read.run.state,
@@ -187,7 +194,7 @@ fn result(root: &Path, run: &str) -> TestResult<serde_json::Value> {
         historical_context: Vec::new(),
         run_authority: None,
         act: None,
-        skill_path: root.join("skills/ticker"),
+        skill_path: root.join(skill),
         receipt_dir: None,
         run_id: Some(run.to_owned()),
         answers: None,
@@ -196,7 +203,7 @@ fn result(root: &Path, run: &str) -> TestResult<serde_json::Value> {
         cwd: root.to_path_buf(),
         drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
     };
-    let sealed = orchestrator()?.run_skill_with_binding(&request, Some("tick"), None, None)?;
+    let sealed = orchestrator()?.run_skill_with_binding(&request, Some(method), None, None)?;
     Ok(serde_json::to_value(&sealed.output)?
         .get("result")
         .cloned()
@@ -424,6 +431,272 @@ fn a_persons_message_leads_what_the_run_it_wakes_reads() -> TestResult {
     assert_eq!(told["first"], "runx.loop.message", "{told}");
     assert_eq!(told["said"], serde_json::json!(["tell me a story"]));
     assert_eq!(told["kinds"], serde_json::json!([]), "{told}");
+    Ok(())
+}
+
+/// A skill whose `count` answers no message, and one whose `converse` does:
+/// it replies with what it was told, what was said before and the loops it
+/// sees, and wakes `acme` when asked to.
+fn write_quiet_and_talker(root: &Path) -> TestResult {
+    let quiet = root.join("skills/quiet");
+    std::fs::create_dir_all(&quiet)?;
+    std::fs::write(
+        quiet.join("SKILL.md"),
+        "---\nname: quiet\ndescription: Counts and says nothing.\n---\n\nCounts.\n",
+    )?;
+    std::fs::write(
+        quiet.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  count:\n    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: 1}\n",
+    )?;
+    let talker = root.join("skills/talker");
+    std::fs::create_dir_all(&talker)?;
+    std::fs::write(
+        talker.join("SKILL.md"),
+        "---\nname: talker\ndescription: Answers what it's told.\n---\n\nAnswers.\n",
+    )?;
+    std::fs::write(
+        talker.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  converse:
+    answers: messages
+    steps:
+      - id: converse
+        script: {module: talker.mjs, export: converse}
+        calls:
+          skills: [runx/memory#index]
+        max_calls: 4
+        outputs:
+          loop: {type: object}
+          before: {type: array, items: {type: string}}
+          loops: {type: array, items: {type: string}}
+          about: {type: array}
+"#,
+    )?;
+    std::fs::write(
+        talker.join("talker.mjs"),
+        r#"export async function converse(ctx) {
+  // The person's memory, as the loop's file lets its runs read it.
+  await ctx.skill("runx/memory#index", { levels: [{ level: "personal" }] });
+  const entries = ctx.context.current;
+  const said = entries.find((entry) => entry.type === "runx.loop.message").data.messages;
+  const before = entries.find((entry) => entry.type === "runx.loop.exchanges").data.exchanges;
+  const workspace = entries.find((entry) => entry.type === "runx.loop.workspace").data;
+  const loops = [...workspace.loops.map((line) => line.split(/[ :(]/)[0]), ...(workspace.also ?? [])];
+  const text = said.map((message) => message.text).join(" / ");
+  return {
+    loop: {
+      reply: `you said: ${text}`,
+      ...(text.includes("run acme") ? { run: [{ loop: "acme", why: "the person asked" }] } : {}),
+    },
+    before: before.map((exchange) => `${exchange.from}: ${exchange.text}`),
+    loops: loops.sort(),
+    about: said.map((message) => message.about ?? null),
+  };
+}
+"#,
+    )?;
+    Ok(())
+}
+
+/// What a loop's lane holds of its messages: each one's text, what it's
+/// about, and how it's answered.
+fn messages_of(loops: &Loops, name: &str, range: Range) -> TestResult<Vec<serde_json::Value>> {
+    let (_, lanes) = schedule_lanes(loops, "ws", range)?;
+    let lane = lanes
+        .into_iter()
+        .find(|lane| lane.name.as_str() == name)
+        .ok_or_else(|| format!("no lane {name}"))?;
+    Ok(lane
+        .messages
+        .iter()
+        .map(|message| {
+            serde_json::json!({
+                "text": message.text,
+                "about": message.about,
+                "answer": message.answer,
+            })
+        })
+        .collect())
+}
+
+/// A loop's memory is its file's to declare, and becomes its runs' terms on
+/// memory's own streams for its package and memory alone: what it reads at
+/// each level, the person's words it keeps only at those levels, and what it
+/// observes only in the workspace's. Declaring it widens what the loop does.
+#[test]
+fn a_loops_memory_is_its_runs_terms_for_its_package_and_memory_alone() -> TestResult {
+    let file = runx_loops::LoopFile::parse(
+        b"calls: runx/agent#converse\nbrief: Answer.\nmemory:\n  read: [personal, workspace]\n  keep: [said, observed]\n",
+    )?;
+    let packages = serde_json::json!(["runx/agent", "runx/memory"]);
+    assert_eq!(
+        serde_json::json!(file.memory.terms("runx/agent")),
+        serde_json::json!([
+            {"verbs": ["read"], "bounds": {"operations": ["private/*"], "scopes": ["store.read"], "packages": packages, "targets": [
+                "runx/memory/said:personal", "runx/memory/observed:personal",
+                "runx/memory/said:workspace:*", "runx/memory/observed:workspace:*",
+            ]}},
+            {"verbs": ["write"], "bounds": {"operations": ["private/*"], "scopes": ["store.append"], "packages": packages, "targets": [
+                "runx/memory/said:personal", "runx/memory/said:workspace:*", "runx/memory/observed:workspace:*",
+            ]}},
+        ])
+    );
+    let bare = runx_loops::LoopFile::parse(b"calls: runx/agent#converse\nbrief: Answer.\n")?;
+    assert!(bare.memory.terms("runx/agent").is_empty());
+    assert!(bare.widened_by(&file));
+    Ok(())
+}
+
+/// A message to a loop whose method answers none goes to the workspace's
+/// conversation, about that loop, and runx makes the conversation from
+/// runx/agent's template, started, the first time anything goes to it. Both
+/// lanes show the message, waiting on the conversation.
+#[test]
+fn a_message_to_a_loop_that_answers_none_goes_to_the_conversation_runx_makes() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_quiet_and_talker(root)?;
+    write_loop(
+        root,
+        "tidy",
+        "calls: ./skills/quiet#count\nbrief: Count the notes.\non: [{every: 1h}]\n",
+    )?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let tidy = LoopName::new("tidy")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&tidy, &kam(), start)?;
+
+    let told = loops.message(&tidy, &kam(), "tidy's notices are noise")?;
+    let runx = LoopName::new(runx_loops::CONVERSATION)?;
+    assert_eq!(told.to, runx);
+    assert_eq!(told.about, Some(tidy.clone()));
+    let file = std::fs::read_to_string(root.join("loops/runx.yaml"))?;
+    assert!(file.contains("calls: runx/agent#converse"), "{file}");
+    // It reads and keeps the person's memory, as its template declares.
+    let made = runx_loops::LoopFile::parse(file.as_bytes())?;
+    assert_eq!(
+        made.memory.read,
+        vec![
+            runx_loops::MemoryLevel::Personal,
+            runx_loops::MemoryLevel::Workspace
+        ]
+    );
+    assert_eq!(loops.state(&runx)?.status, Status::Running);
+
+    let range = Range {
+        from: start - Duration::days(1),
+        until: runx_loops::now() + Duration::days(1),
+    };
+    let expected = vec![serde_json::json!({
+        "text": "tidy's notices are noise",
+        "about": "tidy",
+        "answer": null,
+    })];
+    assert_eq!(messages_of(&loops, "tidy", range)?, expected);
+    assert_eq!(messages_of(&loops, "runx", range)?, expected);
+    // A message with nothing in it is refused, naming its field.
+    let empty = loops
+        .message(&tidy, &kam(), "  ")
+        .err()
+        .ok_or("an empty message")?;
+    assert_eq!(empty.field(), Some("/text"));
+    Ok(())
+}
+
+/// The conversation's run reads what the person said now, what was said
+/// before and the workspace's loops; its reply is the message's answer, in
+/// the lane of the loop the message was about too; and a loop it's asked to
+/// run wakes, its wake saying this run asked.
+#[test]
+fn the_conversation_answers_from_what_was_said_before_and_wakes_what_it_was_asked_to() -> TestResult
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_quiet_and_talker(root)?;
+    write_loop(
+        root,
+        "runx",
+        "calls: ./skills/talker#converse\nbrief: Answer the person.\nmemory: {read: [personal], keep: [said]}\n",
+    )?;
+    write_loop(
+        root,
+        "tidy",
+        "calls: ./skills/quiet#count\nbrief: Count the notes.\n",
+    )?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\n",
+    )?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let (runx, tidy, acme) = (
+        LoopName::new("runx")?,
+        LoopName::new("tidy")?,
+        LoopName::new("acme")?,
+    );
+    let start = runx_loops::now();
+    for name in [&runx, &tidy, &acme] {
+        loops.start(name, &kam(), start)?;
+    }
+
+    loops.message(&runx, &kam(), "hello")?;
+    let first = loops
+        .pass(&runx, start + Duration::seconds(1))?
+        .woke
+        .ok_or("the conversation didn't wake")?;
+    let said = sealed(root, &first, "skills/talker", "converse")?;
+    assert_eq!(said["before"], serde_json::json!([]));
+    // It read the person's memory under its file's terms: no call refused.
+    let read = runx_runtime::run_record::read_run(&env(root), root, &first, None)?;
+    let refused: Vec<_> = read
+        .events
+        .iter()
+        .filter(|record| {
+            serde_json::to_value(&record.event)
+                .is_ok_and(|event| event["outcome"]["status"] == "refused")
+        })
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(said["loops"], serde_json::json!(["acme", "runx", "tidy"]));
+
+    loops.message(&tidy, &kam(), "why so quiet? run acme")?;
+    let second = loops
+        .pass(&runx, start + Duration::seconds(2))?
+        .woke
+        .ok_or("the conversation didn't wake again")?;
+    let said = sealed(root, &second, "skills/talker", "converse")?;
+    assert_eq!(
+        said["before"],
+        serde_json::json!(["person: hello", "runx: you said: hello"])
+    );
+    assert_eq!(said["about"], serde_json::json!(["tidy"]));
+
+    let range = Range {
+        from: start - Duration::days(1),
+        until: start + Duration::days(1),
+    };
+    let tidy_lane = messages_of(&loops, "tidy", range)?;
+    assert_eq!(tidy_lane.len(), 1, "{tidy_lane:?}");
+    assert_eq!(tidy_lane[0]["answer"]["as"], "replied");
+    assert_eq!(tidy_lane[0]["answer"]["loop"], "runx");
+    assert_eq!(
+        tidy_lane[0]["answer"]["text"],
+        "you said: why so quiet? run acme"
+    );
+
+    // Acme was asked to run, by the conversation's run.
+    let woke = loops
+        .pass(&acme, start + Duration::seconds(3))?
+        .woke
+        .ok_or("acme didn't wake")?;
+    let wake = runx_loops::wake_of(&loops, "ws", &woke)?.ok_or("no wake")?;
+    assert_eq!(wake.woken_by.kind, WakeKind::Manual);
+    assert_eq!(
+        wake.woken_by.by,
+        Some(runx_contracts::Actor::run(second.as_str()))
+    );
     Ok(())
 }
 

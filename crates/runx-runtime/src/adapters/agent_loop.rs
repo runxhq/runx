@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runx_contracts::{
-    JsonValue, OutputField, OutputValidationError, SealReason, validate_output_value,
+    JsonObject, JsonValue, OutputField, OutputValidationError, SealReason, validate_output_value,
 };
 
 use super::agent::{AgentExecutionTelemetry, AgentToolExecutionTrace};
@@ -682,8 +682,56 @@ where
         if reply.schema_response || !reply.tool_uses.is_empty() {
             return Ok(reply);
         }
+        if let Some(completion) = completed_in_words(tools, ask, &reply) {
+            let mut reply = reply;
+            reply.tool_uses.push(completion);
+            return Ok(reply);
+        }
     }
     Err(TurnStop::EmptyTurns)
+}
+
+/// A model that answers in words where its turn may only complete, when the
+/// completion's one required field is text, completes with those words: the
+/// way a mediocre model finishes, and one its provider couldn't be made to
+/// put in the tool. Any other shape of answer is still asked for again.
+fn completed_in_words(
+    tools: &AgentToolNameMap,
+    ask: &ModelAsk,
+    reply: &ModelReply,
+) -> Option<AgentToolUse> {
+    let [tool] = tools.definitions() else {
+        return None;
+    };
+    if ask.required_tool.as_deref() != Some(tool.name.as_str()) {
+        return None;
+    }
+    let text = reply
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let schema = tool.input_schema.as_object()?;
+    let [field] = schema.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let field = field.as_str()?;
+    let declared = schema
+        .get("properties")?
+        .as_object()?
+        .get(field)?
+        .as_object()?;
+    if declared.get("type").and_then(JsonValue::as_str) != Some("string") {
+        return None;
+    }
+    Some(AgentToolUse {
+        id: format!("words-{}", tool.name),
+        name: tool.name.clone(),
+        input: JsonValue::Object(JsonObject::from([(
+            field.to_owned(),
+            JsonValue::String(text.to_owned()),
+        )])),
+    })
 }
 
 /// One reply from the model (contracts/driver.md). A transient failure is
@@ -2255,6 +2303,54 @@ mod tests {
             ),
             "loop should fail closed on max rounds; got: {result:?}"
         );
+    }
+
+    /// Where a turn may only complete and its answer's one required field is
+    /// text, the model's words are that answer; where the answer needs more,
+    /// or other tools are offered, they aren't.
+    #[test]
+    fn words_complete_a_final_turn_whose_one_required_field_is_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::agent_tool_definitions::AgentToolDefinition;
+        let finishing =
+            |schema: serde_json::Value| -> Result<AgentToolNameMap, Box<dyn std::error::Error>> {
+                Ok(AgentToolNameMap::new(vec![AgentToolDefinition {
+                    name: FINAL.to_owned(),
+                    description: String::new(),
+                    input_schema: JsonValue::from_serialize(&schema)?,
+                }])?)
+            };
+        let ask = ModelAsk {
+            output_tokens: 256,
+            required_tool: Some(FINAL.to_owned()),
+        };
+        let words = ModelReply {
+            text: Some("\n\nReflect fails at its observe step.".to_owned()),
+            ..ModelReply::default()
+        };
+        let reply_only = finishing(
+            serde_json::json!({"type": "object", "required": ["reply"], "properties": {"reply": {"type": "string"}, "run": {"type": "array"}}}),
+        )?;
+        let completion =
+            completed_in_words(&reply_only, &ask, &words).ok_or("words didn't complete")?;
+        assert_eq!(completion.name, FINAL);
+        assert_eq!(
+            completion.input,
+            JsonValue::from_serialize(
+                &serde_json::json!({"reply": "Reflect fails at its observe step."})
+            )?
+        );
+        let two = finishing(
+            serde_json::json!({"type": "object", "required": ["reply", "run"], "properties": {"reply": {"type": "string"}, "run": {"type": "array"}}}),
+        )?;
+        assert!(completed_in_words(&two, &ask, &words).is_none());
+        let free = ModelAsk {
+            required_tool: None,
+            ..ask.clone()
+        };
+        assert!(completed_in_words(&reply_only, &free, &words).is_none());
+        assert!(completed_in_words(&reply_only, &ask, &ModelReply::default()).is_none());
+        Ok(())
     }
 
     #[test]

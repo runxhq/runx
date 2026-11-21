@@ -11,6 +11,11 @@
       },
       "type": "object"
     },
+    "conversation": {
+      "description": "The loop \"Tell runx\" messages: the workspace's conversation, which runx makes the first time anything is said to it.",
+      "minLength": 1,
+      "type": "string"
+    },
     "host": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HostStatus",
       "description": "Whether the always-on runx is on to wake them."
@@ -35,7 +40,8 @@
     "workspace",
     "at",
     "loops",
-    "host"
+    "host",
+    "conversation"
   ],
   "title": "LoopsView",
   "type": "object",

@@ -62,7 +62,7 @@ pub use crate::execution::skill_front::answered;
 pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
-pub use read::{RunChanges, changes, read_call, read_run, read_run_standing};
+pub use read::{RunChanges, changes, read_call, read_run, read_run_standing, read_run_summary};
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
 /// record and drive ownership before resuming a candidate.

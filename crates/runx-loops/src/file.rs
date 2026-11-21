@@ -453,7 +453,103 @@ pub struct LoopFile {
     pub inputs: Map<String, Value>,
     pub on: Vec<Trigger>,
     pub authority: Option<String>,
+    pub memory: Memory,
     pub policy: Policy,
+}
+
+/// The person's memory a loop's runs may read and keep (memory.md), as its
+/// file writes it, none when absent: runx makes it the run's terms on memory's
+/// own streams, for the loop's skill and memory alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Memory {
+    /// The levels its runs read: what the person said and what was observed
+    /// there.
+    #[serde(default)]
+    pub read: Vec<MemoryLevel>,
+    /// What its runs keep: `said`, the person's words at the levels it
+    /// reads, only as memory's own gate has them confirm; and `observed`,
+    /// what a run found, at the workspace level alone.
+    #[serde(default)]
+    pub keep: Vec<MemoryKind>,
+}
+
+/// A level of memory a loop reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryLevel {
+    Personal,
+    Workspace,
+}
+
+impl MemoryLevel {
+    /// The level by its name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    /// The target of memory's `kind` stream at this level: the person's own
+    /// is one stream, a workspace's one per workspace.
+    fn target(self, kind: &str) -> String {
+        match self {
+            Self::Personal => format!("runx/memory/{kind}:personal"),
+            Self::Workspace => format!("runx/memory/{kind}:workspace:*"),
+        }
+    }
+}
+
+/// What a loop keeps in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    Said,
+    Observed,
+}
+
+impl MemoryKind {
+    /// The kind by its name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Said => "said",
+            Self::Observed => "observed",
+        }
+    }
+}
+
+impl Memory {
+    /// The terms on the private store that let a run of package `owner`, and
+    /// memory as it calls it, read and keep what this declares; none when it
+    /// declares nothing.
+    #[must_use]
+    pub fn terms(&self, owner: &str) -> Vec<Value> {
+        let packages = serde_json::json!([owner, "runx/memory"]);
+        let read: Vec<String> = self
+            .read
+            .iter()
+            .flat_map(|level| ["said", "observed"].map(|kind| level.target(kind)))
+            .collect();
+        let mut kept = Vec::new();
+        if self.keep.contains(&MemoryKind::Said) {
+            kept.extend(self.read.iter().map(|level| level.target("said")));
+        }
+        if self.keep.contains(&MemoryKind::Observed) {
+            kept.push(MemoryLevel::Workspace.target("observed"));
+        }
+        let term = |verb: &str, scope: &str, targets: &[String]| serde_json::json!({"verbs": [verb], "bounds": {"operations": ["private/*"], "scopes": [scope], "targets": targets, "packages": packages}});
+        let mut terms = Vec::new();
+        if !read.is_empty() {
+            terms.push(term("read", "store.read", &read));
+        }
+        if !kept.is_empty() {
+            terms.push(term("write", "store.append", &kept));
+        }
+        terms
+    }
 }
 
 #[derive(Deserialize)]
@@ -467,6 +563,8 @@ struct Written {
     on: Vec<Value>,
     #[serde(default)]
     authority: Option<String>,
+    #[serde(default)]
+    memory: Memory,
     #[serde(default)]
     policy: Policy,
 }
@@ -499,6 +597,7 @@ impl LoopFile {
             inputs: written.inputs,
             on,
             authority: written.authority,
+            memory: written.memory,
             policy: written.policy,
         };
         for (index, trigger) in file.on.iter().enumerate() {
@@ -552,11 +651,14 @@ impl LoopFile {
     }
 
     /// Whether `next` would widen what this file lets the loop do: another
-    /// method, authority or policy, which waits for a start by someone whose
-    /// authority covers it.
+    /// method, authority, memory or policy, which waits for a start by
+    /// someone whose authority covers it.
     #[must_use]
     pub fn widened_by(&self, next: &Self) -> bool {
-        self.calls != next.calls || self.authority != next.authority || self.policy != next.policy
+        self.calls != next.calls
+            || self.authority != next.authority
+            || self.memory != next.memory
+            || self.policy != next.policy
     }
 }
 

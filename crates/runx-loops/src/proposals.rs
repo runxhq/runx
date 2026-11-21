@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::file::{Calls, LoopFile, LoopName, digest};
 use crate::pass::stamp;
-use crate::records::{Action, Proposal, RecordEvent, Writes};
+use crate::records::{Action, InboxEvent, Proposal, RecordEvent, Writes};
 use crate::{LoopError, Loops};
 
 /// A method's `loop` output, `runx/loop.result.v1`.
@@ -30,6 +30,20 @@ struct LoopResult {
     change: Option<Change>,
     #[serde(default)]
     new_loop: Option<NewLoop>,
+    /// What the run says back to the person's messages its wake took.
+    #[serde(default)]
+    reply: Option<String>,
+    /// Loops of the workspace to wake now: only the conversation's.
+    #[serde(default)]
+    run: Vec<RunLoop>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunLoop {
+    #[serde(rename = "loop")]
+    name: String,
+    why: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +75,9 @@ struct Change {
     #[serde(default)]
     inputs: Option<JsonObject>,
     why: String,
+    /// Another loop of the workspace, for a change the conversation proposes.
+    #[serde(rename = "loop", default)]
+    target: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,28 +116,40 @@ pub(crate) fn unreadable(result: &Value) -> Option<String> {
         .map(|error| format!("its loop output isn't runx/loop.result.v1: {error}"))
 }
 
-/// What a run's result says to its loop: whether it changed anything, and
-/// each proposal, checked and recorded.
+/// What a run's result says to its loop: whether it changed anything, each
+/// proposal, checked and recorded, and the loops it wakes now, each with the
+/// identity its wake takes in that loop's inbox.
 pub(crate) struct Checked {
     pub changed: bool,
     pub events: Vec<RecordEvent>,
+    pub wakes: Vec<(LoopName, InboxEvent)>,
 }
 
-/// Each proposal `run`'s result holds, checked. `revision` is the revision
+/// The run being checked: its id, the loop it's a run of, and whether its
+/// wake took a message from the person.
+pub(crate) struct Ran<'a> {
+    pub run: &'a str,
+    pub loop_name: &'a LoopName,
+    pub told: bool,
+}
+
+/// Each proposal `ran`'s result holds, checked. `revision` is the revision
 /// it ran under, and `file` that revision's file. A run that declares no loop
 /// output proposes nothing, and is taken to have changed something.
 pub(crate) fn checked(
     loops: &Loops,
-    run: &str,
+    ran: &Ran<'_>,
     revision: &str,
     file: &LoopFile,
     result: &Value,
     now: DateTime<Utc>,
 ) -> Result<Checked, LoopError> {
+    let run = ran.run;
     let Some(output) = loop_output(result) else {
         return Ok(Checked {
             changed: true,
             events: Vec::new(),
+            wakes: Vec::new(),
         });
     };
     let proposed =
@@ -185,16 +214,35 @@ pub(crate) fn checked(
         ));
     }
     if let Some(change) = parsed.change {
-        let refused = check_change(loops, file, &change).err();
-        events.push(proposed(
-            "change",
-            Proposal::Change {
+        // A change to another loop is the conversation's, proposed against
+        // that loop's file as it's written now.
+        let target = change
+            .target
+            .as_deref()
+            .filter(|target| *target != ran.loop_name.as_str());
+        let (refused, against) = match target {
+            None => (
+                check_change(loops, file, &change).err(),
+                revision.to_owned(),
+            ),
+            Some(target) => match other_file(loops, ran.loop_name, target) {
+                Ok((other, base)) => (check_change(loops, &other, &change).err(), base),
+                Err(why) => (Some(why), revision.to_owned()),
+            },
+        };
+        events.push(RecordEvent::Proposed {
+            run: run.to_owned(),
+            revision: against,
+            id: format!("{run}/change"),
+            proposal: Proposal::Change {
                 brief: change.brief,
                 inputs: change.inputs,
                 why: change.why,
+                target: target.map(str::to_owned),
             },
             refused,
-        ));
+            at: stamp(now),
+        });
     }
     if let Some(new) = parsed.new_loop {
         let refused = check_new_loop(loops, &new)
@@ -209,6 +257,40 @@ pub(crate) fn checked(
                 inputs: new.inputs,
                 on: new.on,
                 why: new.why,
+            },
+            refused,
+        ));
+    }
+    if let Some(text) = parsed.reply {
+        let refused = if !ran.told {
+            Some("its run took no message from the person to reply to".to_owned())
+        } else if text.trim().is_empty() {
+            Some("the reply is empty".to_owned())
+        } else {
+            None
+        };
+        events.push(proposed("reply", Proposal::Reply { text }, refused));
+    }
+    let mut wakes = Vec::new();
+    for (index, asked) in parsed.run.into_iter().enumerate() {
+        let target = check_run(loops, ran.loop_name, &asked.name);
+        let refused = target.as_ref().err().cloned();
+        if let Ok(target) = target {
+            // Its identity is the asking run's, so a settlement told again
+            // wakes it once.
+            wakes.push((
+                target,
+                InboxEvent::Manual {
+                    identity: format!("run/{run}/{index}"),
+                    by: Actor::run(run),
+                },
+            ));
+        }
+        events.push(proposed(
+            &format!("run/{index}"),
+            Proposal::Run {
+                name: asked.name,
+                why: asked.why,
             },
             refused,
         ));
@@ -231,7 +313,42 @@ pub(crate) fn checked(
     Ok(Checked {
         changed: parsed.changed,
         events,
+        wakes,
     })
+}
+
+/// Loop `target`'s file as written now and its digest, for a change the
+/// workspace's conversation proposes to it: only the conversation proposes
+/// one, and only to a loop here whose file validates.
+fn other_file(loops: &Loops, from: &LoopName, target: &str) -> Result<(LoopFile, String), String> {
+    if from.as_str() != crate::CONVERSATION {
+        return Err(
+            "only the workspace's conversation proposes a change to another loop".to_owned(),
+        );
+    }
+    let target = LoopName::new(target).map_err(|error| error.to_string())?;
+    let path = target.path(loops.cwd());
+    let bytes = std::fs::read(&path).map_err(|_| format!("there's no loop named {target} here"))?;
+    let file = LoopFile::parse(&bytes)
+        .map_err(|error| format!("loop {target}'s file doesn't validate: {error}"))?;
+    Ok((file, digest(&bytes)))
+}
+
+/// Only the workspace's conversation wakes another loop, and only one that
+/// exists here: it can't wake itself, which its next message does.
+fn check_run(loops: &Loops, from: &LoopName, target: &str) -> Result<LoopName, String> {
+    if from.as_str() != crate::CONVERSATION {
+        return Err("only the workspace's conversation wakes another loop".to_owned());
+    }
+    let target = LoopName::new(target).map_err(|error| error.to_string())?;
+    if &target == from {
+        return Err("the conversation doesn't wake itself".to_owned());
+    }
+    let state = loops.state(&target).map_err(|error| error.to_string())?;
+    if (!target.path(loops.cwd()).exists() && state.version == 0) || state.removed {
+        return Err(format!("there's no loop named {target} here"));
+    }
+    Ok(target)
 }
 
 fn object(inputs: &Map<String, Value>) -> Result<JsonObject, String> {
@@ -353,7 +470,15 @@ impl Loops {
         // A change was proposed against the revision its run ran under. One
         // taken since, an accepted change or the person's own edit, would be
         // undone by it, so it can only be declined.
-        if state.outdated(&pending) {
+        if state.outdated(&pending)
+            && !matches!(
+                &pending.proposal,
+                Proposal::Change {
+                    target: Some(_),
+                    ..
+                }
+            )
+        {
             return Err(LoopError::Refused(format!(
                 "proposal {id} was made against a revision loop {name} no longer runs, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and the loop's next run proposes against it as it is"
             )));
@@ -361,16 +486,25 @@ impl Loops {
         // The answer is committed first, with the file it writes; the file is
         // written after, and a pass writes any the process stopped before.
         let (writes, revision) = match pending.proposal {
-            Proposal::Change { brief, inputs, .. } => {
-                let path = name.path(self.cwd());
+            Proposal::Change {
+                brief,
+                inputs,
+                target,
+                ..
+            } => {
+                // Another loop's, from the conversation, writes that loop's
+                // file, which takes the revision in at its next pass.
+                let other = target.as_deref().map(LoopName::new).transpose()?;
+                let path = other.as_ref().unwrap_or(name).path(self.cwd());
                 let bytes = std::fs::read_to_string(&path)
                     .map_err(|error| LoopError::io(format!("reading {}", path.display()), error))?;
                 let base = digest(bytes.as_bytes());
                 // The file as written is the revision it was proposed against;
                 // one edited since and not yet taken in isn't.
                 if pending.revision != base {
+                    let changed = other.as_ref().unwrap_or(name);
                     return Err(LoopError::Refused(format!(
-                        "loop {name}'s file changed since proposal {id} was made: decline it (`runx loop decline {name} {id}`), and its next run proposes against the file as it is"
+                        "loop {changed}'s file changed since proposal {id} was made: decline it (`runx loop decline {name} {id}`), and its next run proposes against the file as it is"
                     )));
                 }
                 let mut written: Value = runx_parser::parse_yaml_document(&bytes)
@@ -397,11 +531,11 @@ impl Loops {
                 };
                 (
                     Writes {
-                        target: None,
+                        target: other.as_ref().map(|other| other.as_str().to_owned()),
                         bytes: next,
                         base: Some(base),
                     },
-                    Some(revision),
+                    other.is_none().then_some(revision),
                 )
             }
             Proposal::NewLoop {
