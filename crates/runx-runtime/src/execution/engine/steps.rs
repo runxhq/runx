@@ -677,7 +677,14 @@ impl WorkflowExecution {
                 }
             }
         };
-        if reconciling && !settled && result.is_err() {
+        // A purchase reconciled to before its decision waits on the person
+        // again, as it did: that is where it stands, not unsettled.
+        if reconciling
+            && !settled
+            && result.as_ref().is_err_and(|error| {
+                !(paid && matches!(error, RuntimeError::ResolutionPending { .. }))
+            })
+        {
             return Err(RuntimeError::Unsettled {
                 step_id: context.plan.step_id.to_owned(),
             });

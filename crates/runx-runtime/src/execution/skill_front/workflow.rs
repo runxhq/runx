@@ -342,10 +342,12 @@ impl BoundRun {
                     return self.paused(&log);
                 }
                 // A claimed step runs again on a person's answer, which its
-                // lane checked. An operation's is first reconciled from what
-                // custody holds of its act, with nobody asked.
+                // lane checked. An operation's, or a purchase's, whose claim
+                // links its attempt, is first reconciled from what custody
+                // holds of its act, with nobody asked.
                 Hold::Claimed(retry)
                     if host.answers.get(&retry.id, &retry.digest).is_none()
+                        && !suspension.links
                         && !workflow.steps.iter().any(|step| {
                             step.id == suspension.step_id
                                 && matches!(step.kind, runx_parser::StepKind::Operation(_))
