@@ -456,11 +456,10 @@ impl KernelStore {
             .map_err(|source| self.database("starting a batch", source))?;
         if let Some((kind, root, sequence)) = standing {
             let last = transaction
-                .query_row(
+                .prepare_cached(
                     "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
-                    params![kind, root],
-                    |row| row.get::<_, i64>(0),
                 )
+                .and_then(|mut statement| statement.query_row(params![kind, root], |row| row.get::<_, i64>(0)))
                 .map_err(|source| self.database("reading a stream tree's last commit", source))?
                 as u64;
             if last != sequence {
@@ -473,21 +472,21 @@ impl KernelStore {
         // The batch commits after every earlier one, so its events follow
         // every committed event, in the batch's order.
         let mut sequence = transaction
-            .query_row(
-                "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
+            .prepare_cached("SELECT COALESCE(MAX(sequence), 0) FROM kernel_events")
+            .and_then(|mut statement| statement.query_row([], |row| row.get::<_, i64>(0)))
             .map_err(|source| self.database("reading the commit sequence", source))?
             as u64;
         let mut versions = Vec::with_capacity(batch.len());
         for append in &batch {
             let head: Option<(u64, String)> = transaction
-                .query_row(
+                .prepare_cached(
                     "SELECT version, chain FROM kernel_keys WHERE stream = ?1 AND key = ?2",
-                    params![append.kind, append.key],
-                    |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)),
                 )
+                .and_then(|mut statement| {
+                    statement.query_row(params![append.kind, append.key], |row| {
+                        Ok((row.get::<_, i64>(0)? as u64, row.get(1)?))
+                    })
+                })
                 .optional()
                 .map_err(|source| self.database("reading a stream head", source))?;
             let (actual, previous_chain) = head.unwrap_or((0, String::new()));
@@ -503,11 +502,13 @@ impl KernelStore {
             sequence += 1;
             let chain = chain_link(&previous_chain, &append.event_type, &append.data);
             transaction
-                .execute(
+                .prepare_cached(
                     "INSERT INTO kernel_events
                        (stream, key, version, event_type, data, chain, committed_at, sequence, tree)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
+                )
+                .and_then(|mut statement| {
+                    statement.execute(params![
                         append.kind,
                         append.key,
                         version as i64,
@@ -517,18 +518,21 @@ impl KernelStore {
                         committed_at,
                         sequence as i64,
                         tree_of(&append.key)
-                    ],
-                )
+                    ])
+                })
                 .map_err(|source| self.database("appending an event", source))?;
             transaction
-                .execute(
-                    "INSERT INTO kernel_keys (stream, key, version, event_type, chain, updated_at, sequence)
+                .prepare_cached(
+                    "INSERT INTO kernel_keys
+                       (stream, key, version, event_type, chain, updated_at, sequence)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT (stream, key) DO UPDATE SET
                        version = excluded.version, event_type = excluded.event_type,
                        chain = excluded.chain, updated_at = excluded.updated_at,
                        sequence = excluded.sequence",
-                    params![
+                )
+                .and_then(|mut statement| {
+                    statement.execute(params![
                         append.kind,
                         append.key,
                         version as i64,
@@ -536,25 +540,31 @@ impl KernelStore {
                         chain,
                         committed_at,
                         sequence as i64
-                    ],
-                )
+                    ])
+                })
                 .map_err(|source| self.database("advancing a stream head", source))?;
             for blob in &append.blobs {
                 transaction
-                    .execute(
+                    .prepare_cached(
                         "INSERT INTO kernel_blobs (digest, data) VALUES (?1, ?2)
                          ON CONFLICT (digest) DO NOTHING",
-                        params![blob.digest, blob.data],
                     )
+                    .and_then(|mut statement| statement.execute(params![blob.digest, blob.data]))
                     .map_err(|source| self.database("storing a blob", source))?;
             }
             for receipt in &append.receipts {
                 transaction
-                    .execute(
+                    .prepare_cached(
                         "INSERT INTO kernel_receipts (receipt_id, tree, digest) VALUES (?1, ?2, ?3)
                          ON CONFLICT (receipt_id) DO NOTHING",
-                        params![receipt.id, tree_of(&receipt.run_id), receipt.digest],
                     )
+                    .and_then(|mut statement| {
+                        statement.execute(params![
+                            receipt.id,
+                            tree_of(&receipt.run_id),
+                            receipt.digest
+                        ])
+                    })
                     .map_err(|source| self.database("indexing a receipt", source))?;
             }
             versions.push(version);
