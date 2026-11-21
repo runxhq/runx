@@ -181,7 +181,7 @@ fn vectors() -> io::Result<Vec<Vector>> {
             "runx.payment.purchase_read.v1",
             json!({
                 "purchase": purchase("paid_refund", "refunded", "failed", "refund_won", true),
-                "failure": {"code": "execution_failed", "message": "The method run failed; the payment was refunded."}
+                "failure": {"code": "execution_failed", "message": "The method run failed."}
             }),
         )?,
         invalid(

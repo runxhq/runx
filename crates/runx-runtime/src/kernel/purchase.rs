@@ -845,9 +845,23 @@ fn settle_or_follow(
                 custody
                     .rejected("refunded".to_owned(), &[], true, release)
                     .map_err(state)?;
+                // The refund won, and the money is back once the purchase
+                // says so: Cloud sends a refund after the outcome it won.
+                let refund = if reading.purchase.payment_state == PurchasePaymentState::Refunded {
+                    "the payment was refunded"
+                } else {
+                    "the payment will be refunded"
+                };
                 let reason = reading.failure.as_ref().map_or_else(
-                    || "the seller's run did not fulfil the purchase; it was refunded".to_owned(),
-                    |failure| format!("{}: {}", failure.code.as_str(), failure.message.as_str()),
+                    || format!("the seller's run did not fulfil the purchase; {refund}"),
+                    |failure| {
+                        format!(
+                            "{}: {}; {}",
+                            failure.code.as_str(),
+                            failure.message.as_str().trim_end_matches('.'),
+                            refund
+                        )
+                    },
                 );
                 return Ok(Bought::Refused {
                     code: "purchase_refunded".to_owned(),

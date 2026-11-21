@@ -940,6 +940,8 @@ fn a_refund_releases_the_reservation() {
     };
     assert_eq!(code, "purchase_refunded");
     assert!(reason.contains("could not be provisioned"), "{reason}");
+    // Its payment still reads settled: the refund won, and isn't back yet.
+    assert!(reason.ends_with("the payment will be refunded"), "{reason}");
     assert_eq!(project.committed(), 0);
 }
 
