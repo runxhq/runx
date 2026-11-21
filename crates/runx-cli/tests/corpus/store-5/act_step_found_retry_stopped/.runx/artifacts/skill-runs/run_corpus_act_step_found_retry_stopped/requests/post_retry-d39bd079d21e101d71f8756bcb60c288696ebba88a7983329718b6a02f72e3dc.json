@@ -1,0 +1,1 @@
+{"id":"post/retry","kind":"retry","reason":"step post has not settled and may have run, and sending it again could repeat its effect; check what it did, then answer {\"retry\": true} if it didn't take effect, to send it again under the same key, or {\"retry\": false} to leave it failed","resend":"unsafe","retry_after_seconds":0}

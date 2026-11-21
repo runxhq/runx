@@ -51,12 +51,27 @@ enum Moment {
     Acknowledged,
 }
 
+/// What else an act's stored state holds, besides the act stopped at its
+/// moment (run-across-upgrades §3, "The exception lifts": "a missing or
+/// mismatched link, … and a retry that crashes before its next attempt").
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    /// Nothing else.
+    Plain,
+    /// The claim's link entry is lost, and its attempt is still in custody.
+    Unlinked,
+    /// The person's retry made a new claim, and runx stopped before its
+    /// attempt.
+    RetryStopped,
+}
+
 /// One act stored in flight: made by `kind`, through `provider`, stopped at
-/// `moment`.
+/// `moment`, its state holding `case` besides.
 struct Act {
     kind: Kind,
     provider: Provider,
     moment: Moment,
+    case: Case,
 }
 
 /// Every act the corpus keeps: each kind, through each provider, at each
@@ -75,9 +90,18 @@ fn acts() -> Vec<Act> {
                     kind,
                     provider,
                     moment,
+                    case: Case::Plain,
                 });
             }
         }
+    }
+    for case in [Case::Unlinked, Case::RetryStopped] {
+        acts.push(Act {
+            kind: Kind::Step,
+            provider: Provider::FoundByKey,
+            moment: Moment::Attempted,
+            case,
+        });
     }
     acts
 }
@@ -98,7 +122,11 @@ impl Act {
             Moment::Accepted => "accepted",
             Moment::Acknowledged => "acknowledged",
         };
-        format!("act_{kind}_{provider}_{moment}")
+        match self.case {
+            Case::Plain => format!("act_{kind}_{provider}_{moment}"),
+            Case::Unlinked => format!("act_{kind}_{provider}_unlinked"),
+            Case::RetryStopped => format!("act_{kind}_{provider}_retry_stopped"),
+        }
     }
 
     fn run_id(&self) -> String {
@@ -160,7 +188,15 @@ impl Act {
     /// - accepted, resent under key: only sending it again under its key can
     ///   show the provider has it, so it waits, and their retry sends it again;
     /// - acknowledged: it's read back, never sent again.
+    ///
+    /// A claim whose link is lost joins the attempt custody holds, and goes
+    /// as that attempt would; a retry stopped before its attempt keeps the
+    /// uncertainty its claim carries, looked up again before the person's
+    /// next retry.
     fn asked(&self) -> &'static [&'static str] {
+        if self.case == Case::RetryStopped {
+            return &["lookup", "lookup", "perform", "readback"];
+        }
         match (self.provider, self.moment) {
             (_, Moment::Claimed | Moment::Acknowledged) => &["perform", "readback"],
             (Provider::FoundByKey, Moment::Attempted) => &["lookup", "perform", "readback"],
@@ -191,6 +227,9 @@ impl Act {
 
     /// What the provider had been asked when runx stopped.
     fn asked_before(&self) -> &'static [&'static str] {
+        if self.case == Case::RetryStopped {
+            return &["lookup"];
+        }
         match self.moment {
             Moment::Claimed | Moment::Attempted => &[],
             Moment::Accepted | Moment::Acknowledged => &["perform"],
@@ -272,6 +311,34 @@ fn taken(act: &Act, root: &Path) -> TestResult {
             .env("RUNX_CRASH_AT", act.crash())
             .output()?,
     );
+    match act.case {
+        Case::Plain => {}
+        Case::Unlinked => {
+            // The claim's link stream is lost whole, every other stream's
+            // chain as it was.
+            checkpoint(root)?;
+            let store = rusqlite::Connection::open(root.join(".runx/kernel-v2.sqlite"))?;
+            store.execute("DELETE FROM kernel_events WHERE stream = 'claim_link'", [])?;
+            store.execute("DELETE FROM kernel_keys WHERE stream = 'claim_link'", [])?;
+        }
+        Case::RetryStopped => {
+            // Started again, it waits on the person's retry; their retry makes
+            // a new claim, and runx stops before that claim's attempt.
+            let again = output(ledger_runx(root).args(start(act)))?;
+            if again["status"] == "sealed" {
+                return Err(format!("it went on with nobody asked: {again}").into());
+            }
+            let answers = retry_answers(root, &act.run_id())?;
+            crate::crash_points::crashed(
+                &ledger_runx(root)
+                    .args(["resume", &act.run_id()])
+                    .arg(&answers)
+                    .arg("--json")
+                    .env("RUNX_CRASH_AT", format!("after_admission@{}", act.step()))
+                    .output()?,
+            );
+        }
+    }
     staged(act, root)
         .map_err(|error| format!("{} didn't stop where it should: {error}", act.name()).into())
 }
@@ -286,6 +353,44 @@ fn staged(act: &Act, root: &Path) -> TestResult {
     let claim = claim(act, &events)?;
     let effects = of(&events, "effect");
     let links = of(&events, "claim_link");
+    match act.case {
+        Case::Plain => {}
+        Case::Unlinked => {
+            let types = effects
+                .iter()
+                .map(|event| event.event_type.as_str())
+                .collect::<Vec<_>>();
+            if !links.is_empty() || types != ["attempted"] {
+                return Err(format!("it holds links {} and custody {types:?}", links.len()).into());
+            }
+            return provider_asked_before(act, root);
+        }
+        Case::RetryStopped => {
+            let custody = one_act(&effects)?;
+            let types = effects
+                .iter()
+                .map(|event| event.event_type.as_str())
+                .collect::<Vec<_>>();
+            if types != ["attempted", "attempted", "unknown"] {
+                return Err(format!("custody stands {types:?}").into());
+            }
+            // The new claim carries every attempt the claim it retries named.
+            let carried = links
+                .iter()
+                .find(|link| {
+                    link.data["event"] == "carried" && link.data["claim_version"] == claim.1
+                })
+                .ok_or("the new claim carries nothing")?;
+            let attempts = carried.data["attempts"].as_array().map_or(0, Vec::len);
+            if carried.data["role"] != "act"
+                || attempts != 2
+                || carried.data["attempts"][0]["custody"] != custody
+            {
+                return Err(format!("the new claim carries {}", carried.data).into());
+            }
+            return provider_asked_before(act, root);
+        }
+    }
     match act.moment {
         Moment::Claimed => {
             if !effects.is_empty() || !links.is_empty() {
@@ -333,6 +438,11 @@ fn staged(act: &Act, root: &Path) -> TestResult {
             }
         }
     }
+    provider_asked_before(act, root)
+}
+
+/// The provider was asked only what it had been when runx stopped.
+fn provider_asked_before(act: &Act, root: &Path) -> TestResult {
     let asked = requests(root)?;
     let phases = asked
         .iter()
@@ -426,6 +536,17 @@ fn resumed(act: &Act, root: &Path, builds: &(Value, Value)) -> TestResult {
             .into());
         }
     }
+    if act.case == Case::Unlinked {
+        // The claim joined the attempt custody held, linking it again.
+        let joined = of(&events, "claim_link").into_iter().any(|link| {
+            link.data["event"] == "attempt"
+                && link.data["custody"] == custody
+                && link.data["attempted"] == 1
+        });
+        if !joined {
+            return Err("the claim never joined the attempt custody held".into());
+        }
+    }
     let held = fs::read_to_string(root.join("provider/held"))?;
     if held.lines().count() != 1 {
         return Err(format!("the provider keeps {held:?}").into());
@@ -487,9 +608,9 @@ fn this_build(worker: bool) -> TestResult<Value> {
     Ok(implementation)
 }
 
-/// Answer `{"retry": true}` to every retry run `run` waits on, as the person
-/// does once they know the act may go again, and resume it.
-fn retried(root: &Path, run: &str) -> TestResult<Value> {
+/// The person's `{"retry": true}` to every retry run `run` waits on, as they
+/// answer once they know the act may go again, written for a resume to bring.
+fn retry_answers(root: &Path, run: &str) -> TestResult<std::path::PathBuf> {
     let read = output(ledger_runx(root).args(["history", run, "--json"]))?;
     let mut approvals = serde_json::Map::new();
     for waited in read["waiting"].as_array().into_iter().flatten() {
@@ -507,6 +628,13 @@ fn retried(root: &Path, run: &str) -> TestResult<Value> {
         &answers,
         crate::support::bind_resume(&read, json!({"approvals": approvals}))?.to_string(),
     )?;
+    Ok(answers)
+}
+
+/// Resume run `run` with the person's `{"retry": true}` to every retry it
+/// waits on.
+fn retried(root: &Path, run: &str) -> TestResult<Value> {
+    let answers = retry_answers(root, run)?;
     output(
         ledger_runx(root)
             .args(["resume", run])

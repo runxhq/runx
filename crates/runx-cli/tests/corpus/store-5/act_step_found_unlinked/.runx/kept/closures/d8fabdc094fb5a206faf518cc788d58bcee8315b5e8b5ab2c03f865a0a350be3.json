@@ -1,0 +1,18 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/poster",
+  "packages": [
+    {
+      "directory": "skills/poster",
+      "package_root": "skills/poster",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:0ef9161f8173b6f634da650528ab50cfedcf04cccb36d29dd68ea536222cfe6a",
+      "files": {
+        "SKILL.md": "794f1c767a24a09ad10c642b252c85fc75895dc430a4161f0fe556a6bc44016f",
+        "run.yaml": "7963c77354b6541a69c640cbc7f657073afe78216b6bc13942df594527e8115c"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}
