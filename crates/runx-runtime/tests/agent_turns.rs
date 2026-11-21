@@ -1523,6 +1523,18 @@ fn a_delegation_bounds_the_child_runs_a_turn_starts() -> TestResult {
         matches!(&second.outcome, TurnCallOutcome::Refused { reason } if reason.as_str().contains("at most 1 child runs")),
         "{second:?}"
     );
+    // A new driver has to count the child the earlier driver started.
+    drop(turn);
+    let after_restart = opened(temp.path(), &started)?.call(
+        TURN,
+        "skill__digest-child",
+        None,
+        input(serde_json::json!({ "value": "after restart" }))?,
+    )?;
+    assert!(
+        matches!(&after_restart.outcome, TurnCallOutcome::Refused { reason } if reason.as_str().contains("at most 1 child runs")),
+        "{after_restart:?}"
+    );
     Ok(())
 }
 

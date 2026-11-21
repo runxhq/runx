@@ -1788,7 +1788,7 @@ where
                 }
                 let address = call_step_id(&step, call.index);
                 if matches!(call.outcome, CallOutcome::Child(_))
-                    || options.run.child(&address)?.load()?.is_some()
+                    || options.run.child_started(&address)?
                 {
                     started.insert(address);
                 }
@@ -1833,15 +1833,19 @@ where
     /// Skill call `made` is recorded as `outcome`: what its fanout took is
     /// given back once the record says how it settled, a child it started
     /// counted from there, but while it waits on its approval or its child.
-    fn child_settled(&self, made: &Made, outcome: &CallOutcome) {
+    fn child_settled(&self, made: &Made, outcome: &CallOutcome) -> Result<(), RuntimeError> {
         if matches!(made.target, CallTarget::Skill { .. })
             && !matches!(outcome, CallOutcome::Pending(_) | CallOutcome::Child(_))
         {
-            self.scope.runtime.options.call_stops.release_child(
-                &self.fanout_key(),
-                &call_step_id(self.scope.step_id, made.index),
-            );
+            let options = &self.scope.runtime.options;
+            let address = call_step_id(self.scope.step_id, made.index);
+            options
+                .call_stops
+                .settle_child(&self.fanout_key(), &address, || {
+                    options.run.child_started(&address)
+                })?;
         }
+        Ok(())
     }
 
     /// Run the call `made` through `host`, which carries what the call
@@ -2505,7 +2509,7 @@ where
     ) -> Result<TurnCallResult, RuntimeError> {
         let outcome_now = outcome.clone();
         let outputs = self.record(&made, outcome, answers)?;
-        self.child_settled(&made, &outcome_now);
+        self.child_settled(&made, &outcome_now)?;
         self.result(&made, &outcome_now, &outputs)
     }
 

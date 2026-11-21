@@ -1262,6 +1262,11 @@ impl RunLog {
         format!("{}/{step_id}", self.0.run_id)
     }
 
+    /// Whether a child has acquired a durable run record.
+    pub(crate) fn child_started(&self, step_id: &str) -> Result<bool, RunRecordError> {
+        Ok(self.0.store.version::<RunEvent>(&self.child_id(step_id))? > 0)
+    }
+
     /// The log of the child run that a nested skill step runs as: the one
     /// this log opened before, so what it read of the child it reads again
     /// only from there.

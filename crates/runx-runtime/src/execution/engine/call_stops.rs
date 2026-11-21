@@ -20,11 +20,9 @@ use crate::interrupt::Caller;
 #[derive(Debug, Default)]
 pub(crate) struct CallStops {
     executing: Mutex<BTreeMap<String, Executing>>,
-    /// The skill calls this process admitted to start a child run, by the
-    /// turn they're its own or its scripts' calls of, as its step and
-    /// attempt. A turn's fanout counts them with the children its record
-    /// holds, so calls admitted at once, on any of its streams, can't pass
-    /// its bound together.
+    /// Each turn's started and reserved child addresses. The driver seeds
+    /// this from the run's record once, then reports each admission and
+    /// settlement to it. Reopening a run rebuilds it from the record.
     children: Mutex<BTreeMap<(String, u32), BTreeSet<String>>>,
 }
 
@@ -69,12 +67,8 @@ impl CallStops {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Admit the skill call at `address` to start one of `turn`'s child
-    /// runs, within `limit`: none when the children the turn's record holds
-    /// as started, which `started` reads, and those admitted here, but for
-    /// this call, already reach it. The record is read, and the admission
-    /// taken, under one lock, so a call admitted at once on another stream
-    /// is counted by one or the other.
+    /// Reserve one child in this driver. Admitting scripts into the same
+    /// turn takes the same lock, including while loading its settled calls.
     pub(crate) fn admit_child<E>(
         &self,
         turn: (String, u32),
@@ -83,30 +77,33 @@ impl CallStops {
         started: impl FnOnce() -> Result<BTreeSet<String>, E>,
     ) -> Result<bool, E> {
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
-        let started = started()?;
-        let admitted = children.entry(turn).or_default();
-        let counted = started
-            .union(admitted)
-            .filter(|child| child.as_str() != address)
-            .count();
-        if counted >= limit {
+        let admitted = match children.entry(turn) {
+            std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::btree_map::Entry::Vacant(empty) => empty.insert(started()?),
+        };
+        let others = admitted.len() - usize::from(admitted.contains(address));
+        if others >= limit {
             return Ok(false);
         }
         admitted.insert(address.to_owned());
         Ok(true)
     }
 
-    /// Give back what `admit_child` took for the call at `address`, once its
-    /// record says how it settled: a child it started is counted from there.
-    pub(crate) fn release_child(&self, turn: &(String, u32), address: &str) {
-        if let Some(admitted) = self
-            .children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(turn)
+    /// A settled call that started no child gives up its reservation.
+    pub(crate) fn settle_child<E>(
+        &self,
+        turn: &(String, u32),
+        address: &str,
+        started: impl FnOnce() -> Result<bool, E>,
+    ) -> Result<(), E> {
+        let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(admitted) = children.get_mut(turn)
+            && admitted.contains(address)
+            && !started()?
         {
             admitted.remove(address);
         }
+        Ok(())
     }
 
     /// Register the call at `address`, which does `work`, until its driver
@@ -237,26 +234,33 @@ mod tests {
     fn calls_admitted_at_once_cannot_pass_a_turns_fanout_together() {
         let stops = CallStops::default();
         let turn = ("answer".to_owned(), 1);
-        let none = || Ok::<_, ()>(BTreeSet::new());
-        assert_eq!(
-            stops.admit_child(turn.clone(), "answer/0/0", 1, none),
-            Ok(true)
-        );
-        assert_eq!(
-            stops.admit_child(turn.clone(), "answer/1/0", 1, none),
-            Ok(false)
-        );
-        assert_eq!(
-            stops.admit_child(turn.clone(), "answer/0/0", 1, none),
-            Ok(true)
-        );
         let recorded = || Ok::<_, ()>(BTreeSet::from(["answer/0/0".to_owned()]));
-        stops.release_child(&turn, "answer/0/0");
+        let reseeded = || Err(());
         assert_eq!(
             stops.admit_child(turn.clone(), "answer/1/0", 1, recorded),
             Ok(false)
         );
-        assert_eq!(stops.admit_child(turn, "answer/1/0", 2, recorded), Ok(true));
+        assert_eq!(
+            stops.admit_child(turn.clone(), "answer/0/0", 1, reseeded),
+            Ok(true)
+        );
+        assert_eq!(
+            stops.admit_child(turn.clone(), "answer/1/0", 2, reseeded),
+            Ok(true)
+        );
+        assert_eq!(
+            stops.admit_child(turn.clone(), "answer/2/0", 2, reseeded),
+            Ok(false)
+        );
+        assert_eq!(
+            stops.settle_child(&turn, "answer/0/0", || Ok::<_, ()>(true)),
+            Ok(())
+        );
+        assert_eq!(
+            stops.settle_child(&turn, "answer/1/0", || Ok::<_, ()>(false)),
+            Ok(())
+        );
+        assert_eq!(stops.admit_child(turn, "answer/2/0", 2, reseeded), Ok(true));
     }
 
     #[test]
