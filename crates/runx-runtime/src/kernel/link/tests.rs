@@ -12,6 +12,7 @@ fn claim(stream: &str, version: u64) -> ClaimId {
     ClaimId {
         stream: stream.to_owned(),
         version,
+        links: true,
     }
 }
 

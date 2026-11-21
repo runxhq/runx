@@ -629,6 +629,7 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
             reuse_identity: None,
             durability: crate::kernel::store::Durability::Ordered,
             effect: Leaves::World,
+            links: false,
             given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
         })
         .unwrap();
@@ -672,6 +673,7 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
         reuse_identity: None,
         durability: crate::kernel::store::Durability::Ordered,
         effect: Leaves::World,
+        links: false,
         given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
     })
     .unwrap();
@@ -706,6 +708,7 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
         reuse_identity: None,
         durability: crate::kernel::store::Durability::Ordered,
         effect: Leaves::World,
+        links: false,
         given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
     })
     .unwrap();
@@ -770,6 +773,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
             reuse_identity: None,
             durability: crate::kernel::store::Durability::Ordered,
             effect: Leaves::World,
+            links: false,
             given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
         })
         .unwrap();
@@ -796,6 +800,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
         reuse_identity: None,
         durability: crate::kernel::store::Durability::Ordered,
         effect: Leaves::World,
+        links: false,
         given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
     })
     .unwrap();
@@ -956,11 +961,14 @@ fn a_calls_claims_are_read_from_its_whole_history() {
                 &retry,
                 &[],
                 crate::kernel::store::Durability::Durable,
-                if effect {
-                    Leaves::World
-                } else {
-                    Leaves::Nothing
-                },
+                (
+                    if effect {
+                        Leaves::World
+                    } else {
+                        Leaves::Nothing
+                    },
+                    false,
+                ),
             )
             .unwrap();
     };
@@ -1001,7 +1009,7 @@ fn a_retried_steps_claim_carries_the_links_of_the_claim_it_retries() {
             &retry,
             &[],
             crate::kernel::store::Durability::Durable,
-            Leaves::World,
+            (Leaves::World, false),
         )
         .unwrap()
     };
@@ -1048,7 +1056,7 @@ fn a_claimed_step_no_step_event_settled_waits_on_its_retry() {
         &retry,
         &[],
         crate::kernel::store::Durability::Durable,
-        Leaves::World,
+        (Leaves::World, false),
     )
     .unwrap();
 
@@ -1134,6 +1142,7 @@ fn record_call(log: &RunLog, step_id: &str, index: u32, outcome: &CallOutcome) {
         reuse_identity: None,
         durability: crate::kernel::store::Durability::Durable,
         effect: Leaves::World,
+        links: false,
         given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
     })
     .unwrap();
@@ -1225,7 +1234,7 @@ fn a_glance_waits_on_nothing_a_step_or_a_call_has_put_behind_it() {
         &retry_of("send"),
         &[],
         crate::kernel::store::Durability::Durable,
-        Leaves::World,
+        (Leaves::World, false),
     )
     .unwrap();
     assert_eq!(glance().waiting.len(), 1);
@@ -1521,6 +1530,7 @@ fn a_poll_at_a_turn_reads_what_changed_since_its_cursor_not_the_turn() {
                 reuse_identity: None,
                 durability: crate::kernel::store::Durability::Ordered,
                 effect: Leaves::World,
+                links: false,
                 given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
             })
             .unwrap();
@@ -1588,6 +1598,7 @@ fn turn_of_calls(store: &Arc<KernelStore>, run_id: &str, calls: u32) -> (RunLog,
                 reuse_identity: None,
                 durability: crate::kernel::store::Durability::Ordered,
                 effect: Leaves::World,
+                links: false,
                 given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
             })
             .unwrap();
@@ -1745,6 +1756,7 @@ fn a_calls_reuse_decision_is_recorded_once_and_read_back() {
             reuse_identity: None,
             durability: crate::kernel::store::Durability::Ordered,
             effect: Leaves::World,
+            links: false,
             given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
         })
         .unwrap();
@@ -1793,8 +1805,15 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
             "step send",
             runx_contracts::RetryResend::Safe,
         );
-        log.record_claim("send", 1, &retry, &[], Durability::Durable, Leaves::World)
-            .unwrap();
+        log.record_claim(
+            "send",
+            1,
+            &retry,
+            &[],
+            Durability::Durable,
+            (Leaves::World, false),
+        )
+        .unwrap();
         let claimed = since();
         log.record_sealed(&read.receipt, None, None, None, None)
             .unwrap();
@@ -1871,6 +1890,7 @@ fn a_calls_packet_is_written_once_its_artifact_which_the_record_names_and_replay
         reuse_identity: None,
         durability: crate::kernel::store::Durability::Ordered,
         effect: Leaves::World,
+        links: false,
         given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
     })
     .unwrap();
@@ -1934,7 +1954,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
             &retry,
             &[],
             crate::kernel::store::Durability::Durable,
-            leaves,
+            (leaves, false),
         )
         .unwrap();
     }
@@ -1961,7 +1981,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
         &retry,
         &[],
         crate::kernel::store::Durability::Durable,
-        Leaves::World,
+        (Leaves::World, false),
     )
     .unwrap();
     log.record_step(&step("run_changes", "send"), &[]).unwrap();
@@ -1990,7 +2010,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
             &retry_of(step_id),
             &[],
             crate::kernel::store::Durability::Durable,
-            Leaves::World,
+            (Leaves::World, false),
         )
         .unwrap();
     };
@@ -2029,6 +2049,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
             reuse_identity: None,
             durability: crate::kernel::store::Durability::Durable,
             effect: Leaves::World,
+            links: false,
             given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
         })
         .unwrap();
@@ -2119,7 +2140,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
             &retry,
             &[],
             crate::kernel::store::Durability::Durable,
-            Leaves::World,
+            (Leaves::World, false),
         )
         .expect("claim");
     let found = stranded(&env, root.path(), "run_older")

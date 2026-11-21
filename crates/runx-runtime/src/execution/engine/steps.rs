@@ -40,7 +40,7 @@ pub(super) struct WorkflowExecution {
     /// A step claimed and never settled, its retry, and the version its
     /// claim was committed at: it runs again only on the person's
     /// acknowledgement, which its new claim records.
-    claimed: Option<(String, PendingRequest, u64)>,
+    claimed: Option<(String, PendingRequest, u64, bool)>,
 }
 
 /// What one step runs against, apart from its host.
@@ -260,10 +260,11 @@ impl WorkflowExecution {
             step_id,
             hold: Hold::Claimed(retry),
             version,
+            links,
             ..
         }) = &record.suspension
         {
-            execution.claimed = Some((step_id.clone(), retry.clone(), *version));
+            execution.claimed = Some((step_id.clone(), retry.clone(), *version, *links));
         }
         if let Some(suspension) = &record.suspension
             && !matches!(suspension.hold, Hold::Retry { .. } | Hold::Claimed(_))
@@ -532,13 +533,14 @@ impl WorkflowExecution {
         // The claim the step stood on, which recovery with nobody asked
         // takes further under its own link.
         let mut stood_on = None;
-        if let Some((_, retry, version)) = self
+        if let Some((_, retry, version, links)) = self
             .claimed
-            .take_if(|(step_id, _, _)| step_id == context.plan.step_id)
+            .take_if(|(step_id, _, _, _)| step_id == context.plan.step_id)
         {
             stood_on = Some(crate::execution::run_record::ClaimId {
                 stream: log.run_id().to_owned(),
                 version,
+                links,
             });
             match answering
                 .resolve(super::turn::resolution_request(&retry)?)?
@@ -603,7 +605,7 @@ impl WorkflowExecution {
                         ),
                         &std::mem::take(&mut answering.answers),
                         super::claim_durability(context.step, workflow_dir, env),
-                        leaves,
+                        (leaves, super::claim_links(context.step, workflow_dir, env)),
                     )?);
                     if leaves.effect() {
                         crate::interrupt::note_effect();

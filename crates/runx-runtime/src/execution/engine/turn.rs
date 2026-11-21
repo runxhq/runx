@@ -1212,6 +1212,7 @@ where
             self.scope.step_id,
             self.scope.attempt,
             call.version,
+            call.links,
         );
         let ran = self.scope.run_call_step(
             &step,
@@ -2216,6 +2217,7 @@ where
                     self.scope.step_id,
                     self.scope.attempt,
                     recorded.version,
+                    recorded.links,
                 )
             });
         // From here until it's recorded, its host can cancel it.
@@ -2539,9 +2541,10 @@ where
         // A call records where what it was given may be shared, whatever it
         // came to, so a read of it later is labelled by all its maker saw.
         let given = self.given_of(&made.input)?;
-        // A claim records what its work may leave behind, by the same rule
-        // a step's claim does.
-        let effect = match &outcome {
+        // A claim records what its work may leave behind, and whether its
+        // act's attempts are linked to it, by the same rules a step's claim
+        // does.
+        let (effect, links) = match &outcome {
             CallOutcome::Claimed(_) => {
                 let call = self
                     .call_step(made.index, &made.target, &made.input, &made.context)
@@ -2549,13 +2552,13 @@ where
                         context: "recording a claim",
                         message: reason,
                     })?;
-                super::leaves(
-                    &call.step,
-                    self.scope.workflow_dir,
-                    &self.scope.runtime.options.env,
+                let (dir, env) = (self.scope.workflow_dir, &self.scope.runtime.options.env);
+                (
+                    super::leaves(&call.step, dir, env),
+                    super::claim_links(&call.step, dir, env),
                 )
             }
-            _ => crate::execution::run_record::Leaves::Nothing,
+            _ => (crate::execution::run_record::Leaves::Nothing, false),
         };
         // A call that asked to reuse a result and ran its child to completion
         // makes that child its identity's newest source, known by the receipt
@@ -2602,6 +2605,7 @@ where
             reuse_identity: made.reuse_identity.as_deref(),
             durability: self.durability_of(made, &outcome),
             effect,
+            links,
             given,
         })?;
         let (step_id, attempt) = (self.scope.step_id.to_owned(), self.scope.attempt);
@@ -2626,6 +2630,7 @@ where
             reuse: made.reuse.clone(),
             reuse_identity: made.reuse_identity.clone(),
             version,
+            links,
         };
         crate::execution::run_record::settle_call(calls, call);
         Ok(outputs)

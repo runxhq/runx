@@ -662,6 +662,7 @@ mod tests {
             reuse_identity: None,
             durability: crate::kernel::store::Durability::Ordered,
             effect: crate::execution::run_record::Leaves::World,
+            links: false,
             given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
         })?;
         Ok((run_id, log))

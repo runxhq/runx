@@ -2406,6 +2406,7 @@ fn a_claimed_writes_attempt_is_linked_to_its_claim() {
     let claim = crate::kernel::link::ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
+        links: true,
     };
     fixture.claim = Some(claim.clone());
     fixture.provider.answer(Answer::TimeOut);
@@ -2436,6 +2437,7 @@ fn a_claims_attempt_its_provider_refused_is_never_sent_again() {
     fixture.claim = Some(crate::kernel::link::ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
+        links: true,
     });
     fixture.provider.answer(Answer::Reject);
     fixture
@@ -2468,6 +2470,7 @@ fn a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call() {
     let claim = crate::kernel::link::ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
+        links: true,
     };
     let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(
         &fixture.env,
@@ -2497,6 +2500,37 @@ fn a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call() {
         .expect_err("held");
     assert!(held.contains("nothing is sent until they agree"), "{held}");
     assert_eq!(fixture.provider.calls(), 0);
+}
+
+/// A claim says whether the runx that made it links its act's attempts.
+/// One that does and has no link made no attempt, so taken further with
+/// nobody asked its act goes for the first time. One that doesn't shows
+/// nothing by its links: it waits on the person's retry, nothing sent,
+/// whatever this runx keeps for the act.
+#[test]
+fn a_claim_made_without_links_waits_on_its_retry_and_one_with_them_goes() {
+    for links in [false, true] {
+        let mut fixture = Fixture::new(&["channel.post"]);
+        fixture.claim = Some(crate::kernel::link::ClaimId {
+            stream: "run-1".to_owned(),
+            version: 3,
+            links,
+        });
+        fixture.reconciliation = Some(crate::effects::Reconciliation::Evidence);
+        let outcome = fixture.run(
+            "post",
+            &post("hi"),
+            Some(runx_contracts::Actor::person_at_terminal("person".into())),
+        );
+        if links {
+            outcome.expect("its first attempt goes");
+            assert_eq!(fixture.provider.calls(), 1);
+        } else {
+            let held = outcome.expect_err("held");
+            assert!(held.contains("kept no link"), "{held}");
+            assert_eq!(fixture.provider.calls(), 0);
+        }
+    }
 }
 
 /// A key means one intent (D34): the same act, under its caller's request
@@ -4395,6 +4429,7 @@ fn a_writes_own_append_and_its_act_are_each_linked_to_the_runs_claim() -> Result
     let claim = ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
+        links: true,
     };
     fixture.claim = Some(claim.clone());
     let chain = [crate::identity::ChainLink {

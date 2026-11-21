@@ -149,20 +149,33 @@ pub(crate) fn claim_durability(
     workflow_dir: &Path,
     env: &std::collections::BTreeMap<String, String>,
 ) -> crate::kernel::store::Durability {
-    use runx_parser::StepKind;
-    match &step.kind {
-        StepKind::Operation(target)
+    if claim_links(step, workflow_dir, env) {
+        crate::kernel::store::Durability::Ordered
+    } else {
+        crate::kernel::store::Durability::Durable
+    }
+}
+
+/// Whether a claim of `step` links each attempt its act makes to it: an
+/// operation always kept in custody, whose attempt commits its link
+/// (run-across-upgrades.md §3, "The link"). Its claim says so, so a runx
+/// that reads it later never takes a claim made without links as one that
+/// made no attempt.
+pub(crate) fn claim_links(
+    step: &runx_parser::WorkflowStep,
+    workflow_dir: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    matches!(
+        &step.kind,
+        runx_parser::StepKind::Operation(target)
             if crate::kernel::operation::operation_kept_in_custody(
                 target,
                 &step.inputs,
                 env,
                 workflow_dir,
-            ) =>
-        {
-            crate::kernel::store::Durability::Ordered
-        }
-        _ => crate::kernel::store::Durability::Durable,
-    }
+            )
+    )
 }
 
 /// The request a claimed step that never settled waits on, once nothing

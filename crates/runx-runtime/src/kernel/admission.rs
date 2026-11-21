@@ -1056,6 +1056,16 @@ fn linked(
     let entries =
         super::link::entries(custody.store(), claim, role).map_err(|error| state(&error))?;
     let Some(entry) = entries.last() else {
+        // A claim made by a runx that links has no link only when it made no
+        // attempt. One made without linking shows nothing by its links:
+        // taken further with nobody asked, it waits on the person's retry.
+        if !claim.links && reconciliation == Some(crate::effects::Reconciliation::Evidence) {
+            return Err(AdmitError::Held {
+                plan_digest: intent_digest.to_owned(),
+                idempotency_key: String::new(),
+                reason: "the claim was made by a runx that kept no link to its act's attempts, so whether it was sent can't be read: it waits on its retry".to_owned(),
+            });
+        }
         return Ok(());
     };
     let held = |idempotency_key: String, reason: String| AdmitError::Held {

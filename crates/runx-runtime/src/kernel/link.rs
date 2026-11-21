@@ -30,6 +30,10 @@ use super::store::{Append, Expected, KernelStore, KernelStoreError, StreamEvent}
 pub(crate) struct ClaimId {
     pub stream: String,
     pub version: u64,
+    /// Whether the runx that made the claim links each attempt its act makes
+    /// to it, as it says in the claim. A claim that links and has no link
+    /// made no attempt; one made without linking shows nothing by its links.
+    pub links: bool,
 }
 
 /// What an effect under a claim is.

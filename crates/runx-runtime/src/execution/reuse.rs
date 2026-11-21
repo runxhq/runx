@@ -1279,6 +1279,7 @@ mod tests {
             reuse: None,
             reuse_identity: None,
             version: 0,
+            links: false,
         };
         for target in [
             runx_contracts::CallTarget::Skill {

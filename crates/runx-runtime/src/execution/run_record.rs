@@ -377,6 +377,12 @@ enum HoldEvent {
         /// Whether what it leaves is only its package's own store state.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         own_state: bool,
+        /// Whether the runx that claimed it links each attempt its act
+        /// makes to it (run-across-upgrades.md §3): a claim with no link
+        /// then made none, and one made without this never shows by its
+        /// links whether it was sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        links: bool,
     },
 }
 
@@ -611,6 +617,12 @@ enum CallOutcomeEvent {
         /// Whether what it leaves is only its package's own store state.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         own_state: bool,
+        /// Whether the runx that claimed it links each attempt its act
+        /// makes to it (run-across-upgrades.md §3): a claim with no link
+        /// then made none, and one made without this never shows by its
+        /// links whether it was sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        links: bool,
     },
     /// A safe read was claimed and has not settled: a crash that leaves it
     /// so reruns it with nobody asked (D33).
@@ -746,6 +758,9 @@ pub(crate) struct Suspension {
     /// The version its event was committed at on the run's stream: a
     /// claim's id, with the run.
     pub version: u64,
+    /// Whether a claim it holds was made by a runx that links its act's
+    /// attempts to it.
+    pub links: bool,
 }
 
 /// A call an agent made during its turn, as its latest event settled it.
@@ -777,6 +792,9 @@ pub(crate) struct RecordedCall {
     /// The version its latest event was committed at on its step's calls
     /// stream: a claimed call's claim id, with that stream.
     pub version: u64,
+    /// Whether a claim it is was made by a runx that links its act's
+    /// attempts to it.
+    pub links: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -843,6 +861,8 @@ pub(crate) struct CallRecord<'a> {
     pub durability: Durability,
     /// For a claimed call, what its work may leave behind.
     pub effect: Leaves,
+    /// Whether, claimed, its act's attempts are linked to its claim.
+    pub links: bool,
     /// Where what its maker had seen when it made the call may be shared:
     /// what its step was given and had read, and its input.
     pub given: runx_contracts::ArtifactLabels,
@@ -1897,7 +1917,7 @@ impl RunLog {
         retry: &ResolutionRequest,
         answers: &[Answer],
         durability: Durability,
-        leaves: Leaves,
+        (leaves, links): (Leaves, bool),
     ) -> Result<ClaimId, RunRecordError> {
         let (request_id, blob, digest) = request_blob(retry)?;
         let (answers, values) = answer_events(answers)?;
@@ -1910,6 +1930,7 @@ impl RunLog {
             .map(|held| ClaimId {
                 stream: self.0.run_id.clone(),
                 version: held.version,
+                links: held.links,
             });
         let at = *self.version();
         if at == 0 {
@@ -1921,6 +1942,7 @@ impl RunLog {
         let claim = ClaimId {
             stream: self.0.run_id.clone(),
             version: at + 1,
+            links,
         };
         let inherited = match &predecessor {
             Some(predecessor) => crate::kernel::link::inherited(&self.0.store, predecessor, &claim)
@@ -1941,6 +1963,7 @@ impl RunLog {
                     digest,
                     effect: leaves.effect(),
                     own_state: leaves.own_state(),
+                    links,
                 },
                 answers,
             })),
@@ -1953,6 +1976,7 @@ impl RunLog {
         Ok(ClaimId {
             stream: claim.stream,
             version: committed,
+            links,
         })
     }
 
@@ -2164,6 +2188,7 @@ impl RunLog {
                     digest: retry.digest.clone(),
                     effect: call.effect.effect(),
                     own_state: call.effect.own_state(),
+                    links: call.links,
                 };
                 blobs.push(request);
                 outcome
@@ -2258,7 +2283,7 @@ impl RunLog {
                         recorded.index == call.index
                             && matches!(recorded.outcome, CallOutcome::Claimed(_))
                     })
-                    .map(|recorded| recorded.version)
+                    .map(|recorded| (recorded.version, recorded.links))
             })?
         } else {
             None
@@ -2275,10 +2300,17 @@ impl RunLog {
 
     /// The id of the claim the call event of `step_id`'s `attempt` committed
     /// at `version` made.
-    pub(crate) fn call_claim(&self, step_id: &str, attempt: u32, version: u64) -> ClaimId {
+    pub(crate) fn call_claim(
+        &self,
+        step_id: &str,
+        attempt: u32,
+        version: u64,
+        links: bool,
+    ) -> ClaimId {
         ClaimId {
             stream: calls_key(&self.0.run_id, step_id, attempt),
             version,
+            links,
         }
     }
 
@@ -2497,7 +2529,7 @@ impl RunLog {
         run_event: Option<RunEvent>,
         also: Vec<Append>,
         durability: Durability,
-        inherits: Option<u64>,
+        inherits: Option<(u64, bool)>,
     ) -> Result<u64, RunRecordError> {
         let key = calls_key(&self.0.run_id, step_id, attempt);
         let step = (step_id.to_owned(), attempt);
@@ -2515,15 +2547,18 @@ impl RunLog {
             version => Expected::Version(version),
         };
         let inherited = match inherits {
-            Some(predecessor) => crate::kernel::link::inherited(
+            Some((predecessor, links)) => crate::kernel::link::inherited(
                 &self.0.store,
                 &ClaimId {
                     stream: key.clone(),
                     version: predecessor,
+                    links,
                 },
+                // Only the claims' places name their links.
                 &ClaimId {
                     stream: key.clone(),
                     version: stream_version + 1,
+                    links,
                 },
             )
             .map_err(|error| RunRecordError::Invalid {
@@ -2903,6 +2938,7 @@ impl RunRecord {
             }
             RunEvent::Suspended(suspended) => {
                 record.consume(store, &suspended.answers)?;
+                let links = matches!(suspended.hold, HoldEvent::Claimed { links: true, .. });
                 let hold = match suspended.hold {
                     HoldEvent::Request {
                         request_id,
@@ -2949,6 +2985,7 @@ impl RunRecord {
                     attempt: suspended.attempt,
                     hold,
                     version,
+                    links,
                 });
             }
             RunEvent::Consumed(consumed) => record.consume(store, &consumed.answers)?,
@@ -3020,8 +3057,10 @@ fn recorded_call(
     order: u64,
     version: u64,
 ) -> Result<RecordedCall, RunRecordError> {
+    let links = matches!(&call.outcome, CallOutcomeEvent::Claimed { links: true, .. });
     Ok(RecordedCall {
         version,
+        links,
         order,
         outcome: call_outcome(store, &call)?,
         input: store.blob_json(&call.input)?,
