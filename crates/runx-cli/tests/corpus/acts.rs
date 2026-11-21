@@ -234,7 +234,9 @@ impl Act {
     /// - claimed: the claim says its kind links, and it holds no attempt, so
     ///   it's sent for the first time;
     /// - attempted, found by key: nothing is found, so it waits on the
-    ///   person's retry, their word that it didn't take effect, and it's sent;
+    ///   person's retry, their word that it didn't take effect, which proves
+    ///   nothing at the provider: it's looked up again, and sent only when
+    ///   it still isn't there;
     /// - attempted, resent under key: nothing settles it with nobody asked,
     ///   so it waits, sending nothing, and their retry sends it;
     /// - accepted, found by key: what the provider holds under the key is its
@@ -246,7 +248,7 @@ impl Act {
     /// A claim whose link is lost joins the attempt custody holds, and goes
     /// as that attempt would; a retry stopped before its attempt keeps the
     /// uncertainty its claim carries, looked up again before the person's
-    /// next retry.
+    /// next retry, and again once that retry says it didn't take effect.
     ///
     /// An own append in flight is settled by the store, by its key, with
     /// nobody asked, before its write goes: the write is sent for the first
@@ -256,7 +258,7 @@ impl Act {
             return &["perform", "readback"];
         }
         if self.case == Case::RetryStopped {
-            return &["lookup", "lookup", "perform", "readback"];
+            return &["lookup", "lookup", "lookup", "perform", "readback"];
         }
         // A refusal custody proved settles the act, and a missing attempt
         // stops everything: neither sends again.
@@ -268,7 +270,9 @@ impl Act {
         }
         match (self.provider, self.moment) {
             (_, Moment::Claimed | Moment::Acknowledged) => &["perform", "readback"],
-            (Provider::FoundByKey, Moment::Attempted) => &["lookup", "perform", "readback"],
+            (Provider::FoundByKey, Moment::Attempted) => {
+                &["lookup", "lookup", "perform", "readback"]
+            }
             (Provider::FoundByKey, Moment::Accepted) => &["perform", "lookup", "readback"],
             (Provider::ResentUnderKey, Moment::Attempted) => &["perform", "readback"],
             (Provider::ResentUnderKey, Moment::Accepted) => &["perform", "perform", "readback"],

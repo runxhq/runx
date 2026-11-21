@@ -164,6 +164,10 @@ pub(crate) struct Recovery {
     pub resend_safe: bool,
     /// Whether the implementation finds a write by the key it was sent with.
     pub finds_by_key: bool,
+    /// A person's retry settled the act's earlier attempt `untaken`, which
+    /// proves nothing at the provider: a write it can find by its key is
+    /// looked for before it's sent again, and sent only when it isn't there.
+    pub untaken: bool,
     /// A missing response may leave a provider charge even for a read.
     pub may_charge: bool,
 }
@@ -393,9 +397,9 @@ fn once(
     let mut evidence = Vec::new();
     let earlier = match (
         &recovery.acknowledged,
-        mutation && recovery.unacknowledged && recovery.finds_by_key,
+        mutation && recovery.finds_by_key && (recovery.unacknowledged || recovery.untaken),
     ) {
-        (None, true) => found_by_key(driver, recovery.resend_safe)?,
+        (None, true) => found_by_key(driver, recovery.resend_safe || recovery.untaken)?,
         _ => None,
     };
     let write = match (recovery.acknowledged, earlier) {
@@ -499,8 +503,9 @@ fn once(
 /// The write an earlier attempt may have made, read back by its key. Found,
 /// what the provider holds is the acknowledgement the attempt never recorded.
 /// Absent, the act is sent again only where `resend_safe`: the provider
-/// dedupes by key and someone asked for it to go on; otherwise it holds, as
-/// one still in flight would read absent too. Unanswered, it holds.
+/// dedupes by key and someone asked for it to go on, or a person's retry
+/// said the earlier attempt didn't take effect; otherwise it holds, as one
+/// still in flight would read absent too. Unanswered, it holds.
 fn found_by_key(driver: &dyn Driver, resend_safe: bool) -> Result<Option<JsonValue>, Failure> {
     match driver.lookup() {
         Ok(Some(found)) => Ok(Some(found.value)),
@@ -1150,6 +1155,7 @@ mod tests {
                     unacknowledged,
                     resend_safe,
                     finds_by_key: true,
+                    untaken: false,
                     may_charge: false,
                 },
                 &mut |acknowledgement| {
@@ -1250,6 +1256,7 @@ mod tests {
                 acknowledged: None,
                 unacknowledged: false,
                 finds_by_key: false,
+                untaken: false,
                 resend_safe: false,
                 may_charge: false,
             },
@@ -1285,6 +1292,7 @@ mod tests {
                     acknowledged: Some(recorded),
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1316,6 +1324,7 @@ mod tests {
                     acknowledged: None,
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1332,6 +1341,7 @@ mod tests {
                     acknowledged: None,
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1348,6 +1358,7 @@ mod tests {
                     acknowledged: None,
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: true,
                 },
@@ -1381,6 +1392,7 @@ mod tests {
                         acknowledged: None,
                         unacknowledged: false,
                         finds_by_key: false,
+                        untaken: false,
                         resend_safe: false,
                         may_charge,
                     },
@@ -1598,6 +1610,7 @@ mod tests {
                     acknowledged: None,
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1714,6 +1727,7 @@ mod tests {
                     acknowledged: None,
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1757,6 +1771,7 @@ mod tests {
                     }),
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1781,6 +1796,7 @@ mod tests {
                     }),
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: true,
                     may_charge: false,
                 },
@@ -1811,6 +1827,7 @@ mod tests {
                     acknowledged: None,
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },
@@ -1856,6 +1873,7 @@ mod tests {
                     }),
                     unacknowledged: false,
                     finds_by_key: false,
+                    untaken: false,
                     resend_safe: false,
                     may_charge: false,
                 },

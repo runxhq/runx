@@ -260,7 +260,14 @@ pub(crate) struct Custody {
     pub done: Option<Done>,
     pub sequence: u64,
     pub head: u64,
+    /// The act's last sequence settled `untaken`: a person's retry said its
+    /// attempt didn't take effect, which proves nothing at the provider.
+    pub untaken: bool,
 }
+
+/// The code an attempt settles rejected with when a person's retry says it
+/// didn't take effect.
+pub(crate) const UNTAKEN: &str = "untaken";
 
 /// An act its last sequence finalized: the receipt that sealed it, the
 /// intent it was done with, and what its provider answered, which a call of
@@ -340,15 +347,19 @@ impl EffectCustody {
         });
         if settled {
             let head = latest.as_ref().map_or(0, |last| last.version);
-            let done = match latest.map(|last| last.event) {
-                Some(EffectEvent::Finalized { receipt_id }) => Some(self.done(receipt_id)?),
-                _ => None,
+            let (done, untaken) = match latest.map(|last| last.event) {
+                Some(EffectEvent::Finalized { receipt_id }) => {
+                    (Some(self.done(receipt_id)?), false)
+                }
+                Some(EffectEvent::Rejected { code }) => (None, code == UNTAKEN),
+                _ => (None, false),
             };
             return Ok(Custody {
                 pending: None,
                 done,
                 sequence: head,
                 head,
+                untaken,
             });
         }
         let mut sequence = 0;
@@ -413,6 +424,7 @@ impl EffectCustody {
             done: None,
             sequence,
             head,
+            untaken: false,
         })
     }
 

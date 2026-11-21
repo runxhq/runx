@@ -913,6 +913,7 @@ impl RuntimeEffect for OperationEffect {
             unacknowledged: false,
             resend_safe: true,
             finds_by_key: false,
+            untaken: false,
             may_charge: false,
         };
         let Implementation::Store(_) = implementation else {
@@ -2037,6 +2038,7 @@ fn dispatch(
                 || !(unacknowledged
                     && context.reconciliation == Some(crate::effects::Reconciliation::Evidence))),
         finds_by_key: operation.finds_by_key(),
+        untaken: context.admitted.untaken,
         may_charge: operation.is_metered(),
     };
     let mut record = |acknowledgement: &Acknowledgement| {

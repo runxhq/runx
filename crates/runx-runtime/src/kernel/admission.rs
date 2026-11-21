@@ -33,7 +33,7 @@ use runx_parser::{ConnectorRequirement, OperationStepTarget};
 use super::authority::RunAuthority;
 use super::capability::{self, Capability, CapabilityRequest};
 use super::connectors::{ConnectorScope, LoadedConnector};
-use super::custody::{Done, EffectCustody, Followed, Pending, Settled};
+use super::custody::{Done, EffectCustody, Followed, Pending, Settled, UNTAKEN};
 use super::instances::Instances;
 use super::link::{ClaimId, Role};
 use super::operation::call::{ApprovalText, OperationCall};
@@ -135,6 +135,9 @@ pub(crate) struct Admitted {
     /// The custody version the attempt's sequence opens from, or the
     /// unsettled attempt it recovers opened from.
     pub custody_sequence: u64,
+    /// The act's last sequence settled `untaken`, on a person's word alone:
+    /// what its attempt did at the provider is still unknown.
+    pub untaken: bool,
     pub usage_covers: Vec<UseCover>,
     /// What the call spends against its run's money limit.
     pub spend: Option<Spending>,
@@ -755,7 +758,7 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
         )?),
         (custody, _) => custody,
     };
-    let (pending, done, use_key, custody_head, custody_sequence) = match &custody {
+    let (pending, done, use_key, custody_head, custody_sequence, untaken) = match &custody {
         Some(custody) => {
             let mut stands = custody.custody().map_err(|error| state(&error))?;
             if let Some(pending) = stands.pending.clone() {
@@ -833,9 +836,10 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
                 Some(use_key),
                 stands.head,
                 stands.sequence,
+                stands.untaken,
             )
         }
-        None => (None, None, None, 0, 0),
+        None => (None, None, None, 0, 0, false),
     };
     let mut usage_covers = Vec::new();
     if done.is_none()
@@ -1021,6 +1025,7 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
         done,
         custody_head,
         custody_sequence,
+        untaken,
         usage_covers,
         spend,
         use_key,
@@ -1032,10 +1037,6 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
         clock: evaluation.clock.clone(),
     })
 }
-
-/// The code an attempt settles rejected with when a person's retry says it
-/// didn't take effect.
-const UNTAKEN: &str = "untaken";
 
 /// The attempt `claim`'s link for `role` names last, as custody holds it:
 /// custody opened by the key the link recorded, never by the one this runx
