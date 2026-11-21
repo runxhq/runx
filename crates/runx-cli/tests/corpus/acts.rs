@@ -1,10 +1,13 @@
 //! The stored runs whose act was in flight when runx stopped
 //! (run-across-upgrades §3, "The exception lifts"). Each was taken by one
 //! build, killed at one uncertain moment of one act, staged and verified
-//! before it was kept, and every later build resumes it. What reached the
-//! provider is checked request by request, as the provider logged each one,
-//! never by what it deduplicated: an act sent twice under one key is two
-//! requests, however many entries the provider keeps.
+//! before it was kept. A build that didn't take it holds it on the one that
+//! did, as a run with an act in flight is held until stored runs lift the
+//! exception; and each act is taken again fresh by this build and resumed,
+//! so every build is checked on the whole recovery (§2's second check). What
+//! reached the provider is checked request by request, as the provider logged
+//! each one, never by what it deduplicated: an act sent twice under one key
+//! is two requests, however many entries the provider keeps.
 
 use std::fs;
 use std::path::Path;
@@ -195,14 +198,26 @@ impl Act {
     }
 }
 
-/// Every act stored in flight, resumed by this build, settles once, with
-/// the provider asked exactly what the contract says, and its store and
-/// receipts verifying.
+/// Every act in flight, resumed by the build that stopped it, settles once,
+/// with the provider asked exactly what the contract says, and its store and
+/// receipts verifying: each stored act where this build took it, and each
+/// taken again fresh by this build. A stored act a build didn't take stays
+/// on the one that did, as a run with an act in flight does until stored
+/// runs lift the exception (Kam's decision of 20 November): its restart is
+/// refused, and nothing more reaches the provider.
 #[test]
 fn every_act_stored_in_flight_reaches_its_provider_as_it_should_and_settles_once() -> TestResult {
+    let builds = (this_build(false)?, this_build(true)?);
     // Each act is its own case: one that fails doesn't hide what the others do.
     let mut failed = Vec::new();
     for act in &acts() {
+        let fresh = temp_root(&format!("runx-corpus-fresh-{}", act.name()));
+        if let Err(error) = taken(act, &fresh).and_then(|()| resumed(act, &fresh, &builds)) {
+            failed.push(format!(
+                "the act {} taken by this build: {error}",
+                act.name()
+            ));
+        }
         let stored = corpus().join(act.name());
         assert!(
             stored.is_dir(),
@@ -213,7 +228,7 @@ fn every_act_stored_in_flight_reaches_its_provider_as_it_should_and_settles_once
         let root = temp_root(&format!("runx-corpus-{}", act.name()));
         copy_dir(&stored, &root)?;
         keyed_home(&root)?;
-        if let Err(error) = resumed(act, &root) {
+        if let Err(error) = resumed(act, &root, &builds) {
             failed.push(format!("the stored act {}: {error}", act.name()));
         }
     }
@@ -237,21 +252,28 @@ fn take() -> TestResult {
             continue;
         }
         let root = temp_root(&format!("runx-corpus-take-{}", act.name()));
-        workspace(&root)?;
-        keyed_home(&root)?;
-        let killed = ledger_runx(&root)
-            .args(start(act))
-            .env("RUNX_CRASH_AT", act.crash())
-            .output()?;
-        crate::crash_points::crashed(&killed);
-        staged(act, &root)
-            .map_err(|error| format!("{} didn't stop where it should: {error}", act.name()))?;
+        taken(act, &root)?;
         // The home's key is the corpus's, written again where it's resumed.
         fs::remove_dir_all(root.join("home/keys"))?;
         checkpoint(&root)?;
         copy_dir(&root, &at)?;
     }
     Ok(())
+}
+
+/// The act's workspace made at `root`, its run stopped at its moment by
+/// this build, and what that left verified.
+fn taken(act: &Act, root: &Path) -> TestResult {
+    workspace(root)?;
+    keyed_home(root)?;
+    crate::crash_points::crashed(
+        &ledger_runx(root)
+            .args(start(act))
+            .env("RUNX_CRASH_AT", act.crash())
+            .output()?,
+    );
+    staged(act, root)
+        .map_err(|error| format!("{} didn't stop where it should: {error}", act.name()).into())
 }
 
 /// What the take left, before it's kept: a store whose every chain and blob
@@ -326,9 +348,23 @@ fn staged(act: &Act, root: &Path) -> TestResult {
 /// starts it, and answered with the person's retry where it waits on one.
 /// It settles once, the provider asked exactly what [`Act::asked`] says,
 /// under the key its attempt recorded, and keeping one entry.
-fn resumed(act: &Act, root: &Path) -> TestResult {
+fn resumed(act: &Act, root: &Path, builds: &(Value, Value)) -> TestResult {
     store_verifies(root).map_err(|error| format!("as stored: {error}"))?;
     let run = act.run_id();
+    let started = events(root)?
+        .into_iter()
+        .find(|event| event.stream == "run" && event.key == run && event.event_type == "started")
+        .ok_or("the run never started")?
+        .data["implementation"]
+        .clone();
+    let this = if started.get("worker").is_some() {
+        &builds.1
+    } else {
+        &builds.0
+    };
+    if started != *this {
+        return kept_on_its_build(act, root);
+    }
     let again = output(ledger_runx(root).args(start(act)))?;
     let ended = if act.waits_on_retry() {
         if again["status"] == "sealed" {
@@ -396,6 +432,59 @@ fn resumed(act: &Act, root: &Path) -> TestResult {
     }
     store_verifies(root).map_err(|error| format!("as resumed: {error}"))?;
     receipts_verify(root, &run)
+}
+
+/// Under a build other than the one that took it: the act stays on that
+/// build, its restart refused for its act in flight, nothing more reaching
+/// the provider, and its store as sound as it was.
+fn kept_on_its_build(act: &Act, root: &Path) -> TestResult {
+    let refused = output(ledger_runx(root).args(start(act)))?.to_string();
+    if !refused.contains("an act of its was under way")
+        && !refused.contains(
+            "a run with an act in flight resumes only under the implementation that started it",
+        )
+    {
+        return Err(format!("another build took it further: {refused}").into());
+    }
+    let asked = requests(root)?;
+    let phases = asked
+        .iter()
+        .map(|request| request.phase.as_str())
+        .collect::<Vec<_>>();
+    if phases != act.asked_before() {
+        return Err(format!("another build asked the provider {phases:?}").into());
+    }
+    store_verifies(root)
+}
+
+/// The implementation a run of the corpus's workspace starts on with this
+/// build, `worker` saying whether its method runs JavaScript: a fresh run's,
+/// in a scratch workspace, of the poster's fixed step or the scripter's
+/// script.
+fn this_build(worker: bool) -> TestResult<Value> {
+    let root = temp_root("runx-corpus-this-build");
+    workspace(&root)?;
+    keyed_home(&root)?;
+    let method = if worker {
+        "skills/scripter#post"
+    } else {
+        "skills/poster#post"
+    };
+    output(ledger_runx(&root).args([
+        "skill",
+        method,
+        "-i",
+        "value=stored",
+        "--run-id",
+        "run_this_build",
+        "--json",
+    ]))?;
+    let read = output(ledger_runx(&root).args(["history", "run_this_build", "--json"]))?;
+    let implementation = read["events"][0]["event"]["implementation"].clone();
+    if implementation.is_null() {
+        return Err(format!("a fresh run says no implementation: {read}").into());
+    }
+    Ok(implementation)
 }
 
 /// Answer `{"retry": true}` to every retry run `run` waits on, as the person
