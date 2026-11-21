@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::support::{copy_dir, temp_root, unsigned_runx_command_at};
 
 mod acts;
+mod purchases;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

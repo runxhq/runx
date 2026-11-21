@@ -1,0 +1,12 @@
+minimum_runx: 0.12.0
+methods:
+  default:
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance, x402]
+    steps:
+      - id: default
+        agent: echo
+        outputs:
+          result: {type: object}

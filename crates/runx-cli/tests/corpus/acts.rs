@@ -825,7 +825,7 @@ fn kept_on_its_build(act: &Act, root: &Path) -> TestResult {
 /// build, `worker` saying whether its method runs JavaScript: a fresh run's,
 /// in a scratch workspace, of the poster's fixed step or the scripter's
 /// script.
-fn this_build(worker: bool) -> TestResult<Value> {
+pub(super) fn this_build(worker: bool) -> TestResult<Value> {
     let root = temp_root("runx-corpus-this-build");
     workspace(&root)?;
     keyed_home(&root)?;
@@ -1264,7 +1264,7 @@ fn claim(act: &Act, events: &[Event]) -> TestResult<(String, u64)> {
 /// The one act custody holds under `role` for the run's claims, as their
 /// link entries name it: each attempt's own entry, and those a retry's claim
 /// carries.
-fn linked(events: &[Event], role: &str) -> TestResult<String> {
+pub(super) fn linked(events: &[Event], role: &str) -> TestResult<String> {
     let mut named = std::collections::BTreeSet::new();
     for link in of(events, "claim_link") {
         if link.data["role"] != role {
@@ -1301,16 +1301,16 @@ fn one_act(effects: &[&Event]) -> TestResult<String> {
 }
 
 /// One event of the store.
-struct Event {
-    stream: String,
-    key: String,
-    version: u64,
-    event_type: String,
-    data: Value,
+pub(super) struct Event {
+    pub(super) stream: String,
+    pub(super) key: String,
+    pub(super) version: u64,
+    pub(super) event_type: String,
+    pub(super) data: Value,
 }
 
 /// Every event of the store at `root`, in the order it was committed.
-fn events(root: &Path) -> TestResult<Vec<Event>> {
+pub(super) fn events(root: &Path) -> TestResult<Vec<Event>> {
     let store = rusqlite::Connection::open(root.join(".runx/kernel-v2.sqlite"))?;
     let mut rows = store.prepare(
         "SELECT stream, key, version, event_type, data FROM kernel_events ORDER BY sequence",
@@ -1341,7 +1341,7 @@ fn events(root: &Path) -> TestResult<Vec<Event>> {
 }
 
 /// The events of the store's streams of `kind`.
-fn of<'a>(events: &'a [Event], kind: &str) -> Vec<&'a Event> {
+pub(super) fn of<'a>(events: &'a [Event], kind: &str) -> Vec<&'a Event> {
     events.iter().filter(|event| event.stream == kind).collect()
 }
 
@@ -1399,7 +1399,7 @@ fn start_rest(act: &Act) -> Vec<String> {
 }
 
 /// What a `runx` command printed, as JSON.
-fn output(command: &mut std::process::Command) -> TestResult<Value> {
+pub(super) fn output(command: &mut std::process::Command) -> TestResult<Value> {
     let ran = command.output()?;
     Ok(serde_json::from_slice(&ran.stdout).map_err(|error| {
         format!(
@@ -1417,7 +1417,7 @@ fn output(command: &mut std::process::Command) -> TestResult<Value> {
 const HOME_KEY: &str = "Q0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0M";
 
 /// The home at `root` holding [`HOME_KEY`], the person's own as runx keeps it.
-fn keyed_home(root: &Path) -> TestResult {
+pub(super) fn keyed_home(root: &Path) -> TestResult {
     let keys = root.join("home/keys");
     fs::create_dir_all(&keys)?;
     fs::write(keys.join("local-config-secret"), HOME_KEY)?;

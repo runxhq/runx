@@ -1,0 +1,11 @@
+{
+  "purchases": {
+    "paid_1": {
+      "body": "{\"inputs\":{},\"method\":\"default\",\"version\":\"1.0.0\"}",
+      "paid_by": null
+    }
+  },
+  "quotes": {
+    "sha256:f579ed3da274b8dc5a90ec197a7efce2b28e77719312d32c9e6fe43738921ba0": "paid_1"
+  }
+}

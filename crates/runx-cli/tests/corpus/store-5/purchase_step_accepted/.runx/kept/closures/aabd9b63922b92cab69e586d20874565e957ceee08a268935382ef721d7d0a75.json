@@ -1,0 +1,30 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/buyer",
+  "packages": [
+    {
+      "directory": ".runx/added-skills/acme/echo/1.0.0",
+      "package_root": ".runx/added-skills/acme/echo/1.0.0",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:85806afcb94f7c1775e2ecb8da8e09d2f0bbab76713460b3a8e57cecc9e7b7ae",
+      "files": {
+        "SKILL.md": "7edffe6c28c116c784d8267c123825bc439f908da2f0fff233b0b1481e1c9cf0",
+        "run.yaml": "33406d9d5b77a497c58a57673ef7801d2eaf40aa5ccec595fc816a60d2f4d17a"
+      },
+      "symlinks": [],
+      "signature": "6551b1509b1dbbc1929322d725d43b45ebf30b160bb31b3a2004295fb676b64f"
+    },
+    {
+      "directory": "skills/buyer",
+      "package_root": "skills/buyer",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:532feaa5038e3c811ba2eb70d5c9313e9370fa683c07e96d7adabc8a8c26c583",
+      "files": {
+        "SKILL.md": "d1275e70cdce815dc48ad3d53c61a4a0a732a1fcc791d89c38c154898199c760",
+        "run.yaml": "96c2cc348707ecc70aabbd97e50fcc66569e436b1e4a8ed8aaddf760ac1dd5f4"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

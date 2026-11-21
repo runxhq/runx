@@ -1,0 +1,21 @@
+{
+  "schema": "runx.registry.tier_statement.v1",
+  "subject": {
+    "kind": "skill",
+    "name": "acme/echo"
+  },
+  "version": "1.0.0",
+  "content_digest": "sha256:4efa37a9177ca0ce5e58fbb2cd67f3fd90f47230461606e56981ff79195bf3cf",
+  "publisher": "acme",
+  "tier": "community",
+  "issued_at": "2026-11-01T00:00:00Z",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "signer": {
+    "id": "runx-registry-fixture",
+    "key_id": "runx-registry-fixture-key"
+  },
+  "signature": {
+    "alg": "ed25519",
+    "value": "base64:zEW5c6jJEOFp53uHJ_LnOKwvGyBnUFfcIDjH2PUEtRjVqZEkRPkuYWVjwJzgL7wiVAv50aXM66PXZ4yNOlSNCQ"
+  }
+}

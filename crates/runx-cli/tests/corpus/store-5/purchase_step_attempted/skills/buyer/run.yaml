@@ -1,0 +1,8 @@
+minimum_runx: 0.12.0
+methods:
+  buy:
+    steps:
+      - id: buy
+        skill: registry:acme/echo@1.0.0#default
+        outputs:
+          result: {type: object}

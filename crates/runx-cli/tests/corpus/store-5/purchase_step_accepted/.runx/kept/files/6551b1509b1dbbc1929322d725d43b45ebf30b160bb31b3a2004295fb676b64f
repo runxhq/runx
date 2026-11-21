@@ -1,0 +1,17 @@
+{
+  "schema": "runx.registry.signed_manifest.v1",
+  "subject": {
+    "kind": "skill",
+    "name": "acme/echo"
+  },
+  "version": "1.0.0",
+  "content_digest": "sha256:4efa37a9177ca0ce5e58fbb2cd67f3fd90f47230461606e56981ff79195bf3cf",
+  "signer": {
+    "id": "runx-registry-fixture",
+    "key_id": "runx-registry-fixture-key"
+  },
+  "signature": {
+    "alg": "ed25519",
+    "value": "base64:3OTVqgpDznaG2st-rs0qfwJlVGc5v2Znpx9pWS6DmFU4x4DUScdCs8zmXFew7D8CiE3CT-E9HM6O6PFjmSbpCg"
+  }
+}

@@ -1,0 +1,7 @@
+GET	/v1/me		
+POST	/v1/skills/acme/echo/run	sha256:292e738383c767f0d5758bdb8886b249d308bdd13ae3af6f00fc9dd4bd233307	{"inputs":{},"method":"default","version":"1.0.0"}
+GET	/v1/purchases/paid_1		
+GET	/v1/me		
+POST	/v1/skills/acme/echo/run	sha256:292e738383c767f0d5758bdb8886b249d308bdd13ae3af6f00fc9dd4bd233307	{"inputs":{},"method":"default","version":"1.0.0"}
+GET	/v1/purchases/paid_1		
+POST	/v1/skills/acme/echo/run	sha256:e7642b05d1f69a10129275499c086d5ed41253fe254982d7cccaee1a9c7cf961	{"account_payment":{"method":"balance","purchase_id":"paid_1"},"inputs":{},"method":"default","version":"1.0.0"}
