@@ -529,6 +529,12 @@ impl WorkflowExecution {
         // when that settles nothing, a person answers: `{"retry": true}` runs
         // it again on their word, which its new claim consumes, and
         // `{"retry": false}` leaves it failed, its act as custody holds it.
+        // A skill step that reaches a method the registry sells buys it, and
+        // is claimed and reconciled as an act, before anything is quoted.
+        let paid = matches!(
+            &loaded_skill,
+            Ok(Some(skill)) if super::step_handlers::paid_method(context.step, skill).is_some()
+        );
         let mut reconciliation = None;
         // The claim the step stood on, which recovery with nobody asked
         // takes further under its own link.
@@ -555,7 +561,7 @@ impl WorkflowExecution {
                         crate::execution::run_record::RETRY_DECLINED.to_owned(),
                     ));
                 }
-                None if matches!(context.step.kind, StepKind::Operation(_)) => {
+                None if matches!(context.step.kind, StepKind::Operation(_)) || paid => {
                     reconciliation = Some(crate::effects::Reconciliation::Evidence);
                 }
                 Some(None) | None => {
@@ -591,7 +597,7 @@ impl WorkflowExecution {
             &mut answering,
         );
         let (workflow_dir, env) = (context.workflow_dir, &context.runtime.options.env);
-        let reaches = floor.is_ok() && super::reaches_world(&context.step.kind);
+        let reaches = floor.is_ok() && (super::reaches_world(&context.step.kind) || paid);
         let leaves = super::leaves(context.step, workflow_dir, env);
         let reads = reaches && !leaves.effect();
         // A safe read isn't claimed: a crash that leaves it unsettled runs it
@@ -606,6 +612,9 @@ impl WorkflowExecution {
                 let mut claim = stood_on.filter(|_| reconciling);
                 if claimed && !reconciling {
                     let retry = log.address(&format!("{}/retry", context.plan.step_id));
+                    // A purchase links its attempt to its claim, as an
+                    // operation kept in custody does.
+                    let links = paid || super::claim_links(context.step, workflow_dir, env);
                     claim = Some(log.record_claim(
                         context.plan.step_id,
                         context.plan.attempt,
@@ -615,8 +624,8 @@ impl WorkflowExecution {
                             super::resend_of(context.step, workflow_dir, env),
                         ),
                         &std::mem::take(&mut answering.answers),
-                        super::claim_durability(context.step, workflow_dir, env),
-                        (leaves, super::claim_links(context.step, workflow_dir, env)),
+                        super::claim_durability(links),
+                        (leaves, links),
                     )?);
                     if leaves.effect() {
                         crate::interrupt::note_effect();

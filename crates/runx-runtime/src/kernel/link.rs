@@ -45,15 +45,19 @@ pub(crate) enum Role {
     /// The append to its package's own store a write makes before its act,
     /// recording the decision it carries out (`operation/claim.rs`).
     Append,
+    /// A paid method's purchase, which the claim's call buys in place of
+    /// running it (`kernel/purchase.rs`).
+    Purchase,
 }
 
 impl Role {
-    const ALL: [Self; 2] = [Self::Act, Self::Append];
+    const ALL: [Self; 3] = [Self::Act, Self::Append, Self::Purchase];
 
     fn name(self) -> &'static str {
         match self {
             Self::Act => "act",
             Self::Append => "append",
+            Self::Purchase => "purchase",
         }
     }
 }

@@ -1213,13 +1213,15 @@ where
         mut host: AnsweringHost<'_>,
         call: &RecordedCall,
     ) -> Result<Option<TurnCallResult>, RuntimeError> {
-        if !matches!(call.target, CallTarget::Operation { .. }) {
-            return Ok(None);
-        }
         let made = Made::of(call);
         let Ok(step) = self.call_step(made.index, &made.target, &made.input, &made.context) else {
             return Ok(None);
         };
+        if !matches!(call.target, CallTarget::Operation { .. })
+            && !self.buys(&step, &made.target)?
+        {
+            return Ok(None);
+        }
         // It's taken further under the claim it was recorded with.
         let claim = self.scope.runtime.options.run.call_claim(
             self.scope.step_id,
@@ -1972,6 +1974,34 @@ where
             .address(&call_step_id(self.scope.step_id, index))
     }
 
+    /// Whether `call` of `target` buys a method the registry sells, which
+    /// runs no child and is never answered by reuse: it's claimed as an act,
+    /// before anything is quoted.
+    fn buys(&self, call: &CallStep, target: &CallTarget) -> Result<bool, RuntimeError> {
+        let CallTarget::Skill { bound, .. } = target else {
+            return Ok(false);
+        };
+        let skill = match bound {
+            Some(bound) => self.scope.bound_skill(&call.step, bound)?,
+            None => load_step_skill(
+                self.scope.workflow_dir,
+                &call.step,
+                StepSkillLoadOptions::of_run(&self.scope.runtime.options),
+            )?,
+        };
+        Ok(super::step_handlers::paid_method(&call.step, &skill).is_some())
+    }
+
+    /// Whether a claim of `call` of `target` links its act's attempts to it:
+    /// an operation kept in custody, or a purchase.
+    fn links(&self, call: &CallStep, target: &CallTarget) -> Result<bool, RuntimeError> {
+        Ok(super::claim_links(
+            &call.step,
+            self.scope.workflow_dir,
+            &self.scope.runtime.options.env,
+        ) || self.buys(call, target)?)
+    }
+
     /// What a skill call that asked to reuse a result, as `asked`, is
     /// answered: its decision, the identity its child is indexed under, and
     /// on a hit the source it settles with.
@@ -2164,10 +2194,13 @@ where
             standing: admitted.standing().cloned(),
             ..made
         };
+        // A skill call that reaches a method the registry sells buys it: it's
+        // claimed as an act, never run as a child or answered by reuse.
+        let buys = self.buys(&call, &made.target)?;
         // A skill call that asks to reuse a result looks for its source now,
         // so its claim records what it was answered (reuse, D32).
         let (made, reused) = match made.reuse.take() {
-            Some(asked) if matches!(made.target, CallTarget::Skill { .. }) => {
+            Some(asked) if !buys && matches!(made.target, CallTarget::Skill { .. }) => {
                 let decided = self.reuse_candidate(&call, &made.target, &asked)?;
                 let made = Made {
                     reuse: Some(runx_contracts::RunCallReuse {
@@ -2194,7 +2227,9 @@ where
             // A script stands executing while it runs: every call it makes is
             // recorded under it, so a crash runs it again with nobody asked.
             CallTarget::Script => CallOutcome::Executing,
-            _ if super::reaches_world(&call.step.kind) => self.claim(made.index, &call.step)?,
+            _ if super::reaches_world(&call.step.kind) || buys => {
+                self.claim(made.index, &call.step)?
+            }
             CallTarget::Skill { .. } if call.reused.is_none() => {
                 CallOutcome::Child(self.scope.runtime.options.run.child_id(&call.step.id))
             }
@@ -2590,7 +2625,7 @@ where
                 let (dir, env) = (self.scope.workflow_dir, &self.scope.runtime.options.env);
                 (
                     super::leaves(&call.step, dir, env),
-                    super::claim_links(&call.step, dir, env),
+                    self.links(&call, &made.target)?,
                 )
             }
             _ => (crate::execution::run_record::Leaves::Nothing, false),
@@ -2735,9 +2770,9 @@ where
         match outcome {
             CallOutcome::Claimed(_) => self
                 .call_step(made.index, &made.target, &made.input, &made.context)
-                .map_or(Durability::Durable, |call| {
-                    super::claim_durability(&call.step, self.scope.workflow_dir, &options.env)
-                }),
+                .ok()
+                .and_then(|call| self.links(&call, &made.target).ok())
+                .map_or(Durability::Durable, super::claim_durability),
             CallOutcome::Executing | CallOutcome::Child(_) => Durability::Ordered,
             _ if self.maker == Maker::Agent && self.scope.answers_each_call => Durability::Durable,
             CallOutcome::Pending(_) if self.turn.is_some() && options.run.depth() == 0 => {

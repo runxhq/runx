@@ -175,6 +175,9 @@ struct StepHandlerCtx<'a, A> {
     given: ArtifactLabels,
     reused: Option<crate::execution::reuse::Source>,
     script: Option<&'a super::turn::TurnScript>,
+    /// The run's claim the step reaches the world under: a purchase's is the
+    /// claim its attempt links to.
+    claim: Option<crate::execution::run_record::ClaimId>,
 }
 
 struct RegularSkillSeal<'a, A> {
@@ -342,6 +345,7 @@ where
         given,
         reused,
         script,
+        claim,
     })?;
     drop(place);
     // What the step made is labelled by everything it was given, everything
@@ -371,14 +375,7 @@ where
     )
     .map_err(crate::input_contract::InputContractError::into_runtime_error)?;
     // A method the registry sells is bought from its seller, never run here.
-    if let Some(paid) = request.step.skill().and_then(|target| {
-        crate::kernel::purchase::PaidMethod::reached(
-            &target.skill,
-            skill.version.as_deref(),
-            &skill.method.name,
-            skill.offer.as_ref(),
-        )
-    }) {
+    if let Some(paid) = paid_method(request.step, &skill) {
         // A purchase moves money at a provider, which `effects: none` never
         // lets a run do.
         if crate::kernel::authority::step_effects(
@@ -400,6 +397,22 @@ where
     let env = child_env(&request.runtime.options, &skill);
     crate::execution_environment::resolve_environment(&skill.environment, &env, &skill.directory)?;
     run_nested_workflow_skill_step(StepHandlerCtx { inputs, ..request }, skill, env)
+}
+
+/// The method `step` reaches through `skill`, when the registry sells it: the
+/// call buys it, and is claimed as an act, never run as a child.
+pub(super) fn paid_method(
+    step: &WorkflowStep,
+    skill: &LoadedStepSkill,
+) -> Option<crate::kernel::purchase::PaidMethod> {
+    step.skill().and_then(|target| {
+        crate::kernel::purchase::PaidMethod::reached(
+            &target.skill,
+            skill.version.as_deref(),
+            &skill.method.name,
+            skill.offer.as_ref(),
+        )
+    })
 }
 
 /// The environment the child run of `skill` runs in under `options`: its
@@ -435,6 +448,7 @@ where
         admission_refs,
         host,
         authority,
+        claim,
         ..
     } = request;
     let started = Instant::now();
@@ -456,6 +470,8 @@ where
             cwd: workflow_dir,
             hosted: &hosted,
             clock: &runtime.options.clock,
+            claim: claim.as_ref(),
+            attempt,
         },
         host,
     )?;
@@ -1210,6 +1226,7 @@ where
         given: _,
         reused: _,
         script: _,
+        claim: _,
     } = request;
     let executable = match &step.kind {
         StepKind::Tool(ToolTarget::Worker(worker)) => Executable::Worker(worker.clone()),
@@ -1539,6 +1556,7 @@ where
         given,
         reused: _,
         script: _,
+        claim: _,
     } = request;
     let StepKind::Agent(agent) = &step.kind else {
         return Err(RuntimeError::step_failed(
@@ -1695,6 +1713,7 @@ where
         given,
         reused: _,
         script: _,
+        claim: _,
     } = request;
     let tool = step.catalog_tool().ok_or_else(|| {
         RuntimeError::step_failed(step.id.clone(), "tool step missing tool name".to_owned())

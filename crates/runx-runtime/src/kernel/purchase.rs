@@ -109,6 +109,12 @@ pub(crate) struct PurchaseCall<'a> {
     pub hosted: &'a HostedClient,
     /// When the run observes the purchase: its approval is recorded at it.
     pub clock: &'a crate::RunClock,
+    /// The run's claim the purchase is made under, committed before it's
+    /// quoted: its attempt is linked to it.
+    pub claim: Option<&'a super::link::ClaimId>,
+    /// The attempt of the step that makes the purchase, which its quote is
+    /// keyed by: every pass of the attempt asks the same quote.
+    pub attempt: u32,
 }
 
 /// How a purchase ended for its call.
@@ -225,6 +231,15 @@ enum PurchaseEvent {
     Answered {
         idempotency_key: String,
     },
+    /// The quote a purchase is about to ask for, recorded before it posts: a
+    /// quote posts too, and can leave an unpaid purchase at runx, so a quote
+    /// taken up again is asked as this one was, under its key, for the same
+    /// buyer at the same endpoint.
+    Quoting {
+        idempotency_key: String,
+        request: SentRequest,
+        endpoint: String,
+    },
 }
 
 impl StreamEvent for PurchaseEvent {
@@ -234,6 +249,7 @@ impl StreamEvent for PurchaseEvent {
         match self {
             Self::Decided { .. } => "decided",
             Self::Answered { .. } => "answered",
+            Self::Quoting { .. } => "quoting",
         }
     }
 }
@@ -288,6 +304,8 @@ struct Decision {
 /// Buy the call's method, or continue the purchase an earlier attempt of the
 /// same step left unsettled.
 pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought, RuntimeError> {
+    #[cfg(feature = "crash-points")]
+    let _acting = crate::crash::acting(call.step_id);
     if call
         .env
         .contains_key(crate::execution_environment::RUNX_HOSTED_WORKSPACE_POLICY_JSON_ENV)
@@ -303,7 +321,18 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
     // methods' expiry are decided at it and its approval is recorded at it,
     // so a replay decides what the call decided when it was admitted.
     let at = call.clock.now();
-    let key = sha256_prefixed(format!("purchase\0{}\0{}", call.run_id, call.step_id).as_bytes());
+    // A claimed purchase's attempts are kept where its claim's link says,
+    // never where this runx would key them; one with no link yet is kept
+    // where this runx keys the step's purchase.
+    let derived =
+        sha256_prefixed(format!("purchase\0{}\0{}", call.run_id, call.step_id).as_bytes());
+    let key = match call.claim {
+        Some(claim) => super::link::entries(&store, claim, super::link::Role::Purchase)
+            .map_err(state)?
+            .last()
+            .map_or(derived, |entry| entry.custody.clone()),
+        None => derived,
+    };
     let custody = EffectCustody::for_key(Arc::clone(&store), key.clone());
     let recorded = custody.custody().map_err(state)?;
     let client = call.hosted;
@@ -335,16 +364,66 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
         }
     };
     let purchase_key = sha256_prefixed(format!("{key}\0{}", recorded.sequence).as_bytes());
-    let quote = match quote(
-        call,
-        &route,
-        &session,
-        &format!("{purchase_key}:quote"),
-        &at,
-    ) {
-        Ok(quote) => quote,
-        Err(refusal) => return Ok(refusal),
+    // The quote is the step attempt's, recorded before it posts, since a
+    // quote posts too and can leave an unpaid purchase at runx. Every pass of
+    // the attempt asks the quote it recorded, under its key: the pass that
+    // carries the person's decision among them, though it claims the step
+    // again, so it asks what they decided on. A new attempt of the step asks
+    // a new one.
+    let quote_key = sha256_prefixed(
+        format!(
+            "purchase-quote\0{key}\0{}\0{}",
+            recorded.sequence, call.attempt
+        )
+        .as_bytes(),
+    );
+    let request = match quoted_before(&store, &key, &quote_key)? {
+        Some((_, endpoint)) if endpoint != session.identity_binding() => {
+            return Ok(refused(
+                "purchase_account_changed",
+                "the account or endpoint this purchase is made through changed since it was quoted",
+            ));
+        }
+        Some((request, _)) => request,
+        None => {
+            let request = SentRequest {
+                route: route.clone(),
+                body: quote_body(call),
+            };
+            store
+                .append(vec![append(
+                    &store,
+                    &key,
+                    &PurchaseEvent::Quoting {
+                        idempotency_key: quote_key.clone(),
+                        request: request.clone(),
+                        endpoint: session.identity_binding(),
+                    },
+                )?])
+                .map_err(state)?;
+            request
+        }
     };
+    let quote = match quote(&request, &session, &quote_key, &at) {
+        Ok(quote) => quote,
+        Err(Unquoted::Refused(refusal)) => return Ok(refusal),
+        // A claimed purchase's quote may have left an unpaid purchase at
+        // runx, and its claim stands: it's asked again under its key, so a
+        // blip never costs the person's decision. One unclaimed has nothing
+        // to go on from, and is refused.
+        Err(Unquoted::Unreached(reason)) if call.claim.is_some() => {
+            return Err(RuntimeError::ProviderReadbackPending {
+                step_id: call.step_id.to_owned(),
+                reason: format!("{reason}; resume the run to ask again"),
+                resend: runx_contracts::RetryResend::Safe,
+            });
+        }
+        Err(Unquoted::Unreached(reason)) => return Ok(refused("quote_unavailable", reason)),
+    };
+    // runx holds an unpaid purchase under the quote's key, and nothing of
+    // its answer is recorded here.
+    #[cfg(feature = "crash-points")]
+    crate::crash::at("after_quote", call.step_id);
     if let Some(refusal) = disagreement(call, &quote) {
         return Ok(refusal);
     }
@@ -485,7 +564,7 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
                 implementation_digest: None,
                 admitted_at: recorded.head,
                 sequence: recorded.sequence,
-                claim: None,
+                claim: call.claim.map(|claim| (claim, super::link::Role::Purchase)),
                 pinned: super::custody::Pinned {
                     spend: spend
                         .as_ref()
@@ -501,6 +580,10 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
             vec![append(&store, &key, &decided)?],
         )
         .map_err(state)?;
+    // Decided, its attempt, its link and its reservation are committed
+    // together, and nothing is sent.
+    #[cfg(feature = "crash-points")]
+    crate::crash::at("after_attempt", call.step_id);
     let sent = Sent {
         recovering: false,
         idempotency_key: purchase_key,
@@ -646,6 +729,9 @@ fn send(
             sent.purchase
                 .answered_by(&reading.purchase, &session.principal_uri)
                 .map_err(hold)?;
+            // runx took the purchase, and its answer isn't recorded yet.
+            #[cfg(feature = "crash-points")]
+            crate::crash::at_act("before_acknowledgement");
             store
                 .append(vec![append(
                     store,
@@ -655,6 +741,9 @@ fn send(
                     },
                 )?])
                 .map_err(state)?;
+            // Its answer is recorded, and it isn't read back yet.
+            #[cfg(feature = "crash-points")]
+            crate::crash::at_act("after_acknowledgement");
             settle_or_follow(call, session, custody, reading, sent)
         }
         408 | 425 | 429 | 500..=599 => Err(hold(format!(
@@ -846,33 +935,80 @@ fn read(
         .map_err(|error| pending(format!("the purchase read is not a purchase: {error}")))
 }
 
-/// Cloud's quote for the call: the unpaid purchase it admitted, its
-/// requirement and its expiry.
-fn quote(
-    call: &PurchaseCall<'_>,
-    route: &str,
-    session: &HostedSession,
-    key: &str,
-    at: &str,
-) -> Result<Quote, Bought> {
+/// The body a quote of `call` asks with.
+fn quote_body(call: &PurchaseCall<'_>) -> String {
     let mut body = serde_json::json!({"method": call.paid.method, "inputs": call.inputs});
     if let (Some(version), Some(object)) = (&call.paid.version, body.as_object_mut()) {
         object.insert("version".to_owned(), serde_json::json!(version));
     }
+    body.to_string()
+}
+
+/// The quote recorded under `quote_key` in the purchase stream `key`, as it
+/// was asked: its request and the endpoint it was asked at.
+fn quoted_before(
+    store: &KernelStore,
+    key: &str,
+    quote_key: &str,
+) -> Result<Option<(SentRequest, String)>, RuntimeError> {
+    Ok(store
+        .read::<PurchaseEvent>(key)
+        .map_err(state)?
+        .into_iter()
+        .find_map(|recorded| match recorded.event {
+            PurchaseEvent::Quoting {
+                idempotency_key,
+                request,
+                endpoint,
+            } if idempotency_key == quote_key => Some((request, endpoint)),
+            _ => None,
+        }))
+}
+
+/// Why a quote wasn't taken.
+enum Unquoted {
+    /// runx refused it, or answered with what can't be one: nothing is bought.
+    Refused(Bought),
+    /// runx couldn't be reached, or answered for now only: asked again under
+    /// the same key, it may quote.
+    Unreached(String),
+}
+
+impl From<Bought> for Unquoted {
+    fn from(refusal: Bought) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// Whether runx answered with a status that passes: asked again, it may
+/// answer otherwise.
+fn passing(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
+}
+
+/// Cloud's quote for the call, asked with `request` under `key`: the unpaid
+/// purchase it admitted, its requirement and its expiry.
+fn quote(
+    request: &SentRequest,
+    session: &HostedSession,
+    key: &str,
+    at: &str,
+) -> Result<Quote, Unquoted> {
     let response = session
         .exchange(
             HttpMethod::Post,
-            route,
-            Some(body.to_string()),
+            &request.route,
+            Some(request.body.clone()),
             Some(key),
             &format!("application/json; profile=\"{QUOTE_PURCHASE_RESULT_SCHEMA}\""),
         )
-        .map_err(|error| {
-            refused(
-                "quote_unavailable",
-                format!("runx could not quote: {error}"),
-            )
-        })?;
+        .map_err(|error| Unquoted::Unreached(format!("runx could not quote: {error}")))?;
+    if passing(response.status) {
+        return Err(Unquoted::Unreached(format!(
+            "runx answered the quote with HTTP {}",
+            response.status
+        )));
+    }
     if response.status != 402 {
         let (code, reason) = match response.status {
             200..=299 => (
@@ -881,15 +1017,15 @@ fn quote(
             ),
             status => api_refusal(status, &response.body),
         };
-        return Err(Bought::Refused { code, reason });
+        return Err(Unquoted::Refused(Bought::Refused { code, reason }));
     }
     let result: QuotePurchaseResult = serde_json::from_str(&response.body)
         .map_err(|error| refused("quote_invalid", format!("the quote is not runx's: {error}")))?;
     let QuotePurchaseResult::Admitted { value } = result else {
-        return Err(refused(
+        return Err(Unquoted::Refused(refused(
             "quote_unavailable",
             "runx refused to quote this purchase",
-        ));
+        )));
     };
     let purchase = value.purchase;
     let payment_options = value.payment_options.into_vec();
@@ -917,26 +1053,26 @@ fn quote(
                 option.payload_digest.as_str(),
             ))
         {
-            return Err(refused(
+            return Err(Unquoted::Refused(refused(
                 "quote_invalid",
                 "the payment options are not uniquely bound to the quoted terms",
-            ));
+            )));
         }
         let expiry = moment(&option.quote_expires_at)?;
         latest_expiry = Some(latest_expiry.map_or(expiry, |latest| std::cmp::max(latest, expiry)));
     }
     if latest_expiry != Some(moment(&purchase.expires_at)?) {
-        return Err(refused(
+        return Err(Unquoted::Refused(refused(
             "quote_invalid",
             "the purchase expiry does not match its payment options",
-        ));
+        )));
     }
     let now = moment(&at.into())?;
     if latest_expiry.is_none_or(|expiry| expiry <= now) {
-        return Err(refused(
+        return Err(Unquoted::Refused(refused(
             "quote_expired",
             "the quoted payment options have expired",
-        ));
+        )));
     }
     let expires_at = purchase.expires_at.clone();
     let purchase_id = purchase.purchase_id.as_str();
@@ -948,15 +1084,16 @@ fn quote(
             None,
             "application/json",
         )
-        .map_err(|error| {
-            refused(
-                "quote_unavailable",
-                format!("runx could not read the quote: {error}"),
-            )
-        })?;
+        .map_err(|error| Unquoted::Unreached(format!("runx could not read the quote: {error}")))?;
+    if passing(response.status) {
+        return Err(Unquoted::Unreached(format!(
+            "runx answered the quote's read with HTTP {}",
+            response.status
+        )));
+    }
     if !(200..=299).contains(&response.status) {
         let (code, reason) = api_refusal(response.status, &response.body);
-        return Err(Bought::Refused { code, reason });
+        return Err(Unquoted::Refused(Bought::Refused { code, reason }));
     }
     let reading: PurchaseRead = serde_json::from_str(&response.body).map_err(|error| {
         refused(
@@ -965,10 +1102,10 @@ fn quote(
         )
     })?;
     if reading.purchase != purchase {
-        return Err(refused(
+        return Err(Unquoted::Refused(refused(
             "quote_changed",
             "the purchase changed after it was quoted",
-        ));
+        )));
     }
     let balance_micro = reading.balance_micro.filter(|_| {
         purchase

@@ -139,17 +139,13 @@ pub(crate) fn safe_read(
     }
 }
 
-/// How durable the claim of `step` is before it reaches the world: ordered
-/// for an operation always kept in custody, whose attempt the effect ledger
-/// records durably after the claim and before the provider, syncing the
-/// claim with it; durable for anything else, whose claim is the last record
-/// before the world.
-pub(crate) fn claim_durability(
-    step: &runx_parser::WorkflowStep,
-    workflow_dir: &Path,
-    env: &std::collections::BTreeMap<String, String>,
-) -> crate::kernel::store::Durability {
-    if claim_links(step, workflow_dir, env) {
+/// How durable a claim is before it reaches the world: ordered for one that
+/// `links` its act's attempts, whose attempt the effect ledger records
+/// durably after the claim and before the provider, syncing the claim with
+/// it; durable for anything else, whose claim is the last record before the
+/// world.
+pub(crate) fn claim_durability(links: bool) -> crate::kernel::store::Durability {
+    if links {
         crate::kernel::store::Durability::Ordered
     } else {
         crate::kernel::store::Durability::Durable

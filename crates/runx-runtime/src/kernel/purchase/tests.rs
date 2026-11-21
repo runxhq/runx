@@ -143,6 +143,8 @@ struct Runx {
     sent: Arc<Mutex<Vec<RuntimeHttpRequest>>>,
     read_purchase: Arc<Mutex<Option<Value>>>,
     after_submission_purchase: Arc<Mutex<Option<Value>>>,
+    /// How many quotes it answers with HTTP 503 before it quotes.
+    quotes_down: Arc<Mutex<u32>>,
 }
 
 impl Runx {
@@ -156,6 +158,7 @@ impl Runx {
             sent: Arc::default(),
             read_purchase: Arc::default(),
             after_submission_purchase: Arc::default(),
+            quotes_down: Arc::default(),
         }
     }
 
@@ -164,6 +167,34 @@ impl Runx {
         self.quote.lock().unwrap()["value"]["purchase"]["accepted_settlement_families"] =
             json!(["x402", "runx_balance"]);
         self
+    }
+
+    /// Every quote asked, as its body and key.
+    fn quotes(&self) -> Vec<(Value, Option<String>)> {
+        self.posted()
+            .into_iter()
+            .filter(|(body, _)| body.get("account_payment").is_none())
+            .collect()
+    }
+
+    /// Every request posted to the paid-run route, as its body and key.
+    fn posted(&self) -> Vec<(Value, Option<String>)> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.method == HttpMethod::Post && request.url == ROUTE)
+            .map(|request| {
+                let body: Value =
+                    serde_json::from_str(request.body_text().unwrap_or("{}")).unwrap();
+                let key = request
+                    .headers
+                    .iter()
+                    .find(|header| header.name.eq_ignore_ascii_case("idempotency-key"))
+                    .map(|header| header.value.clone());
+                (body, key)
+            })
+            .collect()
     }
 
     fn purchases(&self) -> Vec<(Value, Option<String>)> {
@@ -200,6 +231,12 @@ impl RuntimeHttpTransport for Runx {
                 let sent: Value =
                     serde_json::from_str(request.body_text().unwrap_or("{}")).unwrap();
                 if sent.get("account_payment").is_none() {
+                    let mut down = self.quotes_down.lock().unwrap();
+                    if *down > 0 {
+                        *down -= 1;
+                        return Ok(body(503, &json!({"code": "unavailable"})));
+                    }
+                    drop(down);
                     assert_eq!(
                         request
                             .headers
@@ -301,6 +338,8 @@ struct Project {
     env: BTreeMap<String, String>,
     store: Arc<KernelStore>,
     wallet: String,
+    /// The run's claim its purchase is made under, when it's claimed.
+    claim: Option<crate::kernel::link::ClaimId>,
 }
 
 impl Project {
@@ -362,6 +401,19 @@ impl Project {
             env,
             store,
             wallet,
+            claim: None,
+        }
+    }
+
+    /// The project, its purchase made under the run's claim `version`.
+    fn claimed(version: u64) -> Self {
+        Self {
+            claim: Some(crate::kernel::link::ClaimId {
+                stream: "run_1".to_owned(),
+                version,
+                links: true,
+            }),
+            ..Self::new()
         }
     }
 
@@ -424,6 +476,8 @@ impl Project {
                 cwd: self.root.path(),
                 hosted: &hosted,
                 clock,
+                claim: self.claim.as_ref(),
+                attempt: 1,
             },
             buyer,
         )
@@ -727,6 +781,126 @@ fn a_purchase_whose_answer_was_lost_is_read_first_and_one_that_paid_is_never_sen
         "a purchase that paid is followed until its seller's run ends"
     );
     assert_eq!(runx.purchases().len(), 1, "nothing is sent again");
+}
+
+/// A purchase's quote is its step attempt's, recorded before it posts: a
+/// quote posts too, and can leave an unpaid purchase at runx. The pass that
+/// carries the person's decision claims the step again, and asks the quote
+/// it recorded, under the same key, however the call reads now, so what it
+/// asks is what the person decided on, and runx holds one purchase for it
+/// (run-across-upgrades §3, "A purchase").
+#[test]
+fn a_purchases_quote_is_its_step_attempts_and_every_claim_of_it_asks_the_same() {
+    let mut project = Project::claimed(3);
+    let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
+    let Err(RuntimeError::ResolutionPending { request: asked, .. }) =
+        project.buy(&runx, &mut Buyer::pending(), Some(1_000_000))
+    else {
+        panic!("the purchase waits on its buyer");
+    };
+    // The pass with the person's answer claims the step again.
+    project.claim = Some(crate::kernel::link::ClaimId {
+        stream: "run_1".to_owned(),
+        version: 5,
+        links: true,
+    });
+    let later = JsonObject::from([(
+        "mailbox".to_owned(),
+        runx_contracts::JsonValue::String("other".to_owned()),
+    )]);
+    let Err(RuntimeError::ResolutionPending { request: again, .. }) = project.buy_with(
+        &runx,
+        &mut Buyer::pending(),
+        Some(1_000_000),
+        &crate::RunClock::Fixed(RUN_CLOCK.to_owned()),
+        &later,
+    ) else {
+        panic!("the purchase still waits on its buyer");
+    };
+    assert_eq!(asked, again, "it asks what the person is deciding on");
+    let quotes = runx.quotes();
+    assert_eq!(quotes.len(), 2);
+    assert_eq!(quotes[0], quotes[1], "the quote asked as it was recorded");
+    let custody = runx_contracts::sha256_prefixed("purchase\0run_1\0purchase".as_bytes());
+    assert_eq!(
+        quotes[0].1.as_deref(),
+        Some(
+            runx_contracts::sha256_prefixed(
+                format!("purchase-quote\0{custody}\x000\x001").as_bytes()
+            )
+            .as_str()
+        ),
+        "keyed by its step attempt"
+    );
+    assert_eq!(quotes[1].0["inputs"], json!({}));
+}
+
+/// A claimed purchase whose quote doesn't reach runx holds, and is asked
+/// again under the same key on the next pass: a blip never refuses a
+/// purchase whose claim stands, or costs the person's decision.
+#[test]
+fn a_claimed_purchase_whose_quote_runx_cant_answer_holds_and_asks_again() {
+    let project = Project::claimed(3);
+    let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
+    *runx.quotes_down.lock().unwrap() = 1;
+    let held = project.buy(&runx, &mut Buyer::pending(), Some(1_000_000));
+    assert!(
+        matches!(held, Err(RuntimeError::ProviderReadbackPending { .. })),
+        "it holds, nothing refused"
+    );
+    let Err(RuntimeError::ResolutionPending { .. }) =
+        project.buy(&runx, &mut Buyer::pending(), Some(1_000_000))
+    else {
+        panic!("asked again, it's quoted and waits on its buyer");
+    };
+    let quotes = runx.quotes();
+    assert_eq!(quotes.len(), 2);
+    assert_eq!(quotes[0], quotes[1], "the same quote, under the same key");
+}
+
+/// A claimed purchase's attempt is linked to its claim, in the commit that
+/// decides it, so a later runx finds it where its claim says.
+#[test]
+fn a_claimed_purchases_attempt_is_linked_to_its_claim() {
+    let project = Project::claimed(3);
+    let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
+    let Ok(Bought::Fulfilled { .. }) = project.buy(&runx, &mut project.approve(), Some(1_000_000))
+    else {
+        panic!("the approved purchase is bought");
+    };
+    let claim = project.claim.as_ref().unwrap();
+    let entries =
+        crate::kernel::link::entries(&project.store, claim, crate::kernel::link::Role::Purchase)
+            .unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("one attempt linked, not {}", entries.len());
+    };
+    assert_eq!(
+        entry.custody,
+        runx_contracts::sha256_prefixed("purchase\0run_1\0purchase".as_bytes())
+    );
+}
+
+/// A quote taken up again is asked for the buyer and endpoint it was asked
+/// for: once the account or endpoint changed, the purchase is refused, and
+/// nothing is quoted again.
+#[test]
+fn a_claimed_quote_taken_up_under_another_account_is_refused() {
+    let project = Project::claimed(3);
+    let runx = Runx::new(quote(NETWORK, 5), vec![(201, purchase("fulfilled"))]);
+    let Err(RuntimeError::ResolutionPending { .. }) =
+        project.buy(&runx, &mut Buyer::pending(), Some(1_000_000))
+    else {
+        panic!("the purchase waits on its buyer");
+    };
+    *runx.principal.lock().unwrap() = "buyer-2".to_owned();
+    let Ok(Bought::Refused { code, .. }) =
+        project.buy(&runx, &mut Buyer::pending(), Some(1_000_000))
+    else {
+        panic!("a quote taken up under another account is refused");
+    };
+    assert_eq!(code, "purchase_account_changed");
+    assert_eq!(runx.quotes().len(), 1, "nothing is quoted again");
 }
 
 /// A purchase is made in a run, so its buyer's approval is recorded at the

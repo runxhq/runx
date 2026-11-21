@@ -65,6 +65,7 @@ where
         given,
         reused: _,
         script: turn_script,
+        claim: _,
     } = request;
     let scope = TurnScope {
         runtime,
