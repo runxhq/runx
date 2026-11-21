@@ -285,13 +285,23 @@ export async function survey(ctx, { reader, until: given }) {
   };
   // The runs still owed at the mark first: each read again once it seals.
   // A run whose judgement was unresolved is here too, until its checks are met.
+  // One the workspace no longer holds, its store set aside or moved, can never
+  // be read again: it's owed no longer, and the notice says why.
+  const gone = [];
   for (const run_id of previouslyOpen) {
     if (!room(2)) {
       read_to_end = false;
       open.push(run_id);
       continue;
     }
-    const recorded = await recordOf(run_id);
+    let recorded;
+    try {
+      recorded = await recordOf(run_id);
+    } catch (rejection) {
+      if (rejection?.code !== "failed") throw rejection;
+      gone.push({ run_id, reason: rejection.message });
+      continue;
+    }
     if (recorded === undefined) {
       read_to_end = false;
       open.push(run_id);
@@ -363,6 +373,7 @@ export async function survey(ctx, { reader, until: given }) {
     mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort() },
     read_to_end,
     runs: readRuns.length,
+    gone,
   };
 }
 
@@ -1101,6 +1112,8 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
   ];
   if (promoted > 0 || closes > 0) parts.push(`${counted(promoted, "rule")} written into ${INSTRUCTIONS}, ${closes} closed in memory.`);
   if (survey.read_to_end === false) parts.push("The window was cut short, and the next reflection goes on from where this one stopped.");
+  const gone = survey.gone ?? [];
+  if (gone.length > 0) parts.push(`${counted(gone.length, "run")} still owed ${gone.length === 1 ? "has" : "have"} no record in this workspace any more, so ${gone.length === 1 ? "it's" : "they're"} owed no longer: ${gone.map((entry) => entry.run_id).join(", ")}.`);
   if (unresolved.length > 0) {
     parts.push(`${counted(unresolved.length, "run")} still ${unresolved.length === 1 ? "needs" : "need"} reflection.`);
     for (const answer of verdict?.assessments ?? []) {

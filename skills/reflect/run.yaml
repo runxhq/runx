@@ -167,6 +167,7 @@ methods:
           mark: { type: object, description: "Where the mark moves once a verdict covers the window, and the runs still owed: unsealed or unresolved." }
           read_to_end: { type: boolean, description: "Every run in the window was read to its last event. False when the calls ran out first." }
           runs: { type: integer, description: How many runs the window read. }
+          gone: { type: array, items: { type: object }, description: "Each run owed at the mark that this workspace no longer holds, its store set aside or moved, with why it can't be read: owed no longer." }
   diagnose:
     description: Say why one recorded resistance happened, from its cited event.
     inputs:

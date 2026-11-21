@@ -506,6 +506,49 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
     Ok(())
 }
 
+/// A run owed at the reader's mark that the workspace no longer holds, its
+/// kernel store set aside as a proof's was, is owed no longer: survey says
+/// why and goes on, where its read used to fail the whole reflection.
+#[cfg(all(feature = "agent", feature = "scripted-model"))]
+#[test]
+fn a_run_owed_at_the_mark_that_the_workspace_has_lost_is_owed_no_longer() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    let [_, broken, _] = record(root)?;
+    let model = reflection_model(Diagnoses::MisdirectTheStoppedRun)?;
+    let endpoint = model.endpoint().to_owned();
+    let first = drive(root, &endpoint, reflect(root, &endpoint)?, |_| {
+        serde_json::json!(true)
+    })?;
+    model.finish()?;
+    assert_eq!(first["outcome"], "completed", "{first}");
+    let owed = survey(root)?;
+    assert_eq!(owed["resistance"][0]["run"], broken["run_id"], "{owed}");
+
+    let project = root.join(".runx");
+    for file in [
+        "kernel-v2.sqlite",
+        "kernel-v2.sqlite-wal",
+        "kernel-v2.sqlite-shm",
+    ] {
+        let path = project.join(file);
+        if path.exists() {
+            std::fs::rename(&path, project.join(format!("aside-{file}")))?;
+        }
+    }
+    let next = survey(root)?;
+    assert_eq!(next["resistance"], serde_json::json!([]), "{next}");
+    assert_eq!(next["mark"]["open"], serde_json::json!([]), "{next}");
+    assert_eq!(next["gone"][0]["run_id"], broken["run_id"], "{next}");
+    assert!(
+        next["gone"][0]["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("has no record in this workspace")),
+        "{next}"
+    );
+    Ok(())
+}
+
 /// What skill-lab's author drafts for one objective: the fix and its case
 /// for the stopped run, and no change for any other, such as a decline.
 #[cfg(all(feature = "agent", feature = "scripted-model"))]
