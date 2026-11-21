@@ -356,7 +356,7 @@ pub(crate) fn execute(
         }) => {
             person()?;
             let name = loop_name(name)?;
-            let revision = loops
+            loops
                 .edit(
                     &name,
                     revision.as_str(),
@@ -366,7 +366,7 @@ pub(crate) fn execute(
                         .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
                 )
                 .map_err(fail)?;
-            format!("edited {name}, now at {revision}")
+            format!("edited {name}")
         }
         Command::LoopRemove(LoopArgs { name }) => {
             let name = loop_name(name)?;
@@ -419,6 +419,7 @@ pub(crate) fn execute(
             authority,
         }) => {
             let name = loop_name(name)?;
+            let proposed = proposed(&loops, &name, proposal.as_str());
             loops
                 .accept(
                     &name,
@@ -428,7 +429,12 @@ pub(crate) fn execute(
                     now,
                 )
                 .map_err(fail)?;
-            format!("accepted {proposal}")
+            match proposed {
+                Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
+                    format!("made {made}, not started")
+                }
+                _ => format!("changed {name} as it proposed"),
+            }
         }
         Command::ProposalDecline(DeclineArgs {
             name,
@@ -436,20 +442,32 @@ pub(crate) fn execute(
             why,
         }) => {
             let name = loop_name(name)?;
+            let proposed = proposed(&loops, &name, proposal.as_str());
             loops
                 .decline(&name, proposal.as_str(), &person()?, why.as_deref(), now)
                 .map_err(fail)?;
-            format!("declined {proposal}")
+            match proposed {
+                Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
+                    format!("declined the new loop {made}")
+                }
+                _ => format!("declined {name}'s change"),
+            }
         }
         Command::Answer(AnswerArgs { run, answers }) => {
+            let method = method_of(workspace, run)?;
             answer(workspace, run, answers, by)?;
             drive = Some(run.clone());
-            format!("answered {run}")
+            if answers.close.is_some() {
+                format!("closed a run of {method} where it stood")
+            } else {
+                format!("answered a run of {method}")
+            }
         }
         Command::RunClose(CloseArgs { run }) => {
             person()?;
+            let method = method_of(workspace, run.as_str())?;
             close(workspace, run.as_str(), by)?;
-            format!("closed {run}")
+            format!("closed a run of {method} where it stood")
         }
         Command::Seen(SeenArgs { through }) => {
             crate::seen::mark(workspace, &person()?, through)?;
@@ -515,6 +533,25 @@ fn answer(
         })
         .map(drop)
         .map_err(|error| error.to_string())
+}
+
+/// The method run `run` calls, as runx names it (`skill#method`): how a
+/// command says which run it acted on, since a person never sees its id.
+fn method_of(workspace: &WorkspaceEnv, run: &str) -> Result<String, String> {
+    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
+        .map_err(|error| error.to_string())?;
+    Ok(format!("{}#{}", read.run.skill, read.run.method))
+}
+
+/// What loop `name`'s open proposal `id` proposes, read before it's
+/// answered, so the command says what it did by what it was. None when
+/// there's no such proposal, which its answer refuses.
+fn proposed(loops: &Loops, name: &LoopName, id: &str) -> Option<runx_loops::Proposal> {
+    let state = loops.state(name).ok()?;
+    state
+        .proposals
+        .get(id)
+        .map(|pending| pending.proposal.clone())
 }
 
 /// End run `run` where it stands, as the person `by` vouches for: sealed
