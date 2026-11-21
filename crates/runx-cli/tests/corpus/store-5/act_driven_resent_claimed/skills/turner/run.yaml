@@ -1,0 +1,47 @@
+minimum_runx: 0.12.0
+methods:
+  post:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: write
+        calls:
+          operations: [fixture/ledger/entry.post]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+  send:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: write
+        calls:
+          operations: [fixture/ledger/entry.send]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+  decide_ask:
+    effects: ask
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: decide_asked
+        calls:
+          operations: [fixture/ledger/entry.post]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+  decide:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: decide
+        calls:
+          operations: [fixture/ledger/entry.post]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}

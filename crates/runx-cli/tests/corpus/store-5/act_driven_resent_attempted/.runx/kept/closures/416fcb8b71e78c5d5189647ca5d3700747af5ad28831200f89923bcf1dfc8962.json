@@ -1,0 +1,18 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/turner",
+  "packages": [
+    {
+      "directory": "skills/turner",
+      "package_root": "skills/turner",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:7c88a258c457050fabcd4b8368bb221ca62a88a417999d35e78c897b4c887984",
+      "files": {
+        "SKILL.md": "2b6b38dd59cafab5fb1e8300e446e48a6ebff1722be6799e2c1f93551d0a597d",
+        "run.yaml": "0889c80a385c5dc7a94b8c7a5d02a820ed7b8b218a3b0670df847b1a739988b9"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

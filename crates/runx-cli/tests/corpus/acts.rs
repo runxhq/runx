@@ -29,6 +29,8 @@ enum Kind {
     OwnAppend,
     /// A call an attached turn makes, its host driving it over `runx mcp`.
     TurnCall,
+    /// A call a turn makes that runx drives itself, asking its model.
+    DrivenTurnCall,
 }
 
 /// How the provider takes an act sent again.
@@ -76,6 +78,12 @@ enum Case {
     /// The attempt the claim's link names is gone from custody: committed
     /// data the store lost.
     AttemptMissing,
+    /// The turn's model, asked again for a round runx recorded, would answer
+    /// it differently.
+    ModelChanges,
+    /// The turn's write waits on the person's approval, nothing sent, and its
+    /// model, asked again for a round runx recorded, would answer differently.
+    Approved,
 }
 
 /// One act stored in flight: made by `kind`, through `provider`, stopped at
@@ -98,6 +106,7 @@ fn acts() -> Vec<Act> {
         (Kind::ScriptCall, both),
         (Kind::OwnAppend, &[Provider::FoundByKey][..]),
         (Kind::TurnCall, both),
+        (Kind::DrivenTurnCall, both),
     ] {
         for &provider in providers {
             for moment in [
@@ -129,6 +138,18 @@ fn acts() -> Vec<Act> {
             case,
         });
     }
+    acts.push(Act {
+        kind: Kind::DrivenTurnCall,
+        provider: Provider::FoundByKey,
+        moment: Moment::Accepted,
+        case: Case::ModelChanges,
+    });
+    acts.push(Act {
+        kind: Kind::DrivenTurnCall,
+        provider: Provider::FoundByKey,
+        moment: Moment::Claimed,
+        case: Case::Approved,
+    });
     acts
 }
 
@@ -139,6 +160,7 @@ impl Act {
             Kind::ScriptCall => "call",
             Kind::OwnAppend => "append",
             Kind::TurnCall => "turn",
+            Kind::DrivenTurnCall => "driven",
         };
         let provider = match self.provider {
             Provider::FoundByKey => "found",
@@ -157,6 +179,8 @@ impl Act {
             Case::RefusedFirst => format!("act_{kind}_{provider}_refused_first"),
             Case::KeyedOtherwise => format!("act_{kind}_{provider}_keyed_otherwise"),
             Case::AttemptMissing => format!("act_{kind}_{provider}_attempt_missing"),
+            Case::ModelChanges => format!("act_{kind}_{provider}_model_changes"),
+            Case::Approved => format!("act_{kind}_{provider}_approved"),
         }
     }
 
@@ -171,6 +195,13 @@ impl Act {
             Kind::ScriptCall => "scripter",
             Kind::OwnAppend => "claimer",
             Kind::TurnCall => return "agent#write".to_owned(),
+            Kind::DrivenTurnCall if self.case == Case::ModelChanges => {
+                return "skills/turner#decide".to_owned();
+            }
+            Kind::DrivenTurnCall if self.case == Case::Approved => {
+                return "skills/turner#decide_ask".to_owned();
+            }
+            Kind::DrivenTurnCall => "turner",
         };
         let method = match self.provider {
             Provider::FoundByKey => "post",
@@ -188,6 +219,7 @@ impl Act {
             (Kind::ScriptCall, ..) | (Kind::OwnAppend, _, Moment::Claimed) => "write/0",
             (Kind::OwnAppend, ..) => "write/0.claim",
             (Kind::TurnCall, ..) => "write/1",
+            (Kind::DrivenTurnCall, ..) => "write/0",
         }
     }
 
@@ -385,6 +417,14 @@ fn taken(act: &Act, root: &Path) -> TestResult {
         fs::create_dir_all(root.join("provider"))?;
         fs::write(root.join("provider/refuse"), "ann@example.test\n")?;
     }
+    if act.case == Case::Approved {
+        // No crash: the pass ends on the person, its write waiting on them.
+        let waits = output(with_model(act, ledger_runx(root))?.args(start(act)))?;
+        if waits["status"] == "sealed" {
+            return Err(format!("its write went with nobody asked: {waits}").into());
+        }
+        return staged(act, root);
+    }
     match act.kind {
         Kind::TurnCall => {
             turn_started(act, root)?;
@@ -400,7 +440,7 @@ fn taken(act: &Act, root: &Path) -> TestResult {
             }
         }
         _ => crate::crash_points::crashed(
-            &ledger_runx(root)
+            &with_model(act, ledger_runx(root))?
                 .args(start(act))
                 .env("RUNX_CRASH_AT", act.crash())
                 .output()?,
@@ -416,7 +456,7 @@ fn taken(act: &Act, root: &Path) -> TestResult {
             store.execute("DELETE FROM kernel_events WHERE stream = 'claim_link'", [])?;
             store.execute("DELETE FROM kernel_keys WHERE stream = 'claim_link'", [])?;
         }
-        Case::RefusedFirst | Case::KeyedOtherwise => {}
+        Case::RefusedFirst | Case::KeyedOtherwise | Case::ModelChanges | Case::Approved => {}
         Case::AttemptMissing => {
             // Custody's stream is lost whole, the link naming its attempt
             // and every other stream's chain as they were.
@@ -453,12 +493,29 @@ fn taken(act: &Act, root: &Path) -> TestResult {
 /// had been by then.
 fn staged(act: &Act, root: &Path) -> TestResult {
     store_verifies(root)?;
+    if act.case == Case::Approved {
+        let read = output(act_runx(act, root)?.args(["history", &act.run_id(), "--json"]))?;
+        let approvals = read["waiting"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|waited| waited["request"]["kind"] == "approval")
+            .count();
+        let reached = of(&events(root)?, "effect").len() + of(&events(root)?, "claim_link").len();
+        if approvals != 1 || reached != 0 {
+            return Err(format!(
+                "it waits on {approvals} approvals with {reached} custody and link events"
+            )
+            .into());
+        }
+        return provider_asked_before(act, root);
+    }
     let events = events(root)?;
     let claim = claim(act, &events)?;
     let effects = of(&events, "effect");
     let links = of(&events, "claim_link");
     match act.case {
-        Case::Plain | Case::KeyedOtherwise => {}
+        Case::Plain | Case::KeyedOtherwise | Case::ModelChanges | Case::Approved => {}
         Case::RefusedFirst | Case::AttemptMissing => {
             let custody = links
                 .first()
@@ -605,13 +662,16 @@ fn resumed(act: &Act, root: &Path, builds: &(Value, Value)) -> TestResult {
     } else {
         &builds.0
     };
-    if started != *this {
+    // A pass that ended on the person's approval holds no act in flight, so
+    // it goes on under any build.
+    if started != *this && act.case != Case::Approved {
         return kept_on_its_build(act, root);
     }
     let ended = match act.kind {
         Kind::TurnCall => turned(act, root)?,
+        _ if act.case == Case::Approved => approved(act, root)?,
         _ => {
-            let again = output(act_runx(act, root).args(start(act)))?;
+            let again = output(act_runx(act, root)?.args(start(act)))?;
             match act.case {
                 Case::RefusedFirst => return settled_refused(act, root, &again),
                 Case::AttemptMissing => return stopped_loudly(act, root, &again),
@@ -741,7 +801,7 @@ fn kept_on_its_build(act: &Act, root: &Path) -> TestResult {
             let (answered, ended) = turn_call(act, root, None)?;
             format!("{answered:?} {}", String::from_utf8_lossy(&ended.stderr))
         }
-        _ => output(ledger_runx(root).args(start(act)))?.to_string(),
+        _ => output(act_runx(act, root)?.args(start(act)))?.to_string(),
     };
     if !refused.contains("an act of its was under way")
         && !refused.contains(
@@ -794,7 +854,7 @@ fn this_build(worker: bool) -> TestResult<Value> {
 /// The person's `{"retry": true}` to every retry run `run` waits on, as they
 /// answer once they know the act may go again, written for a resume to bring.
 fn retry_answers(act: &Act, root: &Path) -> TestResult<std::path::PathBuf> {
-    let read = output(act_runx(act, root).args(["history", &act.run_id(), "--json"]))?;
+    let read = output(act_runx(act, root)?.args(["history", &act.run_id(), "--json"]))?;
     let mut approvals = serde_json::Map::new();
     for waited in read["waiting"].as_array().into_iter().flatten() {
         match waited["request"]["kind"].as_str() {
@@ -822,10 +882,36 @@ fn retry_answers(act: &Act, root: &Path) -> TestResult<std::path::PathBuf> {
 fn retried(act: &Act, root: &Path) -> TestResult<Value> {
     let answers = retry_answers(act, root)?;
     output(
-        act_runx(act, root)
+        act_runx(act, root)?
             .args(["resume", &act.run_id()])
             .arg(&answers)
+            .args(matches!(act.kind, Kind::DrivenTurnCall).then_some("--drive"))
             .arg("--json"),
+    )
+}
+
+/// Approve every approval run `run` waits on, as the person does, and drive
+/// it on.
+fn approved(act: &Act, root: &Path) -> TestResult<Value> {
+    let read = output(act_runx(act, root)?.args(["history", &act.run_id(), "--json"]))?;
+    let approvals = read["waiting"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|waited| waited["request"]["kind"] == "approval")
+        .filter_map(|waited| waited["address"].as_str())
+        .map(|address| (address.to_owned(), Value::Bool(true)))
+        .collect::<serde_json::Map<_, _>>();
+    let answers = root.join("approved.json");
+    fs::write(
+        &answers,
+        crate::support::bind_resume(&read, json!({"approvals": approvals}))?.to_string(),
+    )?;
+    output(
+        act_runx(act, root)?
+            .args(["resume", &act.run_id()])
+            .arg(&answers)
+            .args(["--drive", "--json"]),
     )
 }
 
@@ -1019,7 +1105,7 @@ fn stopped_loudly(act: &Act, root: &Path, again: &Value) -> TestResult {
     if !answered.to_string().contains(lost) {
         return Err(format!("the person's retry wasn't told it: {answered}").into());
     }
-    let restarted = output(act_runx(act, root).args(start(act)))?;
+    let restarted = output(act_runx(act, root)?.args(start(act)))?;
     if restarted["status"] == "sealed" || !restarted.to_string().contains(lost) {
         return Err(format!("a later restart didn't say it again: {restarted}").into());
     }
@@ -1050,12 +1136,86 @@ fn stopped_loudly(act: &Act, root: &Path, again: &Value) -> TestResult {
 
 /// runx resuming `act`: the ledger's token, and for an act a later build
 /// keys otherwise, that build's keys.
-fn act_runx(act: &Act, root: &Path) -> std::process::Command {
-    let mut command = ledger_runx(root);
+fn act_runx(act: &Act, root: &Path) -> TestResult<std::process::Command> {
+    let mut command = with_model(act, ledger_runx(root))?;
     if act.case == Case::KeyedOtherwise {
         command.env("RUNX_SIMULATE_ANOTHER_BUILDS_ACT_KEY", "a later build");
     }
-    command
+    Ok(command)
+}
+
+/// `command` asking the corpus's scripted model, where runx drives the act's
+/// turn itself.
+fn with_model(act: &Act, mut command: std::process::Command) -> TestResult<std::process::Command> {
+    if let Kind::DrivenTurnCall = act.kind {
+        command.envs(runx_runtime::scripted_model::drive_env(&model()?, "corpus"));
+    }
+    Ok(command)
+}
+
+/// Where the corpus's scripted model serves, one for the whole test process.
+/// On a first round it calls the ledger's tool the turn offers, under
+/// entry-1, and once it sees the call's result it completes the turn. A turn
+/// that chooses its own key gets another each later time its task asks a
+/// first round, as a model asked again can answer differently; each such task
+/// is counted on its own, as one act's runs ask it.
+fn model() -> TestResult<String> {
+    static MODEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut model = MODEL
+        .lock()
+        .map_err(|_| "the scripted model's lock is poisoned")?;
+    if let Some(endpoint) = model.as_ref() {
+        return Ok(endpoint.clone());
+    }
+    let asked = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let served =
+        runx_runtime::scripted_model::ScriptedModel::serve(move |request| answer(request, &asked))?;
+    let endpoint = served.endpoint().to_owned();
+    // It serves until the test process ends.
+    std::mem::forget(served);
+    *model = Some(endpoint.clone());
+    Ok(endpoint)
+}
+
+/// The scripted model's answer to `request`.
+fn answer(
+    request: &Value,
+    asked: &std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>,
+) -> Value {
+    use runx_runtime::scripted_model::{complete, tool_call};
+
+    let messages = request["messages"].as_array().cloned().unwrap_or_default();
+    if messages.iter().any(|message| message["role"] == "tool") {
+        return complete("done", &json!({"entry": "ledger://entry"}));
+    }
+    let tool = request["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .find(|name| name.starts_with("fixture_ledger__"))
+        .unwrap_or("fixture_ledger__entry_post");
+    let chooses = ["choosing its key yourself", "choosing the key yourself"]
+        .into_iter()
+        .find(|task| {
+            messages
+                .iter()
+                .any(|message| message["content"].to_string().contains(task))
+        });
+    let earlier = chooses.map_or(0, |task| {
+        let mut asked = asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = asked.entry(task).or_insert(0);
+        *count += 1;
+        *count - 1
+    });
+    let key = if earlier > 0 { "entry-2" } else { "entry-1" };
+    tool_call(
+        "call-1",
+        tool,
+        &json!({"idempotency_key": key, "input": {"to": "ann@example.test", "body": "stored"}}),
+    )
 }
 
 /// The act's claim, as its stream and the version it was committed at: a
@@ -1077,7 +1237,7 @@ fn claim(act: &Act, events: &[Event]) -> TestResult<(String, u64)> {
                 && last.data["step_id"] == act.step();
             (last, made)
         }
-        Kind::ScriptCall | Kind::OwnAppend | Kind::TurnCall => {
+        Kind::ScriptCall | Kind::OwnAppend | Kind::TurnCall | Kind::DrivenTurnCall => {
             // A script's call is its first; a turn's follows its load.
             let calls = format!("{run}/write@1");
             let index = if let Kind::TurnCall = act.kind { 1 } else { 0 };
@@ -1218,8 +1378,17 @@ fn requests(root: &Path) -> TestResult<Vec<Request>> {
 
 /// The arguments that start the act's run, and start it again by its id.
 fn start(act: &Act) -> Vec<String> {
+    let drive = matches!(act.kind, Kind::DrivenTurnCall).then(|| "--drive".to_owned());
+    ["skill".to_owned()]
+        .into_iter()
+        .chain(drive)
+        .chain(start_rest(act))
+        .collect()
+}
+
+/// The arguments that follow `skill` and its `--drive`.
+fn start_rest(act: &Act) -> Vec<String> {
     vec![
-        "skill".to_owned(),
         act.method(),
         "-i".to_owned(),
         "value=stored".to_owned(),
@@ -1297,6 +1466,8 @@ fn workspace(root: &Path) -> TestResult {
         ("skills/claimer/SKILL.md", CLAIMER_SKILL_MD),
         ("skills/claimer/run.yaml", CLAIMER_RUN_YAML),
         ("skills/claimer/write.mjs", CLAIMER_WRITE),
+        ("skills/turner/SKILL.md", TURNER_SKILL_MD),
+        ("skills/turner/run.yaml", TURNER_RUN_YAML),
     ] {
         let path = root.join(path);
         fs::create_dir_all(path.parent().ok_or("a workspace file has no directory")?)?;
@@ -1502,3 +1673,54 @@ export default async function (ctx, { value }) {
   return { entry: written.provider_operation.result.entry_ref };
 }
 "#;
+
+const TURNER_SKILL_MD: &str = "---\nname: turner\ndescription: Has its model write one entry to the ledger.\n---\n# Turner\n\n## Agent task: write\n\nWrite ann's entry to the ledger under the key entry-1, then say which entry it is.\n\n## Agent task: decide\n\nWrite ann's entry to the ledger, choosing its key yourself, then say which entry it is.\n\n## Agent task: decide_asked\n\nWrite ann's entry to the ledger, choosing the key yourself, then say which entry it is.\n";
+
+const TURNER_RUN_YAML: &str = "minimum_runx: 0.12.0
+methods:
+  post:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: write
+        calls:
+          operations: [fixture/ledger/entry.post]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+  send:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: write
+        calls:
+          operations: [fixture/ledger/entry.send]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+  decide_ask:
+    effects: ask
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: decide_asked
+        calls:
+          operations: [fixture/ledger/entry.post]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+  decide:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        agent: decide
+        calls:
+          operations: [fixture/ledger/entry.post]
+        inputs: {value: $input.value}
+        outputs:
+          entry: {type: string}
+";
