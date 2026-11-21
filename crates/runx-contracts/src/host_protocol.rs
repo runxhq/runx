@@ -1263,6 +1263,16 @@ impl From<&crate::ProfileFile> for TurnFile {
     }
 }
 
+impl From<&crate::AgentContextProfiles> for TurnProfiles {
+    fn from(profiles: &crate::AgentContextProfiles) -> Self {
+        Self {
+            memory: profiles.memory.as_ref().map(TurnFile::from),
+            conventions: profiles.conventions.as_ref().map(TurnFile::from),
+            instructions: profiles.instructions.iter().map(TurnFile::from).collect(),
+        }
+    }
+}
+
 impl From<&AgentContextEnvelope> for TurnViewEnvelope {
     fn from(envelope: &AgentContextEnvelope) -> Self {
         let lines = |entries: &[crate::ContextEntry], at: fn(usize) -> TurnLocator| {
@@ -1281,11 +1291,7 @@ impl From<&AgentContextEnvelope> for TurnViewEnvelope {
             provenance: envelope.provenance.clone(),
             current_context: lines(&envelope.current_context, TurnLocator::Current),
             historical_context: lines(&envelope.historical_context, TurnLocator::Historical),
-            context: envelope.context.as_ref().map(|profiles| TurnProfiles {
-                memory: profiles.memory.as_ref().map(TurnFile::from),
-                conventions: profiles.conventions.as_ref().map(TurnFile::from),
-                instructions: profiles.instructions.iter().map(TurnFile::from).collect(),
-            }),
+            context: envelope.context.as_ref().map(TurnProfiles::from),
             voice_profile: envelope.voice_profile.as_ref().map(TurnFile::from),
             output_schema: envelope.output_schema.clone(),
         }
@@ -1309,7 +1315,8 @@ pub struct TurnContextLine {
 }
 
 impl TurnContextLine {
-    fn of(locator: TurnLocator, entry: &crate::ContextEntry) -> Self {
+    /// The public index line for an admitted entry at this locator.
+    pub fn of(locator: TurnLocator, entry: &crate::ContextEntry) -> Self {
         Self {
             locator: locator.to_string().into(),
             r#type: entry.r#type.clone(),

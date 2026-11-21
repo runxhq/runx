@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use runx_contracts::{
     AgentContextEnvelope, CallTarget, JsonObject, JsonValue, LoadedPackage, TURN_READ_PAGE_CHARS,
-    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnLoad, TurnLocator,
-    TurnOutput, TurnViewEnvelope, validate_output_schema_value,
+    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnLoad,
+    TurnLocator, TurnOutput, validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -81,8 +81,8 @@ impl Drive {
         turn: &mut dyn Turn,
         host: &mut dyn Host,
     ) -> Result<Option<JsonValue>, RuntimeError> {
-        if turn
-            .calls()?
+        let recorded_calls = turn.calls()?;
+        if recorded_calls
             .iter()
             .any(|call| matches!(call.outcome, TurnCallOutcome::Pending { .. }))
         {
@@ -110,7 +110,7 @@ impl Drive {
         }
         // This agent harness starts each turn from its act alone, and has no tools
         // of its own and no second reviewer, so it meets only a fresh context.
-        let requires = turn.invocation().requires.clone();
+        let requires = &turn.invocation().requires;
         if let Some(unmet) = requires
             .iter()
             .find(|requirement| !DRIVE_MEETS.contains(requirement))
@@ -120,8 +120,8 @@ impl Drive {
                 Some(*unmet),
             )));
         }
-        let envelope = turn.invocation().envelope.clone();
-        if let Some(refusal) = kept_local(&config, &envelope) {
+        let envelope = &turn.invocation().envelope;
+        if let Some(refusal) = kept_local(&config, envelope) {
             return Err(fail(refusal));
         }
         let mut given = BTreeSet::new();
@@ -131,8 +131,8 @@ impl Drive {
             inline_current,
         } = build_prompt(
             &turn.invocation().task,
-            &envelope,
-            &turn.calls()?,
+            envelope,
+            &recorded_calls,
             &mut given,
         )
         .map_err(&fail)?;
@@ -149,8 +149,8 @@ impl Drive {
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: MAX_EMPTY_TURN_RESAMPLES,
             final_result_tool: TURN_COMPLETE_TOOL.to_owned(),
-            final_result_output: envelope.output,
-            final_result_schema: envelope.output_schema,
+            final_result_output: envelope.output.clone(),
+            final_result_schema: envelope.output_schema.clone(),
             prompt: parts,
         };
         let mut calls = TurnCalls {
@@ -162,7 +162,8 @@ impl Drive {
             inline_current,
             given,
         };
-        calls.refresh()?;
+        calls.refresh(&recorded_calls)?;
+        drop(recorded_calls);
         let end =
             run_agent_loop(&loop_config, model.as_ref(), &mut calls, prompt).map_err(|error| {
                 fail(DriveError::bounded_failure(
@@ -235,10 +236,9 @@ struct TurnCalls<'a> {
 impl TurnCalls<'_> {
     /// Read the turn's tools again. A load adds the methods it binds, which
     /// the model calls from its next round.
-    fn refresh(&mut self) -> Result<(), RuntimeError> {
+    fn refresh(&mut self, calls: &[TurnCallResult]) -> Result<(), RuntimeError> {
         let tools = self.turn.tools()?;
         let envelope = &self.turn.invocation().envelope;
-        let calls = self.turn.calls()?;
         let forwardable = calls
             .iter()
             .filter_map(|call| {
@@ -441,7 +441,7 @@ impl ToolExecutor for TurnCalls<'_> {
             | TurnCallOutcome::Declined { .. }
             | TurnCallOutcome::Cancelled => true,
         };
-        self.refresh()?;
+        self.refresh(&self.turn.calls()?)?;
         let (view, guidance) = project_load(&result, &mut self.given)?;
         let mut content = json_text(&view)?;
         if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
@@ -681,8 +681,7 @@ fn build_prompt(
     calls: &[TurnCallResult],
     given: &mut BTreeSet<String>,
 ) -> Result<Prompt, DriveError> {
-    let view = TurnViewEnvelope::from(envelope);
-    let prompt_context = AgentPromptContext::new(task, &view, &envelope.current_context)?;
+    let prompt_context = AgentPromptContext::new(task, envelope)?;
     let inline_current = prompt_context
         .current_context
         .iter()
@@ -817,18 +816,18 @@ struct AgentPromptContext<'a> {
     #[serde(skip_serializing_if = "<[runx_contracts::ProvenanceEntry]>::is_empty")]
     provenance: &'a [runx_contracts::ProvenanceEntry],
     current_context: Vec<PromptContextEntry<'a>>,
-    historical_context: &'a [runx_contracts::TurnContextLine],
+    historical_context: Vec<TurnContextLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    profiles: Option<&'a runx_contracts::TurnProfiles>,
+    profiles: Option<runx_contracts::TurnProfiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    voice_profile: Option<&'a runx_contracts::TurnFile>,
+    voice_profile: Option<runx_contracts::TurnFile>,
 }
 
 /// A model still sees the locator and evidence labels beside any inline data.
 #[derive(Serialize)]
 struct PromptContextEntry<'a> {
     #[serde(flatten)]
-    line: &'a runx_contracts::TurnContextLine,
+    line: TurnContextLine,
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<&'a JsonObject>,
 }
@@ -839,15 +838,15 @@ const INLINE_CONTEXT_BYTES: usize = 4096;
 impl<'a> AgentPromptContext<'a> {
     fn new(
         task: &'a runx_contracts::schema::NonEmptyString,
-        envelope: &'a TurnViewEnvelope,
-        entries: &'a [runx_contracts::ContextEntry],
+        envelope: &'a runx_contracts::AgentContextEnvelope,
     ) -> Result<Self, DriveError> {
         let mut remaining = INLINE_CONTEXT_BYTES;
         let current_context = envelope
             .current_context
             .iter()
-            .zip(entries)
-            .map(|(line, entry)| {
+            .enumerate()
+            .map(|(index, entry)| {
+                let line = TurnContextLine::of(TurnLocator::Current(index), entry);
                 let mut data = None;
                 // The host has already checked that this model can read the
                 // envelope. Size determines which admitted entries need a read.
@@ -869,9 +868,20 @@ impl<'a> AgentPromptContext<'a> {
             inputs: &envelope.inputs,
             provenance: &envelope.provenance,
             current_context,
-            historical_context: &envelope.historical_context,
-            profiles: envelope.context.as_ref(),
-            voice_profile: envelope.voice_profile.as_ref(),
+            historical_context: envelope
+                .historical_context
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| TurnContextLine::of(TurnLocator::Historical(index), entry))
+                .collect(),
+            profiles: envelope
+                .context
+                .as_ref()
+                .map(runx_contracts::TurnProfiles::from),
+            voice_profile: envelope
+                .voice_profile
+                .as_ref()
+                .map(runx_contracts::TurnFile::from),
         })
     }
 }
