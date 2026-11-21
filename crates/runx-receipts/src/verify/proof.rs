@@ -17,14 +17,25 @@ pub fn verify_receipt_proof(
     receipt: &Receipt,
     context: &ReceiptProofContext<'_>,
 ) -> ReceiptVerification {
-    let mut findings = verify_receipt(receipt).findings;
+    let body = canonical_receipt_body_digest(receipt).ok();
+    let address = content_addressed_receipt_id(receipt).ok();
+    verify_commitments(receipt, context, body.as_deref(), address.as_deref())
+}
+
+/// Verify the receipt against commitments recomputed from its wire fields.
+/// The detailed verdict also presents those same calculated values.
+pub(super) fn verify_commitments(
+    receipt: &Receipt,
+    context: &ReceiptProofContext<'_>,
+    body_digest: Option<&str>,
+    address: Option<&str>,
+) -> ReceiptVerification {
     let mut verifier = ProofVerifier {
         context,
-        findings: Vec::new(),
+        findings: verify_receipt(receipt).findings,
     };
-    verifier.check_body_proof(receipt);
-    findings.extend(verifier.findings);
-    ReceiptVerification::from_findings(findings)
+    verifier.check_body_proof(receipt, body_digest, address);
+    ReceiptVerification::from_findings(verifier.findings)
 }
 
 #[derive(Default)]
@@ -46,8 +57,13 @@ pub fn receipt_id_is_content_addressed(receipt: &Receipt) -> bool {
 }
 
 impl ProofVerifier<'_> {
-    fn check_body_proof(&mut self, receipt: &Receipt) {
-        let Ok(body_digest) = canonical_receipt_body_digest(receipt) else {
+    fn check_body_proof(
+        &mut self,
+        receipt: &Receipt,
+        body_digest: Option<&str>,
+        address: Option<&str>,
+    ) {
+        let Some(body_digest) = body_digest else {
             self.push(
                 ReceiptFindingCode::SealDigestMismatch,
                 "digest",
@@ -55,13 +71,13 @@ impl ProofVerifier<'_> {
             );
             return;
         };
-        self.check_body_digest(receipt, &body_digest);
-        self.check_content_address(receipt);
-        self.check_signature(receipt, &body_digest);
+        self.check_body_digest(receipt, body_digest);
+        self.check_content_address(receipt, address);
+        self.check_signature(receipt, body_digest);
     }
 
-    fn check_content_address(&mut self, receipt: &Receipt) {
-        if !receipt_id_is_content_addressed(receipt) {
+    fn check_content_address(&mut self, receipt: &Receipt, address: Option<&str>) {
+        if address != Some(receipt.id.as_str()) {
             self.push(
                 ReceiptFindingCode::ContentAddressMismatch,
                 "id",

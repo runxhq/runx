@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::{canonical_receipt_body_digest, content_addressed_receipt_id};
 
-use super::{ReceiptFinding, ReceiptFindingCode, ReceiptProofContext, verify_receipt_proof};
+use super::{ReceiptFinding, ReceiptFindingCode, ReceiptProofContext, proof::verify_commitments};
 
 pub const VERIFY_VERDICT_SCHEMA: &str = "runx.verify_verdict.v1";
 
@@ -63,9 +63,20 @@ pub fn verify_receipt_verdict(
     receipt: &Receipt,
     context: &ReceiptProofContext<'_>,
 ) -> ReceiptVerifyVerdict {
-    let digest = digest_check(receipt);
-    let content_address = content_address_check(receipt);
-    let verification = verify_receipt_proof(receipt, context);
+    let digest = commitment_check(
+        receipt.digest.as_str(),
+        canonical_receipt_body_digest(receipt).ok(),
+    );
+    let content_address = commitment_check(
+        receipt.id.as_str(),
+        content_addressed_receipt_id(receipt).ok(),
+    );
+    let verification = verify_commitments(
+        receipt,
+        context,
+        digest.expected.as_deref(),
+        content_address.expected.as_deref(),
+    );
     let findings = verification
         .findings
         .iter()
@@ -110,41 +121,15 @@ fn parse_error_verdict(message: String) -> ReceiptVerifyVerdict {
     }
 }
 
-fn digest_check(receipt: &Receipt) -> ReceiptVerifyCheck {
-    match canonical_receipt_body_digest(receipt) {
-        Ok(expected) => ReceiptVerifyCheck {
-            status: if receipt.digest == expected {
-                "valid"
-            } else {
-                "invalid"
-            },
-            expected: Some(expected),
-            actual: Some(receipt.digest.to_string()),
+fn commitment_check(actual: &str, expected: Option<String>) -> ReceiptVerifyCheck {
+    ReceiptVerifyCheck {
+        status: match expected.as_deref() {
+            Some(value) if value == actual => "valid",
+            Some(_) => "invalid",
+            None => "not_evaluated",
         },
-        Err(_error) => ReceiptVerifyCheck {
-            status: "not_evaluated",
-            expected: None,
-            actual: Some(receipt.digest.to_string()),
-        },
-    }
-}
-
-fn content_address_check(receipt: &Receipt) -> ReceiptVerifyCheck {
-    match content_addressed_receipt_id(receipt) {
-        Ok(expected) => ReceiptVerifyCheck {
-            status: if receipt.id == expected {
-                "valid"
-            } else {
-                "invalid"
-            },
-            expected: Some(expected),
-            actual: Some(receipt.id.to_string()),
-        },
-        Err(_error) => ReceiptVerifyCheck {
-            status: "not_evaluated",
-            expected: None,
-            actual: Some(receipt.id.to_string()),
-        },
+        actual: Some(actual.to_owned()),
+        expected,
     }
 }
 

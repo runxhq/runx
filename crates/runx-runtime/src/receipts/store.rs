@@ -271,38 +271,21 @@ impl LocalReceiptStore {
         &self,
         signature_policy: RuntimeReceiptSignaturePolicy<'_>,
     ) -> Result<Vec<Receipt>, ReceiptStoreError> {
-        self.ensure_store_dir()?;
-        let mut receipts = Vec::new();
-        for entry in
-            fs::read_dir(&self.root).map_err(|source| ReceiptStoreError::StoreUnreadable {
-                path: self.root.clone(),
-                source,
-            })?
-        {
-            let entry = entry.map_err(|source| ReceiptStoreError::StoreUnreadable {
-                path: self.root.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            if !is_receipt_json_path(&path) {
-                continue;
-            }
-            let Some(receipt_id) = path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .and_then(receipt_id_from_file_stem)
-            else {
-                continue;
-            };
-            receipts.push(read_receipt_file(&path, &receipt_id, signature_policy)?);
-        }
-        receipts.sort_by(|left, right| left.id.cmp(&right.id));
-        Ok(receipts)
+        self.read_directory(|path, id| read_receipt_file(path, id, signature_policy))
     }
 
     pub(crate) fn list_without_proof_for_history(&self) -> Result<Vec<Receipt>, ReceiptStoreError> {
+        self.read_directory(read_receipt_file_without_proof)
+    }
+
+    /// Read in receipt-id order. Rebuilding the index retains one small row
+    /// per file and drops each decoded receipt before opening the next.
+    fn read_directory<T>(
+        &self,
+        mut read: impl FnMut(&Path, &str) -> Result<T, ReceiptStoreError>,
+    ) -> Result<Vec<T>, ReceiptStoreError> {
         self.ensure_store_dir()?;
-        let mut receipts = Vec::new();
+        let mut files = Vec::new();
         for entry in
             fs::read_dir(&self.root).map_err(|source| ReceiptStoreError::StoreUnreadable {
                 path: self.root.clone(),
@@ -324,10 +307,13 @@ impl LocalReceiptStore {
             else {
                 continue;
             };
-            receipts.push(read_receipt_file_without_proof(&path, &receipt_id)?);
+            files.push((receipt_id, path));
         }
-        receipts.sort_by(|left, right| left.id.cmp(&right.id));
-        Ok(receipts)
+        files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        files
+            .into_iter()
+            .map(|(id, path)| read(&path, &id))
+            .collect()
     }
 
     pub fn read_exact_without_proof(&self, receipt_id: &str) -> Result<Receipt, ReceiptStoreError> {
@@ -348,11 +334,11 @@ impl LocalReceiptStore {
     ) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
         self.ensure_store_dir()?;
         let _lock = self.lock_mutations()?;
-        self.rebuild_index_from_receipts(self.list(signature_policy)?)
+        self.rebuild_index_with(|path, id| read_receipt_file(path, id, signature_policy))
     }
 
     fn rebuild_index_projection(&self) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
-        self.rebuild_index_from_receipts(self.list_without_proof_for_history()?)
+        self.rebuild_index_with(read_receipt_file_without_proof)
     }
 
     /// The index as the log holds it: each receipt once, in id order. Its
@@ -377,15 +363,11 @@ impl LocalReceiptStore {
         Ok(index)
     }
 
-    fn rebuild_index_from_receipts(
+    fn rebuild_index_with(
         &self,
-        receipts: Vec<Receipt>,
+        read: impl Fn(&Path, &str) -> Result<Receipt, ReceiptStoreError>,
     ) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
-        let mut entries = receipts
-            .into_iter()
-            .map(|receipt| index_entry(&receipt))
-            .collect::<Result<Vec<_>, ReceiptStoreError>>()?;
-        entries.sort_by(|left, right| left.receipt_id.cmp(&right.receipt_id));
+        let entries = self.read_directory(|path, id| index_entry(&read(path, id)?))?;
         let index = ReceiptStoreIndex {
             schema: RECEIPT_STORE_INDEX_SCHEMA.to_owned(),
             entries,
@@ -959,19 +941,9 @@ fn read_receipt_file(
     expected_id: &str,
     signature_policy: RuntimeReceiptSignaturePolicy<'_>,
 ) -> Result<Receipt, ReceiptStoreError> {
-    let contents = fs::read_to_string(path).map_err(|source| {
-        if source.kind() == ErrorKind::NotFound {
-            ReceiptStoreError::MissingReceipt {
-                path: path.to_path_buf(),
-            }
-        } else {
-            ReceiptStoreError::ReceiptUnreadable {
-                path: path.to_path_buf(),
-                source,
-            }
-        }
-    })?;
-    parse_receipt_contents(&contents, path, expected_id, signature_policy)
+    let receipt = read_receipt_file_without_proof(path, expected_id)?;
+    verify_stored_receipt_proof(path, &receipt, signature_policy)?;
+    Ok(receipt)
 }
 
 fn read_receipt_file_without_proof(
@@ -1057,17 +1029,6 @@ fn ends_a_line(file: &mut File) -> Result<bool, std::io::Error> {
     let mut last = [0_u8; 1];
     file.read_exact(&mut last)?;
     Ok(last[0] == b'\n')
-}
-
-fn parse_receipt_contents(
-    contents: &str,
-    path: &Path,
-    expected_id: &str,
-    signature_policy: RuntimeReceiptSignaturePolicy<'_>,
-) -> Result<Receipt, ReceiptStoreError> {
-    let receipt = parse_receipt_contents_without_proof(contents, path, expected_id)?;
-    verify_stored_receipt_proof(path, &receipt, signature_policy)?;
-    Ok(receipt)
 }
 
 fn parse_receipt_contents_without_proof(
