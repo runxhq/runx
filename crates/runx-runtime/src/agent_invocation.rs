@@ -98,7 +98,7 @@ fn envelope(
             .and_then(|run_id| NonEmptyString::new(run_id.clone()))
             .unwrap_or_else(|| "rx_pending".into()),
         step_id: optional_non_empty(request.step_id.as_deref()),
-        skill: skill_name(request).into(),
+        skill: package.package.skill.name.clone().into(),
         act: act.cloned(),
         instructions_digest: runx_contracts::digest::sha256_prefixed(instructions.as_bytes())
             .into(),
@@ -193,11 +193,4 @@ fn parse_configured_tool_roots(env: &BTreeMap<String, String>) -> Vec<String> {
         .filter(|path| !path.as_os_str().is_empty())
         .map(|path| path.to_string_lossy().into_owned())
         .collect()
-}
-
-fn skill_name(request: &SkillInvocation) -> String {
-    if request.skill_name.is_empty() {
-        return "skill".to_owned();
-    }
-    request.skill_name.clone()
 }

@@ -34,8 +34,8 @@ fn invocation(skill_directory: PathBuf, outputs: Option<JsonObject>) -> SkillInv
     SkillInvocation {
         reach: runx_contracts::Reach::Inputs,
         historical_context: Vec::new(),
-        skill_name: "contract-test".to_owned(),
-        step_id: None,
+        skill_name: "write".to_owned(),
+        step_id: Some("write".to_owned()),
         artifacts: None,
         executable: Executable::Agent(AgentTask {
             task: "plan".to_owned(),
@@ -141,6 +141,11 @@ fn agent_invocation_pins_declared_output_contracts() -> Result<(), Box<dyn std::
     let resolved =
         build_turn_invocation(&request, &package_of(&request)?, None, "agent".to_owned())?;
 
+    assert_eq!(resolved.envelope.skill.as_str(), "contract-test");
+    assert_eq!(
+        resolved.envelope.step_id.as_ref().map(|id| id.as_str()),
+        Some("write")
+    );
     assert!(resolved.envelope.voice_profile.is_none());
     assert_eq!(
         resolved.envelope.output.as_ref().map(BTreeMap::len),
