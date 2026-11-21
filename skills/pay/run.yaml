@@ -226,9 +226,10 @@ methods:
             - network
             - payer
             - pay_to
-            - purchase_id
             - payment_required_digest
             - payment_response_digest
+          optional:
+            - purchase_id
         inputs:
           payment_signal: $input.payment_signal
           parent_payment_authority: $input.parent_payment_authority
@@ -272,13 +273,13 @@ methods:
             - network
             - payer
             - pay_to
-            - purchase_id
             - payment_required_digest
             - payment_response_digest
             - resource_status
             - resource_result
             - readback_status
           optional:
+            - purchase_id
             - resource_state
             - finality
             - block_number
