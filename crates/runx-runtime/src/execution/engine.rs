@@ -2204,7 +2204,7 @@ mod tests {
     fn a_settled_output_supplies_its_schema_and_sharing_boundary()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::execution::{workflow, workflow_index::PriorRunIndex};
-        let graph = workflow::testing::method_workflow(
+        let method = workflow::testing::method_workflow(
             "profiles",
             r#"minimum_runx: 0.12.0
 methods:
@@ -2219,7 +2219,7 @@ methods:
           applied: $steps.admit.profile_schema
 "#,
         )?;
-        let author = &graph.steps[1];
+        let author = &method.steps[1];
         assert_eq!(author.needs(), ["admit"]);
         let positions = BTreeMap::from([("admit".to_owned(), 0)]);
         let mut admitted = test_step(
