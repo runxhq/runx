@@ -1146,16 +1146,7 @@ where
         host: &mut dyn Host,
         index: u32,
     ) -> Result<TurnCallResult, RuntimeError> {
-        let Some(call) = self
-            .recorded()?
-            .iter()
-            .find(|call| call.index == index)
-            .cloned()
-        else {
-            return Err(RuntimeError::ContinuationRejected {
-                reason: format!("step {} has no call {index}", self.scope.step_id),
-            });
-        };
+        let call = self.recorded_call(index)?.clone();
         match call.outcome.clone() {
             CallOutcome::Child(_) => self.enter(host, call),
             // The call asks again what it waits on, unchanged.
@@ -1281,16 +1272,7 @@ where
         host: &mut dyn Host,
         index: u32,
     ) -> Result<Vec<ResolutionRequest>, RuntimeError> {
-        let Some(call) = self
-            .recorded()?
-            .iter()
-            .find(|call| call.index == index)
-            .cloned()
-        else {
-            return Err(RuntimeError::ContinuationRejected {
-                reason: format!("step {} has no call {index}", self.scope.step_id),
-            });
-        };
+        let call = self.recorded_call(index)?.clone();
         let ended = match &call.outcome {
             // A script dropped drops what its calls left open, as a script
             // step drops what its script left open; an effect whose end
@@ -1367,15 +1349,8 @@ where
 
     /// How call `index` stands as the run records it, taken no further.
     pub(super) fn standing(&self, index: u32) -> Result<TurnCallResult, RuntimeError> {
-        let call = self
-            .recorded()?
-            .iter()
-            .find(|call| call.index == index)
-            .cloned()
-            .ok_or_else(|| RuntimeError::ContinuationRejected {
-                reason: format!("step {} has no call {index}", self.scope.step_id),
-            })?;
-        self.result(&Made::of(&call), &call.outcome, &call.outputs)
+        let call = self.recorded_call(index)?;
+        self.result(&Made::of(call), &call.outcome, &call.outputs)
     }
 
     /// The address of the step whose calls this ledger holds, in its run.
@@ -1410,6 +1385,16 @@ where
     /// The step's calls as the run records them, in order.
     pub(super) fn recorded(&self) -> Result<&[RecordedCall], RuntimeError> {
         Ok(&self.step_record()?.calls)
+    }
+
+    fn recorded_call(&self, index: u32) -> Result<&RecordedCall, RuntimeError> {
+        let calls = self.recorded()?;
+        calls
+            .binary_search_by_key(&index, |call| call.index)
+            .map(|position| &calls[position])
+            .map_err(|_| RuntimeError::ContinuationRejected {
+                reason: format!("step {} has no call {index}", self.scope.step_id),
+            })
     }
 
     /// What the step's script read of the clock, by position.
@@ -1475,7 +1460,6 @@ where
         at: i64,
     ) -> Result<(), RuntimeError> {
         self.record(&waiting(index, until), CallOutcome::Waited(at), &[])
-            .map(drop)
     }
 
     /// Record the script's read at position `index` of the reference whose
@@ -1502,7 +1486,6 @@ where
             digest: digest.into(),
         };
         self.record(&script_call(index, target), outcome, &[])
-            .map(drop)
     }
 
     /// The artifact a reference of the step names, by `digest`: one a call
@@ -2564,10 +2547,10 @@ where
         outcome: CallOutcome,
         answers: &[Answer],
     ) -> Result<TurnCallResult, RuntimeError> {
-        let outcome_now = outcome.clone();
-        let outputs = self.record(&made, outcome, answers)?;
-        self.child_settled(&made, &outcome_now)?;
-        self.result(&made, &outcome_now, &outputs)
+        self.record(&made, outcome, answers)?;
+        let call = self.recorded_call(made.index)?;
+        self.child_settled(&made, &call.outcome)?;
+        self.result(&made, &call.outcome, &call.outputs)
     }
 
     /// Record a call's latest word on its index. Persist any output artifacts
@@ -2577,7 +2560,7 @@ where
         made: &Made,
         outcome: CallOutcome,
         answers: &[Answer],
-    ) -> Result<Vec<RunCallOutput>, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         // A script's call holds a field of its result inline only up to the
         // bound, which its record keeps, so replay gives the same references.
         let inline_bound = (self.maker == Maker::Script
@@ -2690,7 +2673,7 @@ where
             context: made.context.clone(),
             standing: made.standing.clone(),
             outcome,
-            outputs: outputs.clone(),
+            outputs,
             order,
             cancelled: made.cancelled,
             inline_bound,
@@ -2703,7 +2686,7 @@ where
         if let Some(previous) = crate::execution::run_record::settle_call(&mut record.calls, call) {
             record.local_results -= usize::from(local_result(&previous.outcome, reads_local_only));
         }
-        Ok(outputs)
+        Ok(())
     }
 
     /// Export a turn's packet outputs and fields a script takes by reference.
