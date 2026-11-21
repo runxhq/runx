@@ -4,8 +4,12 @@
 //! instant after the gap; one that happens twice, when they go back, runs at
 //! the first.
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, Duration, Timelike, Utc};
+use jiff::{
+    Timestamp, Zoned, civil,
+    tz::{AmbiguousOffset, TimeZone},
+};
+use std::time::SystemTime;
 
 use crate::file::Trigger;
 
@@ -40,44 +44,63 @@ pub fn next_after(
             anchor.checked_add_signed(Duration::milliseconds(steps.checked_mul(step)?))
         }
         Trigger::At { at, days, tz } => {
-            let local_after = after.with_timezone(tz).date_naive();
-            // A week and a day covers every weekday and a time a gap moved.
+            let local_after = zoned(after, tz).ok()?.date();
+            let time = civil::Time::new(
+                at.hour().try_into().ok()?,
+                at.minute().try_into().ok()?,
+                0,
+                0,
+            )
+            .ok()?;
             (0..9).find_map(|offset| {
-                let date = local_after.checked_add_signed(Duration::days(offset))?;
-                if !days.is_empty() && !days.contains(&date.weekday()) {
+                let date = local_after
+                    .checked_add(jiff::Span::new().days(offset))
+                    .ok()?;
+                if !days.is_empty()
+                    && !days.iter().any(|day| {
+                        day.num_days_from_monday() as i8 == date.weekday().to_monday_zero_offset()
+                    })
+                {
                     return None;
                 }
-                resolve(tz, date.and_time(*at)).filter(|instant| *instant > after)
+                resolve(tz, date.to_datetime(time))
+                    .ok()
+                    .filter(|instant| *instant > after)
             })
         }
         Trigger::Cron { cron, tz } => {
-            let schedule = croner::Cron::new(cron).parse().ok()?;
-            schedule
-                .find_next_occurrence(&after.with_timezone(tz), false)
-                .ok()
-                .map(|instant| instant.with_timezone(&Utc))
+            let schedule = cron.parse::<croner::Cron>().ok()?;
+            let next = schedule
+                .find_next_occurrence(&zoned(after, tz).ok()?, false)
+                .ok()?;
+            Some(SystemTime::from(next.timestamp()).into())
         }
         Trigger::Feed { .. } | Trigger::Webhook { .. } => None,
     }
 }
 
-/// `local` in `zone`: the first of two when it happens twice, and the first
-/// instant after the gap when it doesn't happen at all.
-fn resolve(zone: &Tz, local: NaiveDateTime) -> Option<DateTime<Utc>> {
-    match zone.from_local_datetime(&local) {
-        LocalResult::Single(instant) => Some(instant.with_timezone(&Utc)),
-        LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
-        LocalResult::None => (1..=24 * 60).find_map(|minutes| {
-            let later = local.checked_add_signed(Duration::minutes(minutes))?;
-            match zone.from_local_datetime(&later) {
-                LocalResult::Single(instant) | LocalResult::Ambiguous(instant, _) => {
-                    // The gap's end: the first whole minute that exists.
-                    Some(instant.with_timezone(&Utc))
-                }
-                LocalResult::None => None,
-            }
-        }),
-    }
+pub(super) fn zoned(at: DateTime<Utc>, zone: &TimeZone) -> Result<Zoned, jiff::Error> {
+    Ok(Timestamp::try_from(SystemTime::from(at))?.to_zoned(zone.clone()))
+}
+
+/// Choose the first occurrence in a fold and the transition itself in a gap.
+pub(super) fn resolve(
+    zone: &TimeZone,
+    local: civil::DateTime,
+) -> Result<DateTime<Utc>, jiff::Error> {
+    let instant = zone.to_ambiguous_timestamp(local);
+    let earlier = instant.earlier()?;
+    let resolved = match instant.offset() {
+        AmbiguousOffset::Gap { .. } => zone
+            .following(earlier)
+            .next()
+            .ok_or_else(|| {
+                jiff::Error::from_args(format_args!("no transition for the gap at {local}"))
+            })?
+            .timestamp(),
+        _ => earlier,
+    };
+    Ok(SystemTime::from(resolved).into())
 }
 
 /// The times of a trigger that came due: those after its frontier and at or

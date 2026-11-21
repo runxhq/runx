@@ -52,6 +52,8 @@ use runx_runtime::{HostName, HostStreamError, HostStreams};
 /// Why a loop act didn't happen.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    #[error("loop time: {0}")]
+    Time(#[from] jiff::Error),
     /// Something the person wrote doesn't validate, in its own words.
     #[error("{0}")]
     Invalid(String),

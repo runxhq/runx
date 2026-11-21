@@ -398,7 +398,7 @@ impl Loops {
             Ok(bound) => bound,
             Err(why) => return self.couldnt(name, state, file, now, why, passed),
         };
-        let day = file.day_zone().day_of(now);
+        let (day, start, end) = file.day_zone().day_bounds(now)?;
         let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
         let authority = match self.authority(file, reserved, now) {
             Ok(authority) => authority,
@@ -418,7 +418,7 @@ impl Loops {
             through,
             revision: revision.clone(),
             reserved_micro_usd: reserved,
-            day,
+            day: day.clone(),
             at: stamp(now),
         };
         let late = events.iter().find_map(|(_, event)| match event {
@@ -457,7 +457,6 @@ impl Loops {
             })
             .collect::<Result<Vec<_>, LoopError>>()?;
         let now_text = stamp(now);
-        let (date, start, end) = file.day_zone().day_bounds(now);
         let current_context = vec![
             context::wake(
                 name.as_str(),
@@ -466,7 +465,7 @@ impl Loops {
                 &now_text,
                 (state.last_answered_at.as_deref(), late),
                 &state.answers,
-                (&date, &stamp(start), &stamp(end)),
+                (&day, &stamp(start), &stamp(end)),
             )?,
             context::batch(name.as_str(), batch, (from, through), &now_text)?,
         ];
@@ -1398,7 +1397,7 @@ impl Loops {
             )?;
             return Ok(None);
         };
-        let day = file.day_zone().day_of(now);
+        let (day, start, end) = file.day_zone().day_bounds(now)?;
         let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
         let authority = self
             .authority(&file, reserved, now)
@@ -1415,11 +1414,10 @@ impl Loops {
             by: by.clone(),
             revision,
             reserved_micro_usd: reserved,
-            day,
+            day: day.clone(),
             at: stamp(now),
         };
         let now_text = stamp(now);
-        let (date, start, end) = file.day_zone().day_bounds(now);
         let current_context = vec![context::wake(
             name.as_str(),
             &file.brief,
@@ -1427,7 +1425,7 @@ impl Loops {
             &now_text,
             (state.last_answered_at.as_deref(), None),
             &state.answers,
-            (&date, &stamp(start), &stamp(end)),
+            (&day, &stamp(start), &stamp(end)),
         )?];
         // A person's run is theirs, driven on the model they have.
         let request = self.request(

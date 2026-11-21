@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use chrono::{Duration, NaiveTime, Weekday};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -168,10 +168,10 @@ pub enum Trigger {
     At {
         at: NaiveTime,
         days: Vec<Weekday>,
-        tz: Tz,
+        tz: TimeZone,
     },
     /// A cron schedule, five fields, in an IANA zone.
-    Cron { cron: String, tz: Tz },
+    Cron { cron: String, tz: TimeZone },
     /// A connector's feed, `<connector>/<feed>` (the loop contract's E4).
     Feed { connector: String, feed: String },
     /// A request to the loop's address with its token (§5.2), named, and the
@@ -213,9 +213,9 @@ impl Trigger {
                 None => Ok(()),
             }
         };
-        let tz = || -> Result<Tz, LoopError> {
+        let tz = || -> Result<TimeZone, LoopError> {
             let zone = text("tz")?;
-            zone.parse::<Tz>().map_err(|_| {
+            TimeZone::get(zone).map_err(|_| {
                 invalid(&format!(
                     "tz: {zone} isn't an IANA time zone, such as Australia/Hobart"
                 ))
@@ -261,8 +261,7 @@ impl Trigger {
                     "cron: {cron} isn't five fields: minute, hour, day of month, month, day of week"
                 )));
             }
-            croner::Cron::new(cron)
-                .parse()
+            cron.parse::<croner::Cron>()
                 .map_err(|error| invalid(&format!("cron: {cron}: {error}")))?;
             Ok(Self::Cron {
                 cron: cron.to_owned(),
@@ -330,9 +329,11 @@ impl fmt::Display for Trigger {
                     let days = days.iter().map(ToString::to_string).collect::<Vec<_>>();
                     write!(f, " on {}", days.join(", ").to_lowercase())?;
                 }
-                write!(f, " in {tz}")
+                write!(f, " in {}", tz.iana_name().ok_or(fmt::Error)?)
             }
-            Self::Cron { cron, tz } => write!(f, "cron {cron} in {tz}"),
+            Self::Cron { cron, tz } => {
+                write!(f, "cron {cron} in {}", tz.iana_name().ok_or(fmt::Error)?)
+            }
             Self::Feed { connector, feed } => write!(f, "feed {connector}/{feed}"),
             Self::Webhook {
                 name,
@@ -514,7 +515,7 @@ impl LoopFile {
             }
         }
         if let Some(zone) = &file.policy.day {
-            zone.parse::<Tz>().map_err(|_| {
+            TimeZone::get(zone).map_err(|_| {
                 LoopError::Invalid(format!(
                     "policy.day: {zone} isn't an IANA time zone, such as Australia/Hobart"
                 ))
@@ -540,14 +541,16 @@ impl LoopFile {
             .policy
             .day
             .as_deref()
-            .and_then(|zone| zone.parse().ok())
+            .and_then(|zone| TimeZone::get(zone).ok())
         {
             return DayZone::Zone(zone);
         }
         self.on
             .iter()
             .find_map(|trigger| match trigger {
-                Trigger::At { tz, .. } | Trigger::Cron { tz, .. } => Some(DayZone::Zone(*tz)),
+                Trigger::At { tz, .. } | Trigger::Cron { tz, .. } => {
+                    Some(DayZone::Zone(tz.clone()))
+                }
                 _ => None,
             })
             .unwrap_or(DayZone::Machine)
@@ -563,61 +566,39 @@ impl LoopFile {
 }
 
 /// The zone a loop's day is counted in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DayZone {
-    Zone(Tz),
-    /// The machine's own, as its operating system keeps it.
+    Zone(TimeZone),
     Machine,
 }
 
 impl DayZone {
-    /// The day `at` falls on here, as `YYYY-MM-DD`.
-    #[must_use]
-    pub fn day_of(self, at: chrono::DateTime<chrono::Utc>) -> String {
-        self.date_of(at).to_string()
-    }
-
-    fn date_of(self, at: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDate {
-        match self {
-            Self::Zone(zone) => at.with_timezone(&zone).date_naive(),
-            Self::Machine => at.with_timezone(&chrono::Local).date_naive(),
-        }
-    }
-
-    /// The day `at` falls on here, and the instants it began and ends, so a
-    /// method counts what it did today with no zone of its own.
-    #[must_use]
+    /// The day containing `at` and its half-open UTC bounds. A skipped
+    /// midnight starts at the transition, including a whole skipped date.
     pub fn day_bounds(
         self,
         at: chrono::DateTime<chrono::Utc>,
-    ) -> (
-        String,
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::Utc>,
-    ) {
-        let date = self.date_of(at);
-        let next = date.succ_opt().unwrap_or(date);
-        (date.to_string(), self.midnight(date), self.midnight(next))
-    }
-
-    /// The first instant of `date` here: its midnight, or, where a clock
-    /// change skips midnight, the first minute after it that exists.
-    fn midnight(self, date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
-        use chrono::TimeZone;
-        let start = date.and_time(chrono::NaiveTime::MIN);
-        (0..=180)
-            .map(|minutes| start + chrono::Duration::minutes(minutes))
-            .find_map(|local| match self {
-                Self::Zone(zone) => zone
-                    .from_local_datetime(&local)
-                    .earliest()
-                    .map(|at| at.with_timezone(&chrono::Utc)),
-                Self::Machine => chrono::Local
-                    .from_local_datetime(&local)
-                    .earliest()
-                    .map(|at| at.with_timezone(&chrono::Utc)),
-            })
-            .unwrap_or_else(|| start.and_utc())
+    ) -> Result<
+        (
+            String,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+        ),
+        LoopError,
+    > {
+        let zone = match self {
+            Self::Zone(zone) => zone,
+            Self::Machine => TimeZone::system(),
+        };
+        let date = crate::clock::zoned(at, &zone)?.date();
+        let midnight = |day: jiff::civil::Date| {
+            crate::clock::resolve(&zone, day.to_datetime(jiff::civil::Time::MIN))
+        };
+        Ok((
+            date.to_string(),
+            midnight(date)?,
+            midnight(date.tomorrow()?)?,
+        ))
     }
 }
 
@@ -683,13 +664,44 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn time_zone_names_keep_saved_trigger_identities() -> Result<(), Box<dyn std::error::Error>> {
+        for name in ["UTC", "Etc/UTC", "US/Eastern", "Australia/Hobart"] {
+            let source = format!(
+                "calls: a#b\nbrief: x\non: [{{at: '08:00', tz: {name}}}, {{cron: '0 9 * * *', tz: {name}}}]\n"
+            );
+            let file = LoopFile::parse(source.as_bytes())?;
+            for (trigger, rendered) in file.on.iter().zip([
+                format!("at 08:00 in {name}"),
+                format!("cron 0 9 * * * in {name}"),
+            ]) {
+                assert_eq!(trigger.to_string(), rendered);
+                assert_eq!(trigger.id(), super::digest(rendered.as_bytes())[7..23]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_skipped_calendar_date_ends_the_previous_day_at_the_transition()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let at = chrono::DateTime::parse_from_rfc3339("2011-12-29T20:00:00Z")?.to_utc();
+        let zone = super::DayZone::Zone(jiff::tz::TimeZone::get("Pacific/Apia")?);
+        let (day, start, end) = zone.day_bounds(at)?;
+        assert_eq!(day, "2011-12-29");
+        assert_eq!(start.to_rfc3339(), "2011-12-29T10:00:00+00:00");
+        assert_eq!(end.to_rfc3339(), "2011-12-30T10:00:00+00:00");
+        Ok(())
+    }
+
     /// A loop's day is its zone's: in Hobart's daylight time, 20:00 UTC is
     /// the next morning there, and that day began at 13:00 UTC.
     #[test]
-    fn a_day_is_bounded_in_the_loops_own_zone() -> Result<(), chrono::ParseError> {
+    fn a_day_is_bounded_in_the_loops_own_zone() -> Result<(), Box<dyn std::error::Error>> {
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-17T20:00:00Z")?
             .with_timezone(&chrono::Utc);
-        let (date, start, end) = super::DayZone::Zone(chrono_tz::Australia::Hobart).day_bounds(at);
+        let (date, start, end) =
+            super::DayZone::Zone(jiff::tz::TimeZone::get("Australia/Hobart")?).day_bounds(at)?;
         assert_eq!(date, "2026-11-18");
         assert_eq!(start.to_rfc3339(), "2026-11-17T13:00:00+00:00");
         assert_eq!(end.to_rfc3339(), "2026-11-18T13:00:00+00:00");

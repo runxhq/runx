@@ -15,8 +15,8 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
-chrono-tz = "0.10.4"
-croner = "2.2.0"
+croner = { version = "4.0.3", default-features = false, features = ["jiff"] }
+jiff = { version = "0.2.35", features = ["tzdb-bundle-always"] }
 fs2.workspace = true
 runx-contracts.workspace = true
 runx-parser.workspace = true
