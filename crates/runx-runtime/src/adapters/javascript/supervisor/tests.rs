@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -365,27 +367,11 @@ fn the_watch_stops_an_invocation_past_its_cpu_time_or_idle_past_the_unresponsive
 #[test]
 fn a_worker_blocked_on_its_pipe_is_discarded_as_unresponsive()
 -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-
-    use runx_contracts::javascript_worker::{PROTOCOL_VERSION, WorkerFate};
+    use runx_contracts::javascript_worker::WorkerFate;
 
     let temp = tempfile::tempdir()?;
-    // It greets as the worker this runx was built beside.
-    let ready = format!(
-        r#"{{"type":"ready","protocol_version":{PROTOCOL_VERSION},"source_digest":"{}"}}"#,
-        env!("RUNX_JS_WORKER_SOURCE_DIGEST")
-    );
-    let length = u32::try_from(ready.len())?.to_be_bytes();
-    let prefix = length
-        .iter()
-        .map(|byte| format!("\\{byte:03o}"))
-        .collect::<String>();
     let worker = temp.path().join("blocked-worker");
-    fs::write(
-        &worker,
-        format!("#!/bin/sh\nprintf '{prefix}%s' '{ready}'\n/bin/cat >/dev/null\n"),
-    )?;
-    fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))?;
+    write_worker_greeting(&worker, env!("RUNX_JS_WORKER_SOURCE_DIGEST"))?;
 
     let supervisor = JavaScriptWorkerSupervisor::with_clock(
         1,
@@ -411,5 +397,52 @@ fn a_worker_blocked_on_its_pipe_is_discarded_as_unresponsive()
         ),
         "a blocked worker is discarded as unresponsive"
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_worker_does_not_pin_its_path_to_the_wrong_digest()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let worker = temp.path().join("worker");
+    write_worker_greeting(&worker, &format!("sha256:{}", "a".repeat(64)))?;
+
+    let supervisor = JavaScriptWorkerSupervisor::new(1);
+    let mut request = invocation("export default () => ({ ready: true });", 1_000);
+    request.worker_path = Some(worker.to_string_lossy().into_owned());
+    let error = supervisor
+        .invoke(request)
+        .err()
+        .ok_or("a worker from a different revision was accepted")?;
+    assert!(error.to_string().contains("this runx expects"), "{error}");
+
+    fs::copy(super::process::resolve_worker_path(None)?, &worker)?;
+    let mut corrected = invocation("export default () => ({ ready: true });", 1_000);
+    corrected.worker_path = Some(worker.to_string_lossy().into_owned());
+    let outcome = supervisor.invoke(corrected)?;
+    assert!(matches!(outcome.result, WorkerInvocationResult::Success(_)));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_worker_greeting(path: &Path, digest: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use runx_contracts::javascript_worker::PROTOCOL_VERSION;
+
+    let ready = format!(
+        r#"{{"type":"ready","protocol_version":{PROTOCOL_VERSION},"source_digest":"{digest}"}}"#
+    );
+    let length = u32::try_from(ready.len())?.to_be_bytes();
+    let prefix = length
+        .iter()
+        .map(|byte| format!("\\{byte:03o}"))
+        .collect::<String>();
+    fs::write(
+        path,
+        format!("#!/bin/sh\nprintf '{prefix}%s' '{ready}'\n/bin/cat >/dev/null\n"),
+    )?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }

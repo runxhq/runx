@@ -178,8 +178,8 @@ impl WorkerSession {
                 protocol_version,
                 source_digest,
             } if protocol_version == PROTOCOL_VERSION => {
-                pin(&plan.command, &source_digest)?;
                 built_beside(&source_digest)?;
+                pin(&plan.command, &source_digest)?;
                 session.source_digest = source_digest.into_string();
                 Ok(session)
             }

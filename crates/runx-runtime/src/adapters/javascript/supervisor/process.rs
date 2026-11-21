@@ -93,11 +93,8 @@ pub(super) fn capture_stderr(mut stderr: impl Read, capture: &Mutex<BoundedStder
 }
 
 pub(super) fn resolve_worker_path(explicit: Option<&str>) -> Result<PathBuf, RuntimeError> {
-    let explicit = explicit.map(PathBuf::from);
-    let current = std::env::current_exe()
-        .map_err(|source| RuntimeError::io("resolving current executable", source))?;
-    let binary = worker_binary_name();
     if let Some(explicit) = explicit {
+        let explicit = Path::new(explicit);
         if !explicit.is_absolute() {
             return Err(worker_error(format!(
                 "{WORKER_PATH_ENV} must be an absolute operator-controlled path"
@@ -109,9 +106,11 @@ pub(super) fn resolve_worker_path(explicit: Option<&str>) -> Result<PathBuf, Run
                 explicit.display()
             )));
         }
-        return canonical_worker_path(&explicit);
+        return canonical_worker_path(explicit);
     }
-    for candidate in worker_candidates(&current, binary) {
+    let current = std::env::current_exe()
+        .map_err(|source| RuntimeError::io("resolving current executable", source))?;
+    for candidate in worker_candidates(&current, worker_binary_name()) {
         if candidate.is_file() {
             return canonical_worker_path(&candidate);
         }
