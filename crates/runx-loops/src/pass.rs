@@ -102,6 +102,11 @@ pub(crate) fn fresh(kind: &str) -> Result<String, LoopError> {
     Ok(format!("{kind}/{id}"))
 }
 
+/// How long since `began`, on the real clock.
+fn since(began: std::time::Instant) -> chrono::Duration {
+    chrono::Duration::from_std(began.elapsed()).unwrap_or(chrono::Duration::zero())
+}
+
 fn to_store(value: Value) -> Result<JsonValue, LoopError> {
     serde_json::from_value(value).map_err(|error| LoopError::json("a loop's inputs", &error))
 }
@@ -518,7 +523,7 @@ impl Loops {
                 .run_claimed(&request, Some(&bound.method), (claim, Some(scope)));
         // How long it ran, on the real clock, so a wake that ends in this
         // pass ends when it did, not when the pass began.
-        let ran = chrono::Duration::from_std(began.elapsed()).unwrap_or(chrono::Duration::zero());
+        let ran = since(began);
         *state = self.read(name)?;
         let ours = state.live.as_ref().is_some_and(|live| live.run == run);
         match started {
@@ -566,13 +571,15 @@ impl Loops {
 
     /// Judge the live wake, drive it on when its time came, a model's turn
     /// waits or its process died, and settle it when it ended.
-    /// `now` is the pass's; `ran` how long a wake this pass started ran, so
-    /// its end is recorded when it was, and nothing else moves with it.
+    /// `now` is the pass's; `ran` how long a wake this pass started ran. With
+    /// the time driving it on took, that's when it ended: its settlement is
+    /// recorded then, and its retry counted from then, so a run that took
+    /// longer to fail than its backoff still waits the backoff out.
     fn settle_live(
         &self,
         name: &LoopName,
         state: &mut LoopState,
-        (now, ran): (DateTime<Utc>, chrono::Duration),
+        (now, mut ran): (DateTime<Utc>, chrono::Duration),
         passed: &mut Passed,
     ) -> Result<(), LoopError> {
         let Some(live) = state.live.clone() else {
@@ -597,10 +604,13 @@ impl Loops {
             };
             if drive_on {
                 let bound = self.bind(&file.calls).map_err(LoopError::Runtime)?;
+                let began = std::time::Instant::now();
                 self.drive_on(&live.run, &bound, waiting)?;
+                ran += since(began);
                 judged = self.judge(&live.run)?;
             }
         }
+        let ended = now + ran;
         match judged {
             Judged::Open(waiting) => {
                 passed.waiting = Some(waiting);
@@ -638,14 +648,14 @@ impl Loops {
                     spent_micro_usd: spent,
                     retry_at: match ending {
                         Ending::Failed { .. } => {
-                            Some(stamp(now + file.policy.retry_after(state.failures + 1)))
+                            Some(stamp(ended + file.policy.retry_after(state.failures + 1)))
                         }
                         Ending::Unavailable { .. } => {
-                            Some(stamp(now + file.policy.retry_after(state.outages + 1)))
+                            Some(stamp(ended + file.policy.retry_after(state.outages + 1)))
                         }
                         _ => None,
                     },
-                    at: stamp(now + ran),
+                    at: stamp(ended),
                 }];
                 let pause = match &ending {
                     Ending::Refused { reason, .. } => {
@@ -678,7 +688,7 @@ impl Loops {
                 {
                     record.push(RecordEvent::Paused {
                         why,
-                        at: stamp(now),
+                        at: stamp(ended),
                         run: Some(live.run.clone()),
                     });
                 }
