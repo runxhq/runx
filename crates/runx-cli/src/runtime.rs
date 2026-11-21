@@ -5,11 +5,16 @@ use std::collections::BTreeMap;
 
 use runx_runtime::{LocalOrchestrator, RuntimeEffectRegistry};
 
+/// The orchestrator for the workspace `env` names: runx's local effects,
+/// and its control surface lent to the runs it drives, so a run gives this
+/// workspace's commands as itself (control.md §7).
 pub fn local_orchestrator(
     env: &BTreeMap<String, String>,
 ) -> Result<LocalOrchestrator, runx_runtime::RuntimeEffectError> {
-    runtime_effect_registry()
-        .map(|effects| LocalOrchestrator::with_effects_and_environment(effects, env.clone()))
+    RuntimeEffectRegistry::local_with_control(std::sync::Arc::new(crate::control::RunHost::new(
+        env.clone(),
+    )))
+    .map(|effects| LocalOrchestrator::with_effects_and_environment(effects, env.clone()))
 }
 
 pub fn runtime_effect_registry() -> Result<RuntimeEffectRegistry, runx_runtime::RuntimeEffectError>

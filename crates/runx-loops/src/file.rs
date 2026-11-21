@@ -454,7 +454,116 @@ pub struct LoopFile {
     pub on: Vec<Trigger>,
     pub authority: Option<String>,
     pub memory: Memory,
+    pub commands: Commands,
     pub policy: Policy,
+}
+
+/// What a loop's runs may ask of its workspace's runx (control.md §7), as its
+/// file writes it, none when absent: the operations of runx's own `runx`
+/// connector they give, each a command or a view read as the run, and the
+/// loops whose files they may write outright. runx makes it the run's terms
+/// on that connector, for the loop's skill alone. A loop edit or a new loop
+/// from a run is a proposal the person accepts, unless `write` names the
+/// loop it edits: a new loop is always one, its authority the person's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Commands {
+    /// The operations, such as `view.read`, `loop.message` or `loop.edit`.
+    #[serde(default)]
+    pub give: Vec<String>,
+    /// The loops whose files its runs' `loop.edit` writes outright.
+    #[serde(default)]
+    pub write: Vec<LoopName>,
+}
+
+/// runx's own connector, as the runtime embeds it: what a loop's commands
+/// can be, and each one's verb and scopes.
+fn runx_connector()
+-> Result<std::sync::Arc<runx_runtime::kernel::connectors::LoadedConnector>, LoopError> {
+    runx_runtime::kernel::connectors::ConnectorScope::runtime_capabilities()
+        .map_err(|error| LoopError::Runtime(error.to_string()))?
+        .into_iter()
+        .find(|connector| connector.name.as_str() == runx_parser::CONTROL_CONNECTOR)
+        .ok_or_else(|| {
+            LoopError::Runtime(format!(
+                "this runx embeds no {} connector",
+                runx_parser::CONTROL_CONNECTOR
+            ))
+        })
+}
+
+impl Commands {
+    fn check(&self) -> Result<(), LoopError> {
+        if self.give.is_empty() && self.write.is_empty() {
+            return Ok(());
+        }
+        let connector = runx_connector()?;
+        for (index, operation) in self.give.iter().enumerate() {
+            if connector.operation(operation).is_none() {
+                let operations = connector
+                    .manifest
+                    .operations
+                    .keys()
+                    .map(|name| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(LoopError::at(
+                    format!("/commands/give/{index}"),
+                    format!(
+                        "commands.give: runx has no operation {operation}; it has {operations}"
+                    ),
+                ));
+            }
+            if self.give[..index].contains(operation) {
+                return Err(LoopError::at(
+                    format!("/commands/give/{index}"),
+                    "commands.give: an operation is listed twice",
+                ));
+            }
+        }
+        if !self.write.is_empty() && !self.give.iter().any(|operation| operation == "loop.edit") {
+            return Err(LoopError::at(
+                "/commands/write",
+                "commands.write names loops a run edits outright: give loop.edit too",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether its runs write loop `name`'s file outright.
+    #[must_use]
+    pub fn writes(&self, name: &LoopName) -> bool {
+        self.write.contains(name)
+    }
+
+    /// The terms on runx's own connector that let a run of package `owner`
+    /// give what this declares, each with the verb and scopes its operation
+    /// declares; none when it declares nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns why runx's own connector can't be read, or that it has no
+    /// operation the file gives, which its parse refuses first.
+    pub fn terms(&self, owner: &str) -> Result<Vec<Value>, LoopError> {
+        if self.give.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connector = runx_connector()?;
+        self.give
+            .iter()
+            .map(|operation| {
+                let (_, declared, _) = connector.operation(operation).ok_or_else(|| {
+                    LoopError::Invalid(format!("runx has no operation {operation}"))
+                })?;
+                Ok(serde_json::json!({"verbs": [declared.verb.as_str()], "bounds": {
+                    "operations": [format!("{}/{operation}", runx_parser::CONTROL_CONNECTOR)],
+                    "scopes": declared.scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
+                    "targets": ["*"],
+                    "packages": [owner],
+                }}))
+            })
+            .collect()
+    }
 }
 
 /// The person's memory a loop's runs may read and keep (memory.md), as its
@@ -566,6 +675,8 @@ struct Written {
     #[serde(default)]
     memory: Memory,
     #[serde(default)]
+    commands: Commands,
+    #[serde(default)]
     policy: Policy,
 }
 
@@ -598,8 +709,10 @@ impl LoopFile {
             on,
             authority: written.authority,
             memory: written.memory,
+            commands: written.commands,
             policy: written.policy,
         };
+        file.commands.check()?;
         for (index, trigger) in file.on.iter().enumerate() {
             if let Trigger::Every(span) = trigger
                 && *span < file.policy.min_interval
@@ -651,13 +764,14 @@ impl LoopFile {
     }
 
     /// Whether `next` would widen what this file lets the loop do: another
-    /// method, authority, memory or policy, which waits for a start by
-    /// someone whose authority covers it.
+    /// method, authority, memory, commands or policy, which waits for a start
+    /// by someone whose authority covers it.
     #[must_use]
     pub fn widened_by(&self, next: &Self) -> bool {
         self.calls != next.calls
             || self.authority != next.authority
             || self.memory != next.memory
+            || self.commands != next.commands
             || self.policy != next.policy
     }
 }

@@ -29,6 +29,7 @@ fn write(connector: &str, operation: &str) -> Change {
         operation: operation.to_owned(),
         approved: false,
         store: false,
+        command: false,
         persons_words: false,
     })
 }
@@ -296,6 +297,7 @@ fn named(connector: &str, operation: &str, approved: bool, store: bool) -> Optio
         operation: operation.to_owned(),
         approved,
         store,
+        command: false,
         persons_words: false,
     })
 }

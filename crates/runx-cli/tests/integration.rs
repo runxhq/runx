@@ -11,6 +11,7 @@
 
 mod connector;
 mod control;
+mod conversation;
 mod corpus;
 mod crash_points;
 mod credential;

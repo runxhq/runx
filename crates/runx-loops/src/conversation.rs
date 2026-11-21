@@ -1,9 +1,10 @@
-//! The workspace's conversation (control §10): the loop named `runx`, which
+//! The workspace's conversation (control §10): the loop its host names, which
 //! "Tell runx" messages. Its method answers the person's messages, and so
 //! does any loop's whose method declares `answers: messages`. A message to a
 //! loop whose method answers none goes to the conversation instead, about
-//! that loop, so nothing the person says is dropped. The conversation is made
-//! from `runx/agent`'s loop template the first time anything goes to it.
+//! that loop, so nothing the person says is dropped. Its host makes it, the
+//! first time anything goes to it; these loops keep one fact of it, each
+//! message's answer: the run that took it, and that run's reply.
 
 use std::path::{Path, PathBuf};
 
@@ -16,12 +17,6 @@ use crate::file::{Calls, LoopFile, LoopName};
 use crate::pass::{fresh, stamp};
 use crate::records::{Ending, InboxEvent, Proposal, RecordEvent};
 use crate::{LoopError, Loops, context};
-
-/// The workspace's conversation's name: "Tell runx" is a message to it.
-pub const CONVERSATION: &str = "runx";
-
-/// The skill whose loop template makes the conversation.
-const CONVERSATION_SKILL: &str = "runx/agent";
 
 /// The most exchanges a wake that answers the person is given.
 const EXCHANGES: usize = 40;
@@ -45,15 +40,15 @@ pub struct Told {
 }
 
 impl Loops {
-    /// A message from the person to loop `name`. A loop whose method answers
+    /// A message from `by` to loop `name`. A loop whose method answers
     /// messages takes it, and it wakes the loop as theirs. Any other loop's
-    /// goes to the workspace's conversation, about `name`, which answers it.
-    /// The conversation is made and started the first time a message goes to
-    /// it, so "Tell runx" always has someone to tell.
+    /// goes to the workspace's conversation, about `name`, which answers it;
+    /// its host makes the conversation before it's told anything.
     ///
     /// # Errors
     ///
-    /// Returns why there's no loop `name`, or the message couldn't be kept.
+    /// Returns why there's no loop `name`, no loop to answer it, or the
+    /// message couldn't be kept.
     pub fn message(&self, name: &LoopName, by: &Actor, text: &str) -> Result<Told, LoopError> {
         if text.trim().is_empty() {
             return Err(LoopError::at(
@@ -61,17 +56,19 @@ impl Loops {
                 "say something: the message is empty",
             ));
         }
-        if name.as_str() != CONVERSATION {
+        if self.conversation.as_ref() != Some(name) {
             self.require(name)?;
         }
         let to = self.messages_to(name)?;
+        if to == *name && !self.answers(name)? && self.conversation.as_ref() != Some(name) {
+            return Err(LoopError::Refused(format!(
+                "loop {name} answers no messages, and its host names no conversation to answer for it"
+            )));
+        }
         let told = Told {
             about: (to != *name).then(|| name.clone()),
             to,
         };
-        if told.to.as_str() == CONVERSATION {
-            self.conversation(by)?;
-        }
         self.put(
             &told.to,
             &InboxEvent::Message {
@@ -92,10 +89,12 @@ impl Loops {
     ///
     /// Returns why the loop's file couldn't be read.
     pub fn messages_to(&self, name: &LoopName) -> Result<LoopName, LoopError> {
-        if name.as_str() == CONVERSATION || self.answers(name)? {
-            return Ok(name.clone());
+        match &self.conversation {
+            Some(conversation) if conversation != name && !self.answers(name)? => {
+                Ok(conversation.clone())
+            }
+            _ => Ok(name.clone()),
         }
-        LoopName::new(CONVERSATION)
     }
 
     /// Whether loop `name`'s method answers the person's messages, as its file
@@ -111,19 +110,6 @@ impl Loops {
         Ok(self
             .skill_path(&file.calls)
             .is_ok_and(|skill| method_answers(&skill, &file.calls.method).unwrap_or(false)))
-    }
-
-    /// The conversation, made from its template and started by `by` when
-    /// the workspace has none. One the person stopped stays stopped: a
-    /// message waits in its inbox until they start it.
-    fn conversation(&self, by: &Actor) -> Result<(), LoopError> {
-        let name = LoopName::new(CONVERSATION)?;
-        if name.path(&self.cwd).exists() {
-            return Ok(());
-        }
-        self.from_template(CONVERSATION_SKILL, &name)?;
-        self.start(&name, by, clock_now())?;
-        Ok(())
     }
 
     /// Write skill `skill`'s loop template as loop `name`'s file, one no loop
@@ -205,9 +191,10 @@ impl Loops {
             },
             troubles: Vec::new(),
         };
-        let listing = crate::loops_view(self, ".", &host, now)?;
+        let workspace = self.workspace_id.as_deref();
+        let (at, listed) = crate::view::summaries(self, &host, now)?;
         let mut lines = Vec::new();
-        for summary in &listing.loops {
+        for summary in &listed {
             let value = serde_json::to_value(summary)
                 .map_err(|error| LoopError::json("a loop's summary", &error))?;
             lines.push(loop_line(&value, now));
@@ -224,8 +211,8 @@ impl Loops {
                 also.push(loop_name);
             }
         }
-        let at = listing.at.values().max().copied().unwrap_or_default();
-        entries.push(context::workspace(shown, also, at, &now_text)?);
+        let at = at.values().max().copied().unwrap_or_default();
+        entries.push(context::workspace(workspace, shown, also, at, &now_text)?);
         Ok(entries)
     }
 
@@ -402,10 +389,6 @@ pub(crate) fn method_answers(skill: &Path, method: &str) -> Result<bool, String>
         .find_map(|profile| profile.methods.get(method))
         .map(|definition| definition.answers == Some(runx_parser::Answers::Messages))
         .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))
-}
-
-fn clock_now() -> DateTime<Utc> {
-    crate::clock::now()
 }
 
 /// `text` cut at `bytes` or the char boundary before it.

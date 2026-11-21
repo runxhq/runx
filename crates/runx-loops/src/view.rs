@@ -55,6 +55,30 @@ pub fn loops_view(
     host: &Host,
     now: DateTime<Utc>,
 ) -> Result<LoopsView, LoopError> {
+    let (at, summaries) = summaries(loops, host, now)?;
+    Ok(LoopsView {
+        schema: LoopsViewSchema::V1,
+        workspace: workspace.into(),
+        at,
+        loops: summaries,
+        host: host.status.clone(),
+        conversation: loops
+            .conversation()
+            .ok_or_else(|| {
+                LoopError::Invalid("the loops' host names no conversation to show".to_owned())
+            })?
+            .as_str()
+            .into(),
+    })
+}
+
+/// Every loop's summary, and where the store stood as they were read: what
+/// the loops view lists, and the day and a turn that answers read.
+pub(crate) fn summaries(
+    loops: &Loops,
+    host: &Host,
+    now: DateTime<Utc>,
+) -> Result<(Position, Vec<LoopSummary>), LoopError> {
     let at = position(loops)?;
     let mut summaries = Vec::new();
     for name in loops.names()? {
@@ -69,14 +93,7 @@ pub fn loops_view(
             now,
         )?);
     }
-    Ok(LoopsView {
-        schema: LoopsViewSchema::V1,
-        workspace: workspace.into(),
-        at,
-        loops: summaries,
-        host: host.status.clone(),
-        conversation: crate::CONVERSATION.into(),
-    })
+    Ok((at, summaries))
 }
 
 /// Loop `name` in full, at `now`.
@@ -215,15 +232,17 @@ fn summary(
         proposals: state
             .proposals
             .values()
-            .map(|pending| LoopProposal {
-                id: pending.id.clone().into(),
-                run: pending.run.clone().into(),
-                at: pending.at.clone(),
-                wakes_on: proposed_wakes(&pending.proposal),
-                proposal: pending.proposal.clone(),
-                outdated: state.outdated(pending),
+            .map(|pending| {
+                Ok(LoopProposal {
+                    id: pending.id.clone().into(),
+                    run: pending.run.clone().into(),
+                    at: pending.at.clone(),
+                    wakes_on: proposed_wakes(&pending.proposal),
+                    proposal: pending.proposal.clone(),
+                    outdated: loops.outdated(state, pending)?,
+                })
             })
-            .collect(),
+            .collect::<Result<_, LoopError>>()?,
         open,
         waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
         can: can(state, startable),
@@ -388,6 +407,13 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
             .keep
             .iter()
             .map(|kind| kind.as_str().to_owned())
+            .collect(),
+        gives_commands: file.commands.give.clone(),
+        writes_loops: file
+            .commands
+            .write
+            .iter()
+            .map(|name| name.as_str().to_owned())
             .collect(),
     })
 }

@@ -8,6 +8,7 @@
 //! prove. Every driver is generic: provider specifics live in manifests.
 
 pub(crate) mod artifact;
+pub(crate) mod control;
 pub(crate) mod http;
 #[cfg(feature = "mcp")]
 pub(crate) mod mcp;

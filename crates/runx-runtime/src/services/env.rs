@@ -147,7 +147,12 @@ impl WorkspaceEnv {
         })
     }
 
-    pub(crate) fn from_admitted(env: BTreeMap<String, String>) -> Result<Self, WorkspaceEnvError> {
+    /// The workspace a run's admitted environment names, by its `RUNX_CWD`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the environment names no workspace there.
+    pub fn from_admitted(env: BTreeMap<String, String>) -> Result<Self, WorkspaceEnvError> {
         let cwd = env
             .get(RUNX_CWD_ENV)
             .map(PathBuf::from)

@@ -1,0 +1,303 @@
+//! A run gives its workspace's commands as itself (control.md §7), through
+//! runx's own connector and the same execute the person's channels use: it
+//! reads the views, wakes a loop, and its loop edits and new loops wait for
+//! the person unless its loop's file lets it write. And the person's message
+//! to a loop that answers none goes to the conversation runx makes.
+
+use std::fs;
+
+use crate::support::{temp_root, unsigned_runx_command_at};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn runx(root: &std::path::Path, args: &[&str]) -> TestResult<std::process::Output> {
+    let mut command = unsigned_runx_command_at(root);
+    command.env("RUNX_CWD", root).args(args);
+    crate::support::isolate_project(&mut command);
+    Ok(command.output()?)
+}
+
+fn ok(output: &std::process::Output) -> TestResult {
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into())
+    }
+}
+
+/// A skill that counts, which answers no message, and one whose run gives
+/// runx's commands: it reads the loops' views, wakes `acme`, changes acme's
+/// brief and tidy's, and makes a loop.
+fn write_workspace(root: &std::path::Path) -> TestResult {
+    let count = root.join("skills/count");
+    fs::create_dir_all(&count)?;
+    fs::write(
+        count.join("SKILL.md"),
+        "---\nname: count\ndescription: Counts.\n---\n\nCounts.\n",
+    )?;
+    fs::write(
+        count.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  count:\n    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: 1}\n",
+    )?;
+    let boss = root.join("skills/boss");
+    fs::create_dir_all(&boss)?;
+    fs::write(
+        boss.join("SKILL.md"),
+        "---\nname: boss\ndescription: Gives the workspace's commands.\n---\n\nGives commands.\n",
+    )?;
+    fs::write(
+        boss.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  act:
+    steps:
+      - id: act
+        script: {module: boss.mjs, export: act}
+        calls:
+          operations: [runx/view.read, runx/loop.run_now, runx/loop.edit, runx/loop.new]
+        max_calls: 10
+        outputs:
+          said: {type: array, items: {type: string}}
+"#,
+    )?;
+    fs::write(
+        boss.join("boss.mjs"),
+        r#"export async function act(ctx) {
+  const read = async (operation, input) => (await ctx.operation(operation, input))?.provider_operation?.result;
+  const give = async (operation, input) => (await ctx.operation(operation, input, { idempotency_key: `boss:${operation}:${input.loop}` }))?.provider_operation?.result;
+  const listed = await read("runx/view.read", { uri: "runx://loops" });
+  const workspace = listed.views[0].workspace;
+  const view = async (name) => (await read("runx/view.read", { uri: `runx://loops/${workspace}/${name}` })).views[0];
+  const [acme, tidy] = [await view("acme"), await view("tidy")];
+  const said = [];
+  said.push((await give("runx/loop.run_now", { loop: "acme" })).said);
+  said.push((await give("runx/loop.edit", { loop: "acme", revision: acme.written.revision, brief: "Count acme's ticks with care.", why: "the person asked for care" })).said);
+  said.push((await give("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, brief: "Tidy the notes each day.", why: "its file lets boss write it" })).said);
+  said.push((await give("runx/loop.new", { loop: "notes", calls: "./skills/count#count", brief: "Count the notes.", on: [{ every: "1d" }], why: "the person wants a daily count" })).said);
+  return { said };
+}
+"#,
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/boss.yaml"),
+        "calls: ./skills/boss#act\nbrief: Run the workspace.\ncommands:\n  give: [view.read, loop.run_now, loop.edit, loop.new]\n  write: [tidy]\n",
+    )?;
+    for (name, brief) in [("acme", "Count acme's ticks."), ("tidy", "Tidy the notes.")] {
+        fs::write(
+            root.join(format!("loops/{name}.yaml")),
+            format!("calls: ./skills/count#count\nbrief: {brief}\n"),
+        )?;
+    }
+    Ok(())
+}
+
+fn loops(root: &std::path::Path) -> TestResult<runx_loops::Loops> {
+    let env = std::collections::BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            root.join("home").display().to_string(),
+        ),
+        ("RUNX_CWD".to_owned(), root.display().to_string()),
+        (
+            "RUNX_PROJECT_DIR".to_owned(),
+            crate::support::project_dir().display().to_string(),
+        ),
+        // A model runx can bound, so an unattended wake runs; these skills
+        // never ask it.
+        ("RUNX_AGENT_PROVIDER".to_owned(), "local".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        (
+            "RUNX_AGENT_ENDPOINT_URL".to_owned(),
+            "http://127.0.0.1:9/v1/chat/completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "local-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+    ]);
+    Ok(runx_loops::Loops::open(
+        env,
+        root,
+        runx_runtime::LocalOrchestrator::with_effects(runx_runtime::RuntimeEffectRegistry::local()?),
+    )?)
+}
+
+/// A run gives the commands its loop's file grants, as itself: it wakes a
+/// loop, the wake saying it asked; its edit of a loop its file doesn't let it
+/// write, and the loop it makes, wait for the person as its loop's
+/// proposals; and its edit of the one its file lets it write is written.
+#[test]
+fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() -> TestResult {
+    let root = temp_root("runx-run-commands");
+    fs::create_dir_all(&root)?;
+    write_workspace(&root)?;
+    for name in ["boss", "acme", "tidy"] {
+        ok(&runx(&root, &["start", name])?)?;
+    }
+    let ran = runx(&root, &["run", "boss", "act", "--json"])?;
+    ok(&ran)?;
+    let output = String::from_utf8_lossy(&ran.stdout);
+    assert!(output.contains("acme wakes now"), "{output}");
+
+    let loops = loops(&root)?;
+    let name = |text: &str| runx_loops::LoopName::new(text);
+    let boss = loops.state(&name("boss")?)?;
+    let proposals: Vec<_> = boss
+        .proposals
+        .values()
+        .map(|pending| pending.proposal.clone())
+        .collect();
+    assert_eq!(proposals.len(), 2, "{proposals:?}");
+    assert!(
+        proposals.iter().any(|proposal| matches!(
+            proposal,
+            runx_loops::Proposal::Change { target: Some(target), brief: Some(brief), .. }
+                if target == "acme" && brief == "Count acme's ticks with care."
+        )),
+        "{proposals:?}"
+    );
+    assert!(
+        proposals.iter().any(|proposal| matches!(
+            proposal,
+            runx_loops::Proposal::NewLoop { name, .. } if name == "notes"
+        )),
+        "{proposals:?}"
+    );
+    // The change to acme reads current, so the person can accept it, until
+    // acme's file changes under it: then it's outdated, and accepting it is
+    // refused, so it never undoes what changed.
+    let conversing = crate::conversation::loops(&root)?.conversing(name("runx")?);
+    let outdated = |loops: &runx_loops::Loops| -> TestResult<Vec<bool>> {
+        let host = runx_loops::Host {
+            status: runx_contracts::views::HostStatus {
+                on: false,
+                status: "runx is off".to_owned(),
+            },
+            troubles: Vec::new(),
+        };
+        let view = runx_loops::loop_view(loops, "ws", &name("boss")?, &host, runx_loops::now())?;
+        Ok(view
+            .summary
+            .proposals
+            .iter()
+            .filter(|pending| matches!(pending.proposal, runx_loops::Proposal::Change { .. }))
+            .map(|pending| pending.outdated)
+            .collect())
+    };
+    assert_eq!(outdated(&conversing)?, [false]);
+    let change = boss
+        .proposals
+        .values()
+        .find(|pending| matches!(pending.proposal, runx_loops::Proposal::Change { .. }))
+        .map(|pending| pending.id.clone())
+        .ok_or("no change")?;
+    let acme_file = fs::read_to_string(root.join("loops/acme.yaml"))?;
+    fs::write(
+        root.join("loops/acme.yaml"),
+        acme_file.replace(
+            "Count acme's ticks.",
+            "Count acme's ticks, the person's way.",
+        ),
+    )?;
+    assert_eq!(outdated(&conversing)?, [true]);
+    let refused = conversing
+        .accept(
+            &name("boss")?,
+            &change,
+            &runx_contracts::Actor::person_at_terminal("kam".into()),
+            None,
+            runx_loops::now(),
+        )
+        .err()
+        .ok_or("an outdated change was accepted")?;
+    assert!(refused.to_string().contains("no longer is"), "{refused}");
+    assert!(fs::read_to_string(root.join("loops/acme.yaml"))?.contains("the person's way"));
+    fs::write(root.join("loops/acme.yaml"), acme_file)?;
+
+    // The loop its file lets it write is written; the one it doesn't isn't,
+    // and the new loop waits.
+    assert!(fs::read_to_string(root.join("loops/tidy.yaml"))?.contains("Tidy the notes each day."));
+    assert!(!fs::read_to_string(root.join("loops/acme.yaml"))?.contains("with care"));
+    assert!(!root.join("loops/notes.yaml").exists());
+    // Acme's wake is in its inbox, by the run that asked.
+    let run = boss
+        .last
+        .as_ref()
+        .map(|last| last.run.clone())
+        .ok_or("boss ran no run")?;
+    let passed = loops.pass(&name("acme")?, runx_loops::now())?;
+    let woke = passed
+        .woke
+        .clone()
+        .ok_or_else(|| format!("acme didn't wake: {passed:?}"))?;
+    let wake = runx_loops::wake_of(&loops, "ws", &woke)?.ok_or("no wake")?;
+    assert_eq!(wake.woken_by.by, Some(runx_contracts::Actor::run(&run)));
+    Ok(())
+}
+
+/// What the person says to a loop whose method answers none goes to the
+/// workspace's conversation, about that loop, which runx makes from
+/// runx/agent's template and starts the first time.
+#[test]
+fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> TestResult {
+    let root = temp_root("runx-conversation-made");
+    fs::create_dir_all(&root)?;
+    write_workspace(&root)?;
+    ok(&runx(&root, &["start", "tidy"])?)?;
+    ok(&runx(
+        &root,
+        &["loop", "message", "tidy", "tidy's notices are noise"],
+    )?)?;
+    let file = fs::read_to_string(root.join("loops/runx.yaml"))?;
+    assert!(file.contains("calls: runx/agent#converse"), "{file}");
+    let made = runx_loops::LoopFile::parse(file.as_bytes())?;
+    assert_eq!(
+        made.commands.give,
+        [
+            "view.read",
+            "loop.message",
+            "loop.run_now",
+            "loop.edit",
+            "loop.new",
+            "loop.stop",
+            "skill.install",
+            "skill.remove"
+        ]
+    );
+    assert!(
+        !made
+            .commands
+            .give
+            .iter()
+            .any(|operation| operation == "loop.start")
+    );
+    let runx = runx_loops::LoopName::new("runx")?;
+    let loops = loops(&root)?.conversing(runx.clone());
+    assert_eq!(loops.state(&runx)?.status, runx_loops::Status::Running);
+    let now = runx_loops::now();
+    let range = runx_loops::Range {
+        from: now - chrono::Duration::days(1),
+        until: now + chrono::Duration::days(1),
+    };
+    let (_, lanes) = runx_loops::schedule_lanes(&loops, "ws", range)?;
+    let lane = lanes
+        .iter()
+        .find(|lane| lane.name.as_str() == "runx")
+        .ok_or("no lane for the conversation")?;
+    assert!(
+        lane.messages
+            .iter()
+            .any(|message| message.text == "tidy's notices are noise"
+                && message.about.as_ref().map(|about| about.as_str()) == Some("tidy")),
+        "{:?}",
+        lane.messages
+    );
+    Ok(())
+}

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::file::{Calls, LoopFile, LoopName, digest};
 use crate::pass::stamp;
-use crate::records::{Action, InboxEvent, Proposal, RecordEvent, Writes};
+use crate::records::{Action, Proposal, RecordEvent, Writes};
 use crate::{LoopError, Loops};
 
 /// A method's `loop` output, `runx/loop.result.v1`.
@@ -26,24 +26,9 @@ struct LoopResult {
     notices: Vec<Notice>,
     #[serde(default)]
     done: Option<Why>,
-    #[serde(default)]
-    change: Option<Change>,
-    #[serde(default)]
-    new_loop: Option<NewLoop>,
     /// What the run says back to the person's messages its wake took.
     #[serde(default)]
     reply: Option<String>,
-    /// Loops of the workspace to wake now: only the conversation's.
-    #[serde(default)]
-    run: Vec<RunLoop>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RunLoop {
-    #[serde(rename = "loop")]
-    name: String,
-    why: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,30 +52,21 @@ struct Why {
     why: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Change {
-    #[serde(default)]
-    brief: Option<String>,
-    #[serde(default)]
-    inputs: Option<JsonObject>,
-    why: String,
-    /// Another loop of the workspace, for a change the conversation proposes.
-    #[serde(rename = "loop", default)]
-    target: Option<String>,
+/// A change to a loop's brief or inputs, as a run asks it.
+struct Change<'a> {
+    brief: Option<&'a str>,
+    inputs: Option<&'a JsonObject>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NewLoop {
-    pub(crate) calls: String,
-    pub(crate) name: String,
-    pub(crate) brief: String,
-    #[serde(default)]
-    pub(crate) inputs: JsonObject,
-    #[serde(default)]
-    pub(crate) on: Vec<JsonValue>,
-    pub(crate) why: String,
+/// A new loop, as a run proposes it and a person's accept writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewLoop {
+    pub calls: String,
+    pub name: String,
+    pub brief: String,
+    pub inputs: JsonObject,
+    pub on: Vec<JsonValue>,
+    pub why: String,
 }
 
 const fn yes() -> bool {
@@ -116,20 +92,17 @@ pub(crate) fn unreadable(result: &Value) -> Option<String> {
         .map(|error| format!("its loop output isn't runx/loop.result.v1: {error}"))
 }
 
-/// What a run's result says to its loop: whether it changed anything, each
-/// proposal, checked and recorded, and the loops it wakes now, each with the
-/// identity its wake takes in that loop's inbox.
+/// What a run's result says to its loop: whether it changed anything, and
+/// each proposal, checked and recorded.
 pub(crate) struct Checked {
     pub changed: bool,
     pub events: Vec<RecordEvent>,
-    pub wakes: Vec<(LoopName, InboxEvent)>,
 }
 
-/// The run being checked: its id, the loop it's a run of, and whether its
-/// wake took a message from the person.
+/// The run being checked: its id, and whether its wake took a message from
+/// the person.
 pub(crate) struct Ran<'a> {
     pub run: &'a str,
-    pub loop_name: &'a LoopName,
     pub told: bool,
 }
 
@@ -149,7 +122,6 @@ pub(crate) fn checked(
         return Ok(Checked {
             changed: true,
             events: Vec::new(),
-            wakes: Vec::new(),
         });
     };
     let proposed =
@@ -213,54 +185,6 @@ pub(crate) fn checked(
             refused,
         ));
     }
-    if let Some(change) = parsed.change {
-        // A change to another loop is the conversation's, proposed against
-        // that loop's file as it's written now.
-        let target = change
-            .target
-            .as_deref()
-            .filter(|target| *target != ran.loop_name.as_str());
-        let (refused, against) = match target {
-            None => (
-                check_change(loops, file, &change).err(),
-                revision.to_owned(),
-            ),
-            Some(target) => match other_file(loops, ran.loop_name, target) {
-                Ok((other, base)) => (check_change(loops, &other, &change).err(), base),
-                Err(why) => (Some(why), revision.to_owned()),
-            },
-        };
-        events.push(RecordEvent::Proposed {
-            run: run.to_owned(),
-            revision: against,
-            id: format!("{run}/change"),
-            proposal: Proposal::Change {
-                brief: change.brief,
-                inputs: change.inputs,
-                why: change.why,
-                target: target.map(str::to_owned),
-            },
-            refused,
-            at: stamp(now),
-        });
-    }
-    if let Some(new) = parsed.new_loop {
-        let refused = check_new_loop(loops, &new)
-            .err()
-            .map(|error| error.to_string());
-        events.push(proposed(
-            "new_loop",
-            Proposal::NewLoop {
-                calls: new.calls,
-                name: new.name,
-                brief: new.brief,
-                inputs: new.inputs,
-                on: new.on,
-                why: new.why,
-            },
-            refused,
-        ));
-    }
     if let Some(text) = parsed.reply {
         let refused = if !ran.told {
             Some("its run took no message from the person to reply to".to_owned())
@@ -270,30 +194,6 @@ pub(crate) fn checked(
             None
         };
         events.push(proposed("reply", Proposal::Reply { text }, refused));
-    }
-    let mut wakes = Vec::new();
-    for (index, asked) in parsed.run.into_iter().enumerate() {
-        let target = check_run(loops, ran.loop_name, &asked.name);
-        let refused = target.as_ref().err().cloned();
-        if let Ok(target) = target {
-            // Its identity is the asking run's, so a settlement told again
-            // wakes it once.
-            wakes.push((
-                target,
-                InboxEvent::Manual {
-                    identity: format!("run/{run}/{index}"),
-                    by: Actor::run(run),
-                },
-            ));
-        }
-        events.push(proposed(
-            &format!("run/{index}"),
-            Proposal::Run {
-                name: asked.name,
-                why: asked.why,
-            },
-            refused,
-        ));
     }
     if let Some(done) = parsed.done {
         // Stopping only narrows, so it takes effect at once.
@@ -313,42 +213,22 @@ pub(crate) fn checked(
     Ok(Checked {
         changed: parsed.changed,
         events,
-        wakes,
     })
 }
 
-/// Loop `target`'s file as written now and its digest, for a change the
-/// workspace's conversation proposes to it: only the conversation proposes
-/// one, and only to a loop here whose file validates.
-fn other_file(loops: &Loops, from: &LoopName, target: &str) -> Result<(LoopFile, String), String> {
-    if from.as_str() != crate::CONVERSATION {
-        return Err(
-            "only the workspace's conversation proposes a change to another loop".to_owned(),
-        );
-    }
-    let target = LoopName::new(target).map_err(|error| error.to_string())?;
+/// Loop `target`'s file as written now and its digest: a change to it is
+/// proposed against that file, and only to a loop here whose file validates.
+fn written_file(loops: &Loops, target: &LoopName) -> Result<(LoopFile, String), LoopError> {
     let path = target.path(loops.cwd());
-    let bytes = std::fs::read(&path).map_err(|_| format!("there's no loop named {target} here"))?;
-    let file = LoopFile::parse(&bytes)
-        .map_err(|error| format!("loop {target}'s file doesn't validate: {error}"))?;
+    let bytes = std::fs::read(&path)
+        .map_err(|_| LoopError::at("/loop", format!("there's no loop named {target} here")))?;
+    let file = LoopFile::parse(&bytes).map_err(|error| {
+        LoopError::at(
+            "/loop",
+            format!("loop {target}'s file doesn't validate: {error}"),
+        )
+    })?;
     Ok((file, digest(&bytes)))
-}
-
-/// Only the workspace's conversation wakes another loop, and only one that
-/// exists here: it can't wake itself, which its next message does.
-fn check_run(loops: &Loops, from: &LoopName, target: &str) -> Result<LoopName, String> {
-    if from.as_str() != crate::CONVERSATION {
-        return Err("only the workspace's conversation wakes another loop".to_owned());
-    }
-    let target = LoopName::new(target).map_err(|error| error.to_string())?;
-    if &target == from {
-        return Err("the conversation doesn't wake itself".to_owned());
-    }
-    let state = loops.state(&target).map_err(|error| error.to_string())?;
-    if (!target.path(loops.cwd()).exists() && state.version == 0) || state.removed {
-        return Err(format!("there's no loop named {target} here"));
-    }
-    Ok(target)
 }
 
 fn object(inputs: &Map<String, Value>) -> Result<JsonObject, String> {
@@ -382,25 +262,20 @@ fn check_action(loops: &Loops, file: &LoopFile, action: &Action) -> Result<(), S
 /// what the loop's method takes, and it leaves the loop's file other than
 /// it is: one that would write what the file already holds is nothing for
 /// the person to decide.
-fn check_change(loops: &Loops, file: &LoopFile, change: &Change) -> Result<(), String> {
-    if change
-        .brief
-        .as_deref()
-        .is_some_and(|brief| brief.trim().is_empty())
-    {
+fn check_change(loops: &Loops, file: &LoopFile, change: &Change<'_>) -> Result<(), String> {
+    if change.brief.is_some_and(|brief| brief.trim().is_empty()) {
         return Err("its brief is empty".to_owned());
     }
     let same_brief = change
         .brief
-        .as_deref()
         .is_none_or(|brief| brief.trim() == file.brief.trim());
-    let same_inputs = change.inputs.as_ref().is_none_or(|inputs| {
+    let same_inputs = change.inputs.is_none_or(|inputs| {
         serde_json::to_value(inputs).ok() == Some(Value::Object(file.inputs.clone()))
     });
     if same_brief && same_inputs {
         return Err("it changes nothing: the loop's file already has it".to_owned());
     }
-    if let Some(inputs) = &change.inputs {
+    if let Some(inputs) = change.inputs {
         let skill = loops.skill_path(&file.calls)?;
         runx_runtime::check_method_inputs(&skill, &file.calls.method, inputs)
             .map_err(|why| format!("its inputs don't validate: {why}"))?;
@@ -451,6 +326,185 @@ pub(crate) fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<V
 }
 
 impl Loops {
+    /// The loop here run `run` is a wake or a person's run of, and the
+    /// revision of its file it runs under; none for a run no loop here holds.
+    /// The run's record names the loop that started it, so only that loop's
+    /// record is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the run's record or its loop's couldn't be read.
+    pub fn loop_of(&self, run: &str) -> Result<Option<(LoopName, String)>, LoopError> {
+        let scope = runx_runtime::run_record::read_run_scope(&self.env, &self.cwd, run)
+            .map_err(|error| LoopError::Runtime(error.to_string()))?;
+        let Some(name) = scope.and_then(|scope| LoopName::new(scope.scope()).ok()) else {
+            return Ok(None);
+        };
+        let state = self.state(&name)?;
+        let revision = state
+            .live
+            .iter()
+            .filter(|live| live.run == run)
+            .map(|live| live.revision.clone())
+            .chain(
+                state
+                    .people
+                    .values()
+                    .filter(|person| person.run == run)
+                    .map(|person| person.revision.clone()),
+            )
+            .next();
+        Ok(revision.map(|revision| (name, revision)))
+    }
+
+    /// Whether `pending`, a proposal of the loop `state` is, was made against
+    /// a file that's no longer what it changes: a change to another loop
+    /// against that loop's file as written now, any other against the
+    /// revision its own loop runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the other loop's file couldn't be read.
+    pub fn outdated(
+        &self,
+        state: &crate::LoopState,
+        pending: &crate::state::Pending,
+    ) -> Result<bool, LoopError> {
+        let Proposal::Change {
+            target: Some(target),
+            ..
+        } = &pending.proposal
+        else {
+            return Ok(state.outdated(pending));
+        };
+        let path = LoopName::new(target)?.path(self.cwd());
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(digest(&bytes) != pending.revision),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(LoopError::io(format!("reading {}", path.display()), error)),
+        }
+    }
+
+    /// Whether loop `from`, under its revision `revision`, lets its runs
+    /// write loop `target`'s file outright, as its `commands.write` names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why loop `from`'s file at that revision can't be read.
+    pub fn writes(
+        &self,
+        from: &LoopName,
+        revision: &str,
+        target: &LoopName,
+    ) -> Result<bool, LoopError> {
+        let state = self.read(from)?;
+        let (bytes, _) = state.revisions.get(revision).ok_or_else(|| {
+            LoopError::Runtime(format!(
+                "loop {from}'s record holds no revision {revision} its run runs under"
+            ))
+        })?;
+        Ok(LoopFile::parse(bytes.as_bytes())?.commands.writes(target))
+    }
+
+    /// Run `run` of loop `from`'s change to loop `target`'s brief or inputs,
+    /// given as a command: a proposal of `from`, against `target`'s file as it
+    /// was read at `revision`, which the person accepts or declines. Its id.
+    /// A change that wouldn't validate, or changes nothing, is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the change can't be proposed, and the argument it's
+    /// about.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_change(
+        &self,
+        (from, run): (&LoopName, &str),
+        target: &LoopName,
+        revision: &str,
+        brief: Option<&str>,
+        inputs: Option<&JsonObject>,
+        why: &str,
+        now: DateTime<Utc>,
+    ) -> Result<String, LoopError> {
+        let (file, base) = written_file(self, target)?;
+        if base != revision {
+            return Err(LoopError::at(
+                "/revision",
+                format!("loop {target}'s file changed since it was read: read its view again"),
+            ));
+        }
+        if why.trim().is_empty() {
+            return Err(LoopError::at("/why", "say why, in the person's terms"));
+        }
+        check_change(self, &file, &Change { brief, inputs }).map_err(LoopError::Refused)?;
+        // One change to a loop for each run: a second the run gives replaces
+        // its first, the latest being what it asks.
+        let id = format!("{run}/change/{target}");
+        let state = self.read(from)?;
+        self.commit(
+            from,
+            &state,
+            &[RecordEvent::Proposed {
+                run: run.to_owned(),
+                revision: base,
+                id: id.clone(),
+                proposal: Proposal::Change {
+                    brief: brief.map(str::to_owned),
+                    inputs: inputs.cloned(),
+                    why: why.to_owned(),
+                    target: (target != from).then(|| target.as_str().to_owned()),
+                },
+                refused: None,
+                at: stamp(now),
+            }],
+            None,
+        )?;
+        Ok(id)
+    }
+
+    /// Run `run` of loop `from`, under its revision `revision`, proposing a
+    /// new loop as a command: a proposal of `from`, which the person accepts,
+    /// choosing its authority, or declines. Its id. One whose file wouldn't
+    /// validate, or whose name a loop here has, is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the loop can't be proposed, and the argument it's about.
+    pub fn propose_new_loop(
+        &self,
+        (from, run, revision): (&LoopName, &str, &str),
+        new: NewLoop,
+        now: DateTime<Utc>,
+    ) -> Result<String, LoopError> {
+        if new.why.trim().is_empty() {
+            return Err(LoopError::at("/why", "say why, in the person's terms"));
+        }
+        check_new_loop(self, &new)?;
+        let id = format!("{run}/new_loop/{}", new.name);
+        let state = self.read(from)?;
+        self.commit(
+            from,
+            &state,
+            &[RecordEvent::Proposed {
+                run: run.to_owned(),
+                revision: revision.to_owned(),
+                id: id.clone(),
+                proposal: Proposal::NewLoop {
+                    calls: new.calls,
+                    name: new.name,
+                    brief: new.brief,
+                    inputs: new.inputs,
+                    on: new.on,
+                    why: new.why,
+                },
+                refused: None,
+                at: stamp(now),
+            }],
+            None,
+        )?;
+        Ok(id)
+    }
+
     /// A person accepts proposal `id` of loop `name`. A change writes the
     /// loop's file as its next revision; a new loop writes its file, under
     /// the `authority` the person chooses, never started.
@@ -467,21 +521,21 @@ impl Loops {
             state.proposals.get(id).cloned().ok_or_else(|| {
                 LoopError::Refused(format!("loop {name} has no open proposal {id}"))
             })?;
-        // A change was proposed against the revision its run ran under. One
+        // A change was proposed against its loop's file as it was then. One
         // taken since, an accepted change or the person's own edit, would be
         // undone by it, so it can only be declined.
-        if state.outdated(&pending)
-            && !matches!(
-                &pending.proposal,
+        if self.outdated(&state, &pending)? {
+            return Err(LoopError::Refused(match &pending.proposal {
                 Proposal::Change {
-                    target: Some(_),
+                    target: Some(target),
                     ..
-                }
-            )
-        {
-            return Err(LoopError::Refused(format!(
-                "proposal {id} was made against a revision loop {name} no longer runs, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and the loop's next run proposes against it as it is"
-            )));
+                } => format!(
+                    "proposal {id} was made against loop {target}'s file as it no longer is, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and propose again against the file as it is"
+                ),
+                _ => format!(
+                    "proposal {id} was made against a revision loop {name} no longer runs, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and the loop's next run proposes against it as it is"
+                ),
+            }));
         }
         // The answer is committed first, with the file it writes; the file is
         // written after, and a pass writes any the process stopped before.

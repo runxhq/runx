@@ -14,9 +14,8 @@ use runx_contracts::{Actor, Answerers};
 use runx_loops::Loops;
 use runx_loops::home::{Home, HomeView};
 use runx_runtime::WorkspaceEnv;
-use runx_runtime::adapters::mcp::{
-    ControlCatalog, ControlCommand, ControlHost, ControlRefusal, ControlView,
-};
+use runx_runtime::adapters::mcp::{ControlCatalog, ControlCommand, ControlView};
+use runx_runtime::control::{ControlHost, ControlRefusal};
 use runx_runtime::link::Attention;
 use serde_json::{Map, Value};
 
@@ -106,6 +105,82 @@ impl Host {
         }
         (self.drive)(&workspace, executed);
         Ok(answer)
+    }
+}
+
+/// What runx lends a run of a workspace (control.md §7): the views of that
+/// workspace alone, and its commands, given as the run through the same
+/// execute the always-on's port and link give the person's.
+pub(crate) struct RunHost {
+    env: BTreeMap<String, String>,
+}
+
+impl RunHost {
+    /// The host of runs in the workspace `env` names.
+    pub(crate) const fn new(env: BTreeMap<String, String>) -> Self {
+        Self { env }
+    }
+
+    fn workspace(&self) -> Result<WorkspaceEnv, String> {
+        WorkspaceEnv::from_admitted(self.env.clone()).map_err(|error| error.to_string())
+    }
+}
+
+impl ControlHost for RunHost {
+    fn read(&self, by: &Answerers, uri: &str) -> Result<Vec<Value>, String> {
+        let workspace = self.workspace()?;
+        runx_loops::home::read(&Own(&workspace), by.person.as_ref(), uri, runx_loops::now())?
+            .ok_or_else(|| format!("runx has no view {uri}"))
+    }
+
+    fn call(
+        &self,
+        by: &Answerers,
+        tool: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<Value, ControlRefusal> {
+        let workspace = self.workspace()?;
+        let command = commands::from_tool(tool, arguments)?;
+        let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
+        let mut answer = serde_json::json!({ "said": executed.said, "at": executed.at });
+        if let Some(run) = &executed.run {
+            answer["run"] = Value::String(run.clone());
+        }
+        Ok(answer)
+    }
+}
+
+/// One workspace, as a run of it reads the views: its loops and what its
+/// runx can't do for them, nothing of another workspace's.
+struct Own<'a>(&'a WorkspaceEnv);
+
+impl Home for Own<'_> {
+    fn env(&self) -> &BTreeMap<String, String> {
+        self.0.env()
+    }
+
+    fn served(&self) -> Result<Vec<(String, WorkspaceEnv)>, String> {
+        Ok(vec![(crate::workspace::id(self.0)?, self.0.clone())])
+    }
+
+    fn unread(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(Vec::new())
+    }
+
+    fn loops(&self, workspace: &WorkspaceEnv) -> Result<Loops, String> {
+        crate::loops::open(workspace)
+    }
+
+    fn host(&self, workspace: &WorkspaceEnv) -> runx_loops::Host {
+        crate::always_on::host(workspace)
+    }
+
+    fn seen(
+        &self,
+        workspace: &WorkspaceEnv,
+        person: &Actor,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        crate::seen::through(workspace, person)
     }
 }
 

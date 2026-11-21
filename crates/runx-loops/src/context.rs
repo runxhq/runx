@@ -124,17 +124,21 @@ pub(crate) fn exchanges(
 /// it calls, how it stands and why, its last run, when it next wakes and
 /// what waits on the person; and, by name, any past what fits.
 pub(crate) fn workspace(
+    id: Option<&str>,
     loops: Vec<String>,
     also: Vec<String>,
     at: u64,
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
     let count = loops.len() + also.len();
-    let data = if also.is_empty() {
-        json!({ "loops": loops })
-    } else {
-        json!({ "loops": loops, "also": also })
-    };
+    let mut data = json!({ "loops": loops });
+    if !also.is_empty() {
+        data["also"] = json!(also);
+    }
+    // Its id, by which a loop's view reads whole: runx://loops/{id}/{loop}.
+    if let Some(id) = id {
+        data["workspace"] = json!(id);
+    }
     entry(
         "runx.loop.workspace",
         &format!("This workspace's {count} loop(s), as runx folds them now"),

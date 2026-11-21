@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::schema::RunxSchema;
 use crate::{JsonObject, JsonValue};
 
-/// What a run may propose to its loop (§8), as its `loop` output holds it.
+/// What a run proposes to its loop (§8): as its `loop` output holds it, or,
+/// for a change and a new loop, as a command the run gives (control.md §7)
+/// asks the person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Proposal {
@@ -23,18 +25,10 @@ pub enum Proposal {
     /// Answer the person's messages the run's wake took, in their
     /// conversation with the loop: only from a method that answers messages.
     Reply { text: String },
-    /// Wake loop `name` of the same workspace now, as the person's "run
-    /// now" would, its record saying this run asked: only from the
-    /// workspace's conversation.
-    Run {
-        #[serde(rename = "loop")]
-        name: String,
-        why: String,
-    },
     /// Stop the loop.
     Done { why: String },
-    /// Change the loop's brief or inputs, when a person accepts it: this
-    /// loop's, or, from the workspace's conversation, loop `target`'s.
+    /// Change a loop's brief or inputs, when a person accepts it: this
+    /// loop's, or loop `target`'s, as a run's `loop.edit` asked.
     Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brief: Option<String>,
@@ -44,8 +38,8 @@ pub enum Proposal {
         #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
     },
-    /// Make another loop, when a person accepts it and chooses its
-    /// authority.
+    /// Make another loop, as a run's `loop.new` asked, when a person accepts
+    /// it and chooses its authority.
     NewLoop {
         calls: String,
         name: String,

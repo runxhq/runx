@@ -872,6 +872,16 @@ export type ContextSharingContract = "local_only" | "configured_model";
 
 export type ContextTrustContract = "person_confirmed" | "skill_instructions" | "untrusted_evidence";
 
+/** The host's own control surface (control.md §7), as an operation of runx's own connector says what it does: `{command: loop_run_now}`, one of its commands by its tool's name, given by the run as actor `run` through the same execute its person's channels use; or `{view: {}}`, one of its views read, by the uri the call names. */
+export type ControlImplementationContract = {
+  readonly command: string;
+} | {
+  readonly view: ControlViewContract;
+};
+
+/** A view read, whichever the call's uri names. */
+export type ControlViewContract = {};
+
 export type ConversationObservationContract = {
   readonly message: {
     readonly [key: string]: unknown;
@@ -1715,6 +1725,8 @@ export type ImplementationContract = {
   readonly store: StoreImplementationContract;
 } | {
   readonly artifact: ArtifactImplementationContract;
+} | {
+  readonly control: ControlImplementationContract;
 };
 
 export type InspectedInputContract = {
@@ -1922,6 +1934,8 @@ export type LoopFileViewContract = {
   readonly authority?: string;
   readonly brief: string;
   readonly calls: string;
+  /** What its runs ask of the workspace's runx, as runx's own connector's operations: `view.read`, and each command they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits for the person. */
+  readonly gives_commands?: readonly string[];
   readonly inputs?: {
     readonly [key: string]: unknown;
   };
@@ -1930,6 +1944,8 @@ export type LoopFileViewContract = {
   /** The person's memory its runs read, each level by name: `personal`, `workspace`. */
   readonly reads_memory?: readonly string[];
   readonly wakes_on?: readonly TriggerContract[];
+  /** The loops whose files its runs' `loop.edit` writes outright, waiting for no one. */
+  readonly writes_loops?: readonly string[];
 };
 
 /** A message the person sent a loop, and how it's answered. */
@@ -2961,7 +2977,7 @@ export type ProjectBindingContract = {
 
 export type ProofKindContract = "effect_evidence" | "effect_finality" | "credential_resolution";
 
-/** What a run may propose to its loop (§8), as its `loop` output holds it. */
+/** What a run proposes to its loop (§8): as its `loop` output holds it, or, for a change and a new loop, as a command the run gives (control.md §7) asks the person. */
 export type ProposalContract = {
   readonly at: string;
   readonly kind: "wake";
@@ -2973,10 +2989,6 @@ export type ProposalContract = {
 } | {
   readonly kind: "reply";
   readonly text: string;
-} | {
-  readonly kind: "run";
-  readonly loop: string;
-  readonly why: string;
 } | {
   readonly kind: "done";
   readonly why: string;

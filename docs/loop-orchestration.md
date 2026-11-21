@@ -58,7 +58,7 @@ runx run
 
 A loop file names one entry method of a skill, its brief and inputs, what
 wakes it (`on`), the authority its runs act under, the memory they read and
-keep, and its policy. `runx loop new <skill> <name>` copies a skill's
+keep, the commands they give, and its policy. `runx loop new <skill> <name>` copies a skill's
 template; `runx start <name>` starts it, once its inputs are what the method
 takes.
 
@@ -68,11 +68,22 @@ takes.
   alone. The person's words are kept only as memory asks them to confirm, and
   observations only in the workspace's. A file that declares more waits for
   a start.
+- **Commands** a loop's runs give are its file's to say too:
+  `commands: {give: [view.read, loop.message, loop.run_now, loop.edit,
+  loop.new], write: [tidy]}`. They're the operations of runx's own `runx`
+  connector, and a run gives each as itself through the one execute the
+  person's CLI, MCP and app use: it reads the views the app draws, tells or
+  wakes a loop, the wake saying which run asked. A run's loop edit is a
+  proposal of its loop that the person accepts, unless `write` names the loop
+  it edits; a new loop from a run is always one, its authority the person's.
+  An answer, an accept or decline, a loop's removal, a run closed and what was
+  seen are the person's, refused from a run on any channel.
 - **The conversation** is the loop named `runx`, which runx makes from
   `runx/agent`'s template the first time anything is said to it: "Tell runx"
   is a message to it. Its turn reads what was said before, every loop's state
-  and the record of runs, and the person's memory; it replies, wakes a loop
-  they ask to run, proposes a change to a loop or a new one, and builds or
+  and the record of runs, and the person's memory; it replies, and gives the
+  commands its template grants as it goes: it reads the loops' views, wakes a
+  loop they ask to run, proposes a change to a loop or a new one, and builds or
   changes skills through `runx/skill-lab`, each change waiting on them.
 - **A message** said to a loop wakes it only when its method declares
   `answers: messages`, and its run replies. A message to any other loop goes

@@ -1,8 +1,11 @@
-//! The commands a person or an agent gives runx (control §7): one set,
-//! given by the CLI's words, an MCP tool or the app's buttons alike. Who
-//! gives one is the channel's to say, never the command's; each act records
-//! them, and returns where the workspace's store stands after it, so the
-//! next read shows it.
+//! The commands a person, an agent or a run gives runx (control §7): one
+//! set, given by the CLI's words, an MCP tool, the app's buttons or a run's
+//! call to runx's own connector alike. Who gives one is the channel's to
+//! say, never the command's, and who gives it decides what it does: a
+//! person's loop edit writes the file, a run's waits for the person unless
+//! its loop's file lets it write that loop. Each act records who gave it,
+//! and returns where the workspace's store stands after it, so the next read
+//! shows it.
 
 use chrono::{DateTime, Utc};
 use runx_contracts::loops::{CallsText, LoopNameText, WakeText};
@@ -11,7 +14,7 @@ use runx_contracts::views::Position;
 use runx_contracts::{Actor, Answerers, JsonObject, ResumeDocument};
 use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
-use runx_runtime::adapters::mcp::ControlRefusal;
+use runx_runtime::control::ControlRefusal;
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, SkillRunRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -124,6 +127,9 @@ pub(crate) struct NewArgs {
     pub inputs: JsonObject,
     /// What wakes it, besides the person's messages and running it now.
     pub on: Vec<WakeText>,
+    /// Why, in the person's terms: a run's new loop waits for them with it.
+    #[serde(default)]
+    pub why: Option<NonEmptyString>,
 }
 
 /// An edit of a loop's file as the person read it: its brief, inputs or
@@ -146,6 +152,9 @@ pub(crate) struct EditArgs {
     /// What wakes it, besides the person's messages and running it now.
     #[serde(default)]
     pub on: Option<Vec<WakeText>>,
+    /// Why, in the person's terms: a run's change waits for them with it.
+    #[serde(default)]
+    pub why: Option<NonEmptyString>,
 }
 
 /// Answers to what a paused run waits on, as a resume document holds them:
@@ -193,91 +202,189 @@ pub(crate) struct SkillArgs {
     pub skill: NonEmptyString,
 }
 
+/// Each command apart from its arguments, in the order its tools are
+/// listed: one list makes both the kinds and that order, and every kind
+/// decides below what its tool is, what it does, what it takes and whether
+/// a run gives it, so a new command can't leave one out.
+macro_rules! kinds {
+    ($($kind:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Kind {
+            $($kind),+
+        }
+
+        impl Kind {
+            /// Every command's kind, in its tools' order.
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$kind),+];
+        }
+    };
+}
+
+kinds!(
+    LoopNew,
+    LoopEdit,
+    LoopRemove,
+    LoopStart,
+    LoopStop,
+    LoopRunNow,
+    LoopMessage,
+    LoopRetry,
+    LoopSkip,
+    ProposalAccept,
+    ProposalDecline,
+    Answer,
+    RunClose,
+    Seen,
+    SkillRun,
+    SkillInstall,
+    SkillRemove,
+);
+
+impl Kind {
+    /// The tool that gives it.
+    pub(crate) const fn tool(self) -> &'static str {
+        match self {
+            Self::LoopNew => "loop_new",
+            Self::LoopEdit => "loop_edit",
+            Self::LoopRemove => "loop_remove",
+            Self::LoopStart => "loop_start",
+            Self::LoopStop => "loop_stop",
+            Self::LoopRunNow => "loop_run_now",
+            Self::LoopMessage => "loop_message",
+            Self::LoopRetry => "loop_retry",
+            Self::LoopSkip => "loop_skip",
+            Self::ProposalAccept => "proposal_accept",
+            Self::ProposalDecline => "proposal_decline",
+            Self::Answer => "answer",
+            Self::RunClose => "run_close",
+            Self::Seen => "seen",
+            Self::SkillRun => "skill_run",
+            Self::SkillInstall => "skill_install",
+            Self::SkillRemove => "skill_remove",
+        }
+    }
+
+    /// How a run gives it, as an operation of runx's own connector; none for
+    /// a person's command, which a run never gives (control.md §7).
+    pub(crate) const fn run_gives(self) -> Option<ByRun> {
+        const fn by_run(operation: &'static str, note: &'static str, asks: bool) -> Option<ByRun> {
+            Some(ByRun {
+                operation,
+                note,
+                asks,
+            })
+        }
+        match self {
+            Self::LoopNew => by_run(
+                "loop.new",
+                "From a run it waits for the person to accept it, choosing its authority.",
+                false,
+            ),
+            Self::LoopEdit => by_run(
+                "loop.edit",
+                "From a run it's the loop's brief and inputs, and it waits for the person to accept it; what wakes a loop stays theirs, unless the run's own loop file lets it write that loop.",
+                false,
+            ),
+            Self::LoopStart => by_run(
+                "loop.start",
+                "From a run it starts a loop again only on the revision it already runs.",
+                false,
+            ),
+            Self::LoopStop => by_run("loop.stop", "", false),
+            Self::LoopRunNow => by_run("loop.run_now", "", false),
+            Self::LoopMessage => by_run(
+                "loop.message",
+                "From a run it tells only a loop that answers messages, never its own.",
+                false,
+            ),
+            Self::LoopRetry => by_run("loop.retry", "", false),
+            Self::LoopSkip => by_run("loop.skip", "", false),
+            // A skill's code reaches the workspace: each install, removal and
+            // run waits for the person's approval, as a save through
+            // skill-lab does.
+            Self::SkillRun => by_run("skill.run", "", true),
+            Self::SkillInstall => by_run("skill.install", "", true),
+            Self::SkillRemove => by_run("skill.remove", "", true),
+            Self::LoopRemove
+            | Self::ProposalAccept
+            | Self::ProposalDecline
+            | Self::Answer
+            | Self::RunClose
+            | Self::Seen => None,
+        }
+    }
+
+    /// What it does.
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::LoopNew => "Make a loop: its file written, not started.",
+            Self::LoopEdit => "Edit a loop's brief, inputs or wakes, as its file was read.",
+            Self::LoopRemove => "Remove a loop: stopped, and its file deleted. Its record stays.",
+            Self::LoopStart => "Start a loop, on its file as written now.",
+            Self::LoopStop => "Stop a loop.",
+            Self::LoopRunNow => "Wake a loop now.",
+            Self::LoopMessage => "Send a loop a message; it wakes on it.",
+            Self::LoopRetry => "Try a paused loop's failed batch again.",
+            Self::LoopSkip => "Move a paused loop past its failed batch.",
+            Self::ProposalAccept => "Accept a change or a new loop a run proposed.",
+            Self::ProposalDecline => "Decline a change or a new loop a run proposed.",
+            Self::Answer => {
+                "Answer what a paused run waits on: approvals and questions are a person's, turns an agent's."
+            }
+            Self::RunClose => {
+                "End an open run where it stands, as the person: one an earlier runx started with an act under way, which only that runx goes on with, or any other they're done with. What it already changed stays changed, and its loop wakes again."
+            }
+            Self::Seen => "Mark everything up to a time as seen.",
+            Self::SkillRun => "Submit one standalone run of the selected skill and method.",
+            Self::SkillInstall => {
+                "Install a registry skill in a workspace, verified as it's written."
+            }
+            Self::SkillRemove => {
+                "Remove a registry skill from a workspace; refused while a loop calls it."
+            }
+        }
+    }
+
+    /// The schema of its arguments.
+    pub(crate) fn arguments(self) -> Value {
+        match self {
+            Self::LoopNew => NewArgs::accepted_schema(),
+            Self::LoopEdit => EditArgs::accepted_schema(),
+            Self::LoopRemove => LoopArgs::accepted_schema(),
+            Self::LoopStart => LoopArgs::accepted_schema(),
+            Self::LoopStop => StopArgs::accepted_schema(),
+            Self::LoopRunNow => LoopArgs::accepted_schema(),
+            Self::LoopMessage => MessageArgs::accepted_schema(),
+            Self::LoopRetry => LoopArgs::accepted_schema(),
+            Self::LoopSkip => LoopArgs::accepted_schema(),
+            Self::ProposalAccept => AcceptArgs::accepted_schema(),
+            Self::ProposalDecline => DeclineArgs::accepted_schema(),
+            Self::Answer => AnswerArgs::accepted_schema(),
+            Self::RunClose => CloseArgs::accepted_schema(),
+            Self::Seen => SeenArgs::accepted_schema(),
+            Self::SkillRun => SkillRunArgs::accepted_schema(),
+            Self::SkillInstall => InstallArgs::accepted_schema(),
+            Self::SkillRemove => SkillArgs::accepted_schema(),
+        }
+    }
+}
+
+/// How a run gives a command: the operation of runx's own connector it's
+/// given by, what a run is told of it beyond what it does, and whether each
+/// call waits for the person's approval of its exact intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ByRun {
+    pub(crate) operation: &'static str,
+    pub(crate) note: &'static str,
+    pub(crate) asks: bool,
+}
+
 /// Each tool: its name, what it does, and the schema of its arguments.
 pub(crate) fn tools() -> Vec<(&'static str, &'static str, Value)> {
-    vec![
-        (
-            "loop_new",
-            "Make a loop: its file written, not started.",
-            NewArgs::accepted_schema(),
-        ),
-        (
-            "loop_edit",
-            "Edit a loop's brief, inputs or wakes, as its file was read.",
-            EditArgs::accepted_schema(),
-        ),
-        (
-            "loop_remove",
-            "Remove a loop: stopped, and its file deleted. Its record stays.",
-            LoopArgs::accepted_schema(),
-        ),
-        (
-            "loop_start",
-            "Start a loop, on its file as written now.",
-            LoopArgs::accepted_schema(),
-        ),
-        ("loop_stop", "Stop a loop.", StopArgs::accepted_schema()),
-        (
-            "loop_run_now",
-            "Wake a loop now.",
-            LoopArgs::accepted_schema(),
-        ),
-        (
-            "loop_message",
-            "Send a loop a message; it wakes on it.",
-            MessageArgs::accepted_schema(),
-        ),
-        (
-            "loop_retry",
-            "Try a paused loop's failed batch again.",
-            LoopArgs::accepted_schema(),
-        ),
-        (
-            "loop_skip",
-            "Move a paused loop past its failed batch.",
-            LoopArgs::accepted_schema(),
-        ),
-        (
-            "proposal_accept",
-            "Accept a change or a new loop a run proposed.",
-            AcceptArgs::accepted_schema(),
-        ),
-        (
-            "proposal_decline",
-            "Decline a change or a new loop a run proposed.",
-            DeclineArgs::accepted_schema(),
-        ),
-        (
-            "answer",
-            "Answer what a paused run waits on: approvals and questions are a person's, turns an agent's.",
-            AnswerArgs::accepted_schema(),
-        ),
-        (
-            "run_close",
-            "End an open run where it stands, as the person: one an earlier runx started with an act under way, which only that runx goes on with, or any other they're done with. What it already changed stays changed, and its loop wakes again.",
-            CloseArgs::accepted_schema(),
-        ),
-        (
-            "seen",
-            "Mark everything up to a time as seen.",
-            SeenArgs::accepted_schema(),
-        ),
-        (
-            "skill_run",
-            "Submit one standalone run of the selected skill and method.",
-            SkillRunArgs::accepted_schema(),
-        ),
-        (
-            "skill_install",
-            "Install a registry skill in a workspace, verified as it's written.",
-            InstallArgs::accepted_schema(),
-        ),
-        (
-            "skill_remove",
-            "Remove a registry skill from a workspace; refused while a loop calls it.",
-            SkillArgs::accepted_schema(),
-        ),
-    ]
+    Kind::ALL
+        .iter()
+        .map(|kind| (kind.tool(), kind.description(), kind.arguments()))
+        .collect()
 }
 
 /// What a command did, where the store stands after it, and the run its
@@ -294,28 +401,96 @@ pub(crate) struct Executed {
 }
 
 impl Command {
-    /// The tool that gives it.
-    pub(crate) const fn tool(&self) -> &'static str {
+    /// What it is, apart from its arguments.
+    pub(crate) const fn kind(&self) -> Kind {
         match self {
-            Self::LoopNew(_) => "loop_new",
-            Self::LoopEdit(_) => "loop_edit",
-            Self::LoopRemove(_) => "loop_remove",
-            Self::LoopStart(_) => "loop_start",
-            Self::LoopStop(_) => "loop_stop",
-            Self::LoopRunNow(_) => "loop_run_now",
-            Self::LoopMessage(_) => "loop_message",
-            Self::LoopRetry(_) => "loop_retry",
-            Self::LoopSkip(_) => "loop_skip",
-            Self::ProposalAccept(_) => "proposal_accept",
-            Self::ProposalDecline(_) => "proposal_decline",
-            Self::Answer(_) => "answer",
-            Self::RunClose(_) => "run_close",
-            Self::Seen(_) => "seen",
-            Self::SkillRun(_) => "skill_run",
-            Self::SkillInstall(_) => "skill_install",
-            Self::SkillRemove(_) => "skill_remove",
+            Self::LoopNew(_) => Kind::LoopNew,
+            Self::LoopEdit(_) => Kind::LoopEdit,
+            Self::LoopRemove(_) => Kind::LoopRemove,
+            Self::LoopStart(_) => Kind::LoopStart,
+            Self::LoopStop(_) => Kind::LoopStop,
+            Self::LoopRunNow(_) => Kind::LoopRunNow,
+            Self::LoopMessage(_) => Kind::LoopMessage,
+            Self::LoopRetry(_) => Kind::LoopRetry,
+            Self::LoopSkip(_) => Kind::LoopSkip,
+            Self::ProposalAccept(_) => Kind::ProposalAccept,
+            Self::ProposalDecline(_) => Kind::ProposalDecline,
+            Self::Answer(_) => Kind::Answer,
+            Self::RunClose(_) => Kind::RunClose,
+            Self::Seen(_) => Kind::Seen,
+            Self::SkillRun(_) => Kind::SkillRun,
+            Self::SkillInstall(_) => Kind::SkillInstall,
+            Self::SkillRemove(_) => Kind::SkillRemove,
         }
     }
+}
+
+/// Who gives a command: the person the channel vouches for, a run giving it
+/// as itself, or an agent on a channel that carries no person, which gives
+/// only an answer to a turn.
+enum Giver {
+    Person(Actor),
+    Run(String),
+    Agent(Actor),
+}
+
+impl Giver {
+    /// Who gives `command` on a channel that vouches for `by`, refused when
+    /// it isn't theirs to give: a person's command from a run, or anything
+    /// but an answer from a channel that carries no person. Every command
+    /// decides once, here, by its kind.
+    fn of(command: &Command, by: &Answerers) -> Result<Self, ControlRefusal> {
+        let kind = command.kind();
+        if let Some(run) = by.giving_run() {
+            return match kind.run_gives() {
+                Some(_) => Ok(Self::Run(run.to_owned())),
+                None => Err(format!(
+                    "{} is a person's to give: a run never gives it",
+                    kind.tool()
+                )
+                .into()),
+            };
+        }
+        match (&by.person, kind) {
+            (Some(person), _) => Ok(Self::Person(person.clone())),
+            // An answer's lanes take each kind as runx checks them.
+            (None, Kind::Answer) => Ok(Self::Agent(by.agent.clone())),
+            (None, _) => Err(format!(
+                "{} is a person's to give, and this channel carries no person",
+                kind.tool()
+            )
+            .into()),
+        }
+    }
+
+    /// The actor its acts are recorded as.
+    fn actor(&self) -> Actor {
+        match self {
+            Self::Person(actor) | Self::Agent(actor) => actor.clone(),
+            Self::Run(run) => Actor::run(run),
+        }
+    }
+}
+
+/// The loop run `run` is a run of here, and the revision it runs under: a
+/// command it gives acts from that loop.
+fn ran_from(loops: &Loops, run: &str) -> Result<(LoopName, String), ControlRefusal> {
+    loops
+        .loop_of(run)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| {
+            format!("run {run} is no loop's run here: only a loop's run gives a loop command, as its loop")
+                .into()
+        })
+}
+
+/// A run's reason, which its proposal waits for the person with.
+fn why_of(why: Option<&NonEmptyString>) -> Result<&str, ControlRefusal> {
+    why.map(NonEmptyString::as_str)
+        .ok_or_else(|| ControlRefusal {
+            why: "say why, in the person's terms: it waits for them with it".to_owned(),
+            field: Some("/why".to_owned()),
+        })
 }
 
 /// Give `command` in `workspace`, from whom its channel vouches for, at
@@ -324,16 +499,17 @@ impl Command {
 /// # Errors
 ///
 /// Returns why runx refused it: a loop act or a mark of what was seen from
-/// a channel that carries no person, an answer a run doesn't wait on, or a
-/// loop that can't take the act.
+/// a channel that carries no person, a person's command from a run, an
+/// answer a run doesn't wait on, or a loop that can't take the act.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn execute(
     command: &Command,
     workspace: &WorkspaceEnv,
     by: &Answerers,
     now: DateTime<Utc>,
 ) -> Result<Executed, ControlRefusal> {
+    let giver = Giver::of(command, by)?;
     let loops = crate::loops::open(workspace)?;
-    let person = || person(command, by);
     let loop_name = |name: &LoopNameText| {
         LoopName::new(&name.0).map_err(|error| ControlRefusal {
             why: error.to_string(),
@@ -356,19 +532,41 @@ pub(crate) fn execute(
             brief,
             inputs,
             on,
+            why,
         }) => {
-            person()?;
-            let name = loop_name(name)?;
-            loops
-                .create(
-                    &name,
-                    &calls.0,
-                    brief.as_str(),
-                    inputs.clone(),
-                    on.iter().map(|wake| wake.0.clone()).collect(),
-                )
-                .map_err(fail)?;
-            format!("made {name}, not started")
+            let wakes: Vec<_> = on.iter().map(|wake| wake.0.clone()).collect();
+            match &giver {
+                Giver::Person(_) | Giver::Agent(_) => {
+                    let name = loop_name(name)?;
+                    loops
+                        .create(&name, &calls.0, brief.as_str(), inputs.clone(), wakes)
+                        .map_err(fail)?;
+                    format!("made {name}, not started")
+                }
+                // A run's new loop is the person's to make, choosing its
+                // authority: it waits for them.
+                Giver::Run(run) => {
+                    let (from, revision) = ran_from(&loops, run)?;
+                    let id = loops
+                        .propose_new_loop(
+                            (&from, run, &revision),
+                            runx_loops::NewLoop {
+                                calls: calls.0.clone(),
+                                name: name.0.clone(),
+                                brief: brief.as_str().to_owned(),
+                                inputs: inputs.clone(),
+                                on: wakes,
+                                why: why_of(why.as_ref())?.to_owned(),
+                            },
+                            now,
+                        )
+                        .map_err(fail)?;
+                    format!(
+                        "proposed the new loop {}: it waits for the person, as proposal {id}",
+                        name.0
+                    )
+                }
+            }
         }
         Command::LoopEdit(EditArgs {
             name,
@@ -376,39 +574,75 @@ pub(crate) fn execute(
             brief,
             inputs,
             on,
+            why,
         }) => {
-            person()?;
             let name = loop_name(name)?;
-            loops
-                .edit(
-                    &name,
-                    revision.as_str(),
-                    brief.as_ref().map(NonEmptyString::as_str),
-                    inputs.clone(),
-                    on.as_ref()
-                        .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
-                )
-                .map_err(fail)?;
-            format!("edited {name}")
+            // A person's edit writes the file, and so does a run's whose loop's
+            // file lets it write this loop; any other run's waits for the
+            // person. An edit names no grants, so none widens what a loop
+            // may do.
+            let proposing = match &giver {
+                Giver::Run(run) => {
+                    let (from, revision) = ran_from(&loops, run)?;
+                    (!loops.writes(&from, &revision, &name).map_err(fail)?).then_some((from, run))
+                }
+                Giver::Person(_) | Giver::Agent(_) => None,
+            };
+            if let Some((from, run)) = proposing {
+                if on.is_some() {
+                    return Err(ControlRefusal {
+                        why: "a run proposes a loop's brief and inputs: what wakes it is the person's to change".to_owned(),
+                        field: Some("/on".to_owned()),
+                    });
+                }
+                let id = loops
+                    .propose_change(
+                        (&from, run),
+                        &name,
+                        revision.as_str(),
+                        brief.as_ref().map(NonEmptyString::as_str),
+                        inputs.as_ref(),
+                        why_of(why.as_ref())?,
+                        now,
+                    )
+                    .map_err(fail)?;
+                format!("proposed a change to {name}: it waits for the person, as proposal {id}")
+            } else {
+                loops
+                    .edit(
+                        &name,
+                        revision.as_str(),
+                        brief.as_ref().map(NonEmptyString::as_str),
+                        inputs.clone(),
+                        on.as_ref()
+                            .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
+                    )
+                    .map_err(fail)?;
+                format!("edited {name}")
+            }
         }
         Command::LoopRemove(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            loops.remove(&name, &person()?, now).map_err(fail)?;
+            loops.remove(&name, &giver.actor(), now).map_err(fail)?;
             format!("removed {name}; its record stays")
         }
         Command::LoopStart(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            loops.start(&name, &person()?, now).map_err(fail)?;
+            loops.start(&name, &giver.actor(), now).map_err(fail)?;
             crate::always_on::serve_workspace(workspace)?;
             format!("started {name}")
         }
         Command::LoopStop(StopArgs { name, why }) => {
             let name = loop_name(name)?;
+            let stopped = match &giver {
+                Giver::Run(run) => format!("run {run} stopped it"),
+                Giver::Person(_) | Giver::Agent(_) => "the person stopped it".to_owned(),
+            };
             loops
                 .stop(
                     &name,
-                    &person()?,
-                    why.as_deref().unwrap_or("the person stopped it"),
+                    &giver.actor(),
+                    why.as_deref().unwrap_or(&stopped),
                     now,
                 )
                 .map_err(fail)?;
@@ -416,24 +650,55 @@ pub(crate) fn execute(
         }
         Command::LoopRunNow(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            loops.run_now(&name, &person()?).map_err(fail)?;
+            loops.run_now(&name, &giver.actor()).map_err(fail)?;
             format!("{name} wakes now")
         }
         Command::LoopMessage(MessageArgs { name, text }) => {
             let name = loop_name(name)?;
+            let to = loops.messages_to(&name).map_err(fail)?;
+            match &giver {
+                // What the person says to a loop that answers none goes to
+                // the workspace's conversation, which runx makes the first
+                // time: "Tell runx" always has someone to tell.
+                Giver::Person(person) | Giver::Agent(person) => {
+                    crate::loops::converse(&loops, workspace, &to, person, now)?;
+                }
+                // A run tells only a loop that answers messages, and never
+                // its own: what it would say to itself, it does.
+                Giver::Run(run) => {
+                    if to != name {
+                        return Err(ControlRefusal {
+                            why: format!("{name} answers no messages: wake it with loop.run_now"),
+                            field: Some("/loop".to_owned()),
+                        });
+                    }
+                    if loops
+                        .loop_of(run)
+                        .map_err(fail)?
+                        .is_some_and(|(from, _)| from == name)
+                    {
+                        return Err(ControlRefusal {
+                            why: format!(
+                                "{name} is the run's own loop: a run doesn't message itself"
+                            ),
+                            field: Some("/loop".to_owned()),
+                        });
+                    }
+                }
+            }
             loops
-                .message(&name, &person()?, text.as_str())
+                .message(&name, &giver.actor(), text.as_str())
                 .map_err(fail)?;
             format!("told {name}")
         }
         Command::LoopRetry(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            loops.retry(&name, &person()?, now).map_err(fail)?;
+            loops.retry(&name, &giver.actor(), now).map_err(fail)?;
             format!("{name} tries its batch again")
         }
         Command::LoopSkip(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            loops.skip(&name, &person()?, now).map_err(fail)?;
+            loops.skip(&name, &giver.actor(), now).map_err(fail)?;
             format!("{name} moved past its failed batch")
         }
         Command::ProposalAccept(AcceptArgs {
@@ -447,7 +712,7 @@ pub(crate) fn execute(
                 .accept(
                     &name,
                     proposal.as_str(),
-                    &person()?,
+                    &giver.actor(),
                     authority.as_deref(),
                     now,
                 )
@@ -467,7 +732,13 @@ pub(crate) fn execute(
             let name = loop_name(name)?;
             let proposed = proposed(&loops, &name, proposal.as_str());
             loops
-                .decline(&name, proposal.as_str(), &person()?, why.as_deref(), now)
+                .decline(
+                    &name,
+                    proposal.as_str(),
+                    &giver.actor(),
+                    why.as_deref(),
+                    now,
+                )
                 .map_err(fail)?;
             match proposed {
                 Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
@@ -487,34 +758,26 @@ pub(crate) fn execute(
             }
         }
         Command::RunClose(CloseArgs { run }) => {
-            person()?;
             let method = method_of(workspace, run.as_str())?;
             close(workspace, run.as_str(), by)?;
             format!("closed a run of {method} where it stood")
         }
         Command::Seen(SeenArgs { through }) => {
-            crate::seen::mark(workspace, &person()?, through)?;
+            crate::seen::mark(workspace, &giver.actor(), through)?;
             format!("seen through {through}")
         }
         Command::SkillRun(args) => {
-            person()?;
             let id = submit_skill(workspace, args)?;
             drive = Some(id.clone());
             submitted = Some(id);
             format!("started {}#{}", args.skill, args.method)
         }
-        Command::SkillInstall(InstallArgs { skill, version }) => {
-            person()?;
-            install(
-                workspace,
-                skill.as_str(),
-                version.as_ref().map(NonEmptyString::as_str),
-            )?
-        }
-        Command::SkillRemove(SkillArgs { skill }) => {
-            person()?;
-            remove(workspace, &loops, skill.as_str())?
-        }
+        Command::SkillInstall(InstallArgs { skill, version }) => install(
+            workspace,
+            skill.as_str(),
+            version.as_ref().map(NonEmptyString::as_str),
+        )?,
+        Command::SkillRemove(SkillArgs { skill }) => remove(workspace, &loops, skill.as_str())?,
     };
     crate::always_on::ring(workspace);
     Ok(Executed {
@@ -522,18 +785,6 @@ pub(crate) fn execute(
         at: position(&loops)?,
         drive,
         run: submitted,
-    })
-}
-
-/// The person the channel vouches for, which every command but an answer
-/// needs: an answer's lanes take each kind as runx checks them.
-fn person(command: &Command, by: &Answerers) -> Result<Actor, ControlRefusal> {
-    by.person.clone().ok_or_else(|| {
-        format!(
-            "{} is a person's to give, and this channel carries no person",
-            command.tool()
-        )
-        .into()
     })
 }
 
@@ -755,24 +1006,80 @@ pub(crate) fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Com
     ) -> Result<T, String> {
         serde_json::from_value(Value::Object(arguments)).map_err(|error| format!("{tool}: {error}"))
     }
-    Ok(match tool {
-        "loop_new" => Command::LoopNew(args(tool, arguments)?),
-        "loop_edit" => Command::LoopEdit(args(tool, arguments)?),
-        "loop_remove" => Command::LoopRemove(args(tool, arguments)?),
-        "loop_start" => Command::LoopStart(args(tool, arguments)?),
-        "loop_stop" => Command::LoopStop(args(tool, arguments)?),
-        "loop_run_now" => Command::LoopRunNow(args(tool, arguments)?),
-        "loop_message" => Command::LoopMessage(args(tool, arguments)?),
-        "loop_retry" => Command::LoopRetry(args(tool, arguments)?),
-        "loop_skip" => Command::LoopSkip(args(tool, arguments)?),
-        "proposal_accept" => Command::ProposalAccept(args(tool, arguments)?),
-        "proposal_decline" => Command::ProposalDecline(args(tool, arguments)?),
-        "answer" => Command::Answer(args(tool, arguments)?),
-        "run_close" => Command::RunClose(args(tool, arguments)?),
-        "seen" => Command::Seen(args(tool, arguments)?),
-        "skill_run" => Command::SkillRun(args(tool, arguments)?),
-        "skill_install" => Command::SkillInstall(args(tool, arguments)?),
-        "skill_remove" => Command::SkillRemove(args(tool, arguments)?),
-        other => return Err(format!("runx has no tool {other}")),
+    let kind = Kind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.tool() == tool)
+        .ok_or_else(|| format!("runx has no tool {tool}"))?;
+    Ok(match kind {
+        Kind::LoopNew => Command::LoopNew(args(tool, arguments)?),
+        Kind::LoopEdit => Command::LoopEdit(args(tool, arguments)?),
+        Kind::LoopRemove => Command::LoopRemove(args(tool, arguments)?),
+        Kind::LoopStart => Command::LoopStart(args(tool, arguments)?),
+        Kind::LoopStop => Command::LoopStop(args(tool, arguments)?),
+        Kind::LoopRunNow => Command::LoopRunNow(args(tool, arguments)?),
+        Kind::LoopMessage => Command::LoopMessage(args(tool, arguments)?),
+        Kind::LoopRetry => Command::LoopRetry(args(tool, arguments)?),
+        Kind::LoopSkip => Command::LoopSkip(args(tool, arguments)?),
+        Kind::ProposalAccept => Command::ProposalAccept(args(tool, arguments)?),
+        Kind::ProposalDecline => Command::ProposalDecline(args(tool, arguments)?),
+        Kind::Answer => Command::Answer(args(tool, arguments)?),
+        Kind::RunClose => Command::RunClose(args(tool, arguments)?),
+        Kind::Seen => Command::Seen(args(tool, arguments)?),
+        Kind::SkillRun => Command::SkillRun(args(tool, arguments)?),
+        Kind::SkillInstall => Command::SkillInstall(args(tool, arguments)?),
+        Kind::SkillRemove => Command::SkillRemove(args(tool, arguments)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run gives only what a run may: a person's command, an answer, an
+    /// accept or decline, a loop's removal, a run closed or what was seen, is
+    /// refused from a run on any channel, saying so.
+    #[test]
+    fn a_run_never_gives_a_persons_command() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let workspace = WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+            ("RUNX_CWD".to_owned(), temp.path().display().to_string()),
+            (
+                "RUNX_HOME".to_owned(),
+                temp.path().join("home").display().to_string(),
+            ),
+        ]))?;
+        let run = Answerers::run("run_skills-boss_01");
+        for (tool, arguments) in [
+            (
+                "proposal_accept",
+                serde_json::json!({"loop": "acme", "proposal": "run_x/change/acme"}),
+            ),
+            (
+                "proposal_decline",
+                serde_json::json!({"loop": "acme", "proposal": "run_x/change/acme"}),
+            ),
+            ("loop_remove", serde_json::json!({"loop": "acme"})),
+            ("answer", serde_json::json!({"run": "run_x", "answers": {}})),
+            ("run_close", serde_json::json!({"run": "run_x"})),
+            (
+                "seen",
+                serde_json::json!({"through": "2026-11-21T00:00:00Z"}),
+            ),
+        ] {
+            let Value::Object(arguments) = arguments else {
+                return Err(format!("{tool}'s arguments aren't a map").into());
+            };
+            let command = from_tool(tool, arguments)?;
+            let refused = execute(&command, &workspace, &run, Utc::now())
+                .err()
+                .ok_or_else(|| format!("{tool} was given by a run"))?;
+            assert!(
+                refused.why.contains("a run never gives it"),
+                "{tool}: {}",
+                refused.why
+            );
+        }
+        Ok(())
+    }
 }

@@ -19,7 +19,7 @@ use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view}
 use crate::pass::stamp;
 use crate::records::Ending;
 use crate::schedule::{Range, schedule_lanes};
-use crate::view::{loops_view, position};
+use crate::view::position;
 use crate::{Host, LoopError, LoopName, Loops, Status, Waiting};
 
 /// How long past its time a loop that hasn't woken is overdue.
@@ -45,7 +45,7 @@ pub fn today_part(
     now: DateTime<Utc>,
 ) -> Result<TodayView, LoopError> {
     let at = position(loops)?;
-    let listing = loops_view(loops, workspace, host, now)?;
+    let (_, listed) = crate::view::summaries(loops, host, now)?;
     // Which loop each open run is a run of.
     let mut runs_of: BTreeMap<String, String> = BTreeMap::new();
     let mut proposals = Vec::new();
@@ -54,7 +54,7 @@ pub fn today_part(
     let mut changed = Vec::new();
     let mut outages: Vec<(String, String, String)> = Vec::new();
     let mut running = 0_u32;
-    for summary in &listing.loops {
+    for summary in &listed {
         let name = LoopName::new(summary.name.as_str())?;
         let state = loops.state(&name)?;
         let loop_name = summary.name.clone();
@@ -121,7 +121,7 @@ pub fn today_part(
                 workspace: workspace.into(),
                 loop_name: loop_name.clone(),
                 due: stamp(due).into(),
-                why: if listing.host.on {
+                why: if host.status.on {
                     "runx hasn't woken it yet"
                 } else {
                     "runx is off"

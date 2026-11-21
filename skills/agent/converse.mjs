@@ -1,9 +1,9 @@
-// The conversation's turn, as its loop reads it: the reply, the loops it
-// wakes, a change to a loop or a new loop for the person to accept, and what
-// the person said about how something here should work. A
-// heard item is kept only where what they said now holds its exact words, so
-// reflection learns from their words, never from a model's paraphrase; one
-// their message doesn't hold is returned as unquoted, with why.
+// The conversation's turn, as its loop reads it: the reply, and what the
+// person said about how something here should work. What it did in the
+// workspace it did as it went, through runx's own commands. A heard item is
+// kept only where what they said now holds its exact words, so reflection
+// learns from their words, never from a model's paraphrase; one their
+// message doesn't hold is returned as unquoted, with why.
 
 const plain = (text) => String(text ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 
@@ -29,14 +29,8 @@ export function answer(ctx, { turn }) {
       unquoted.push({ about: item.about, said: item.said, why: "the person's message doesn't hold these words" });
     }
   }
-  const run = (turn.run ?? []).map(({ loop, why }) => ({ loop, why }));
   return {
-    loop: {
-      reply: turn.reply,
-      ...(run.length > 0 ? { run } : {}),
-      ...(turn.change ? { change: turn.change } : {}),
-      ...(turn.new_loop ? { new_loop: turn.new_loop } : {}),
-    },
+    loop: { reply: turn.reply },
     heard,
     ...(unquoted.length > 0 ? { unquoted } : {}),
   };

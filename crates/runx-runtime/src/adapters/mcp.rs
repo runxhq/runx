@@ -23,8 +23,7 @@ mod types;
 
 #[cfg(feature = "mcp-http-server")]
 pub use control::{
-    Control, ControlCatalog, ControlCommand, ControlHost, ControlPort, ControlRefusal, ControlView,
-    serve_control_port,
+    Control, ControlCatalog, ControlCommand, ControlPort, ControlView, serve_control_port,
 };
 #[cfg(feature = "mcp-http-server")]
 pub use http_server::{

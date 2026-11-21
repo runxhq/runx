@@ -1029,6 +1029,7 @@ pub enum Implementation {
     Web(WebImplementation),
     Store(StoreImplementation),
     Artifact(ArtifactImplementation),
+    Control(ControlImplementation),
 }
 
 single_key_enum!(Implementation, "an implementation", {
@@ -1038,6 +1039,7 @@ single_key_enum!(Implementation, "an implementation", {
     "web" => Web,
     "store" => Store,
     "artifact" => Artifact,
+    "control" => Control,
 });
 
 impl Implementation {
@@ -1050,16 +1052,17 @@ impl Implementation {
             Self::Web(_) => "web",
             Self::Store(_) => "store",
             Self::Artifact(_) => "artifact",
+            Self::Control(_) => "control",
         }
     }
 
     /// Whether the operation writes only storage runx holds for the caller:
-    /// the store the operator configured, or the artifact space of the runx
-    /// account the runtime is signed in as. Such a write needs no provider
-    /// credential.
+    /// the store the operator configured, the artifact space of the runx
+    /// account the runtime is signed in as, or its host's own records, which
+    /// its commands write. Such a write needs no provider credential.
     #[must_use]
     pub fn writes_runx_storage(&self) -> bool {
-        matches!(self, Self::Store(_) | Self::Artifact(_))
+        matches!(self, Self::Store(_) | Self::Artifact(_) | Self::Control(_))
     }
 }
 
@@ -1084,6 +1087,28 @@ pub struct StoreImplementation {}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactImplementation {}
+
+/// The host's own control surface (control.md §7), as an operation of runx's
+/// own connector says what it does: `{command: loop_run_now}`, one of its
+/// commands by its tool's name, given by the run as actor `run` through the
+/// same execute its person's channels use; or `{view: {}}`, one of its views
+/// read, by the uri the call names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlImplementation {
+    Command(NonEmptyString),
+    View(ControlView),
+}
+
+single_key_enum!(ControlImplementation, "a control implementation", {
+    "command" => Command,
+    "view" => View,
+});
+
+/// A view read, whichever the call's uri names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ControlView {}
 
 /// Whether an allowlist entry admits `host`: an entry is a host, or
 /// `*.domain` for exactly one label under that domain.

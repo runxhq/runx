@@ -73,6 +73,9 @@ struct Placements {
     /// The principal each command session token was read as, by token
     /// digest, so a token's account is read once per process.
     principals: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The host's control surface a run gives commands to, through the
+    /// `runx` connector; none where no host lends it.
+    control: Option<Arc<dyn crate::control::ControlHost>>,
 }
 
 impl Placements {
@@ -139,6 +142,21 @@ impl OperationEffect {
                 #[cfg(feature = "mcp")]
                 mcp: crate::drivers::mcp::Sessions::default(),
                 principals: std::sync::Mutex::default(),
+                control: None,
+            }),
+            fixture_stand_in: false,
+        }
+    }
+
+    /// The operation effect of a host that lends its runs its control
+    /// surface: a call to the `runx` connector gives `host` a command, or
+    /// reads one of its views, as the run.
+    #[must_use]
+    pub fn with_control(host: Arc<dyn crate::control::ControlHost>) -> Self {
+        Self {
+            placements: Arc::new(Placements {
+                control: Some(host),
+                ..Placements::default()
             }),
             fixture_stand_in: false,
         }
@@ -308,6 +326,10 @@ pub(crate) struct OperationWrite {
     pub(crate) approved: bool,
     /// It writes `store`'s streams.
     pub(crate) store: bool,
+    /// It gives its host's command as the run (control.md §7): one its
+    /// loop's file grants, whose loop edit or new loop waits for the person
+    /// to accept it unless a line they wrote lets it write.
+    pub(crate) command: bool,
     /// It keeps the person's words: an append to a `said:` stream on the
     /// runtime's own `private`, the person's own record, which changes
     /// nothing in the workspace or at a provider (D22).
@@ -365,6 +387,7 @@ pub(crate) fn declared_call(
             approved: declared.call.approval.is_some()
                 || operation.approval == runx_contracts::connector::ApprovalFloor::Required,
             store: matches!(operation.implementation, Some(Implementation::Store(_))),
+            command: matches!(operation.implementation, Some(Implementation::Control(_))),
             persons_words: admission::is_private(&declared.connector)
                 && declared.name.as_str() == "events.append"
                 && declared
@@ -926,7 +949,11 @@ impl RuntimeEffect for OperationEffect {
         match implementation {
             Implementation::Http(_) | Implementation::Web(_) => return Ok(true),
             Implementation::Store(_) => {}
-            Implementation::Artifact(_) | Implementation::Process(_) | Implementation::Mcp(_) => {
+            // A view reads what its host holds now, which a command moves.
+            Implementation::Artifact(_)
+            | Implementation::Process(_)
+            | Implementation::Mcp(_)
+            | Implementation::Control(_) => {
                 return Ok(false);
             }
         }
@@ -2174,6 +2201,23 @@ fn dispatch(
             confirm::run(&driver, &call, &Checks::default(), recovery, &mut record)
         }
         Implementation::Mcp(spec) => mcp(context, &call, spec, recovery, &mut record, dispatched),
+        Implementation::Control(spec) => {
+            let host = context.placements.control.as_ref().ok_or_else(|| {
+                rejected(
+                    "control_unavailable",
+                    "no host lends this run its commands: runx gives them where it runs a workspace's runs"
+                        .to_owned(),
+                )
+            })?;
+            let driver = crate::drivers::control::Control {
+                host: host.as_ref(),
+                call: &call,
+                spec,
+                run: &context.lanes.run_id,
+            };
+            *dispatched = Some(Dispatched::of(context));
+            confirm::run(&driver, &call, &Checks::default(), recovery, &mut record)
+        }
         Implementation::Store(_) => {
             let checks = Checks {
                 preconditions: Vec::new(),

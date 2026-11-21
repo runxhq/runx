@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Embed the runtime capability connectors (every operation implemented by the
-// runtime's own `web`, `store` or `artifact`) in the runtime: they are part of
+// runtime's own `web`, `store`, `artifact` or `control`) in the runtime: they are part of
 // runx, implemented by the runtime and shipping no tool package, so an
 // installed runx resolves them without the source tree or a registry. The
 // runtime knows them by this origin, never by what a manifest claims. Every other connector here is
@@ -84,7 +84,7 @@ const manifests = evaluateParserRequests(ids.map((id) => ({
   kind: "parser.validateConnectorManifestYaml",
   yaml: readFileSync(path.join(connectorsRoot, id, "connector.yaml"), "utf8"),
 })));
-const RUNTIME_IMPLEMENTATIONS = ["web", "store", "artifact"];
+const RUNTIME_IMPLEMENTATIONS = ["web", "store", "artifact", "control"];
 const runtimeOwn = (manifest) =>
   Object.values(manifest.operations).every((operation) =>
     RUNTIME_IMPLEMENTATIONS.some((kind) => operation.implementation && kind in operation.implementation),

@@ -19,6 +19,7 @@ pub mod approval;
 mod bytes;
 mod capability;
 pub mod config;
+pub mod control;
 #[cfg(feature = "crash-points")]
 mod crash;
 pub mod credentials;

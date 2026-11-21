@@ -20,6 +20,17 @@ impl RuntimeEffectRegistry {
         Self::with_effect(crate::kernel::operation::OperationEffect::default())
     }
 
+    /// The local effect owners of a host that lends its runs its control
+    /// surface (control.md §7): its commands and views, through the `runx`
+    /// connector.
+    pub fn local_with_control(
+        host: Arc<dyn crate::control::ControlHost>,
+    ) -> Result<Self, RuntimeEffectError> {
+        Self::with_effect(crate::kernel::operation::OperationEffect::with_control(
+            host,
+        ))
+    }
+
     #[must_use]
     pub fn empty() -> Self {
         Self {

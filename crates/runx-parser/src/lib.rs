@@ -18,7 +18,8 @@ pub mod workflow;
 pub mod yaml;
 
 pub use connector::{
-    ValidatedConnector, parse_connector_manifest, validate_connector_manifest, whole_match,
+    CONTROL_CONNECTOR, ValidatedConnector, parse_connector_manifest, validate_connector_manifest,
+    whole_match,
 };
 pub use error::{ParseError, ValidationError};
 pub use eval::{ParserEvalError, ParserEvalOutput, evaluate_parser_document_str};

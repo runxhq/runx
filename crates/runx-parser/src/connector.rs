@@ -10,18 +10,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::connector::{
     AmountRule, ApprovalFloor, ConnectorAuth, ConnectorManifest, ConnectorOperation,
-    CredentialDeclaration, CredentialName, Digest, HostedAuth, HttpAuth, HttpBodyEncoding,
-    HttpImplementation, HttpMethod, HttpPageCursorLocation, HttpReadback, HttpRequest,
-    Implementation, LocalAuth, McpServer, OperationAccess, OperationLease, OperationName,
-    OperationVerb, Placement, PrincipalRequest, ProviderIdempotency, ReadbackExpected,
-    ReadbackGuarantee, ReadbackMatch, ReferenceDeclaration, SessionAuth, Template,
-    json_pointer_segments, manifest_digest, operation_digest,
+    ControlImplementation, CredentialDeclaration, CredentialName, Digest, HostedAuth, HttpAuth,
+    HttpBodyEncoding, HttpImplementation, HttpMethod, HttpPageCursorLocation, HttpReadback,
+    HttpRequest, Implementation, LocalAuth, McpServer, OperationAccess, OperationLease,
+    OperationName, OperationVerb, Placement, PrincipalRequest, ProviderIdempotency,
+    ReadbackExpected, ReadbackGuarantee, ReadbackMatch, ReferenceDeclaration, SessionAuth,
+    Template, json_pointer_segments, manifest_digest, operation_digest,
 };
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{JsonObject, JsonValue, ReferenceType};
 
 use crate::{ParseError, ValidationError};
 
+/// The one connector whose operations are its host's commands and views.
+pub const CONTROL_CONNECTOR: &str = "runx";
 const MAX_HTTP_HOSTS: usize = 4;
 const MAX_HTTP_RESULT_PATHS: usize = 25;
 const MAX_HTTP_READ_REQUESTS: usize = 50;
@@ -1087,6 +1089,46 @@ fn validate_operation(
                 errors.push(
                     &format!("{field}.credentials"),
                     "an artifact implementation acts as the signed-in runx account, never a credential",
+                );
+            }
+        }
+        Implementation::Control(control) => {
+            let reads = operation.verb == OperationVerb::Read;
+            match control {
+                ControlImplementation::View(_) if !reads => errors.push(
+                    &format!("{field}.verb"),
+                    "a view is read: its operation's verb is read",
+                ),
+                ControlImplementation::Command(_) if reads => errors.push(
+                    &format!("{field}.verb"),
+                    "a command changes what its host holds: its operation's verb is write",
+                ),
+                _ => {}
+            }
+            if manifest.name.as_str() != CONTROL_CONNECTOR {
+                errors.push(
+                    &format!("{field}.implementation"),
+                    "only runx's own connector gives its host's commands",
+                );
+            }
+            if operation.input_schema.is_none() {
+                errors.push(
+                    &format!("{field}.input_schema"),
+                    "a command declares the arguments it takes",
+                );
+            }
+            // The host's answer is a command's confirmation: it commits what
+            // it did and says the position after it.
+            if operation.access() == OperationAccess::Mutate && !acknowledged {
+                errors.push(
+                    &format!("{field}.guarantees.readback"),
+                    "a command is confirmed by its host's answer: acknowledged",
+                );
+            }
+            if !operation.credentials.is_empty() {
+                errors.push(
+                    &format!("{field}.credentials"),
+                    "a command is given as the run, never with a credential",
                 );
             }
         }

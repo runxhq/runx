@@ -147,4 +147,23 @@ impl Answerers {
             agent: Actor::Runx,
         }
     }
+
+    /// Run `id`, giving its host's commands as itself (control.md §7): no
+    /// person answers for it.
+    #[must_use]
+    pub fn run(id: &str) -> Self {
+        Self {
+            person: None,
+            agent: Actor::run(id),
+        }
+    }
+
+    /// The run giving a command, when a run gives it.
+    #[must_use]
+    pub fn giving_run(&self) -> Option<&str> {
+        match (&self.person, &self.agent) {
+            (None, Actor::Run { id }) => Some(id.as_str()),
+            _ => None,
+        }
+    }
 }

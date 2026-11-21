@@ -388,7 +388,7 @@ impl LoopState {
                     // A reply is something its run told the person, as a
                     // notice is, in answer to what they said.
                     Proposal::Reply { text } => self.notice(id, run, text, None, at),
-                    Proposal::Done { .. } | Proposal::Run { .. } => {}
+                    Proposal::Done { .. } => {}
                     Proposal::Change { .. } | Proposal::NewLoop { .. } => {
                         self.proposals.insert(
                             id.clone(),
@@ -533,7 +533,7 @@ impl LoopState {
     /// Whether `pending` is a change proposed against a revision the loop no
     /// longer runs: accepting it would undo what was taken since, so it can
     /// only be declined.
-    pub fn outdated(&self, pending: &Pending) -> bool {
+    pub(crate) fn outdated(&self, pending: &Pending) -> bool {
         matches!(pending.proposal, Proposal::Change { .. })
             && self.active.as_deref() != Some(pending.revision.as_str())
     }

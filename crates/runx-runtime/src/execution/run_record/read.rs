@@ -314,6 +314,23 @@ pub fn read_run_standing(
     project_standing(&store, &paths, run_id, *started)
 }
 
+/// The scope run `run_id`'s streams were opened under, as it was started:
+/// for a loop's run, its owner package and the loop that started it.
+///
+/// # Errors
+///
+/// Returns why the run's record can't be read, or that there's no such run.
+pub fn read_run_scope(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<Option<crate::identity::StreamScope>, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let started = readable_start(&store, validate_run_id(run_id)?)?;
+    Ok(started.stream_scope)
+}
+
 fn readable_start(
     store: &KernelStore,
     run_id: &str,

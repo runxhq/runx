@@ -34,8 +34,7 @@ fn off() -> Host {
 }
 
 /// A skill whose `tick` counts what woke it in its own `ticks` stream and
-/// proposes its next wake, and with `propose` a brief; `fail` fails when
-/// told to.
+/// proposes its next wake; `fail` fails when told to.
 fn write_skill(root: &Path) -> TestResult {
     let dir = root.join("skills/ticker");
     std::fs::create_dir_all(&dir)?;
@@ -52,12 +51,11 @@ methods:
     inputs:
       label: {type: string}
       fail: {type: boolean, optional: true}
-      propose: {type: boolean, optional: true}
       drift: {type: boolean, optional: true}
     steps:
       - id: tick
         script: {module: tick.mjs, export: tick}
-        inputs: {label: $input.label, fail: $input.fail, propose: $input.propose, drift: $input.drift}
+        inputs: {label: $input.label, fail: $input.fail, drift: $input.drift}
         calls:
           operations: [store/key.inspect, store/events.append]
         max_calls: 20
@@ -97,7 +95,7 @@ methods:
     )?;
     std::fs::write(
         dir.join("tick.mjs"),
-        r#"export async function tick(ctx, { label, fail, propose, drift }) {
+        r#"export async function tick(ctx, { label, fail, drift }) {
   if (fail) throw new Error("told to fail");
   const entries = ctx.context.current;
   const wake = entries.find((entry) => entry.type === "runx.loop.wake").data;
@@ -121,7 +119,6 @@ methods:
       changed: true,
       wake: { at, why: "check again" },
       notices: [{ text: `${label} counted ${version}` }],
-      ...(propose ? { change: { brief: `Count ${label}'s ticks, ${version} so far.`, why: `it has counted ${version}` } } : {}),
     },
     count: version,
     kinds: batch.events.map((event) => event.kind),
@@ -134,6 +131,12 @@ methods:
 "#,
     )?;
     Ok(())
+}
+
+/// The workspace at `root`'s loops, its conversation `runx`, as runx opens
+/// them.
+fn open(root: &Path) -> TestResult<Loops> {
+    Ok(Loops::open(env(root), root, orchestrator()?)?.conversing(LoopName::new("runx")?))
 }
 
 fn write_loop(root: &Path, name: &str, body: &str) -> TestResult {
@@ -226,7 +229,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
         "beta",
         "calls: ./skills/ticker#tick\nbrief: Count Beta's ticks.\ninputs: {label: acme}\npolicy: {min_interval: 30m}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let beta = LoopName::new("beta")?;
     let start = at("2026-11-17T00:00:00Z")?;
@@ -294,8 +297,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     // Acme's host wasn't running across its next two hours: its clock's wake
     // comes late, and the wake is told why.
     let back = start + Duration::minutes(185);
-    let loops =
-        Loops::open(env(root), root, orchestrator()?)?.away(start + Duration::minutes(70), back);
+    let loops = open(root)?.away(start + Duration::minutes(70), back);
     let late = loops.pass(&acme, back)?;
     let run = late.woke.ok_or("its late clock didn't run")?;
     let told = result(root, &run)?;
@@ -414,7 +416,7 @@ fn a_persons_message_leads_what_the_run_it_wakes_reads() -> TestResult {
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non: [{every: 1h}]\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
@@ -435,7 +437,7 @@ fn a_persons_message_leads_what_the_run_it_wakes_reads() -> TestResult {
 
 /// A skill whose `count` answers no message, and one whose `converse` does:
 /// it replies with what it was told, what was said before and the loops it
-/// sees, and wakes `acme` when asked to.
+/// sees.
 fn write_quiet_and_talker(root: &Path) -> TestResult {
     let quiet = root.join("skills/quiet");
     std::fs::create_dir_all(&quiet)?;
@@ -484,10 +486,7 @@ methods:
   const loops = [...workspace.loops.map((line) => line.split(/[ :(]/)[0]), ...(workspace.also ?? [])];
   const text = said.map((message) => message.text).join(" / ");
   return {
-    loop: {
-      reply: `you said: ${text}`,
-      ...(text.includes("run acme") ? { run: [{ loop: "acme", why: "the person asked" }] } : {}),
-    },
+    loop: { reply: `you said: ${text}` },
     before: before.map((exchange) => `${exchange.from}: ${exchange.text}`),
     loops: loops.sort(),
     about: said.map((message) => message.about ?? null),
@@ -547,12 +546,11 @@ fn a_loops_memory_is_its_runs_terms_for_its_package_and_memory_alone() -> TestRe
     Ok(())
 }
 
-/// A message to a loop whose method answers none goes to the workspace's
-/// conversation, about that loop, and runx makes the conversation from
-/// runx/agent's template, started, the first time anything goes to it. Both
-/// lanes show the message, waiting on the conversation.
+/// A message to a loop whose method answers none goes to the conversation
+/// its host names, about that loop; both lanes show the message, waiting on
+/// the conversation. Loops whose host names no conversation refuse it.
 #[test]
-fn a_message_to_a_loop_that_answers_none_goes_to_the_conversation_runx_makes() -> TestResult {
+fn a_message_to_a_loop_that_answers_none_goes_to_the_conversation_its_host_names() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     write_quiet_and_talker(root)?;
@@ -561,27 +559,30 @@ fn a_message_to_a_loop_that_answers_none_goes_to_the_conversation_runx_makes() -
         "tidy",
         "calls: ./skills/quiet#count\nbrief: Count the notes.\non: [{every: 1h}]\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    write_loop(
+        root,
+        "runx",
+        "calls: ./skills/talker#converse\nbrief: Answer the person.\n",
+    )?;
     let tidy = LoopName::new("tidy")?;
+    let runx = LoopName::new("runx")?;
+    let alone = Loops::open(env(root), root, orchestrator()?)?;
+    let refused = alone
+        .message(&tidy, &kam(), "tidy's notices are noise")
+        .err()
+        .ok_or("a message no loop answers")?;
+    assert!(
+        refused.to_string().contains("names no conversation"),
+        "{refused}"
+    );
+    let loops = open(root)?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&tidy, &kam(), start)?;
+    loops.start(&runx, &kam(), start)?;
 
     let told = loops.message(&tidy, &kam(), "tidy's notices are noise")?;
-    let runx = LoopName::new(runx_loops::CONVERSATION)?;
     assert_eq!(told.to, runx);
     assert_eq!(told.about, Some(tidy.clone()));
-    let file = std::fs::read_to_string(root.join("loops/runx.yaml"))?;
-    assert!(file.contains("calls: runx/agent#converse"), "{file}");
-    // It reads and keeps the person's memory, as its template declares.
-    let made = runx_loops::LoopFile::parse(file.as_bytes())?;
-    assert_eq!(
-        made.memory.read,
-        vec![
-            runx_loops::MemoryLevel::Personal,
-            runx_loops::MemoryLevel::Workspace
-        ]
-    );
-    assert_eq!(loops.state(&runx)?.status, Status::Running);
 
     let range = Range {
         from: start - Duration::days(1),
@@ -605,11 +606,9 @@ fn a_message_to_a_loop_that_answers_none_goes_to_the_conversation_runx_makes() -
 
 /// The conversation's run reads what the person said now, what was said
 /// before and the workspace's loops; its reply is the message's answer, in
-/// the lane of the loop the message was about too; and a loop it's asked to
-/// run wakes, its wake saying this run asked.
+/// the lane of the loop the message was about too.
 #[test]
-fn the_conversation_answers_from_what_was_said_before_and_wakes_what_it_was_asked_to() -> TestResult
-{
+fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     write_skill(root)?;
@@ -629,12 +628,12 @@ fn the_conversation_answers_from_what_was_said_before_and_wakes_what_it_was_aske
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
     let (runx, tidy, acme) = (
         LoopName::new("runx")?,
         LoopName::new("tidy")?,
         LoopName::new("acme")?,
     );
+    let loops = open(root)?;
     let start = runx_loops::now();
     for name in [&runx, &tidy, &acme] {
         loops.start(name, &kam(), start)?;
@@ -660,7 +659,7 @@ fn the_conversation_answers_from_what_was_said_before_and_wakes_what_it_was_aske
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(said["loops"], serde_json::json!(["acme", "runx", "tidy"]));
 
-    loops.message(&tidy, &kam(), "why so quiet? run acme")?;
+    loops.message(&tidy, &kam(), "why so quiet?")?;
     let second = loops
         .pass(&runx, start + Duration::seconds(2))?
         .woke
@@ -680,22 +679,7 @@ fn the_conversation_answers_from_what_was_said_before_and_wakes_what_it_was_aske
     assert_eq!(tidy_lane.len(), 1, "{tidy_lane:?}");
     assert_eq!(tidy_lane[0]["answer"]["as"], "replied");
     assert_eq!(tidy_lane[0]["answer"]["loop"], "runx");
-    assert_eq!(
-        tidy_lane[0]["answer"]["text"],
-        "you said: why so quiet? run acme"
-    );
-
-    // Acme was asked to run, by the conversation's run.
-    let woke = loops
-        .pass(&acme, start + Duration::seconds(3))?
-        .woke
-        .ok_or("acme didn't wake")?;
-    let wake = runx_loops::wake_of(&loops, "ws", &woke)?.ok_or("no wake")?;
-    assert_eq!(wake.woken_by.kind, WakeKind::Manual);
-    assert_eq!(
-        wake.woken_by.by,
-        Some(runx_contracts::Actor::run(second.as_str()))
-    );
+    assert_eq!(tidy_lane[0]["answer"]["text"], "you said: why so quiet?");
     Ok(())
 }
 
@@ -730,7 +714,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         false,
         "2026-11-17T00:00:00Z",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let asking = LoopName::new("asking")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&asking, &kam(), start)?;
@@ -1010,8 +994,9 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     Ok(())
 }
 
-/// A change that would leave the loop's file as it is isn't put to the
-/// person: only one that changes it waits on them.
+/// A change a run proposes that would leave the loop's file as it is isn't
+/// put to the person: it's refused, and only one that changes the file waits
+/// on them.
 #[test]
 fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
     let temp = tempfile::tempdir()?;
@@ -1020,20 +1005,33 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
     write_loop(
         root,
         "acme",
-        "calls: ./skills/ticker#tick\nbrief: Count acme's ticks, 1 so far.\ninputs: {label: acme, propose: true}\n",
+        "calls: ./skills/ticker#tick\nbrief: Count acme's ticks, 1 so far.\ninputs: {label: acme}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
     loops.run_now(&acme, &kam())?;
-    loops.pass(&acme, start + Duration::hours(1))?;
-    assert!(
-        loops.state(&acme)?.proposals.is_empty(),
-        "the brief it proposes is the file's"
-    );
-    loops.run_now(&acme, &kam())?;
-    loops.pass(&acme, start + Duration::hours(2))?;
+    let now = start + Duration::hours(1);
+    let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
+    let revision = loops.state(&acme)?.active.ok_or("no revision")?;
+    let propose = |brief: &str| {
+        loops.propose_change(
+            (&acme, &run),
+            &acme,
+            &revision,
+            Some(brief),
+            None,
+            "it has counted more",
+            now,
+        )
+    };
+    let same = propose("Count acme's ticks, 1 so far.")
+        .err()
+        .ok_or("the brief it proposes is the file's")?;
+    assert!(same.to_string().contains("changes nothing"), "{same}");
+    assert!(loops.state(&acme)?.proposals.is_empty());
+    propose("Count acme's ticks, 2 so far.")?;
     assert_eq!(loops.state(&acme)?.proposals.len(), 1);
     Ok(())
 }
@@ -1048,17 +1046,27 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     write_loop(
         root,
         "acme",
-        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme, propose: true}\n",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
     let mut proposed = Vec::new();
     for hours in [1, 2] {
         loops.run_now(&acme, &kam())?;
-        let passed = loops.pass(&acme, start + Duration::hours(hours))?;
-        proposed.push(format!("{}/change", passed.woke.ok_or("no wake")?));
+        let now = start + Duration::hours(hours);
+        let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
+        let revision = loops.state(&acme)?.active.ok_or("no revision")?;
+        proposed.push(loops.propose_change(
+            (&acme, &run),
+            &acme,
+            &revision,
+            Some(&format!("Count Acme's ticks, {hours} hours in.")),
+            None,
+            "it has counted more",
+            now,
+        )?);
     }
     let brief = |id: &str| -> TestResult<String> {
         match &loops
@@ -1081,7 +1089,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     let file = || std::fs::read_to_string(root.join("loops/acme.yaml"));
     assert!(file()?.contains(&accepted), "{}", file()?);
     let state = loops.state(&acme)?;
-    assert!(state.outdated(state.proposals.get(older).ok_or("no proposal")?));
+    assert!(loops.outdated(&state, state.proposals.get(older).ok_or("no proposal")?)?);
     let view = loop_view(&loops, "work", &acme, &off(), now)?;
     assert_eq!(
         view.summary
@@ -1142,7 +1150,7 @@ fn a_wake_whose_loop_output_doesnt_read_fails_saying_why() -> TestResult {
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Drift.\ninputs: {label: acme, drift: true}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
@@ -1180,7 +1188,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Fail.\ninputs: {label: acme, fail: true}\npolicy: {retry: [1m, 5m]}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
@@ -1296,7 +1304,7 @@ fn a_run_that_failed_after_a_step_returned_its_loop_result_proposes_nothing() ->
         "acme",
         "calls: ./skills/ticker#tick_then_fail\nbrief: Count, then fail.\ninputs: {label: acme}\npolicy: {retry: [1m]}\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
@@ -1326,7 +1334,7 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
     let a = "calls: ./skills/ticker#tick\nbrief: A.\ninputs: {label: a}\n";
     let b = "calls: ./skills/ticker#tick\nbrief: B.\ninputs: {label: b}\n";
     write_loop(root, "acme", a)?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
@@ -1466,7 +1474,8 @@ fn a_feed_s_events_go_into_the_inbox_once_and_wake_the_loop_with_them() -> TestR
     let effects = runx_runtime::RuntimeEffectRegistry::with_effect(
         runx_runtime::OperationEffect::with_http_transport(wire.clone()),
     )?;
-    let loops = Loops::open(env(root), root, LocalOrchestrator::with_effects(effects))?;
+    let loops = Loops::open(env(root), root, LocalOrchestrator::with_effects(effects))?
+        .conversing(LoopName::new("runx")?);
     let acme = LoopName::new("acme")?;
     write_loop(
         root,
@@ -1573,7 +1582,8 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
     let effects = runx_runtime::RuntimeEffectRegistry::with_effect(
         runx_runtime::OperationEffect::with_http_transport(wire.clone()),
     )?;
-    let loops = Loops::open(env(root), root, LocalOrchestrator::with_effects(effects))?;
+    let loops = Loops::open(env(root), root, LocalOrchestrator::with_effects(effects))?
+        .conversing(LoopName::new("runx")?);
     let acme = LoopName::new("acme")?;
     write_loop(
         root,
@@ -1656,7 +1666,7 @@ fn a_webhook_knows_each_delivery_by_its_sender_s_header() -> TestResult {
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{webhook: inbound, delivery: X-Delivery-Id}]\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     loops.rotate_token(&acme, None, &runx_loops::digest(b"token"))?;
     loops.start(&acme, &kam(), Utc::now())?;
@@ -1710,7 +1720,7 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
         "acme",
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{webhook: inbound}]\n",
     )?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let first = runx_loops::digest(b"first-token");
     assert_eq!(loops.rotate_token(&acme, None, &first)?, "inbound");
@@ -1771,7 +1781,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     write_skill(root)?;
-    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let inputs = |label: &str| -> TestResult<runx_contracts::JsonObject> {
         Ok(serde_json::from_value(
@@ -1875,12 +1885,7 @@ impl runx_loops::home::Home for Serving {
 
     fn loops(&self, workspace: &runx_runtime::WorkspaceEnv) -> Result<Loops, String> {
         let root = workspace.cwd();
-        Loops::open(
-            env(root),
-            root,
-            orchestrator().map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())
+        open(root).map_err(|error| error.to_string())
     }
 
     fn host(&self, _: &runx_runtime::WorkspaceEnv) -> Host {
@@ -1935,5 +1940,80 @@ fn a_workspace_whose_store_cant_be_read_is_not_ready_and_the_rest_of_the_day_rea
     assert!(!today.unready[0].why.is_empty());
     assert_eq!(today.tally.unready, 1);
     assert_eq!(today.at.len(), 1, "the readable workspace's day is read");
+    Ok(())
+}
+
+/// A run starts a loop again only on the revision it already runs: one never
+/// started, or whose file now says more than it ran with, is the person's to
+/// start, since a start is how what a file widens is approved.
+#[test]
+fn a_run_starts_a_loop_only_on_the_revision_it_runs() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\n",
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let run = runx_contracts::Actor::run("run_skills-boss_01");
+    let start = at("2026-11-17T00:00:00Z")?;
+    let never = loops
+        .start(&acme, &run, start)
+        .err()
+        .ok_or("a run started a loop no one had")?;
+    assert!(
+        never.to_string().contains("the person starts it"),
+        "{never}"
+    );
+    loops.start(&acme, &kam(), start)?;
+    loops.stop(&acme, &kam(), "wait", start)?;
+    loops.start(&acme, &run, start)?;
+    loops.stop(&acme, &kam(), "wait", start)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\nmemory: {read: [workspace]}\n",
+    )?;
+    let widened = loops
+        .start(&acme, &run, start)
+        .err()
+        .ok_or("a run started a loop on a file that widens it")?;
+    assert!(
+        widened.to_string().contains("the person starts it"),
+        "{widened}"
+    );
+    loops.start(&acme, &kam(), start)?;
+    Ok(())
+}
+
+/// A loop's commands are runx's own connector's operations: one it doesn't
+/// have is refused at its place in the file, naming those it has, and each
+/// granted becomes a term with the verb and scopes its operation declares.
+#[test]
+fn a_loops_commands_are_runxs_own_operations() -> TestResult {
+    let wrong = runx_loops::LoopFile::parse(
+        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [view.read, loop.remove]}\n",
+    )
+    .err()
+    .ok_or("a grant of no operation validated")?;
+    assert_eq!(wrong.field(), Some("/commands/give/1"));
+    assert!(
+        wrong.to_string().contains("loop.run_now"),
+        "it names the operations runx has: {wrong}"
+    );
+    let file = runx_loops::LoopFile::parse(
+        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [view.read, loop.message]}\n",
+    )?;
+    let terms = file.commands.terms("runx/agent")?;
+    assert_eq!(
+        serde_json::json!(terms),
+        serde_json::json!([
+            {"verbs": ["read"], "bounds": {"operations": ["runx/view.read"], "scopes": ["runx.view.read"], "targets": ["*"], "packages": ["runx/agent"]}},
+            {"verbs": ["write"], "bounds": {"operations": ["runx/loop.message"], "scopes": ["runx.loop.message"], "targets": ["*"], "packages": ["runx/agent"]}},
+        ])
+    );
     Ok(())
 }

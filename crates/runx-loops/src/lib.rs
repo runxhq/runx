@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use clock::{Due, next_after, now};
-pub use conversation::{CONVERSATION, Told};
+pub use conversation::Told;
 pub use edits::WrittenFile;
 pub use feeds::{Feed, Polled};
 pub use file::{
@@ -39,6 +39,7 @@ pub use file::{
     OnFailure, Policy, Span, Spend, Trigger, digest,
 };
 pub use pass::{Passed, Waiting, stamp};
+pub use proposals::NewLoop;
 pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};
 pub use schedule::{Range, schedule_lanes, told, wake_of};
 pub use state::{
@@ -130,6 +131,11 @@ pub struct Loops {
     streams: HostStreams,
     orchestrator: LocalOrchestrator,
     giving_way: Option<GivingWay>,
+    /// The loop its host names the workspace's conversation, which answers
+    /// what the person says to a loop that answers none.
+    conversation: Option<LoopName>,
+    /// The workspace's id, as its host's views name it.
+    workspace_id: Option<String>,
     /// When its host last wasn't running, from and until.
     away: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
 }
@@ -149,8 +155,32 @@ impl Loops {
             streams,
             orchestrator,
             giving_way: None,
+            conversation: None,
+            workspace_id: None,
             away: None,
         })
+    }
+
+    /// These loops with `name` as the workspace's conversation, as their host
+    /// names it: a message to a loop whose method answers none goes to it.
+    #[must_use]
+    pub fn conversing(mut self, name: LoopName) -> Self {
+        self.conversation = Some(name);
+        self
+    }
+
+    /// These loops with `id` as their workspace's, as their host's views name
+    /// it: a run that answers the person reads a loop's view by it.
+    #[must_use]
+    pub fn identified(mut self, id: String) -> Self {
+        self.workspace_id = Some(id);
+        self
+    }
+
+    /// The loop its host names the workspace's conversation, if it names one.
+    #[must_use]
+    pub fn conversation(&self) -> Option<&LoopName> {
+        self.conversation.as_ref()
     }
 
     /// These loops as a host serves them, `giving_way` set when it gives way,

@@ -164,11 +164,52 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
     Ok(LoopsPlan { action, json })
 }
 
+/// The workspace's conversation (control §10): "Tell runx" messages the loop
+/// of this name, and what the person says to a loop that answers none goes
+/// to it, about that loop.
+pub(crate) const CONVERSATION: &str = "runx";
+
+/// The skill whose loop template the conversation is made from.
+pub(crate) const CONVERSATION_SKILL: &str = "runx/agent";
+
 pub(crate) fn open(workspace: &WorkspaceEnv) -> Result<Loops, String> {
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
-    Loops::open(workspace.env().clone(), workspace.cwd(), orchestrator)
-        .map_err(|error| error.to_string())
+    let conversation = LoopName::new(CONVERSATION).map_err(|error| error.to_string())?;
+    // Its id, when the home has given it one, minting none: what its views
+    // name it by.
+    let id = runx_runtime::workspace_ids::known_id(workspace.paths())
+        .map_err(|error| error.to_string())?;
+    let loops = Loops::open(workspace.env().clone(), workspace.cwd(), orchestrator)
+        .map_err(|error| error.to_string())?
+        .conversing(conversation);
+    Ok(match id {
+        Some(id) => loops.identified(id),
+        None => loops,
+    })
+}
+
+/// Before the person's message goes to loop `to`: when it's the
+/// conversation and the workspace has none, make it from its skill's
+/// template and start it, as `by`. One the person stopped stays stopped: the
+/// message waits in its inbox until they start it.
+pub(crate) fn converse(
+    loops: &Loops,
+    workspace: &WorkspaceEnv,
+    to: &LoopName,
+    by: &runx_contracts::Actor,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), String> {
+    if loops.conversation() != Some(to) || to.path(workspace.cwd()).exists() {
+        return Ok(());
+    }
+    loops
+        .from_template(CONVERSATION_SKILL, to)
+        .map_err(|error| error.to_string())?;
+    loops
+        .start(to, by, now)
+        .map_err(|error| error.to_string())?;
+    crate::always_on::serve_workspace(workspace)
 }
 
 pub fn run_native_loops(plan: LoopsPlan, workspace: &WorkspaceEnv) -> ExitCode {
@@ -623,7 +664,6 @@ fn proposal_line(proposal: &Proposal) -> String {
         Proposal::Wake { why, .. } => format!("a wake: {why}"),
         Proposal::Notice { text, .. } => text.clone(),
         Proposal::Reply { text } => format!("replied: {text}"),
-        Proposal::Run { name, why } => format!("woke {name}: {why}"),
         Proposal::Done { why } => format!("done: {why}"),
     }
 }

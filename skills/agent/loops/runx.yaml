@@ -9,3 +9,8 @@ brief: Answer what the person tells runx about this workspace, from the record o
 memory:
   read: [personal, workspace]
   keep: [said, observed]
+# It reads what the person's app draws, tells and wakes loops, and stops
+# one; a loop edit or a new loop it gives waits for the person to accept.
+# It never starts a loop the person stopped.
+commands:
+  give: [view.read, loop.message, loop.run_now, loop.edit, loop.new, loop.stop, skill.install, skill.remove]

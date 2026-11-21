@@ -625,7 +625,6 @@ impl Loops {
                     self,
                     &crate::proposals::Ran {
                         run: &live.run,
-                        loop_name: name,
                         told,
                     },
                     &live.revision,
@@ -633,12 +632,6 @@ impl Loops {
                     &result,
                     ended,
                 )?;
-                // Each loop it wakes, before its settlement is recorded: a
-                // wake's identity is the run's, so a settlement tried again
-                // wakes each once.
-                for (target, wake) in &proposals.wakes {
-                    self.put(target, wake)?;
-                }
                 let mut record = vec![RecordEvent::Settled {
                     run: live.run.clone(),
                     ending: ending.clone(),
@@ -750,7 +743,6 @@ impl Loops {
                     self,
                     &crate::proposals::Ran {
                         run: &person.run,
-                        loop_name: name,
                         told: false,
                     },
                     &person.revision,
@@ -758,9 +750,6 @@ impl Loops {
                     &result,
                     ended,
                 )?;
-                for (target, wake) in &proposals.wakes {
-                    self.put(target, wake)?;
-                }
                 let mut record = vec![RecordEvent::Settled {
                     run: person.run.clone(),
                     ending: ending.clone(),
@@ -1132,9 +1121,18 @@ impl Loops {
                 .unwrap_or_default(),
         };
         // A run of the loop's skill reads and keeps the memory its file
-        // declares; nothing else that acts under the loop's authority does.
+        // declares, and gives the commands it declares; nothing else that
+        // acts under the loop's authority does.
         let mut authority = match owner {
-            Some(owner) => with_memory(authority, &file.memory, owner)?,
+            Some(owner) => with_terms(
+                with_terms(authority, "private", file.memory.terms(owner))
+                    .map_err(|error| format!("its memory's terms: {error}"))?,
+                runx_parser::CONTROL_CONNECTOR,
+                file.commands
+                    .terms(owner)
+                    .map_err(|error| format!("its commands' terms: {error}"))?,
+            )
+            .map_err(|error| format!("its commands' terms: {error}"))?,
             None => authority,
         };
         authority.max_spend_micro_usd = Some(
@@ -1220,6 +1218,16 @@ impl Loops {
             && state.pending.is_none()
         {
             return Ok(state);
+        }
+        // A start takes the file as written, which may widen what the loop
+        // does: only the person approves that. A run starts a loop again only
+        // on the revision it already runs.
+        if matches!(by, Actor::Run { .. })
+            && (state.active.as_deref() != Some(revision.as_str()) || state.pending.is_some())
+        {
+            return Err(LoopError::Refused(format!(
+                "loop {name}'s file isn't the revision it runs: the person starts it on what its file says now"
+            )));
         }
         let mut record = Vec::new();
         if !state.revisions.contains_key(&revision) {
@@ -1533,16 +1541,13 @@ fn is_persons(event: &InboxEvent) -> bool {
     )
 }
 
-/// The inputs `method` of the package at `skill_path` declares.
-/// `authority` with the terms on memory's streams the loop's file declares,
-/// for its package `owner` and memory alone, beside any it holds on the
-/// private store already.
-fn with_memory(
+/// `authority` with `terms` on `connector`, the ones the loop's file
+/// declares, beside any it holds on that connector already.
+fn with_terms(
     authority: RunAuthority,
-    memory: &crate::file::Memory,
-    owner: &str,
+    connector: &str,
+    terms: Vec<Value>,
 ) -> Result<RunAuthority, String> {
-    let terms = memory.terms(owner);
     if terms.is_empty() {
         return Ok(authority);
     }
@@ -1557,16 +1562,16 @@ fn with_memory(
         .ok_or("delegations aren't a list")?;
     match list
         .iter_mut()
-        .find(|delegation| delegation["connector"] == "private")
+        .find(|delegation| delegation["connector"] == connector)
     {
-        Some(private) => {
-            if let Some(held) = private["terms"].as_array_mut() {
+        Some(held) => {
+            if let Some(held) = held["terms"].as_array_mut() {
                 held.extend(terms);
             }
         }
-        None => list.push(json!({"connector": "private", "terms": terms})),
+        None => list.push(json!({"connector": connector, "terms": terms})),
     }
-    serde_json::from_value(value).map_err(|error| format!("its memory's terms: {error}"))
+    serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
 pub(crate) fn declared_inputs(

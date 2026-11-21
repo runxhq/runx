@@ -238,8 +238,11 @@ fn lane(
     // about it that the conversation took.
     let mut messages = Vec::new();
     let mut inboxes = vec![(name.clone(), false)];
-    if name.as_str() != crate::CONVERSATION {
-        inboxes.push((LoopName::new(crate::CONVERSATION)?, true));
+    if let Some(conversation) = loops
+        .conversation()
+        .filter(|conversation| *conversation != name)
+    {
+        inboxes.push((conversation.clone(), true));
     }
     for (inbox, about_only) in inboxes {
         let mut answers = crate::conversation::message_answers(loops, &inbox)?;

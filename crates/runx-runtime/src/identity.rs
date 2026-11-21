@@ -128,6 +128,18 @@ impl StreamScope {
         })
     }
 
+    /// The package whose streams are scoped.
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// The scope its streams are under: for a loop's run, the loop's name.
+    #[must_use]
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
     /// `link` as this scope places it: its owner scoped when its package is
     /// the scoped one.
     pub(crate) fn place(&self, mut link: ChainLink) -> ChainLink {

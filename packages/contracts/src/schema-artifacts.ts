@@ -3466,6 +3466,44 @@ export const runxSchemaArtifacts = {
         "title": "ContextTrust",
         "type": "string"
       },
+      "ControlImplementation": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "view": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ControlView"
+              }
+            },
+            "required": [
+              "view"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "The host's own control surface (control.md §7), as an operation of runx's own connector says what it does: `{command: loop_run_now}`, one of its commands by its tool's name, given by the run as actor `run` through the same execute its person's channels use; or `{view: {}}`, one of its views read, by the uri the call names.",
+        "title": "ControlImplementation"
+      },
+      "ControlView": {
+        "additionalProperties": false,
+        "description": "A view read, whichever the call's uri names.",
+        "properties": {},
+        "title": "ControlView",
+        "type": "object"
+      },
       "ConversationObservationSchema": {
         "enum": [
           "runx.conversation_observation.v1"
@@ -5781,6 +5819,18 @@ export const runxSchemaArtifacts = {
               "artifact"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "control": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ControlImplementation"
+              }
+            },
+            "required": [
+              "control"
+            ],
+            "type": "object"
           }
         ],
         "description": "What one operation does, written as a single-key map: `{http: ...}`, `{mcp: ...}`, `{process: ...}`, `{web: {}}`, `{store: {}}` or `{artifact: {}}`. The local placement runs every kind; the hosted placement runs `http`.",
@@ -6524,6 +6574,14 @@ export const runxSchemaArtifacts = {
           "calls": {
             "type": "string"
           },
+          "gives_commands": {
+            "description": "What its runs ask of the workspace's runx, as runx's own connector's operations: `view.read`, and each command they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits for the person.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "inputs": {
             "additionalProperties": {},
             "minProperties": 1,
@@ -6548,6 +6606,14 @@ export const runxSchemaArtifacts = {
           "wakes_on": {
             "items": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Trigger"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "writes_loops": {
+            "description": "The loops whose files its runs' `loop.edit` writes outright, waiting for no one.",
+            "items": {
+              "type": "string"
             },
             "minItems": 1,
             "type": "array"
@@ -9692,28 +9758,6 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "Wake loop `name` of the same workspace now, as the person's \"run now\" would, its record saying this run asked: only from the workspace's conversation.",
-            "properties": {
-              "kind": {
-                "const": "run",
-                "type": "string"
-              },
-              "loop": {
-                "type": "string"
-              },
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "loop",
-              "why"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
             "description": "Stop the loop.",
             "properties": {
               "kind": {
@@ -9732,7 +9776,7 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "Change the loop's brief or inputs, when a person accepts it: this loop's, or, from the workspace's conversation, loop `target`'s.",
+            "description": "Change a loop's brief or inputs, when a person accepts it: this loop's, or loop `target`'s, as a run's `loop.edit` asked.",
             "properties": {
               "brief": {
                 "type": "string"
@@ -9760,7 +9804,7 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "Make another loop, when a person accepts it and chooses its authority.",
+            "description": "Make another loop, as a run's `loop.new` asked, when a person accepts it and chooses its authority.",
             "properties": {
               "brief": {
                 "type": "string"
@@ -9797,7 +9841,7 @@ export const runxSchemaArtifacts = {
             "type": "object"
           }
         ],
-        "description": "What a run may propose to its loop (§8), as its `loop` output holds it.",
+        "description": "What a run proposes to its loop (§8): as its `loop` output holds it, or, for a change and a new loop, as a command the run gives (control.md §7) asks the person.",
         "title": "Proposal"
       },
       "ProvenanceEntry": {

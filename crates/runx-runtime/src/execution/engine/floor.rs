@@ -264,7 +264,9 @@ pub(super) fn hold<A>(
 /// effect, or an operation's write. Under `ask`, a write that carries an
 /// approval of its own is decided by that approval, and a package's own
 /// `store` state is exempt; a turn's own call never writes to `store`, so a
-/// `store` write here is a package's deterministic step.
+/// `store` write here is a package's deterministic step. So is a command a
+/// run gives its host: its loop's file is the person's grant of it, and a
+/// loop edit or new loop waits for them anyway.
 fn change<A>(
     runtime: &Runtime<A>,
     workflow_dir: &Path,
@@ -289,7 +291,9 @@ fn change<A>(
     let Some(write) = call.write else {
         return Ok(None);
     };
-    if write.persons_words || (effects == Effects::Ask && (write.approved || write.store)) {
+    if write.persons_words
+        || (effects == Effects::Ask && (write.approved || write.store || write.command))
+    {
         return Ok(None);
     }
     Ok(Some(Change::Write(write)))
@@ -489,6 +493,7 @@ pub(crate) fn covers(
                 operation,
                 approved: false,
                 store: false,
+                command: false,
                 persons_words: false,
             };
             Ok(covering(&Change::Write(write), approvals).is_some())
