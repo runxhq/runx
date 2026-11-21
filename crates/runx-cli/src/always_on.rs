@@ -519,6 +519,10 @@ struct Bell {
     queued_runs: BTreeSet<Arc<RunKey>>,
     /// Going off or giving way to a new binary: no new work starts.
     draining: bool,
+    /// Set as it drains: a run being driven admits no further step, and
+    /// stays where it is for the runx that comes next to drive on, so a
+    /// long run holds the drain only through the step it's in.
+    giving_way: Arc<AtomicBool>,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
     troubles: BTreeMap<TroubleKey, Trouble>,
@@ -878,11 +882,14 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             break;
         }
         // A new runx binary takes over once no pass and no answered run is
-        // in hand, so nothing runs on a half-upgraded runx; waiting runs are
+        // in hand, so nothing runs on a half-upgraded runx; a run being
+        // driven stops before its next step, and it and the waiting runs are
         // records it drives on.
         let upgrading = binary.changed();
-        if upgrading {
-            drain(&bell);
+        if upgrading && drain(&bell) {
+            log(
+                "a new runx binary is in place: it starts once each run being driven ends the step it's in",
+            );
         }
         if upgrading && !active(&bell) {
             let _ = std::fs::remove_file(dir.join("state.json"));
@@ -1416,15 +1423,11 @@ fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Key, PassEnd)
 }
 
 fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
-    let going_off = {
-        let bell = Arc::clone(bell);
-        Arc::new(move || off(&bell))
-    };
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
         .map(|loops| {
-            let loops = loops.served(going_off);
+            let loops = loops.served(giving_way(bell));
             match bell.0.lock().ok().and_then(|state| state.away) {
                 Some((from, until)) => loops.away(from, until),
                 None => loops,
@@ -1484,11 +1487,21 @@ impl ActiveRun {
     }
 }
 
-/// Stop dispatch, so what's in hand can drain.
-fn drain(bell: &Ringer) {
-    if let Ok(mut state) = bell.0.lock() {
-        state.draining = true;
-    }
+/// Stop dispatch, and every run being driven before its next step, so what's
+/// in hand can drain. Whether this began the drain.
+fn drain(bell: &Ringer) -> bool {
+    bell.0.lock().is_ok_and(|mut state| {
+        state.giving_way.store(true, Ordering::Release);
+        !std::mem::replace(&mut state.draining, true)
+    })
+}
+
+/// The word a drive here heeds that runx is giving way.
+fn giving_way(bell: &Ringer) -> Arc<AtomicBool> {
+    bell.0.lock().map_or_else(
+        |_| Arc::new(AtomicBool::new(true)),
+        |state| Arc::clone(&state.giving_way),
+    )
 }
 
 impl Drop for ActiveRun {
@@ -1550,9 +1563,17 @@ fn dispatch_run(bell: &Ringer) -> bool {
     };
     std::thread::spawn(move || {
         let (location, run) = key.as_ref();
-        let driven = WorkspaceEnv::load_located(location)
-            .map_err(|error| error.to_string())
-            .and_then(|workspace| drive_run(&workspace, run));
+        let giving_way = giving_way(&slot.bell);
+        let driven = runx_runtime::interrupt::while_working(&giving_way, || {
+            WorkspaceEnv::load_located(location)
+                .map_err(|error| error.to_string())
+                .and_then(|workspace| drive_run(&workspace, run))
+        });
+        // A drive runx's giving way stopped is where it was, in its record,
+        // for the runx that comes next.
+        if giving_way.load(Ordering::Acquire) {
+            return;
+        }
         if !matches!(driven, Ok(false)) {
             run_troubled(
                 &slot.bell,

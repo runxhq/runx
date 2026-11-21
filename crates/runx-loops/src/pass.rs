@@ -140,9 +140,9 @@ impl Loops {
             }
             // The person's "run now" or message wakes the loop whatever its
             // state: their explicit act. The loop stays as it was. A host
-            // going off claims no new wake, however long settling took.
+            // giving way claims no new wake, however long settling took.
             if state.live.is_none()
-                && !self.going_off()
+                && !self.giving_way()
                 && (running || self.person_waiting(name, &state)?)
             {
                 self.wake(name, &mut state, &file, now, &mut passed)?;
@@ -518,9 +518,12 @@ impl Loops {
         let scope = StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?;
         let version = state.version;
         let began = std::time::Instant::now();
-        let started =
+        let started = self.driving(|| {
             self.orchestrator
-                .run_claimed(&request, Some(&bound.method), (claim, Some(scope)));
+                .run_claimed(&request, Some(&bound.method), (claim, Some(scope)))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
         // How long it ran, on the real clock, so a wake that ends in this
         // pass ends when it did, not when the pass began.
         let ran = since(began);
@@ -529,9 +532,10 @@ impl Loops {
         match started {
             Err(error) if !ours => {
                 // A changed record, including a feed's cursor or a person's
-                // stop, is decided afresh next pass. No run started.
-                if state.version == version && state.live.is_none() {
-                    return self.couldnt(name, state, file, now, error.to_string(), passed);
+                // stop, is decided afresh next pass, as is a wake the host's
+                // giving way stopped. No run started.
+                if state.version == version && state.live.is_none() && !self.giving_way() {
+                    return self.couldnt(name, state, file, now, error, passed);
                 }
                 return Ok(());
             }
@@ -596,19 +600,14 @@ impl Loops {
             )));
         };
         let mut judged = self.judge(&live.run)?;
-        if let Judged::Open(waiting) = &judged {
-            let drive_on = match waiting {
-                Waiting::Until(at) => *at <= now,
-                Waiting::Turn | Waiting::Answered | Waiting::Orphaned => true,
-                _ => false,
-            };
-            if drive_on {
-                let bound = self.bind(&file.calls).map_err(LoopError::Runtime)?;
-                let began = std::time::Instant::now();
-                self.drive_on(&live.run, &bound, waiting)?;
-                ran += since(began);
-                judged = self.judge(&live.run)?;
-            }
+        if let Judged::Open(waiting) = &judged
+            && self.drives_on(waiting, now)
+        {
+            let bound = self.bind(&file.calls).map_err(LoopError::Runtime)?;
+            let began = std::time::Instant::now();
+            self.drive_on(&live.run, &bound, waiting)?;
+            ran += since(began);
+            judged = self.judge(&live.run)?;
         }
         let ended = now + ran;
         match judged {
@@ -722,22 +721,17 @@ impl Loops {
             // waits for came, a model's turn waits, or the process driving it
             // died.
             let mut judged = self.judge(&person.run)?;
-            if let Judged::Open(waiting) = &judged {
-                let drive_on = match waiting {
-                    Waiting::Until(at) => *at <= now,
-                    Waiting::Turn | Waiting::Answered | Waiting::Orphaned => true,
-                    _ => false,
-                };
-                if drive_on {
-                    let bound = self
-                        .bind(&Calls {
-                            skill: file.calls.skill.clone(),
-                            method: person.method.clone(),
-                        })
-                        .map_err(LoopError::Runtime)?;
-                    self.drive_on(&person.run, &bound, waiting)?;
-                    judged = self.judge(&person.run)?;
-                }
+            if let Judged::Open(waiting) = &judged
+                && self.drives_on(waiting, now)
+            {
+                let bound = self
+                    .bind(&Calls {
+                        skill: file.calls.skill.clone(),
+                        method: person.method.clone(),
+                    })
+                    .map_err(LoopError::Runtime)?;
+                self.drive_on(&person.run, &bound, waiting)?;
+                judged = self.judge(&person.run)?;
             }
             if let Judged::Open(Waiting::Until(at)) = &judged {
                 passed.people_until = Some(passed.people_until.map_or(*at, |next| next.min(*at)));
@@ -971,10 +965,28 @@ impl Loops {
     /// which continues it from its record. Either way its turns are driven
     /// as nobody's watching: each only on a model that costs nothing, read at
     /// that turn.
+    /// Whether an open run is driven on now: when the time it waits for
+    /// came, a model's turn waits, an answer nothing took, or no process
+    /// drives it, unless the host is giving way, whose next drives it on.
+    fn drives_on(&self, waiting: &Waiting, now: DateTime<Utc>) -> bool {
+        !self.giving_way()
+            && match waiting {
+                Waiting::Until(at) => *at <= now,
+                Waiting::Turn | Waiting::Answered | Waiting::Orphaned => true,
+                _ => false,
+            }
+    }
+
+    /// Drive an open run on. One the host's giving way stopped stays where it
+    /// is, for the host that comes next: that's no trouble of the pass's.
     fn drive_on(&self, run: &str, bound: &Bound, waiting: &Waiting) -> Result<(), LoopError> {
-        let result = match waiting {
-            Waiting::Until(_) | Waiting::Turn | Waiting::Answered => {
-                self.orchestrator.resume(&ResumeRequest {
+        let continuation = match waiting {
+            Waiting::Until(_) | Waiting::Turn | Waiting::Answered => None,
+            _ => Some(self.continuation(bound, run)?),
+        };
+        let result = self.driving(|| {
+            match &continuation {
+                None => self.orchestrator.resume(&ResumeRequest {
                     run_id: run.to_owned(),
                     answers: runx_runtime::Answers {
                         document: runx_contracts::ResumeDocument::default(),
@@ -986,18 +998,21 @@ impl Loops {
                     drive: DrivePolicy::unattended(),
                     package_digest: None,
                     closure_digest: None,
-                })
+                }),
+                Some(continuation) => self.orchestrator.run_skill_with_binding(
+                    continuation,
+                    Some(&bound.method),
+                    None,
+                    None,
+                ),
             }
-            _ => self.orchestrator.run_skill_with_binding(
-                &self.continuation(bound, run)?,
-                Some(&bound.method),
-                None,
-                None,
-            ),
-        };
-        result
             .map(|_| ())
-            .map_err(|error| LoopError::Runtime(error.to_string()))
+            .map_err(|error| error.to_string())
+        });
+        match result {
+            Err(_) if self.giving_way() => Ok(()),
+            result => result.map_err(LoopError::Runtime),
+        }
     }
 
     /// Why a sealed run's receipt says it sealed, when it says.
@@ -1650,11 +1665,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_record_that_moves_before_a_wake_claim_does_not_fail_the_loop()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
+    /// A workspace at `root` whose loop `acme` digests a value, its model
+    /// local, and its loops as a fresh host opens them.
+    fn counter_loops(root: &std::path::Path) -> Result<Loops, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(root.join("skills/counter"))?;
         std::fs::create_dir_all(root.join("loops"))?;
         std::fs::write(
@@ -1684,13 +1697,63 @@ mod tests {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
-        let loops = Loops::open(
+        Ok(Loops::open(
             env,
             root,
             runx_runtime::LocalOrchestrator::with_effects(
                 runx_runtime::RuntimeEffectRegistry::local()?,
             ),
-        )?;
+        )?)
+    }
+
+    /// A host that gives way as a wake begins stops its run before the
+    /// run's next step and calls nothing a failure; while it gives way it
+    /// drives nothing on, and the host that comes next takes the run from
+    /// its record to its end.
+    #[test]
+    fn a_run_its_host_gives_way_on_is_taken_to_its_end_by_the_next()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let giving_way = crate::GivingWay::default();
+        let loops = counter_loops(root)?.served(std::sync::Arc::clone(&giving_way));
+        let name = LoopName::new("acme")?;
+        let now = Utc::now();
+        loops.start(&name, &kam(), now)?;
+        loops.run_now(&name, &kam())?;
+        let mut state = loops.read(&name)?;
+        let file = state.active_file().ok_or("no active file")??;
+        giving_way.store(true, std::sync::atomic::Ordering::Release);
+        let mut passed = Passed::default();
+        loops.wake(&name, &mut state, &file, now, &mut passed)?;
+        // The wake is claimed and its run stopped before its first step:
+        // still the loop's, in its record, and nothing failed.
+        let run = passed.woke.clone().ok_or("the wake was claimed")?;
+        assert_eq!(state.live.as_ref().map(|live| &live.run), Some(&run));
+        assert!(passed.settled.is_empty(), "{passed:?}");
+        assert_eq!(
+            (state.couldnt.as_deref(), state.failures, state.position),
+            (None, 0, 0)
+        );
+        // Giving way, a pass drives nothing on.
+        let given = loops.pass(&name, now)?;
+        assert!(given.settled.is_empty(), "{given:?}");
+        // The next host takes the same run to its end.
+        let next = counter_loops(root)?.pass(&name, now)?;
+        assert!(
+            matches!(next.settled.as_slice(), [(settled, Ending::Answered { .. })] if *settled == run),
+            "{next:?}"
+        );
+        assert_eq!(loops.state(&name)?.position, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_record_that_moves_before_a_wake_claim_does_not_fail_the_loop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let loops = counter_loops(root)?;
         let name = LoopName::new("acme")?;
         let now = Utc::now();
         loops.start(&name, &kam(), now)?;

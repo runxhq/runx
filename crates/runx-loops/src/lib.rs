@@ -119,8 +119,9 @@ struct Written {
     file: Result<LoopFile, LoopError>,
 }
 
-/// A host's word, asked at any moment, that it's going off.
-pub type GoingOff = Arc<dyn Fn() -> bool + Send + Sync>;
+/// A host's word that it's giving way, going off or to a new binary: set
+/// once, never taken back.
+pub type GivingWay = Arc<std::sync::atomic::AtomicBool>;
 
 /// The loops of one workspace, and the acts on them.
 pub struct Loops {
@@ -128,7 +129,7 @@ pub struct Loops {
     cwd: PathBuf,
     streams: HostStreams,
     orchestrator: LocalOrchestrator,
-    going_off: Option<GoingOff>,
+    giving_way: Option<GivingWay>,
     /// When its host last wasn't running, from and until.
     away: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
 }
@@ -147,17 +148,19 @@ impl Loops {
             cwd: cwd.to_path_buf(),
             streams,
             orchestrator,
-            going_off: None,
+            giving_way: None,
             away: None,
         })
     }
 
-    /// These loops as a host serves them, `going_off` saying when it's
-    /// going off: a pass then settles what its runs finish with and claims
-    /// no new wake, which waits for the host's next start.
+    /// These loops as a host serves them, `giving_way` set when it gives way,
+    /// going off or to a new binary. A pass then settles what its runs
+    /// finished with, claims no new wake and drives nothing on, and a run it
+    /// drives admits no further step: each stays where it is, in its record,
+    /// for the host that comes next to drive on.
     #[must_use]
-    pub fn served(mut self, going_off: GoingOff) -> Self {
-        self.going_off = Some(going_off);
+    pub fn served(mut self, giving_way: GivingWay) -> Self {
+        self.giving_way = Some(giving_way);
         self
     }
 
@@ -184,8 +187,19 @@ impl Loops {
             })
     }
 
-    fn going_off(&self) -> bool {
-        self.going_off.as_ref().is_some_and(|going_off| going_off())
+    fn giving_way(&self) -> bool {
+        self.giving_way
+            .as_ref()
+            .is_some_and(|giving_way| giving_way.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Drive a run under the host's word that it's giving way, so the run
+    /// stops before its next step once it's given.
+    fn driving<T>(&self, drive: impl FnOnce() -> T) -> T {
+        match &self.giving_way {
+            Some(giving_way) => runx_runtime::interrupt::while_working(giving_way, drive),
+            None => drive(),
+        }
     }
 
     #[must_use]
