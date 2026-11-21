@@ -35,6 +35,22 @@ const list = (value) => (Array.isArray(value) ? value : []);
 const nonempty = (value) =>
   typeof value === "string" && value.trim().length > 0;
 const safe = (value) => Number.isSafeInteger(value) && value >= 0;
+// Staged evidence that holds nothing: Stripe returns an empty object, such as
+// `enhanced_evidence: {}`, on every dispute.
+// A value as JSON with its keys in order, so the same evidence compares equal
+// however its object was read.
+const canonical = (value) =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`
+      : JSON.stringify(value);
+const absent = (value) =>
+  value === null ||
+  value === "" ||
+  (Array.isArray(value)
+    ? value.length === 0
+    : typeof value === "object" && Object.values(value).every(absent));
 const finding = (code, message) => ({ code, message });
 
 function operation(packet, name, target, findings) {
@@ -234,7 +250,7 @@ export function prepareResponse(inputs) {
   const citations = list(draft.citations).slice();
   const staged = record(dispute.evidence);
   for (const [field, value] of Object.entries(staged)) {
-    if (value === null || value === "") continue;
+    if (absent(value)) continue;
     if (
       (!textFields.has(field) && !fileFields.has(field)) ||
       typeof value !== "string"
@@ -463,7 +479,8 @@ export function admitFiling(inputs) {
         ? Object.keys(value).length ===
             Object.keys(record(prior.request[key])).length &&
           Object.entries(value).every(
-            ([field, content]) => prior.request[key][field] === content,
+            ([field, content]) =>
+              canonical(prior.request[key][field]) === canonical(content),
           )
         : prior.request[key] === value,
     );

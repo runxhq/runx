@@ -136,6 +136,18 @@ Return `response_draft` with:
   existing staged values are retained explicitly unless replaced. To remove an
   existing field, supply an empty string with a supporting citation and explain
   the correction in the summary; readback must show that field cleared.
+  Text fields take words: `access_activity_log`, `billing_address`,
+  `cancellation_policy_disclosure`, `cancellation_rebuttal`,
+  `customer_email_address`, `customer_name`, `customer_purchase_ip`,
+  `duplicate_charge_explanation`, `duplicate_charge_id`, `product_description`,
+  `refund_policy_disclosure`, `refund_refusal_explanation`, `service_date`,
+  `shipping_address`, `shipping_carrier`, `shipping_date`,
+  `shipping_tracking_number` and `uncategorized_text`. File fields take only an
+  uploaded `file_...` ID: `cancellation_policy`, `customer_communication`,
+  `customer_signature`, `duplicate_charge_documentation`, `receipt`,
+  `refund_policy`, `service_documentation`, `shipping_documentation` and
+  `uncategorized_file`. Put a message or authentication record you hold only as
+  words in a text field, such as `uncategorized_text`, never a file field.
 - `citations`: `{field, evidence_id, quote}` entries. Cite only admitted source
   IDs and exact source substrings. Every field needs support. An uploaded file
   field also needs its actual `file_...` ID in the cited source.

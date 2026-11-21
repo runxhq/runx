@@ -88,6 +88,17 @@ test("the whole staged evidence is included in approval and guarded against conc
   assert.equal(prepareResponse({ case_context: prepareContext(input).case_context, response_draft: draft() }).prepared_response.decision, "held");
 });
 
+test("staged evidence that holds nothing, as Stripe's empty enhanced_evidence, hides nothing", () => {
+  const input = contextInputs();
+  input.case_evidence.data.result.evidence = { enhanced_evidence: {}, customer_name: null, nested: { visa_compelling_evidence_3: { disputed_transaction: null } } };
+  const ready = prepareResponse({ case_context: prepareContext(input).case_context, response_draft: draft() }).prepared_response;
+  assert.equal(ready.decision, "ready");
+  // Read back as JSON, the empty object is the same evidence, and it files.
+  assert.equal(admitFiling({ prepared_response: JSON.parse(JSON.stringify(ready)), observed_at: now }).filing.request.submission_count, 1);
+  input.case_evidence.data.result.evidence.enhanced_evidence = { visa_compelling_evidence_3: { disputed_transaction: { customer_email_address: "x@example.com" } } };
+  assert.equal(prepareResponse({ case_context: prepareContext(input).case_context, response_draft: draft() }).prepared_response.decision, "held");
+});
+
 test("altered request terms and an expired prepared response are refused before the effect", () => {
   const prior = prepared(); prior.request.amount_minor += 1;
   assert.throws(() => admitFiling({ prepared_response: prior, observed_at: now }), /changed|stale/);
