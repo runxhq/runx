@@ -16,7 +16,7 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["runx", "cli", "agents", "workflow", "receipts"]
 categories = ["command-line-utilities", "development-tools"]
-include = ["Cargo.toml", "README.md", "src/**/*.rs"]
+include = ["Cargo.toml", "README.md", "build.rs", "src/**/*.rs"]
 
 [lints]
 workspace = true
