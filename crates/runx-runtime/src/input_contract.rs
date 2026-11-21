@@ -57,11 +57,13 @@ pub(crate) fn materialize_tool_inputs(
 ) -> Result<JsonObject, InputContractError> {
     materialize_declared_inputs(
         declared,
-        static_inputs,
-        resolved_inputs,
+        |name| {
+            resolved_inputs
+                .get(name)
+                .or_else(|| static_inputs.get(name))
+        },
         "tool",
         MissingRequired::Reject,
-        UnknownInputs::Project,
     )
 }
 
@@ -75,11 +77,9 @@ pub(crate) fn materialize_nested_method_inputs(
 ) -> Result<JsonObject, InputContractError> {
     let inputs = materialize_declared_inputs(
         declared,
-        supplied,
-        &JsonObject::new(),
+        |name| supplied.get(name),
         "method",
         MissingRequired::Reject,
-        UnknownInputs::Project,
     )?;
     admit_constraints(declared, constraints, &inputs)?;
     Ok(inputs)
@@ -91,13 +91,12 @@ pub(crate) fn materialize_present_method_inputs(
     declared: &BTreeMap<String, SkillInput>,
     supplied: &JsonObject,
 ) -> Result<JsonObject, InputContractError> {
+    reject_unknown_inputs(declared, supplied, "method")?;
     materialize_declared_inputs(
         declared,
-        supplied,
-        &JsonObject::new(),
+        |name| supplied.get(name),
         "method",
         MissingRequired::Preserve,
-        UnknownInputs::Reject,
     )
 }
 
@@ -112,13 +111,12 @@ pub(crate) fn materialize_complete_method_inputs(
     constraints: &JsonObject,
     supplied: &JsonObject,
 ) -> Result<JsonObject, InputContractError> {
+    reject_unknown_inputs(declared, supplied, "method")?;
     let inputs = materialize_declared_inputs(
         declared,
-        supplied,
-        &JsonObject::new(),
+        |name| supplied.get(name),
         "method",
         MissingRequired::Reject,
-        UnknownInputs::Reject,
     )?;
     admit_constraints(declared, constraints, &inputs)?;
     Ok(inputs)
@@ -186,7 +184,7 @@ pub(crate) fn admit_input_value(
     input: &SkillInput,
     value: &JsonValue,
 ) -> Result<(), InputContractError> {
-    materialize_input(
+    admitted_value(
         declared_by,
         name,
         input,
@@ -196,32 +194,18 @@ pub(crate) fn admit_input_value(
     .map(|_| ())
 }
 
-fn materialize_declared_inputs(
+fn materialize_declared_inputs<'a>(
     declared: &BTreeMap<String, SkillInput>,
-    static_inputs: &JsonObject,
-    resolved_inputs: &JsonObject,
+    supplied: impl Fn(&str) -> Option<&'a JsonValue>,
     declared_by: &'static str,
     missing_required: MissingRequired,
-    unknown_inputs: UnknownInputs,
 ) -> Result<JsonObject, InputContractError> {
-    let mut supplied = static_inputs.clone();
-    supplied.extend(resolved_inputs.clone());
-
-    if unknown_inputs == UnknownInputs::Reject {
-        reject_unknown_inputs(declared, &supplied, declared_by)?;
-    }
-
     declared
         .iter()
         .filter_map(|(name, input)| {
-            materialize_input(
-                declared_by,
-                name,
-                input,
-                supplied.get(name),
-                missing_required,
-            )
-            .transpose()
+            admitted_value(declared_by, name, input, supplied(name), missing_required)
+                .map(|value| value.map(|value| (name.clone(), value.clone())))
+                .transpose()
         })
         .collect()
 }
@@ -245,13 +229,13 @@ pub(crate) fn reject_unknown_inputs(
     Ok(())
 }
 
-fn materialize_input(
+fn admitted_value<'a>(
     declared_by: &'static str,
     name: &str,
-    input: &SkillInput,
-    supplied: Option<&JsonValue>,
+    input: &'a SkillInput,
+    supplied: Option<&'a JsonValue>,
     missing_required: MissingRequired,
-) -> Result<Option<(String, JsonValue)>, InputContractError> {
+) -> Result<Option<&'a JsonValue>, InputContractError> {
     let value = given(input, supplied).or(input.default.as_ref());
     let Some(value) = value else {
         return if input.required && missing_required == MissingRequired::Reject {
@@ -265,23 +249,22 @@ fn materialize_input(
             Ok(None)
         };
     };
-    let value = value.clone();
-    if !input.accepts_value(&value) {
+    if !input.accepts_value(value) {
         return Err(input_error(
             declared_by,
             name,
             format!(
                 "{declared_by} input '{name}' must be {}, received {}",
                 input.input_type,
-                json_type(&value),
+                json_type(value),
             ),
             input,
         ));
     }
     if input.schema.is_some() {
-        validate_schema_value(declared_by, name, input, &value)?;
+        validate_schema_value(declared_by, name, input, value)?;
     }
-    Ok(Some((name.to_owned(), value)))
+    Ok(Some(value))
 }
 
 fn validate_schema_value(
@@ -374,12 +357,6 @@ fn json_type(value: &JsonValue) -> &'static str {
 enum MissingRequired {
     Reject,
     Preserve,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UnknownInputs {
-    Reject,
-    Project,
 }
 
 /// Whether `method` of the skill package at `skill_path` takes `inputs`
