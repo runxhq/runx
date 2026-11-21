@@ -1058,7 +1058,9 @@ struct KeptCalls {
     clock: BTreeMap<u32, i64>,
     /// The place the step's next call event takes among its call events.
     order: u64,
-    model: ModelHistory<Option<runx_contracts::Artifact>>,
+    /// Each reply with the round it answered: none where the runx that
+    /// recorded it kept none.
+    model: ModelHistory<(u32, Option<runx_contracts::Artifact>)>,
 }
 
 /// Add another model call's usage. If either count is unknown, the total is unknown.
@@ -1129,7 +1131,7 @@ impl KeptCalls {
                     if called.call.outcome == runx_contracts::ModelCallOutcome::Replied {
                         self.model
                             .replies
-                            .push(called.call.reply.map(|reply| *reply));
+                            .push((called.call.round, called.call.reply.map(|reply| *reply)));
                     }
                 }
                 _ => {
@@ -1654,14 +1656,37 @@ impl RunLog {
         self.kept_calls(step_id, attempt, |calls| calls.model.calls)
     }
 
-    /// Count every attempt sent to the model. Keep the replies the driver
-    /// acted on in order, including a missing locator on a legacy reply.
+    /// Count every attempt sent to the model, and keep the replies the
+    /// driver acted on, in order. A reply recorded by a runx that kept none
+    /// can't be gone on from without asking its model that round again, and
+    /// an act it chose could then be made twice, so the turn is refused,
+    /// saying which round and what the person can do.
     pub(crate) fn model_history(
         &self,
         step_id: &str,
         attempt: u32,
-    ) -> Result<ModelHistory<Option<runx_contracts::Artifact>>, RunRecordError> {
-        self.kept_calls(step_id, attempt, |calls| calls.model.clone())
+    ) -> Result<ModelHistory<runx_contracts::Artifact>, RunRecordError> {
+        let ModelHistory {
+            calls,
+            usage,
+            replies,
+        } = self.kept_calls(step_id, attempt, |calls| calls.model.clone())?;
+        let replies = replies
+            .into_iter()
+            .map(|(round, reply)| {
+                reply.ok_or_else(|| RunRecordError::Invalid {
+                    run_id: self.0.run_id.clone(),
+                    reason: format!(
+                        "round {round} of its turn was recorded by a runx that kept no reply from its model, so the turn can't go on without asking its model that round again: close the run, and start it again"
+                    ),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(ModelHistory {
+            calls,
+            usage,
+            replies,
+        })
     }
 
     /// Reserve what a call to the model can cost against the run's money

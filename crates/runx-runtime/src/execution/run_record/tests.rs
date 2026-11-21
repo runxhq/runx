@@ -585,6 +585,58 @@ fn a_run_this_runx_cannot_read_is_listed_as_unreadable_and_the_listing_carries_o
     );
 }
 
+/// A driven turn goes on from the replies its model gave, as each call that
+/// replied kept its own. One recorded by a runx that kept no reply can't be
+/// gone on from without asking the model that round again, which could make
+/// an act it chose twice, so the turn is refused, saying which round lacks
+/// its reply and what the person can do. A call that got no reply leaves
+/// nothing to go on from, and still counts as a call.
+#[test]
+fn a_turn_whose_model_call_kept_no_reply_is_refused_rather_than_asked_again() {
+    let workspace = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([(
+        crate::paths::RUNX_PROJECT_DIR_ENV.to_owned(),
+        workspace.path().join(".runx").display().to_string(),
+    )]);
+    let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(&env, workspace.path()))
+        .unwrap();
+    let log = RunLog::open(Arc::clone(&store), "run_unreplied").unwrap();
+    start(&log, &JsonObject::new());
+    let call = |outcome: serde_json::Value| -> runx_contracts::ModelCall {
+        serde_json::from_value(serde_json::json!({
+            "round": 1,
+            "model": "fixture-model",
+            "started_at": "2026-11-21T00:00:00Z",
+            "ended_at": "2026-11-21T00:00:01Z",
+            "outcome": outcome,
+        }))
+        .unwrap()
+    };
+    log.record_model_call(
+        "answer",
+        1,
+        &call(serde_json::json!({"as": "unavailable", "detail": "down"})),
+        None,
+    )
+    .unwrap();
+    let history = log.model_history("answer", 1).unwrap();
+    assert_eq!((history.calls, history.replies.len()), (1, 0));
+    log.record_model_call(
+        "answer",
+        1,
+        &call(serde_json::json!({"as": "replied"})),
+        None,
+    )
+    .unwrap();
+    let refused = log.model_history("answer", 1).err().unwrap().to_string();
+    assert!(
+        refused.contains(
+            "round 1 of its turn was recorded by a runx that kept no reply from its model, so the turn can't go on without asking its model that round again: close the run, and start it again"
+        ),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_call_leaves_the_run_paused_at_its_turn() {
     let workspace = tempfile::tempdir().unwrap();

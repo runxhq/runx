@@ -3700,19 +3700,8 @@ where
             replies,
         } = run.model_history(scope.step_id, scope.attempt)?;
         let replies = replies
-            .into_iter()
-            .enumerate()
-            .map(|(index, reply)| {
-                // A turn that can't go on from what its model said would ask
-                // it a round again, and an act it chose could be made twice.
-                let reply = reply.ok_or_else(|| {
-                    replaying(format!(
-                        "the runx that recorded its model's reply {} kept no reply, so the turn can't go on from it without asking its model again",
-                        index + 1
-                    ))
-                })?;
-                crate::services::read_json_artifact(&artifacts, &reply).map_err(replaying)
-            })
+            .iter()
+            .map(|reply| crate::services::read_json_artifact(&artifacts, reply).map_err(replaying))
             .collect::<Result<_, _>>()?;
         Ok(ModelHistory {
             calls,
