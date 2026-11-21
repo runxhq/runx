@@ -89,36 +89,27 @@ fn serialize_json_output(
     artifacts: &Path,
     diagnostics: bool,
 ) -> Result<String, String> {
-    let output = project_json_output(value, artifacts, diagnostics)?;
-    serde_json::to_string(&output).map_err(|error| error.to_string())
-}
-
-fn project_json_output(
-    value: &JsonValue,
-    artifacts: &Path,
-    diagnostics: bool,
-) -> Result<JsonValue, String> {
-    let output = project_json_output_value(value, artifacts, diagnostics)?;
+    let projected;
+    let output = if diagnostics {
+        value
+    } else {
+        projected = compact_json_output(value, artifacts)?;
+        &projected
+    };
+    let wire = serde_json::to_string(output).map_err(|error| error.to_string())?;
     if output.as_object().is_some() {
-        let wire = serde_json::to_value(&output).map_err(|error| error.to_string())?;
-        serde_json::from_value::<runx_contracts::SkillOutput>(wire)
+        serde_json::from_str::<runx_contracts::SkillOutput>(&wire)
             .map_err(|error| format!("invalid native skill output envelope: {error}"))?;
     }
-    Ok(output)
+    Ok(wire)
 }
 
-fn project_json_output_value(
-    value: &JsonValue,
-    artifacts: &Path,
-    diagnostics: bool,
-) -> Result<JsonValue, String> {
-    let JsonValue::Object(mut object) = value.clone() else {
+fn compact_json_output(value: &JsonValue, artifacts: &Path) -> Result<JsonValue, String> {
+    let JsonValue::Object(object) = value else {
         return Ok(value.clone());
     };
 
-    if diagnostics {
-        return Ok(JsonValue::Object(object));
-    }
+    let mut object = object.clone();
 
     let run_id = object_string(&object, "run_id")
         .unwrap_or("unbound-run")
@@ -140,14 +131,10 @@ fn project_json_output_value(
         object.insert("diagnostics_artifact".to_owned(), reference.clone());
         append_artifacts(&mut object, vec![reference]);
     }
-    if let Some(requests) = object
-        .get("requests")
-        .and_then(JsonValue::as_array)
-        .cloned()
-    {
+    if let Some(requests) = object.get("requests").and_then(JsonValue::as_array) {
         let mut request_summaries = Vec::with_capacity(requests.len());
         let mut refs = Vec::with_capacity(requests.len());
-        for request in &requests {
+        for request in requests {
             let reference = persist(
                 artifacts,
                 &run_id,
@@ -163,13 +150,13 @@ fn project_json_output_value(
     }
     insert_next_command(&mut object);
 
-    if serialized_len(&JsonValue::Object(object.clone()))? <= MAX_COMPACT_OUTPUT_BYTES {
+    if fits_compact_output(&object)? {
         return Ok(JsonValue::Object(object));
     }
 
-    let result_reference = if let Some(result) = object.get("result").cloned() {
-        let reference = persist(artifacts, &run_id, "results", "result", &result)?;
-        let schema = result_schema(&result).to_owned();
+    let result_reference = if let Some(result) = object.get("result") {
+        let reference = persist(artifacts, &run_id, "results", "result", result)?;
+        let schema = result_schema(result).to_owned();
         object.insert(
             "result".to_owned(),
             JsonValue::Object(JsonObject::from([
@@ -183,7 +170,7 @@ fn project_json_output_value(
         None
     };
 
-    if serialized_len(&JsonValue::Object(object.clone()))? <= MAX_COMPACT_OUTPUT_BYTES {
+    if fits_compact_output(&object)? {
         return Ok(JsonValue::Object(object));
     }
 
@@ -194,15 +181,14 @@ fn project_json_output_value(
                 .as_array()
                 .is_some_and(|requests| !requests.is_empty())
         })
-        .cloned()
-        .map(|requests| persist(artifacts, &run_id, "requests", "request-set", &requests))
+        .map(|requests| persist(artifacts, &run_id, "requests", "request-set", requests))
         .transpose()?;
     if let Some(reference) = &request_set_reference {
         object.insert("requests".to_owned(), JsonValue::Array(Vec::new()));
         object.insert("request_set_artifact".to_owned(), reference.clone());
     }
 
-    if serialized_len(&JsonValue::Object(object.clone()))? <= MAX_COMPACT_OUTPUT_BYTES {
+    if fits_compact_output(&object)? {
         return Ok(JsonValue::Object(object));
     }
 
@@ -228,7 +214,7 @@ fn project_json_output_value(
         JsonValue::Array(vec![full_output_reference]),
     );
     let minimal = JsonValue::Object(minimal);
-    if serialized_len(&minimal)? > MAX_COMPACT_OUTPUT_BYTES {
+    if !fits_compact_output(&minimal)? {
         return Err("compact skill result exceeded the 16 KiB envelope bound".to_owned());
     }
     Ok(minimal)
@@ -387,10 +373,14 @@ fn truncate_chars(value: &str) -> String {
     truncated
 }
 
-fn serialized_len(value: &JsonValue) -> Result<usize, String> {
-    serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
-        .map_err(|error| error.to_string())
+/// Stop serializing as soon as the compact wire envelope is full.
+fn fits_compact_output(value: &impl serde::Serialize) -> Result<bool, String> {
+    let mut buffer = [0_u8; MAX_COMPACT_OUTPUT_BYTES];
+    match serde_json::to_writer(&mut buffer[..], value) {
+        Ok(()) => Ok(true),
+        Err(error) if error.io_error_kind() == Some(io::ErrorKind::WriteZero) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn write_text_with_exit(
