@@ -5,6 +5,7 @@
 //! own root, so a resume meets Cloud as the run left it, and what Cloud was
 //! asked is checked request by request, never by what it deduplicated.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -47,7 +48,7 @@ impl Cloud {
                 let Ok(stream) = stream else { continue };
                 let (dir, lock) = (Arc::clone(&dir), Arc::clone(&lock));
                 std::thread::spawn(move || {
-                    let _held = lock
+                    let _guard = lock
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let _ = answer(&dir, stream);
@@ -676,6 +677,73 @@ fn staged(moment: Moment, root: &Path) -> TestResult {
     let asked = kinds(&asked(&cloud_dir(root))?)?;
     if asked != moment.asked_before() {
         return Err(format!("Cloud was asked {asked:?} before runx stopped").into());
+    }
+    on_today(moment, root)
+}
+
+/// What Today asks the person at the purchase's moment: a claimed
+/// purchase's retry once nothing drives its run, and none while a driver
+/// holds it, since the purchase is being worked then; the purchase's own
+/// decision, either way.
+fn on_today(moment: Moment, root: &Path) -> TestResult {
+    use runx_contracts::ResolutionRequest;
+    let env = BTreeMap::from([
+        ("RUNX_CWD".to_owned(), root.display().to_string()),
+        (
+            "RUNX_HOME".to_owned(),
+            root.join("home").display().to_string(),
+        ),
+    ]);
+    let loops = runx_loops::Loops::open(
+        env.clone(),
+        root,
+        runx_runtime::orchestrator::LocalOrchestrator::with_effects(
+            runx_runtime::RuntimeEffectRegistry::local()?,
+        ),
+    )?;
+    let now = chrono::Utc::now();
+    let day = runx_loops::Range {
+        from: now - chrono::Duration::days(1),
+        until: now + chrono::Duration::days(1),
+    };
+    let host = runx_loops::Host {
+        status: runx_contracts::views::HostStatus {
+            on: false,
+            status: "runx is off".to_owned(),
+        },
+        troubles: Vec::new(),
+    };
+    // Each request asked, and whether it's a claim's retry.
+    let asked = || -> TestResult<Vec<(String, bool)>> {
+        Ok(
+            runx_loops::today_part(&loops, "work", &host, day, None, now)?
+                .waiting
+                .into_iter()
+                .flat_map(|run| run.requests)
+                .map(|request| {
+                    let retry = matches!(request.waited.request, ResolutionRequest::Retry { .. });
+                    (request.waited.address.to_string(), retry)
+                })
+                .collect(),
+        )
+    };
+    let undriven = asked()?;
+    let driven = {
+        let paths = runx_runtime::paths::RunxPaths::resolve(&env, root);
+        let _driver = runx_runtime::run_record::DriverLock::acquire(&paths, &moment.run_id())?;
+        asked()?
+    };
+    let decisions = undriven
+        .iter()
+        .filter(|(_, retry)| !retry)
+        .cloned()
+        .collect::<Vec<_>>();
+    let claimed = undriven.iter().any(|(_, retry)| *retry);
+    if undriven.is_empty() || driven != decisions || claimed == (moment == Moment::Waiting) {
+        return Err(format!(
+            "Today asks the person {undriven:?} with nothing driving the run, and {driven:?} while it's driven"
+        )
+        .into());
     }
     Ok(())
 }

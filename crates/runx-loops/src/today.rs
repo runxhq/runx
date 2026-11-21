@@ -305,7 +305,13 @@ fn decided(
                 line: told.or_else(|| glance.line()),
                 why: read.run.why.as_ref().map(ToString::to_string),
             },
-            _ if read.waiting.iter().any(|waited| persons(&waited.request)) => RunAfter::Waiting {},
+            _ if read
+                .waiting
+                .iter()
+                .any(|waited| persons(&waited.request, read.run.driven)) =>
+            {
+                RunAfter::Waiting {}
+            }
             _ => RunAfter::Running {},
         };
         for answer in given {
@@ -472,10 +478,11 @@ fn waiting(
             });
             continue;
         }
+        let driven = read.run.driven;
         let asked = read
             .waiting
             .into_iter()
-            .filter(|waited| persons(&waited.request))
+            .filter(|waited| persons(&waited.request, driven))
             .collect::<Vec<_>>();
         if asked.is_empty() {
             continue;
@@ -596,18 +603,24 @@ fn said(round: &RunRound) -> Option<String> {
 }
 
 /// Whether a request is the person's to answer: an approval, a question, a
-/// purchase, or a claimed call's acknowledgement.
-const fn persons(request: &ResolutionRequest) -> bool {
-    matches!(
-        request,
+/// purchase, or a claimed call's acknowledgement once nothing drives its
+/// run. While a driver holds the run, its claimed step is being worked (a
+/// purchase reading its seller, a call in flight), as a loop's own view says
+/// of a run a driver holds, and its retry stands only if the driver stops
+/// with it unsettled.
+const fn persons(request: &ResolutionRequest, driven: bool) -> bool {
+    match request {
         ResolutionRequest::Input { .. }
-            | ResolutionRequest::Approval { .. }
-            | ResolutionRequest::Purchase { .. }
-            | ResolutionRequest::Retry {
-                retry_after_seconds: 0,
-                ..
-            }
-    )
+        | ResolutionRequest::Approval { .. }
+        | ResolutionRequest::Purchase { .. } => true,
+        ResolutionRequest::Retry {
+            retry_after_seconds: 0,
+            ..
+        } => !driven,
+        ResolutionRequest::Retry { .. }
+        | ResolutionRequest::Turn { .. }
+        | ResolutionRequest::Wait { .. } => false,
+    }
 }
 
 fn count(n: usize) -> u32 {
