@@ -12841,6 +12841,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "package_digest": {
+            "description": "The execution package digest of the package as runx loads it now, which a run of it records as its own. A standalone run names it, so it runs only the package the person chose.",
             "minLength": 1,
             "type": "string"
           },
@@ -13092,6 +13093,7 @@ export const runxSchemaArtifacts = {
         "properties": {
           "input_schema": {
             "additionalProperties": {},
+            "description": "The JSON Schema a run's inputs are checked against: every input as a field, which are required, the constraints across them, and no other field. `inputs` lists each one alone.",
             "type": "object"
           },
           "inputs": {
@@ -18929,6 +18931,7 @@ export const runxSchemaArtifacts = {
       },
       "result_too_large": {
         "const": true,
+        "description": "The result was recorded at seal but is larger than the view carries, so `result` is absent.",
         "type": "boolean"
       },
       "run": {

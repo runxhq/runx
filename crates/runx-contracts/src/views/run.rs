@@ -29,6 +29,8 @@ pub struct RunView {
     /// The exact public result recorded at seal, when it fits the view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<crate::JsonValue>,
+    /// The result was recorded at seal but is larger than the view carries,
+    /// so `result` is absent.
     #[serde(default, skip_serializing_if = "crate::schema::is_default")]
     pub result_too_large: bool,
     /// Every request it waits on, in full.

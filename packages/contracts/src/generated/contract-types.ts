@@ -3939,6 +3939,7 @@ export type RunViewContract = {
   readonly line?: string;
   /** The exact public result recorded at seal, when it fits the view. */
   readonly result?: unknown;
+  /** The result was recorded at seal but is larger than the view carries, so `result` is absent. */
   readonly result_too_large?: true;
   readonly run: RunReadSummaryContract;
   readonly schema: RunViewSchemaContract;
@@ -4246,6 +4247,7 @@ export type SkillContract = {
   readonly name: string;
   /** Who it is: `runx/<name>` for one runx bundles, `<publisher>/<name>` for one a registry signed, `project:<name>` for a workspace's own. */
   readonly package: string;
+  /** The execution package digest of the package as runx loads it now, which a run of it records as its own. A standalone run names it, so it runs only the package the person chose. */
   readonly package_digest: string;
   /** The loop it ships to start from, when it ships one. */
   readonly template?: LoopTemplateContract;
@@ -4419,6 +4421,7 @@ export type SkillManualContract = {
 
 /** One method of a skill, and what a run of it can do, its child skills' calls included. */
 export type SkillMethodContract = {
+  /** The JSON Schema a run's inputs are checked against: every input as a field, which are required, the constraints across them, and no other field. `inputs` lists each one alone. */
   readonly input_schema: {
     readonly [key: string]: unknown;
   };

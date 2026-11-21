@@ -41,6 +41,7 @@
     },
     "result_too_large": {
       "const": true,
+      "description": "The result was recorded at seal but is larger than the view carries, so `result` is absent.",
       "type": "boolean"
     },
     "run": {

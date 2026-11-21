@@ -64,6 +64,9 @@ pub struct Skill {
     /// The loop it ships to start from, when it ships one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<LoopTemplate>,
+    /// The execution package digest of the package as runx loads it now,
+    /// which a run of it records as its own. A standalone run names it, so
+    /// it runs only the package the person chose.
     pub package_digest: NonEmptyString,
     /// The method a bare skill reference selects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +87,9 @@ pub struct SkillMethod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     pub inputs: Vec<MethodInput>,
+    /// The JSON Schema a run's inputs are checked against: every input as a
+    /// field, which are required, the constraints across them, and no other
+    /// field. `inputs` lists each one alone.
     pub input_schema: crate::JsonObject,
     /// Output names declared by the method's own steps.
     pub step_outputs: Vec<NonEmptyString>,
