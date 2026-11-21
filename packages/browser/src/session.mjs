@@ -172,29 +172,33 @@ export async function browserSession(context, policy, existingTab) {
 
   async function act(input, view) {
     const target = await control(input, view);
-    revision++;
-    staged = undefined;
+    let perform;
     if (input.action === "follow") {
       const href = await target.evaluate(el => el instanceof HTMLAnchorElement ? el.href : null);
       requireThat(href, "Follow needs a rendered link.");
-      await navigate(page, href);
+      perform = () => navigate(page, href);
     } else if (input.action === "click") {
       const submits = await target.evaluate(el => Boolean(el.form && el.type === "submit"));
       requireThat(!submits, "Prepare the form before asking runx to submit it.");
-      await target.click();
+      perform = () => target.click();
     } else if (input.action === "fill") {
       requireThat(typeof input.value === "string", "Fill needs a value.");
       const secret = await target.evaluate(el => ["password", "file"].includes(el.type));
       requireThat(!secret, "This field needs the person's input.");
-      await target.fill(input.value);
+      perform = () => target.fill(input.value);
     } else if (input.action === "select") {
       requireThat(typeof input.value === "string", "Select needs an option label.");
-      await target.selectOption({ label: input.value });
+      perform = () => target.selectOption({ label: input.value });
     } else if (input.action === "scroll") {
-      await target.scrollIntoViewIfNeeded();
+      perform = () => target.scrollIntoViewIfNeeded();
     } else {
       requireThat(false, "Unknown browser action.");
     }
+    // A rejected request leaves the observation intact. Once dispatched, an
+    // action may change the page even if its acknowledgement is lost.
+    revision++;
+    staged = undefined;
+    await perform();
     return publicView(await observe());
   }
 

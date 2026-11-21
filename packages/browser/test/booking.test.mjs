@@ -121,10 +121,13 @@ test("changing the visible terms or destination invalidates the exact proposal",
 });
 
 test("exploration clicks cannot submit or fetch an unreviewed effect route", async t => {
-  const { action, selected, call } = await visit(t);
+  const { action, selected, call, approved } = await visit(t);
   await assert.rejects(action(selected, '"Book"', "click"), /Prepare/);
-  const fresh = await action(await call("page.read"), '"Explore nearby times"', "click");
+  assert.equal((await call("page.read")).snapshot, selected.snapshot);
+  const fresh = await action(selected, '"Explore nearby times"', "click");
   assert.match(fresh.page, /Nearby times/);
+  assert.notEqual(fresh.snapshot, selected.snapshot);
+  await assert.rejects(call("page.release", approved), /changed/);
   assert.equal(records.size, 0);
   assert.equal(forged, 0);
 });
