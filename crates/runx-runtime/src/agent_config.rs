@@ -149,7 +149,7 @@ pub fn load_drive_config(
     }) {
         Some(value) => ModelDialect::parse(value).ok_or(ConfigError::InvalidAgentSetting {
             key: "agent.dialect",
-            message: "expected chat_completions, anthropic_messages or openai_responses",
+            message: ModelDialect::EXPECTED,
         })?,
         None => profile
             .map(|profile| profile.dialect)
@@ -248,7 +248,7 @@ pub fn load_drive_config(
             }
         }
         DriveAuthMode::LocalNone => {
-            if dialect != ModelDialect::ChatCompletions || !api_key.is_empty() {
+            if !dialect.is_chat_completions() || !api_key.is_empty() {
                 return Err(ConfigError::InvalidAgentSetting {
                     key: "agent.auth_mode",
                     message: "local_none requires the chat_completions dialect and no API key",

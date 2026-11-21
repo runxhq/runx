@@ -196,6 +196,7 @@ fn parse_reply(body: &str, ask: &ModelAsk) -> Result<ModelReply, RuntimeError> {
         });
     }
     Ok(ModelReply {
+        schema_response: false,
         replay: Some(WireValue::Array(content.clone())),
         tool_uses: uses,
         text: joined("text", "text"),

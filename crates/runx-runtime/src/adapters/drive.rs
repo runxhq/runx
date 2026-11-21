@@ -662,9 +662,10 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
             })?;
             Box::new(OpenAiResponsesCaller::new(transport, endpoint, key, model))
         }
-        ModelDialect::ChatCompletions => Box::new(
+        ModelDialect::ChatCompletions | ModelDialect::ChatCompletionsSchema => Box::new(
             ChatCompletionsCaller::new(transport, endpoint, config.api_key.clone(), model)
-                .thinking(config.thinking),
+                .thinking(config.thinking)
+                .structured_final(config.dialect == ModelDialect::ChatCompletionsSchema),
         ),
     })
 }
@@ -724,7 +725,7 @@ fn build_prompt(
     let instructions = format!(
         "Work the task the run context names, as one step of a method that is already \
          running.{reading}\n\n{}{manuals}\n\nEach tool call is admitted and recorded \
-         by runx. End with {TURN_COMPLETE_TOOL}, or use {TURN_FORWARD_TOOL} when offered to return an exact call result.",
+         by runx. When tools are offered, {TURN_COMPLETE_TOOL} submits the answer and {TURN_FORWARD_TOOL} returns an exact call result when available.",
         envelope.instructions
     );
     let purpose = envelope

@@ -121,7 +121,7 @@ fn served(env: &BTreeMap<String, String>, cwd: &Path) -> Result<Option<Served>, 
             drive.endpoint_url
         ));
     }
-    if drive.dialect != runx_runtime::ModelDialect::ChatCompletions {
+    if !drive.dialect.is_chat_completions() {
         return Err("agent.serve keeps up only a chat completions model".to_owned());
     }
     Ok(Some(Served {

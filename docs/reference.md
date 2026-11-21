@@ -588,12 +588,19 @@ inputs keep their existing local behavior. `anthropic`, `openai` and `gemini`
 are built-in providers, each reading its own key variable when `agent.secret`
 is unset; `openai` speaks OpenAI's Responses API. runx names no model of its
 own: every provider sets `agent.model`, and a managed run refuses without one.
-Any other provider sets `agent.dialect` (`chat_completions`,
+Any other provider sets `agent.dialect` (`chat_completions`, `chat_completions_schema`,
 `anthropic_messages` or `openai_responses`) and `agent.endpoint_url` too, and
 reads only `agent.secret` or `RUNX_AGENT_API_KEY`; a local OpenAI-compatible
 server is such a provider, speaking `chat_completions`. A provider's refusal
 reaches the receipt as its status and its own error message, never its raw
 body or the key.
+
+For a chat completions server that supports JSON Schema responses, such as local
+Ollama, set `agent.dialect` to `chat_completions_schema`. A turn that can only
+submit its final answer receives its declared output schema as the response
+format. Turns with actions, reads, or a choice of completion still use tools.
+The run records the response as model text and validates it before settling
+the turn. With this dialect, `agent.thinking=off` sends `reasoning_effort: none`.
 
 runx offers a driven turn's declared result fields as the arguments to
 `turn_complete`. Once a call has a completed result, `turn_forward` can

@@ -164,6 +164,9 @@ pub struct CallUsage {
 /// it, and what the model wrote and the provider says of it.
 #[derive(Clone, Debug, Default)]
 pub struct ModelReply {
+    /// Only an adapter that explicitly requested a JSON schema may set this.
+    /// Its text is a proposed final value and authorizes no tool execution.
+    pub schema_response: bool,
     /// The original provider response content, opaque to the loop. Its
     /// adapter restores it alongside the calls, without losing continuation
     /// data or reconstructing source strings from parsed arguments.
@@ -648,7 +651,7 @@ where
             (model_calls, usage),
             meter,
         )?;
-        if !reply.tool_uses.is_empty() {
+        if reply.schema_response || !reply.tool_uses.is_empty() {
             return Ok(reply);
         }
     }
@@ -811,8 +814,8 @@ where
     T: ToolExecutor + ?Sized,
 {
     let mut instructions = format!(
-        "{CONTEXT_POLICY}\n\nYou have at most {} rounds. The final round is reserved for {}. Make any calls needed for the answer before then.",
-        config.max_rounds, config.final_result_tool,
+        "{CONTEXT_POLICY}\n\nYou have at most {} rounds. Submit the answer in the form offered. Make any calls needed for it before the final round.",
+        config.max_rounds,
     );
     transcript.retain(|turn| match turn {
         AgentTurn::System(guidance) => {
@@ -838,10 +841,9 @@ where
         let offered = if round == config.max_rounds {
             let final_tools = current_tools.filtered(|name| is_completion(config, executor, name));
             if round > 1 {
-                transcript.push(AgentTurn::User(format!(
-                    "The tool results above are the evidence for your answer. Your work round is over. Submit the final answer now through {}. If the evidence is incomplete, give the best answer its limits support.",
-                    config.final_result_tool
-                )));
+                transcript.push(AgentTurn::User(
+                    "Your work round is over. Submit the final answer using the available evidence. If it is incomplete, give the best answer its limits support.".to_owned(),
+                ));
             }
             final_tools
         } else {
@@ -953,6 +955,54 @@ where
                 ));
             }
         };
+        if reply.schema_response {
+            let mixed = !reply.tool_uses.is_empty();
+            let submitted = reply
+                .text
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<JsonValue>(text).ok())
+                .filter(|value| matches!(value, JsonValue::Object(_)));
+            transcript.push(AgentTurn::Assistant(reply));
+            if mixed || ask.required_tool.as_ref() != Some(&config.final_result_tool) {
+                return Err(AgentLoopFailure::new(
+                    AgentLoopFailureReason::ProviderFailed,
+                    "its provider returned a schema response outside a final-only turn",
+                    telemetry(
+                        round,
+                        model_calls,
+                        usage,
+                        tool_calls,
+                        tools,
+                        tool_executions,
+                    ),
+                ));
+            }
+            let checked = submitted
+                .ok_or_else(|| "Submit one JSON object matching the response schema.".to_owned())
+                .and_then(|value| {
+                    check_completion(config, executor, &config.final_result_tool, &value)
+                        .map_err(|rejection| rejection.message)
+                });
+            match checked {
+                Ok(value) => {
+                    return Ok(AgentLoopEnd {
+                        answer: Some(value),
+                        telemetry: telemetry(
+                            round,
+                            model_calls,
+                            usage,
+                            tool_calls,
+                            tools,
+                            tool_executions,
+                        ),
+                    });
+                }
+                Err(reason) => {
+                    transcript.push(AgentTurn::User(reason));
+                    continue;
+                }
+            }
+        }
         let uses = reply.tool_uses.clone();
         let mut round_ids = BTreeSet::new();
         // A call the provider's protocol can't be answered on, with no id, an
@@ -1017,41 +1067,24 @@ where
         let mut guidance = Vec::new();
         for (use_, admitted_name) in uses.iter().zip(admitted_names) {
             if is_completion(config, executor, &use_.name) {
-                let value = match executor.complete(&use_.name, &use_.input) {
+                let value = match check_completion(config, executor, &use_.name, &use_.input) {
                     Ok(value) => value,
-                    Err(reason) => {
+                    Err(rejection) => {
                         tool_executions.push(AgentToolExecutionTrace {
                             tool: use_.name.clone(),
                             status: "failure".to_owned(),
                             receipt_id: None,
-                            resolution_kind: Some("completion_source_refused".to_owned()),
-                            rule: None,
+                            resolution_kind: Some(rejection.kind.to_owned()),
+                            rule: rejection.rule,
                         });
                         results.push(AgentToolResult {
                             tool_use_id: use_.id.clone(),
-                            content: reason,
+                            content: rejection.message,
                             is_error: true,
                         });
                         continue;
                     }
                 };
-                if let Err(error) = validate_final_result(config, &value) {
-                    tool_executions.push(AgentToolExecutionTrace {
-                        tool: use_.name.clone(),
-                        status: "failure".to_owned(),
-                        receipt_id: None,
-                        resolution_kind: Some("output_contract_failed".to_owned()),
-                        rule: error.rule().map(str::to_owned),
-                    });
-                    results.push(AgentToolResult {
-                        tool_use_id: use_.id.clone(),
-                        content: format!(
-                            "Final result does not match the declared output contract at {error}."
-                        ),
-                        is_error: true,
-                    });
-                    continue;
-                }
                 return Ok(AgentLoopEnd {
                     answer: Some(value),
                     telemetry: telemetry(
@@ -1252,6 +1285,34 @@ fn admit_batch<T: ToolExecutor + ?Sized>(
         ),
         unrecognized: true,
     })
+}
+
+struct CompletionRejection {
+    kind: &'static str,
+    rule: Option<String>,
+    message: String,
+}
+
+/// Resolve the submitted value and apply the same contract in either wire format.
+fn check_completion<T: ToolExecutor + ?Sized>(
+    config: &AgentLoopConfig,
+    executor: &mut T,
+    name: &str,
+    input: &JsonValue,
+) -> Result<JsonValue, CompletionRejection> {
+    let value = executor
+        .complete(name, input)
+        .map_err(|message| CompletionRejection {
+            kind: "completion_source_refused",
+            rule: None,
+            message,
+        })?;
+    validate_final_result(config, &value).map_err(|error| CompletionRejection {
+        kind: "output_contract_failed",
+        rule: error.rule().map(str::to_owned),
+        message: format!("Final result does not match the declared output contract at {error}."),
+    })?;
+    Ok(value)
 }
 
 fn validate_final_result(

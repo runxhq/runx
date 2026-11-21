@@ -84,6 +84,83 @@ fn finish_server(
 }
 
 #[test]
+fn a_schema_response_repairs_an_invalid_answer_without_recording_a_tool_call()
+-> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        let response = |content: &str| json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":content}}]});
+        serve_responses(
+            listener,
+            [
+                response(r#"{"answer":"bad"}"#),
+                response(r#"{"answer":"ready"}"#),
+            ],
+        )
+    });
+    let schema: JsonValue = serde_json::from_value(
+        json!({"type":"object","additionalProperties":false,"properties":{"answer":{"enum":["ready"]}},"required":["answer"]}),
+    )?;
+    let tools = AgentToolNameMap::new(vec![AgentToolDefinition {
+        name: "turn_complete".into(),
+        description: "Submit the answer".into(),
+        input_schema: schema.clone(),
+    }])?;
+    let model = ChatCompletionsCaller::new(
+        ReqwestHttpTransport::for_exact_loopback_agent(&endpoint)?,
+        endpoint,
+        None,
+        "fixture".into(),
+    )
+    .structured_final(true);
+    let config = AgentLoopConfig {
+        model: "fixture".into(),
+        pricing: None,
+        max_rounds: 2,
+        limits: Default::default(),
+        wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
+        max_empty_turn_resamples: 0,
+        prompt: Default::default(),
+        final_result_tool: "turn_complete".into(),
+        final_result_output: None,
+        final_result_schema: Some(schema.clone()),
+    };
+    let mut executor = ReadExecutor(Cell::new(0), tools);
+    let result = run_agent_loop(
+        &config,
+        &model,
+        &mut executor,
+        vec![AgentTurn::User("answer".into())],
+    )
+    .map_err(|error| error.to_string())?;
+    assert_eq!(
+        serde_json::to_value(result.answer)?,
+        json!({"answer":"ready"})
+    );
+    assert_eq!(result.telemetry.model_calls, Some(2));
+    assert_eq!(executor.0.get(), 0);
+    let requests = finish_server(server)?;
+    for request in &requests {
+        assert!(request.get("tools").is_none());
+        assert_eq!(
+            request["response_format"]["json_schema"]["schema"],
+            serde_json::to_value(&schema)?
+        );
+    }
+    assert!(
+        requests[1]["messages"]
+            .as_array()
+            .ok_or("messages")?
+            .iter()
+            .any(|m| m["role"] == "user"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("$.answer")))
+    );
+    Ok(())
+}
+
+#[test]
 fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
 -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;

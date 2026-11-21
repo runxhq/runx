@@ -19,6 +19,7 @@ pub struct ChatCompletionsCaller<T> {
     api_key: Option<SecretString>,
     model: String,
     thinking: crate::config::DriveThinking,
+    structured_final: bool,
 }
 
 impl<T> ChatCompletionsCaller<T> {
@@ -34,6 +35,7 @@ impl<T> ChatCompletionsCaller<T> {
             api_key,
             model,
             thinking: crate::config::DriveThinking::Default,
+            structured_final: false,
         }
     }
 
@@ -41,6 +43,12 @@ impl<T> ChatCompletionsCaller<T> {
     #[must_use]
     pub fn thinking(mut self, thinking: crate::config::DriveThinking) -> Self {
         self.thinking = thinking;
+        self
+    }
+
+    #[must_use]
+    pub fn structured_final(mut self, enabled: bool) -> Self {
+        self.structured_final = enabled;
         self
     }
 
@@ -127,8 +135,10 @@ impl<T> ChatCompletionsCaller<T> {
             .filter(|choices| choices.len() == 1)
             .ok_or_else(|| provider_failed("openai-compatible response must contain one choice"))?;
         let choice = &choices[0];
-        if choice.get("finish_reason").and_then(WireValue::as_str) == Some("length") {
-            return Err(reply_cut(ask, usage));
+        match choice.get("finish_reason").and_then(WireValue::as_str) {
+            Some("length") => return Err(reply_cut(ask, usage)),
+            Some("content_filter") => return Err(provider_failed("chat completion was filtered")),
+            _ => {}
         }
         let message = choice
             .get("message")
@@ -213,23 +223,37 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
         transcript: &[AgentTurn],
         ask: &ModelAsk,
     ) -> Result<ModelReply, RuntimeError> {
-        let mut body = json!({
-            "model":self.model,
-            "messages":self.messages_json(transcript),
-            "tools":Self::tools_json(tools),
-            "tool_choice":ask.required_tool.as_deref().map_or(json!("auto"), |name| {
-                json!({"type":"function","function":{"name":wire_tool_name(name)}})
-            }),
-            // The current name; OpenAI's newer models refuse `max_tokens`.
-            "max_completion_tokens":ask.output_tokens,
-        });
-        if self.thinking == crate::config::DriveThinking::Off
-            && let Some(body) = body.as_object_mut()
-        {
-            body.insert(
-                "chat_template_kwargs".to_owned(),
-                json!({"enable_thinking": false}),
-            );
+        let mut messages = self.messages_json(transcript);
+        let final_schema = match tools.definitions() {
+            [tool] if self.structured_final && ask.required_tool.as_ref() == Some(&tool.name) => {
+                Some(tool)
+            }
+            _ => None,
+        };
+        let mut body = if let Some(tool) = final_schema {
+            messages.push(json!({"role": "user", "content": "Submit the result as a JSON object matching the response schema."}));
+            json!({
+                "response_format": {"type":"json_schema","json_schema":{
+                    "name": wire_tool_name(&tool.name), "strict":true, "schema": tool.input_schema,
+                }},
+            })
+        } else {
+            json!({
+                "tools": Self::tools_json(tools),
+                "tool_choice": ask.required_tool.as_deref().map_or(json!("auto"), |name| {
+                    json!({"type":"function","function":{"name":wire_tool_name(name)}})
+                }),
+            })
+        };
+        body["model"] = json!(self.model);
+        body["messages"] = json!(messages);
+        body["max_completion_tokens"] = json!(ask.output_tokens);
+        if self.thinking == crate::config::DriveThinking::Off {
+            if self.structured_final {
+                body["reasoning_effort"] = json!("none");
+            } else {
+                body["chat_template_kwargs"] = json!({"enable_thinking": false});
+            }
         }
         let body = serde_json::to_string(&body)
             .map_err(|error| RuntimeError::json("serializing openai-compatible request", error))?;
@@ -257,7 +281,22 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
                 self.api_key.as_ref().map(SecretString::expose),
             ));
         }
-        Self::parse_reply(tools, &response.body, ask)
+        let mut reply = Self::parse_reply(tools, &response.body, ask)?;
+        if final_schema.is_some() {
+            if !reply.tool_uses.is_empty()
+                || reply
+                    .replay
+                    .as_ref()
+                    .and_then(|value| value.get("refusal"))
+                    .is_some_and(|v| !v.is_null())
+            {
+                return Err(provider_failed(
+                    "the schema response was refused or contained a tool call",
+                ));
+            }
+            reply.schema_response = true;
+        }
+        Ok(reply)
     }
 }
 

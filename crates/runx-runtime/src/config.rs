@@ -321,20 +321,29 @@ impl DriveSetting {
 pub enum ModelDialect {
     /// The chat completions format most providers and local servers speak.
     ChatCompletions,
+    /// Chat completions with a schema-constrained text response on final-only turns.
+    ChatCompletionsSchema,
     AnthropicMessages,
     /// OpenAI's Responses API, which its current models take tools through.
     OpenAiResponses,
 }
 
 impl ModelDialect {
+    pub(crate) const EXPECTED: &'static str = "expected chat_completions, chat_completions_schema, anthropic_messages or openai_responses";
+
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
             "chat_completions" => Some(Self::ChatCompletions),
+            "chat_completions_schema" => Some(Self::ChatCompletionsSchema),
             "anthropic_messages" => Some(Self::AnthropicMessages),
             "openai_responses" => Some(Self::OpenAiResponses),
             _ => None,
         }
+    }
+
+    pub const fn is_chat_completions(self) -> bool {
+        matches!(self, Self::ChatCompletions | Self::ChatCompletionsSchema)
     }
 
     /// Its name, as config writes it.
@@ -342,6 +351,7 @@ impl ModelDialect {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ChatCompletions => "chat_completions",
+            Self::ChatCompletionsSchema => "chat_completions_schema",
             Self::AnthropicMessages => "anthropic_messages",
             Self::OpenAiResponses => "openai_responses",
         }
@@ -610,7 +620,7 @@ pub fn update_runx_config_value(
         ConfigKey::AgentDialect => {
             ModelDialect::parse(value).ok_or(ConfigError::InvalidAgentSetting {
                 key: "agent.dialect",
-                message: "expected chat_completions, anthropic_messages or openai_responses",
+                message: ModelDialect::EXPECTED,
             })?;
             let mut agent = config.agent.unwrap_or_default();
             agent.dialect = Some(value.trim().to_owned());
