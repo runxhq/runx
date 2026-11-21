@@ -3785,8 +3785,10 @@ where
             reuse_identity: None,
             retried: false,
         };
+        // Through the ledger's one admission, so a host's call stops where any
+        // call does in a crash test.
         self.ledger
-            .admit_made(&mut AnsweringHost::new(host, None), made)
+            .admit_at(&mut AnsweringHost::new(host, None), made)
     }
 
     fn execute(
