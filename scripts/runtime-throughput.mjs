@@ -609,14 +609,13 @@ methods:
       ...nativeCliProbe(),
       args: [
         "skill",
-        "skills/cli-file-input-performance",
-        "digest",
+        "./skills/cli-file-input-performance#digest",
         "--inputs",
         "input.json",
         "--json",
       ],
       cwd: root,
-      env: { RUNX_CWD: root },
+      env: { RUNX_CWD: root, RUNX_HOME: path.join(root, "home") },
     };
     return measureRequests(probe, options);
   } finally {
