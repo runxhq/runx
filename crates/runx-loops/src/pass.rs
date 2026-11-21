@@ -631,7 +631,7 @@ impl Loops {
                     &live.revision,
                     &file,
                     &result,
-                    now,
+                    ended,
                 )?;
                 // Each loop it wakes, before its settlement is recorded: a
                 // wake's identity is the run's, so a settlement tried again
@@ -721,6 +721,7 @@ impl Loops {
             // waits for came, a model's turn waits, or the process driving it
             // died.
             let mut judged = self.judge(&person.run)?;
+            let mut ended = now;
             if let Judged::Open(waiting) = &judged
                 && self.drives_on(waiting, now)
             {
@@ -730,7 +731,9 @@ impl Loops {
                         method: person.method.clone(),
                     })
                     .map_err(LoopError::Runtime)?;
+                let began = std::time::Instant::now();
                 self.drive_on(&person.run, &bound, waiting)?;
+                ended += since(began);
                 judged = self.judge(&person.run)?;
             }
             if let Judged::Open(Waiting::Until(at)) = &judged {
@@ -753,7 +756,7 @@ impl Loops {
                     &person.revision,
                     &file,
                     &result,
-                    now,
+                    ended,
                 )?;
                 for (target, wake) in &proposals.wakes {
                     self.put(target, wake)?;
@@ -765,7 +768,7 @@ impl Loops {
                     changed: proposals.changed,
                     spent_micro_usd: spent,
                     retry_at: None,
-                    at: stamp(now),
+                    at: stamp(ended),
                 }];
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
