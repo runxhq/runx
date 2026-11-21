@@ -19,7 +19,7 @@ pub fn persist_json_artifact(
     labels: ArtifactLabels,
 ) -> Result<Artifact, String> {
     let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    persist_json_bytes(artifacts, run_id, kind, label, bytes, labels)
+    persist_json_bytes(artifacts, run_id, kind, label, &bytes, labels)
 }
 
 /// A project artifact whose bytes are `value`'s canonical JSON
@@ -33,7 +33,7 @@ pub(crate) fn persist_canonical_json_artifact(
     labels: ArtifactLabels,
 ) -> Result<Artifact, String> {
     let bytes = runx_contracts::to_canonical_bytes(value).map_err(|error| error.to_string())?;
-    persist_json_bytes(artifacts, run_id, kind, label, bytes, labels)
+    persist_json_bytes(artifacts, run_id, kind, label, &bytes, labels)
 }
 
 pub(crate) fn persist_json_bytes(
@@ -41,10 +41,10 @@ pub(crate) fn persist_json_bytes(
     run_id: &str,
     kind: &str,
     label: &str,
-    bytes: Vec<u8>,
+    bytes: &[u8],
     labels: ArtifactLabels,
 ) -> Result<Artifact, String> {
-    let digest = Digest::of(&bytes);
+    let digest = Digest::of(bytes);
     let digest_label = digest
         .as_str()
         .strip_prefix("sha256:")
@@ -78,18 +78,17 @@ pub(crate) fn persist_json_bytes(
                 return Err("existing project artifact differs from its content address".to_owned());
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::receipts::store::write_atomic(
+                &directory,
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or("artifact filename is invalid")?,
+                bytes,
+            )
+            .map_err(|error| error.to_string())?;
+        }
         Err(error) => return Err(format!("checking {}: {error}", path.display())),
-    }
-    if !path.exists() {
-        crate::receipts::store::write_atomic(
-            &directory,
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("artifact filename is invalid")?,
-            &bytes,
-        )
-        .map_err(|error| error.to_string())?;
     }
     restrict_artifact_file(&path)?;
     Ok(Artifact {

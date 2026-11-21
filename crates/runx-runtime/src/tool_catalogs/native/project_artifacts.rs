@@ -77,7 +77,7 @@ fn store(invocation: &NativeInvocation<'_, StoreInput>) -> Result<Artifact, Runt
         &call.run_id,
         "values",
         "value",
-        bytes,
+        &bytes,
         labels,
     )
     .map_err(|error| invalid_input(TOOL, error))

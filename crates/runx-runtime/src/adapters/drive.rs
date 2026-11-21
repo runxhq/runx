@@ -23,7 +23,7 @@ use super::agent::DriveError;
 use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
-    AgentLoopConfig, AgentTurn, ModelCaller, ModelMeterError, ModelReply, PromptParts,
+    AgentLoopConfig, AgentTurn, CallUsage, ModelCaller, ModelMeterError, ModelReply, PromptParts,
     ToolExecutor, ToolOutcome, Waiter, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
@@ -130,8 +130,9 @@ impl Drive {
         }
         // What its model already said in this turn, which this pass takes
         // again in place of asking it, so it goes on from there.
-        let replaying = turn
-            .model_replies()?
+        let history = turn.model_history()?;
+        let replaying = history
+            .replies
             .into_iter()
             .map(JsonValue::deserialize_into::<ModelReply>)
             .collect::<Result<VecDeque<_>, _>>()
@@ -189,6 +190,7 @@ impl Drive {
             inline_current,
             given,
             replaying,
+            prior_model_usage: (history.calls, history.usage),
         };
         calls.refresh(&recorded_calls)?;
         drop(recorded_calls);
@@ -261,6 +263,7 @@ struct TurnCalls<'a> {
     inline_current: BTreeSet<usize>,
     /// The replies its model already gave in this turn, not yet taken again.
     replaying: VecDeque<ModelReply>,
+    prior_model_usage: (u64, Option<CallUsage>),
 }
 
 impl TurnCalls<'_> {
@@ -355,12 +358,16 @@ impl ToolExecutor for TurnCalls<'_> {
             .transpose()
             .map_err(|_| ModelMeterError::NotRecorded)?;
         self.turn
-            .record_model_call(&call, reply.as_deref())
+            .record_model_call(call, reply.as_deref())
             .map_err(|_| ModelMeterError::NotRecorded)
     }
 
     fn replayed(&mut self) -> Option<ModelReply> {
         self.replaying.pop_front()
+    }
+
+    fn prior_model_usage(&self) -> (u64, Option<CallUsage>) {
+        self.prior_model_usage
     }
 
     fn forward_tool(&self) -> Option<&str> {

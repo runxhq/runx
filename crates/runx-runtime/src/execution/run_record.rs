@@ -34,8 +34,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub use runx_contracts::RunState;
 use runx_contracts::javascript_worker::ScriptContext;
 use runx_contracts::{
-    CallAct, CallTarget, ContextEntry, JsonObject, JsonValue, Receipt, ResolutionRequest,
-    RunCallOutput, RunDriver, RunListEntry, RunOutcome, StandingApproval, UnreadableRun,
+    CallAct, CallTarget, ContextEntry, JsonObject, JsonValue, ModelCallUsage, Receipt,
+    ResolutionRequest, RunCallOutput, RunDriver, RunListEntry, RunOutcome, StandingApproval,
+    UnreadableRun,
 };
 use runx_core::state_machine::StepAdmissionWitness;
 use serde::{Deserialize, Serialize};
@@ -1057,11 +1058,42 @@ struct KeptCalls {
     clock: BTreeMap<u32, i64>,
     /// The place the step's next call event takes among its call events.
     order: u64,
-    /// How many calls runx's driver made to its model in the step's turn.
-    model_calls: u64,
-    /// The reply of each of those calls that replied, in order, as the
-    /// driver acted on them: none where the runx that recorded it kept none.
-    replies: Vec<Option<runx_contracts::Artifact>>,
+    model: ModelHistory<Option<runx_contracts::Artifact>>,
+}
+
+/// Add another model call's usage. If either count is unknown, the total is unknown.
+pub(crate) fn joined_model_usage(
+    sum: Option<ModelCallUsage>,
+    call: Option<ModelCallUsage>,
+) -> Option<ModelCallUsage> {
+    sum.zip(call).map(|(sum, call)| ModelCallUsage {
+        input_tokens: sum.input_tokens.saturating_add(call.input_tokens),
+        output_tokens: sum.output_tokens.saturating_add(call.output_tokens),
+        cached_input_tokens: sum
+            .cached_input_tokens
+            .saturating_add(call.cached_input_tokens),
+    })
+}
+
+/// The model calls already recorded for one attempt of a driven turn.
+#[derive(Clone)]
+pub struct ModelHistory<R> {
+    /// The number of model requests, including replies that were cut or failed.
+    pub calls: u64,
+    /// Tokens reported by every call, absent once a call reports none.
+    pub usage: Option<ModelCallUsage>,
+    /// One entry per reply, in the order the driver acted on them.
+    pub replies: Vec<R>,
+}
+
+impl<R> Default for ModelHistory<R> {
+    fn default() -> Self {
+        Self {
+            calls: 0,
+            usage: Some(ModelCallUsage::default()),
+            replies: Vec::new(),
+        }
+    }
 }
 
 impl KeptCalls {
@@ -1092,9 +1124,12 @@ impl KeptCalls {
                 // A model call takes no call's place: the turn's calls are
                 // what it ordered.
                 RunEvent::ModelCall(called) => {
-                    self.model_calls += 1;
+                    self.model.usage = joined_model_usage(self.model.usage, called.call.usage);
+                    self.model.calls += 1;
                     if called.call.outcome == runx_contracts::ModelCallOutcome::Replied {
-                        self.replies.push(called.call.reply.map(|reply| *reply));
+                        self.model
+                            .replies
+                            .push(called.call.reply.map(|reply| *reply));
                     }
                 }
                 _ => {
@@ -1616,19 +1651,17 @@ impl RunLog {
     /// How many calls runx's driver has made to its model in the turn
     /// `step_id`'s `attempt` holds, as the step's calls stream records them.
     pub(crate) fn model_calls(&self, step_id: &str, attempt: u32) -> Result<u64, RunRecordError> {
-        self.kept_calls(step_id, attempt, |calls| calls.model_calls)
+        self.kept_calls(step_id, attempt, |calls| calls.model.calls)
     }
 
-    /// The replies runx's driver's model gave in the turn `step_id`'s
-    /// `attempt` holds, in the order the driver acted on them, one for each
-    /// of its calls that replied: none where the runx that recorded the call
-    /// kept no reply.
-    pub(crate) fn model_replies(
+    /// Count every attempt sent to the model. Keep the replies the driver
+    /// acted on in order, including a missing locator on a legacy reply.
+    pub(crate) fn model_history(
         &self,
         step_id: &str,
         attempt: u32,
-    ) -> Result<Vec<Option<runx_contracts::Artifact>>, RunRecordError> {
-        self.kept_calls(step_id, attempt, |calls| calls.replies.clone())
+    ) -> Result<ModelHistory<Option<runx_contracts::Artifact>>, RunRecordError> {
+        self.kept_calls(step_id, attempt, |calls| calls.model.clone())
     }
 
     /// Reserve what a call to the model can cost against the run's money

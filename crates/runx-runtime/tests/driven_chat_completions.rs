@@ -2917,7 +2917,7 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
     )?;
     let ask = |id: &str, question: &str, prompt: &str, options: [&str; 2]| {
         let arguments = json!({"questions": [{"id": question, "prompt": prompt, "options": options.map(|label| json!({"label": label}))}]});
-        json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id": id, "type":"function","function":{"name":"ask_human","arguments": arguments.to_string()}}]}}]})
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id": id, "type":"function","function":{"name":"ask_human","arguments": arguments.to_string()}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":2}})
     };
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
@@ -2925,9 +2925,10 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
         serve_responses(
             listener,
             [
+                json!({"choices":[{"finish_reason":"length","message":{"content":"cut"}}],"usage":{"prompt_tokens":8,"completion_tokens":4}}),
                 ask("call-day", "day", "Which day?", ["Monday", "Friday"]),
                 ask("call-hour", "hour", "Which hour?", ["09:00", "17:00"]),
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"day\":\"Monday 09:00\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"day\":\"Monday 09:00\"}"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":3}}),
             ],
         )
     });
@@ -3029,7 +3030,19 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
     };
     answer("day", "Monday")?;
     answer("hour", "09:00")?;
-    finish_server(server)?;
+    let sent = finish_server(server)?;
+    let history = serde_json::to_value(runx_runtime::run_record::read_run(&env, cwd, &run, None)?)?;
+    let events = history["events"]
+        .as_array()
+        .ok_or("the run has a history")?;
+    let step = events
+        .iter()
+        .map(|entry| &entry["event"])
+        .find(|event| event["kind"] == "step" && event["step_id"] == "ask")
+        .ok_or("the turn has a recorded step")?;
+    assert_eq!(step["usage"]["model_calls"], sent.len());
+    assert_eq!(step["usage"]["input_tokens"], 40);
+    assert_eq!(step["usage"]["output_tokens"], 11);
 
     let ended = glance()?;
     assert!(ended.waiting.is_empty(), "{ended:?}");

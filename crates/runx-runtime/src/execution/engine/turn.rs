@@ -27,7 +27,8 @@ use runx_parser::{
 };
 
 use super::super::run_record::{
-    Answer, CallOutcome, CallRecord, PendingRequest, RecordedCall, call_step_id, request_digest,
+    Answer, CallOutcome, CallRecord, ModelHistory, PendingRequest, RecordedCall, call_step_id,
+    request_digest,
 };
 use super::super::workflow::{
     LoadedStepSkill, LoadedStepSkillPackage, StepSkillLoadOptions, load_step_skill, step_skill,
@@ -182,14 +183,12 @@ pub trait Turn {
     /// returned, as JSON, when it returned one.
     fn record_model_call(
         &mut self,
-        call: &runx_contracts::ModelCall,
+        call: runx_contracts::ModelCall,
         reply: Option<&[u8]>,
     ) -> Result<(), RuntimeError>;
 
-    /// The replies runx's own driver's model gave in this turn, in the
-    /// order the driver acted on them, as it recorded each, so a later pass
-    /// goes on from them and never asks its model a round again.
-    fn model_replies(&self) -> Result<Vec<JsonValue>, RuntimeError>;
+    /// The model's recorded attempts and the replies the driver acted on.
+    fn model_history(&self) -> Result<ModelHistory<JsonValue>, RuntimeError>;
 }
 
 /// How many times a model call's spend is held or settled again when
@@ -3610,10 +3609,9 @@ where
 
     fn record_model_call(
         &mut self,
-        call: &runx_contracts::ModelCall,
+        mut call: runx_contracts::ModelCall,
         reply: Option<&[u8]>,
     ) -> Result<(), RuntimeError> {
-        let mut call = call.clone();
         call.request = self
             .model_request
             .lock()
@@ -3633,7 +3631,7 @@ where
                     run.run_id(),
                     "model-replies",
                     scope.step_id,
-                    reply.to_vec(),
+                    reply,
                     ArtifactLabels::LOCAL_ONLY,
                 )
                 .map_err(|message| RuntimeError::effect_state("keeping a model reply", message))?,
@@ -3672,12 +3670,17 @@ where
         self.ledger.scope.step_id
     }
 
-    fn model_replies(&self) -> Result<Vec<JsonValue>, RuntimeError> {
+    fn model_history(&self) -> Result<ModelHistory<JsonValue>, RuntimeError> {
         let scope = self.ledger.scope;
         let run = &scope.runtime.options.run;
         let artifacts = run.store().project_dir().join(crate::paths::ARTIFACTS_DIR);
         let replaying = |message: String| RuntimeError::effect_state("replaying a turn", message);
-        run.model_replies(scope.step_id, scope.attempt)?
+        let ModelHistory {
+            calls,
+            usage,
+            replies,
+        } = run.model_history(scope.step_id, scope.attempt)?;
+        let replies = replies
             .into_iter()
             .enumerate()
             .map(|(index, reply)| {
@@ -3691,7 +3694,12 @@ where
                 })?;
                 crate::services::read_json_artifact(&artifacts, &reply).map_err(replaying)
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        Ok(ModelHistory {
+            calls,
+            usage,
+            replies,
+        })
     }
 
     fn model_request_recorder(&self) -> Option<ModelRequestRecorder> {
@@ -3706,7 +3714,7 @@ where
                 run.run_id(),
                 "model-requests",
                 &step,
-                body.to_vec(),
+                body,
                 ArtifactLabels::LOCAL_ONLY,
             )
             .map_err(|message| RuntimeError::effect_state("keeping a model request", message))?;

@@ -33,6 +33,8 @@ use super::agent::{AgentExecutionTelemetry, AgentToolExecutionTrace};
 use super::agent_tool_definitions::AgentToolNameMap;
 use crate::RuntimeError;
 use crate::config::{DriveLimits, Pricing};
+use crate::execution::run_record::joined_model_usage;
+pub use runx_contracts::ModelCallUsage as CallUsage;
 
 pub(crate) const UNRECOGNIZED_MODEL_TOOL: &str = "unrecognized_tool";
 
@@ -146,17 +148,6 @@ pub enum AgentTurn {
     User(String),
     Assistant(ModelReply),
     ToolResults(Vec<AgentToolResult>),
-}
-
-/// What one call to the model reported it used, in the provider's own
-/// counts: every input token it read, from a cache included, and every token
-/// it wrote.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CallUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    /// How many of its input tokens were read from the provider's cache.
-    pub cached_input_tokens: u64,
 }
 
 /// The model's reply to one call: its tool-use requests, named as the
@@ -408,6 +399,12 @@ pub trait ToolExecutor {
     fn replayed(&mut self) -> Option<ModelReply> {
         None
     }
+
+    /// All model attempts recorded before this pass, including cuts and
+    /// failures. Replayed replies are already included in these totals.
+    fn prior_model_usage(&self) -> (u64, Option<CallUsage>) {
+        (0, Some(CallUsage::default()))
+    }
 }
 
 /// Why the loop couldn't call its model, or record a call it made.
@@ -569,11 +566,7 @@ impl Meter<'_> {
                         .collect()
                 })
                 .unwrap_or_default(),
-            usage: usage.map(|usage| runx_contracts::ModelCallUsage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cached_input_tokens: usage.cached_input_tokens,
-            }),
+            usage,
             cost_micro_usd,
             cost_is_most,
             sent: Some(sent),
@@ -669,7 +662,7 @@ fn next_reply_resilient<M, T>(
     transcript: &[AgentTurn],
     (max_resamples, limits, wait): (u32, &DriveLimits, &Waiter),
     ask: &ModelAsk,
-    (model_calls, usage): (&mut u32, &mut Option<CallUsage>),
+    (model_calls, usage): (&mut u64, &mut Option<CallUsage>),
     meter: &Meter<'_>,
 ) -> Result<ModelReply, TurnStop>
 where
@@ -708,7 +701,7 @@ fn answered<M, T>(
     transcript: &[AgentTurn],
     (limits, wait): (&DriveLimits, &Waiter),
     mut ask: ModelAsk,
-    (model_calls, usage): (&mut u32, &mut Option<CallUsage>),
+    (model_calls, usage): (&mut u64, &mut Option<CallUsage>),
     meter: &Meter<'_>,
 ) -> Result<ModelReply, TurnStop>
 where
@@ -717,8 +710,6 @@ where
 {
     use runx_contracts::ModelCallOutcome;
     if let Some(reply) = executor.replayed() {
-        *model_calls = model_calls.saturating_add(1);
-        *usage = joined(*usage, reply.usage);
         return Ok(reply);
     }
     let mut retried = 0_u32;
@@ -739,7 +730,7 @@ where
                     ),
                     Some(&reply),
                 )?;
-                *usage = joined(*usage, reply.usage);
+                *usage = joined_model_usage(*usage, reply.usage);
                 return Ok(reply);
             }
             Err(RuntimeError::ModelUnavailable {
@@ -789,7 +780,7 @@ where
                     ),
                     None,
                 )?;
-                *usage = joined(*usage, used);
+                *usage = joined_model_usage(*usage, used);
                 if output_cap >= limits.max_output_tokens {
                     return Err(TurnStop::Provider(Some(format!(
                         "its reply was cut at {output_cap} tokens, the most agent.max_output_tokens gives it"
@@ -820,21 +811,10 @@ where
     }
 }
 
-/// Usage so far with one more call's, or none once a call reports none.
-fn joined(sum: Option<CallUsage>, call: Option<CallUsage>) -> Option<CallUsage> {
-    sum.zip(call).map(|(sum, call)| CallUsage {
-        input_tokens: sum.input_tokens.saturating_add(call.input_tokens),
-        output_tokens: sum.output_tokens.saturating_add(call.output_tokens),
-        cached_input_tokens: sum
-            .cached_input_tokens
-            .saturating_add(call.cached_input_tokens),
-    })
-}
-
 /// The loop's accounting so far.
 fn telemetry(
     rounds: u32,
-    model_calls: u32,
+    model_calls: u64,
     usage: Option<CallUsage>,
     tool_calls: u32,
     tools: Vec<String>,
@@ -842,7 +822,7 @@ fn telemetry(
 ) -> AgentExecutionTelemetry {
     AgentExecutionTelemetry {
         rounds: Some(u64::from(rounds)),
-        model_calls: Some(u64::from(model_calls)),
+        model_calls: Some(model_calls),
         input_tokens: usage.map(|usage| usage.input_tokens),
         output_tokens: usage.map(|usage| usage.output_tokens),
         tool_calls: Some(u64::from(tool_calls)),
@@ -882,9 +862,7 @@ where
     transcript.insert(0, AgentTurn::System(instructions));
     // A manual the pass loads joins its instructions, and is counted there.
     let mut parts = config.prompt;
-    let mut model_calls: u32 = 0;
-    // What the pass's model calls used, until one reports nothing.
-    let mut usage = Some(CallUsage::default());
+    let (mut model_calls, mut usage) = executor.prior_model_usage();
     let mut tool_calls: u32 = 0;
     let mut tools: Vec<String> = Vec::new();
     let mut tool_executions: Vec<AgentToolExecutionTrace> = Vec::new();
@@ -1630,6 +1608,17 @@ mod tests {
 
         fn replayed(&mut self) -> Option<ModelReply> {
             self.replies.pop_front()
+        }
+
+        fn prior_model_usage(&self) -> (u64, Option<CallUsage>) {
+            (
+                self.replies.len() as u64,
+                self.replies
+                    .iter()
+                    .fold(Some(CallUsage::default()), |sum, reply| {
+                        joined_model_usage(sum, reply.usage)
+                    }),
+            )
         }
 
         fn tools(&self) -> &AgentToolNameMap {
