@@ -533,8 +533,9 @@ function criterionSampleCount(estimatesPath) {
   return sample.times.length;
 }
 
+const sleepWord = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(milliseconds) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+  Atomics.wait(sleepWord, 0, 0, milliseconds);
 }
 
 function findEstimateFiles(directory) {
@@ -762,10 +763,11 @@ function measureRequests(probe, options) {
   const start = performance.now();
   for (let index = 0; index < nativeCliSampleCount; index += 1) {
     const due = start + index * intervalMs;
-    const wait = due - performance.now();
-    if (wait > 0) {
-      sleepSync(wait);
-    }
+    // OS timers may coalesce a full-interval sleep by several milliseconds.
+    // Approach the same deadline with shorter sleeps, spinning only its tail.
+    let remaining;
+    while ((remaining = due - performance.now()) > 0.3) sleepSync(remaining / 2);
+    while (performance.now() < due) { /* at most 300 microseconds */ }
     const outcome = runNativeCliProbe(probe);
     const latencyNs = (performance.now() - due) * 1_000_000;
     if (outcome === "completed") {
