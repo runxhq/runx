@@ -395,45 +395,53 @@ fn unready_model(loops: &Loops, outages: Vec<(String, String, String)>) -> Vec<U
     }]
 }
 
-/// Paused runs that no loop drives, ready to resume after a host restart:
-/// the person answered, or the host was driving a submitted run's turn.
-/// A run that can't be read is reported through `unreadable`.
+/// Runs that no loop drives, ready to continue after a host restart:
+/// the person answered, or the host can drive a submitted run.
+/// A run that can't be read is reported through `unreadable`. If loop
+/// ownership is unreadable, recover only explicit standalone submissions.
 ///
 /// # Errors
 ///
-/// Returns why the loops or runs couldn't be listed.
+/// Returns why the runs couldn't be listed.
 pub fn ready_standalone_runs(
     loops: &Loops,
     is_submission: impl Fn(&str) -> bool,
-    mut unreadable: impl FnMut(&str, LoopError),
+    mut unreadable: impl FnMut(Option<&str>, LoopError),
 ) -> Result<Vec<String>, LoopError> {
-    let runtime = |error: String| LoopError::Runtime(error);
-    let mut owned = std::collections::BTreeSet::new();
-    for name in loops.names()? {
-        let state = loops.state(&name)?;
-        owned.extend(state.live.map(|live| live.run));
-        owned.extend(state.people.into_values().map(|person| person.run));
+    let candidates = runx_runtime::run_record::open_run_ids(&loops.env, &loops.cwd)
+        .map_err(|error| LoopError::Runtime(error.to_string()))?;
+    if candidates.is_empty() {
+        return Ok(candidates);
     }
-    let listing = list_runs(
-        &loops.env,
-        &loops.cwd,
-        &RunFilter {
-            state: Some("paused".to_owned()),
-            limit: Some(PAUSED_RUNS),
-            ..RunFilter::default()
-        },
-    )
-    .map_err(|error| runtime(error.to_string()))?;
+    let loop_owned = || {
+        let mut owned = BTreeSet::new();
+        for name in loops.names()? {
+            let state = loops.state(&name)?;
+            owned.extend(state.live.map(|live| live.run));
+            owned.extend(state.people.into_values().map(|person| person.run));
+        }
+        Ok(owned)
+    };
+    let owned = match loop_owned() {
+        Ok(owned) => Some(owned),
+        Err(why) => {
+            unreadable(None, why);
+            None
+        }
+    };
     let mut ready = Vec::new();
-    for entry in listing.runs.into_iter().rev() {
-        let run = entry.run_id.to_string();
-        if owned.contains(&run) {
+    for run in candidates {
+        let submission = is_submission(&run);
+        if owned
+            .as_ref()
+            .map_or(!submission, |owned| owned.contains(&run))
+        {
             continue;
         }
         match loops.waiting(&run) {
             Ok(Some(Waiting::Answered)) => ready.push(run),
-            Ok(Some(Waiting::Turn)) if is_submission(&run) => ready.push(run),
-            Err(why) => unreadable(&run, why),
+            Ok(Some(Waiting::Orphaned | Waiting::Turn)) if submission => ready.push(run),
+            Err(why) => unreadable(Some(&run), why),
             _ => {}
         }
     }

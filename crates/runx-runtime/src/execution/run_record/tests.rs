@@ -1033,6 +1033,7 @@ fn a_calls_claims_are_read_from_its_whole_history() {
     let read = log.child("answer/0").unwrap();
     start(&read, &JsonObject::new());
     claim(&read, false);
+    assert!(!log.in_flight().unwrap());
     assert!(
         !log.claimed_under("answer/0").unwrap(),
         "a read changes nothing"
@@ -1040,9 +1041,29 @@ fn a_calls_claims_are_read_from_its_whole_history() {
     let wrote = log.child("answer/1").unwrap();
     start(&wrote, &JsonObject::new());
     claim(&wrote, true);
+    assert!(
+        log.in_flight().unwrap(),
+        "a child commit invalidates the custody check"
+    );
     assert!(log.claimed_under("answer/1").unwrap());
     assert!(!log.claimed_under("answer/0").unwrap());
     assert!(!log.claimed_under("answer/2").unwrap());
+    wrote
+        .record_step(&step(wrote.run_id(), "send"), &[])
+        .unwrap();
+    let test = concat!(
+        module_path!(),
+        "::a_calls_claims_are_read_from_its_whole_history"
+    );
+    let rows = crate::work_counts::alone(test, || {
+        rows_read(|| {
+            assert!(
+                !log.in_flight().unwrap(),
+                "the completed step settled its claim"
+            );
+        })
+    });
+    assert_eq!(rows, 4, "the head, new event and its two blobs are enough");
 }
 
 /// A claim's id is its event's place on the run's stream, and a step
@@ -1697,6 +1718,68 @@ fn a_run_taken_whole_reads_none_of_its_calls() {
         small, large,
         "a step's calls are on its own stream, which only the step reads"
     );
+}
+
+#[test]
+fn call_read_keeps_the_pin_and_inherited_sharing() {
+    use runx_contracts::{ArtifactLabels, RunCallOutcome};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let (env, store) = project_env(&workspace);
+    let run = "run_evidence";
+    let log = RunLog::open(store, run).unwrap();
+    start(&log, &JsonObject::new());
+    let mut private = step(run, "answer/0");
+    private.labels = ArtifactLabels::LOCAL_ONLY;
+    record_call(
+        &log,
+        "answer",
+        0,
+        &CallOutcome::Completed(Box::new(private)),
+    );
+    for (step_id, index) in [("answer", 1), ("answer/1", 0), ("answer/1", 1)] {
+        let made = step(run, &format!("{step_id}/{index}"));
+        assert_eq!(made.labels, ArtifactLabels::CONFIGURED_MODEL);
+        record_call(
+            &log,
+            step_id,
+            index,
+            &CallOutcome::Completed(Box::new(made)),
+        );
+    }
+    let (view, sharing) = read_call(&env, workspace.path(), run, "answer", 1, 1).unwrap();
+    assert_eq!(sharing, ArtifactLabels::LOCAL_ONLY);
+    assert_eq!(view.calls.len(), 1);
+    assert_eq!(view.calls[0].address.as_str(), "answer/1/1");
+    let RunCallOutcome::Completed { receipt_id, .. } = &view.call.outcome else {
+        panic!("the call completed");
+    };
+    let (pinned, sharing) = read_call_pinned(
+        &env,
+        workspace.path(),
+        run,
+        "answer",
+        1,
+        1,
+        Some(receipt_id.as_str()),
+    )
+    .unwrap();
+    assert_eq!(pinned, view);
+    assert_eq!(sharing, ArtifactLabels::LOCAL_ONLY);
+    assert!(
+        read_call_pinned(
+            &env,
+            workspace.path(),
+            run,
+            "answer",
+            1,
+            1,
+            Some("an-unrelated-receipt")
+        )
+        .is_err()
+    );
+    let (_, child_sharing) = read_call(&env, workspace.path(), run, "answer/1", 0, 0).unwrap();
+    assert_eq!(child_sharing, ArtifactLabels::LOCAL_ONLY);
 }
 
 #[test]

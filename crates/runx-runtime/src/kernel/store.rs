@@ -360,14 +360,25 @@ impl KernelStore {
             source,
         })?;
         let path = root.join(KERNEL_STORE_FILE);
-        let mut stores = open_stores()
+        let stores = open_stores();
+        if let Some(store) = stores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&path)
+            .and_then(Weak::upgrade)
+        {
+            return Ok(store);
+        }
+        // Opening can wait on SQLite or build an index. Keep the registry
+        // available to other workspaces and publish just one connection.
+        let connection = schema::open(&path)?;
+        let mut stores = stores
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(store) = stores.get(&path).and_then(Weak::upgrade) {
             return Ok(store);
         }
         stores.retain(|_, store| store.strong_count() > 0);
-        let connection = schema::open(&path)?;
         let store = Arc::new(Self {
             path: path.clone(),
             connection: Mutex::new(connection),
@@ -874,6 +885,19 @@ impl KernelStore {
             .map_err(|source| self.database("listing recent stream heads", source))
     }
 
+    /// Root runs still open, from the partial head index in one snapshot.
+    /// A head may be an answer, so the caller must still judge readiness.
+    pub(crate) fn open_run_keys(&self) -> Result<Vec<String>, KernelStoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare_cached(OPEN_RUN_KEYS)
+            .map_err(|source| self.database("preparing open run keys", source))?;
+        statement
+            .query_map([], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|source| self.database("listing open run keys", source))
+    }
+
     /// The bytes committed under `digest`, verified against it.
     pub(crate) fn blob(&self, digest: &str) -> Result<Vec<u8>, KernelStoreError> {
         self.blob_up_to(digest, i64::MAX)?
@@ -1142,6 +1166,14 @@ impl KernelStore {
     }
 }
 
+const OPEN_RUN_KEYS: &str = "
+SELECT head.key FROM kernel_keys AS head INDEXED BY kernel_open_runs
+ WHERE head.stream = 'run' AND instr(head.key, '/') = 0 AND head.event_type <> 'sealed'
+   AND EXISTS (SELECT 1 FROM kernel_events AS start
+                WHERE start.stream = head.stream AND start.key = head.key
+                  AND start.version = 1 AND start.event_type = 'started')
+ ORDER BY head.sequence";
+
 fn head_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
     crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
     Ok(Head {
@@ -1153,7 +1185,6 @@ fn head_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
     })
 }
 
-/// The root key of `key`'s stream tree: its key up to the first `/`.
 /// The root key of `key`'s stream tree: its key up to the first `/`.
 pub(crate) fn tree_of(key: &str) -> &str {
     key.split_once('/').map_or(key, |(root, _)| root)

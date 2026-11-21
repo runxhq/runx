@@ -62,7 +62,17 @@ pub use crate::execution::skill_front::answered;
 pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
-pub use read::{RunChanges, changes, read_call, read_run};
+pub use read::{RunChanges, changes, read_call, read_run, read_run_standing};
+
+/// IDs of root runs with open heads, oldest activity first. Recheck the
+/// record and drive ownership before resuming a candidate.
+pub fn open_run_ids(
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: &std::path::Path,
+) -> Result<Vec<String>, RunRecordError> {
+    let paths = crate::paths::RunxPaths::resolve(env, cwd);
+    Ok(KernelStore::for_project(&paths)?.open_run_keys()?)
+}
 pub(crate) use read::{not_decided_by, read_call_pinned, reproduction};
 pub use view::run_view;
 
@@ -125,13 +135,9 @@ impl RunLog {
     /// under any runx that keeps its store's version (run-across-upgrades
     /// §1), until stored runs prove an act in flight across builds too.
     pub(crate) fn in_flight(&self) -> Result<bool, RunRecordError> {
-        Ok(read::claims(
-            &self.0.store,
-            crate::kernel::store::tree_of(&self.0.run_id),
-            read::Leaving::Anything,
-        )?
-        .unknown
-            > 0)
+        let store = &self.0.store;
+        let root = crate::kernel::store::tree_of(&self.0.run_id);
+        self.kept().claims.in_flight(store, root)
     }
 }
 
@@ -1042,6 +1048,8 @@ struct Kept {
     steps: BTreeMap<(String, u32), KeptCalls>,
     /// The logs of the child runs this log opened, so each is read once.
     children: BTreeMap<String, RunLog>,
+    /// Unsettled claims checked for build compatibility, through one commit.
+    claims: read::ClaimProjection,
 }
 
 /// A step's calls, each as its latest event settled it, the calls that
@@ -1571,6 +1579,26 @@ impl RunLog {
         step_id: &str,
         attempt: u32,
     ) -> Result<(Vec<RecordedCall>, BTreeMap<u32, i64>), RunRecordError> {
+        self.with_step_calls(step_id, attempt, KeptCalls::read)
+    }
+
+    /// Select from the existing call cache without copying its payloads.
+    /// The selector runs under the cache lock and only reads its input.
+    pub(crate) fn inspect_calls<T>(
+        &self,
+        step_id: &str,
+        attempt: u32,
+        select: impl FnOnce(&[RecordedCall]) -> T,
+    ) -> Result<T, RunRecordError> {
+        self.with_step_calls(step_id, attempt, |kept| select(&kept.calls))
+    }
+
+    fn with_step_calls<T>(
+        &self,
+        step_id: &str,
+        attempt: u32,
+        select: impl FnOnce(&KeptCalls) -> T,
+    ) -> Result<T, RunRecordError> {
         if self.0.strict {
             let contended = || RunRecordError::Contended {
                 run_id: self.0.run_id.clone(),
@@ -1594,7 +1622,7 @@ impl RunLog {
                 return Err(contended());
             }
         }
-        self.kept_calls(step_id, attempt, KeptCalls::read)
+        self.kept_calls(step_id, attempt, select)
     }
 
     /// The calls of `step_id`'s `attempt` as its own stream holds them, given

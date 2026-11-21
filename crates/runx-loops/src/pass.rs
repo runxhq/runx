@@ -758,8 +758,9 @@ impl Loops {
     /// How run `run` stands: open and on what it waits, or how it ended, by
     /// its state, what it changed and who ended it (§7).
     fn judge(&self, run: &str) -> Result<Judged, LoopError> {
-        let read = runx_runtime::run_record::read_run(&self.env, &self.cwd, run, None)
-            .map_err(|error| LoopError::Runtime(error.to_string()))?;
+        let (summary, requests) =
+            runx_runtime::run_record::read_run_standing(&self.env, &self.cwd, run)
+                .map_err(|error| LoopError::Runtime(error.to_string()))?;
         let stranded = || -> Result<bool, LoopError> {
             Ok(
                 runx_runtime::run_record::stranded(&self.env, &self.cwd, run)
@@ -767,15 +768,15 @@ impl Loops {
                     .is_some(),
             )
         };
-        match read.run.state {
-            RunState::Running if read.run.driven => Ok(Judged::Open(Waiting::Driving)),
+        match summary.state {
+            RunState::Running if summary.driven => Ok(Judged::Open(Waiting::Driving)),
             RunState::Running => Ok(Judged::Open(if stranded()? {
                 Waiting::Stranded
             } else {
                 Waiting::Orphaned
             })),
             // A driver holds it: whatever it waits on, it's being worked.
-            RunState::Paused if read.run.driven => Ok(Judged::Open(Waiting::Driving)),
+            RunState::Paused if summary.driven => Ok(Judged::Open(Waiting::Driving)),
             RunState::Paused if stranded()? => Ok(Judged::Open(Waiting::Stranded)),
             // The person answered and nothing took it: a host that restarted
             // or replaced itself before its driver did leaves it so.
@@ -787,7 +788,7 @@ impl Loops {
             }
             RunState::Paused => {
                 let mut waiting = None;
-                for waited in &read.waiting {
+                for waited in &requests {
                     let this = match &waited.request {
                         ResolutionRequest::Wait { until, .. } => {
                             DateTime::from_timestamp_millis(*until)
@@ -800,7 +801,7 @@ impl Loops {
                         ResolutionRequest::Retry {
                             retry_after_seconds,
                             ..
-                        } => instant(read.run.updated_at.as_str())
+                        } => instant(summary.updated_at.as_str())
                             .and_then(|at| {
                                 at.checked_add_signed(Duration::seconds(
                                     i64::try_from(*retry_after_seconds).unwrap_or(i64::MAX),
@@ -838,12 +839,11 @@ impl Loops {
                 if changes.unknown > 0 {
                     return Ok(Judged::Open(Waiting::Reconciling));
                 }
-                let outcome = read.run.outcome.unwrap_or(RunOutcome::Failed);
+                let outcome = summary.outcome.unwrap_or(RunOutcome::Failed);
                 // Read from the record and the receipt alone, so a run whose
                 // skill changed since still settles.
-                let reason =
-                    self.seal_reason(read.run.receipt_id.as_ref().map(|id| id.as_str()))?;
-                let why = read.run.why.as_ref().map(|why| why.as_str().to_owned());
+                let reason = self.seal_reason(summary.receipt_id.as_ref().map(|id| id.as_str()))?;
+                let why = summary.why.as_ref().map(|why| why.as_str().to_owned());
                 let label = outcome.label().to_owned();
                 let ending = match (outcome, reason.as_deref()) {
                     (_, Some("host_closed" | "approval_declined")) => {

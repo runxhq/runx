@@ -11,6 +11,7 @@
 //! event returned.
 
 use std::collections::BTreeMap;
+use std::io;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -131,7 +132,9 @@ fn call_reproduction(
         .and_then(|(step, index)| Some((step, index.parse::<u32>().ok()?)))
         .filter(|(step, _)| !step.is_empty() && !step.contains('/'))
         .ok_or_else(|| fail("expected a call made by a root step"))?;
-    let (_, call) = pinned_call(store, run_id, step, index, receipt_id)?;
+    let calls = calls_on(store, &format!("{run_id}/{step}@"))?;
+    let call = pinned_call(store, &calls, index, receipt_id)?
+        .ok_or_else(|| missing_pin(run_id, step, index, receipt_id))?;
     let CallTarget::Skill { skill, .. } = &call.target else {
         return Err(fail("the recorded call is not a skill method"));
     };
@@ -142,9 +145,16 @@ fn call_reproduction(
     if call.context.is_some()
         || call_labels(store, &call.outcome)?.is_local_only()
         || call.given.is_some_and(|labels| labels.is_local_only())
-        || seen_before(store, run_id, step, index, call.attempt)?
-            .into_iter()
-            .any(ArtifactLabels::is_local_only)
+        || seen_before(
+            store,
+            run_id,
+            step,
+            (call.attempt, index),
+            &calls,
+            call_turn(store, call)?.as_ref(),
+        )?
+        .into_iter()
+        .any(ArtifactLabels::is_local_only)
     {
         return Err(fail(
             "the call used context that cannot become a package test",
@@ -238,13 +248,7 @@ pub fn read_run(
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
-    let unknown = || RunRecordError::UnknownRun {
-        run_id: run_id.to_owned(),
-    };
-    let started = match store.first::<RunEvent>(run_id)?.map(|first| first.event) {
-        Some(RunEvent::Started(started)) => started,
-        _ => return Err(unknown()),
-    };
+    let started = readable_start(&store, run_id)?;
     let after = match after {
         Some(cursor) => Cursor::decode(cursor, run_id)?.after,
         None => 0,
@@ -261,14 +265,65 @@ pub fn read_run(
         .into_iter()
         .filter_map(|event| project(&store, &paths, &event.key, event.recorded).transpose())
         .collect::<Result<Vec<_>, _>>()?;
+    let (run, waiting) = project_standing(&store, &paths, run_id, *started)?;
+    Ok(RunRead {
+        schema: RunReadSchema::V1,
+        run,
+        waiting,
+        events,
+        cursor: Cursor {
+            run: run_id.to_owned(),
+            after: reached,
+        }
+        .encode(run_id)?
+        .into(),
+        more,
+    })
+}
+
+/// Read the summary and live requests without projecting the run's history.
+pub fn read_run_standing(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<(RunReadSummary, Vec<WaitedRequest>), RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let run_id = validate_run_id(run_id)?;
+    let started = readable_start(&store, run_id)?;
+    project_standing(&store, &paths, run_id, *started)
+}
+
+fn readable_start(
+    store: &KernelStore,
+    run_id: &str,
+) -> Result<Box<super::Started>, RunRecordError> {
+    let unknown = || RunRecordError::UnknownRun {
+        run_id: run_id.to_owned(),
+    };
+    match store.first::<RunEvent>(run_id)?.map(|first| first.event) {
+        Some(RunEvent::Started(started)) => Ok(started),
+        _ => Err(unknown()),
+    }
+}
+
+fn project_standing(
+    store: &KernelStore,
+    paths: &RunxPaths,
+    run_id: &str,
+    started: super::Started,
+) -> Result<(RunReadSummary, Vec<WaitedRequest>), RunRecordError> {
+    let unknown = || RunRecordError::UnknownRun {
+        run_id: run_id.to_owned(),
+    };
     // An admitted answer updates the run but leaves it where it waits.
     let updated_at = store
         .latest::<RunEvent>(run_id)?
         .ok_or_else(unknown)?
         .committed_at;
-    let latest = standing_event(&store, run_id)?.ok_or_else(unknown)?;
+    let latest = standing_event(store, run_id)?.ok_or_else(unknown)?;
     let (state, outcome, receipt_id) = standing(&latest.event);
-    let waiting = waiting_requests(&store, run_id)?
+    let waiting = waiting_requests(store, run_id)?
         .into_iter()
         .map(|pending| {
             let request: ResolutionRequest = serde_json::to_value(&pending.value)
@@ -281,45 +336,32 @@ pub fn read_run(
             })
         })
         .collect::<Result<Vec<_>, RunRecordError>>()?;
-    Ok(RunRead {
-        schema: RunReadSchema::V1,
-        run: RunReadSummary {
-            run_id: run_id.into(),
-            skill: started.skill.into(),
-            skill_path: paths
-                .named(std::path::Path::new(&started.skill_path))
-                .into(),
-            method: started.method.into(),
-            state,
-            outcome,
-            package_digest: started.package_digest.into(),
-            closure_digest: started.closure_digest.into(),
-            driver: started.driver,
-            receipt_id: receipt_id.map(Into::into),
-            why: match &latest.event {
-                RunEvent::Sealed(sealed) => match &sealed.stop {
-                    Some(stop) => Some(reason(stop.to_string())),
-                    None if sealed.outcome == runx_contracts::RunOutcome::Failed => {
-                        why(&store, run_id)?
-                    }
-                    None => None,
-                },
-                _ => None,
+    let run = RunReadSummary {
+        run_id: run_id.into(),
+        skill: started.skill.into(),
+        skill_path: paths
+            .named(std::path::Path::new(&started.skill_path))
+            .into(),
+        method: started.method.into(),
+        state,
+        outcome,
+        package_digest: started.package_digest.into(),
+        closure_digest: started.closure_digest.into(),
+        driver: started.driver,
+        receipt_id: receipt_id.map(Into::into),
+        why: match &latest.event {
+            RunEvent::Sealed(sealed) => match &sealed.stop {
+                Some(stop) => Some(reason(stop.to_string())),
+                None if sealed.outcome == runx_contracts::RunOutcome::Failed => why(store, run_id)?,
+                None => None,
             },
-            driven: driven(&paths, run_id)?,
-            created_at: started.created_at.into(),
-            updated_at: updated_at.into(),
+            _ => None,
         },
-        waiting,
-        events,
-        cursor: Cursor {
-            run: run_id.to_owned(),
-            after: reached,
-        }
-        .encode(run_id)?
-        .into(),
-        more,
-    })
+        driven: driven(paths, run_id)?,
+        created_at: started.created_at.into(),
+        updated_at: updated_at.into(),
+    };
+    Ok((run, waiting))
 }
 
 /// What a run's tree did in the workspace or at a provider, as its own claims
@@ -374,129 +416,167 @@ pub(super) fn claims(
     run_id: &str,
     leaving: Leaving,
 ) -> Result<RunChanges, RunRecordError> {
-    let counts = |own_state: bool| !own_state || leaving == Leaving::Anything;
-    // Each claim where it was made, its stream, step and attempt, and a
-    // call's index: true once it settled done, false while it may have run.
-    // A claim that settled as nothing done is dropped.
-    // A claim settles on what its own attempt shows, never on how the run
-    // ended: a step claims only once it's past its gate, so a run the person
-    // closed or declined may still have changed what its claims say.
-    let mut claims = BTreeMap::<(String, String, u32, Option<u32>), bool>::new();
-    let settle = |claims: &mut BTreeMap<_, bool>, at, done: Option<bool>| {
-        if claims.get(&at) == Some(&false) {
-            match done {
-                Some(true) => {
-                    claims.insert(at, true);
-                }
-                Some(false) => {
-                    claims.remove(&at);
-                }
-                None => {}
-            }
-        }
-    };
-    let mut after = 0;
-    loop {
-        let page = store.tree_after::<RunEvent>(run_id, after, PAGE)?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        after = last.sequence;
-        for event in page {
-            let key = event.key;
-            match event.recorded.event {
-                RunEvent::Suspended(suspended) => {
-                    let SuspendedEvent {
-                        step_id,
-                        attempt,
-                        hold,
-                        ..
-                    } = *suspended;
-                    let at = (key, step_id, attempt, None);
-                    match hold {
-                        HoldEvent::Claimed {
-                            effect: true,
-                            own_state,
-                            ..
-                        } if counts(own_state) => {
-                            claims.insert(at, false);
-                        }
-                        // The step went to its approval gate: what it claimed
-                        // before hadn't reached the world. Any other request,
-                        // a retry of an act whose end is unknown among them,
-                        // leaves the claim as it stands.
-                        HoldEvent::Request { request, .. } => {
-                            if matches!(
-                                store.blob_json::<ResolutionRequest>(&request)?,
-                                ResolutionRequest::Approval { .. }
-                            ) {
-                                settle(&mut claims, at, Some(false));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                RunEvent::Step(step) => {
-                    let at = (key, step.step_id.clone(), step.attempt, None);
-                    if claims.get(&at) == Some(&false) {
-                        let (outcome, _) = step_status(store, &step.record, &step.receipt)?;
-                        settle(&mut claims, at, Some(outcome.succeeded()));
-                    }
-                }
-                RunEvent::Call(call) => {
-                    let at = (key, call.step_id.clone(), call.attempt, Some(call.index));
-                    match &call.outcome {
-                        CallOutcomeEvent::Claimed {
-                            effect: true,
-                            own_state,
-                            ..
-                        } if counts(*own_state) => {
-                            claims.insert(at, false);
-                        }
-                        CallOutcomeEvent::Completed {
-                            record, receipt, ..
-                        } => {
-                            if claims.get(&at) == Some(&false) {
-                                let (outcome, _) = step_status(store, record, receipt)?;
-                                settle(&mut claims, at, Some(outcome.succeeded()));
-                            }
-                        }
-                        // A claim precedes admission. Reaching the approval
-                        // gate proves the call never dispatched; approving it
-                        // later makes a new claim before it reaches the world.
-                        // A retry request proves no such thing.
-                        CallOutcomeEvent::Pending { request, .. }
-                            if matches!(
-                                store.blob_json::<ResolutionRequest>(request)?,
-                                ResolutionRequest::Approval { .. }
-                            ) =>
-                        {
-                            settle(&mut claims, at, Some(false));
-                        }
-                        // Admission or the person stopped it, it couldn't
-                        // run, or its host cancelled it while it only read:
-                        // nothing it did is in effect.
-                        CallOutcomeEvent::Refused { .. }
-                        | CallOutcomeEvent::Declined { .. }
-                        | CallOutcomeEvent::Failed { .. }
-                        | CallOutcomeEvent::Cancelled => settle(&mut claims, at, Some(false)),
-                        // A retry the person declined leaves its act as
-                        // custody holds it, as does anything still waiting.
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let mut known = ClaimProjection::default();
+    known.refresh(store, run_id, leaving)?;
     let count = |done: bool| {
-        u32::try_from(claims.values().filter(|settled| **settled == done).count())
-            .unwrap_or(u32::MAX)
+        u32::try_from(
+            known
+                .claims
+                .values()
+                .filter(|settled| **settled == done)
+                .count(),
+        )
+        .unwrap_or(u32::MAX)
     };
     Ok(RunChanges {
         done: count(true),
         unknown: count(false),
     })
+}
+
+type ClaimLocation = (String, String, u32, Option<u32>);
+
+/// The claims folded through one commit of the run tree. An unsettled act
+/// remains in the projection even after its run ended.
+#[derive(Clone, Default)]
+pub(super) struct ClaimProjection {
+    through: u64,
+    /// Stream, step, attempt and optional call index. True means settled done.
+    claims: BTreeMap<ClaimLocation, bool>,
+}
+
+impl ClaimProjection {
+    /// Only uncertainty is needed to decide whether a different build can
+    /// continue. Drop completed claims after each catch-up. A later claim at
+    /// the same position still establishes new uncertainty.
+    pub(super) fn in_flight(
+        &mut self,
+        store: &KernelStore,
+        run_id: &str,
+    ) -> Result<bool, RunRecordError> {
+        self.refresh(store, run_id, Leaving::Anything)?;
+        self.claims.retain(|_, done| !*done);
+        Ok(!self.claims.is_empty())
+    }
+
+    fn refresh(
+        &mut self,
+        store: &KernelStore,
+        run_id: &str,
+        leaving: Leaving,
+    ) -> Result<(), RunRecordError> {
+        let counts = |own_state: bool| !own_state || leaving == Leaving::Anything;
+        let settle = |claims: &mut BTreeMap<_, bool>, at, done: bool| {
+            if claims.get(&at) == Some(&false) {
+                if done {
+                    claims.insert(at, true);
+                } else {
+                    claims.remove(&at);
+                }
+            }
+        };
+        let through = store.tree_sequence::<RunEvent>(run_id)?;
+        while self.through < through {
+            let page = store.tree_after::<RunEvent>(run_id, self.through, PAGE)?;
+            if page.first().is_none_or(|event| event.sequence > through) {
+                return Err(invalid(
+                    run_id,
+                    "its claim history ends before its head".to_owned(),
+                ));
+            }
+            for event in page
+                .into_iter()
+                .take_while(|event| event.sequence <= through)
+            {
+                let key = event.key;
+                match event.recorded.event {
+                    RunEvent::Suspended(suspended) => {
+                        let SuspendedEvent {
+                            step_id,
+                            attempt,
+                            hold,
+                            ..
+                        } = *suspended;
+                        let at = (key, step_id, attempt, None);
+                        match hold {
+                            HoldEvent::Claimed {
+                                effect: true,
+                                own_state,
+                                ..
+                            } if counts(own_state) => {
+                                self.claims.insert(at, false);
+                            }
+                            // The step went to its approval gate: what it claimed
+                            // before hadn't reached the world. Any other request,
+                            // a retry of an act whose end is unknown among them,
+                            // leaves the claim as it stands.
+                            HoldEvent::Request { request, .. } => {
+                                if matches!(
+                                    store.blob_json::<ResolutionRequest>(&request)?,
+                                    ResolutionRequest::Approval { .. }
+                                ) {
+                                    settle(&mut self.claims, at, false);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    RunEvent::Step(step) => {
+                        let at = (key, step.step_id.clone(), step.attempt, None);
+                        if self.claims.get(&at) == Some(&false) {
+                            let (outcome, _) = step_status(store, &step.record, &step.receipt)?;
+                            settle(&mut self.claims, at, outcome.succeeded());
+                        }
+                    }
+                    RunEvent::Call(call) => {
+                        let at = (key, call.step_id.clone(), call.attempt, Some(call.index));
+                        match &call.outcome {
+                            CallOutcomeEvent::Claimed {
+                                effect: true,
+                                own_state,
+                                ..
+                            } if counts(*own_state) => {
+                                self.claims.insert(at, false);
+                            }
+                            CallOutcomeEvent::Completed {
+                                record, receipt, ..
+                            } => {
+                                if self.claims.get(&at) == Some(&false) {
+                                    let (outcome, _) = step_status(store, record, receipt)?;
+                                    settle(&mut self.claims, at, outcome.succeeded());
+                                }
+                            }
+                            // A claim precedes admission. Reaching the approval
+                            // gate proves the call never dispatched; approving it
+                            // later makes a new claim before it reaches the world.
+                            // A retry request proves no such thing.
+                            CallOutcomeEvent::Pending { request, .. }
+                                if matches!(
+                                    store.blob_json::<ResolutionRequest>(request)?,
+                                    ResolutionRequest::Approval { .. }
+                                ) =>
+                            {
+                                settle(&mut self.claims, at, false);
+                            }
+                            // Admission or the person stopped it, it couldn't
+                            // run, or its host cancelled it while it only read:
+                            // nothing it did is in effect.
+                            CallOutcomeEvent::Refused { .. }
+                            | CallOutcomeEvent::Declined { .. }
+                            | CallOutcomeEvent::Failed { .. }
+                            | CallOutcomeEvent::Cancelled => settle(&mut self.claims, at, false),
+                            // A retry the person declined leaves its act as
+                            // custody holds it, as does anything still waiting.
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                self.through = event.sequence;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What one page of a script's calls holds at most, as `call.read` writes
@@ -548,31 +628,39 @@ pub(crate) fn read_call_pinned(
     // The step's calls are on its attempts' streams, and a script call's
     // under it; a call's latest event is how it stands. Only those streams
     // are read, whatever else the run holds.
-    let made = calls_on(&store, &format!("{run_id}/{address}@"))?;
-    let (attempt, call) = if let Some(receipt_id) = receipt_id {
-        pinned_call(&store, run_id, step_id, index, receipt_id)?
+    let mut calls = calls_on(&store, &format!("{run_id}/{step_id}@"))?;
+    let call = if let Some(receipt_id) = receipt_id {
+        pinned_call(&store, &calls, index, receipt_id)?
+            .ok_or_else(|| missing_pin(run_id, step_id, index, receipt_id))?
     } else {
-        calls_on(&store, &format!("{run_id}/{step_id}@"))?
-            .into_iter()
+        calls
+            .values()
             .rev()
-            .find_map(|((attempt, at), call)| (at == index).then_some((attempt, call)))
+            .find(|call| call.index == index)
             .ok_or_else(unknown)?
     };
-    let turn = call
-        .turn
-        .as_ref()
-        .map(|turn| store.blob_json::<ResolutionRequest>(&turn.request))
-        .transpose()?;
-    let mut labels = Vec::new();
+    let attempt = call.attempt;
+    let turn = call_turn(&store, call)?;
+    // Its input is what its maker wrote from all it had seen.
+    let mut labels = seen_before(
+        &store,
+        run_id,
+        step_id,
+        (attempt, index),
+        &calls,
+        turn.as_ref(),
+    )?;
+    let call = calls.remove(&(attempt, index)).ok_or_else(unknown)?;
     let mut entry =
         |address: String, event: super::CallEvent| -> Result<CallReadEntry, RunRecordError> {
-            labels.push(call_labels(&store, &event.outcome)?);
+            let (outcome, output_labels) = call_outcome(&store, event.outcome)?;
+            labels.push(output_labels);
             labels.extend(event.given);
             Ok(CallReadEntry {
                 address: address.into(),
                 input: store.blob_json(&event.input)?,
                 target: event.target,
-                outcome: call_outcome(&store, event.outcome)?,
+                outcome,
             })
         };
     // A page of the calls under it, from `from`, within a bound however
@@ -580,12 +668,22 @@ pub(crate) fn read_call_pinned(
     let mut page = Vec::new();
     let mut bytes = 0_usize;
     let mut next = None;
-    for ((_, position), event) in made
-        .into_iter()
-        .filter(|((at, position), _)| *at == attempt && *position >= from)
-    {
+    let stream = format!("{run_id}/{address}@{attempt}");
+    let mut children = BTreeMap::new();
+    visit_calls(
+        &store,
+        &stream,
+        store.version::<RunEvent>(&stream)?,
+        |call| {
+            if call.attempt == attempt && call.index >= from {
+                children.insert(call.index, call);
+            }
+        },
+    )?;
+    for (position, event) in children {
         let made = entry(format!("{address}/{position}"), event)?;
-        let size = serde_json::to_vec(&made).map_or(usize::MAX, |encoded| encoded.len());
+        let mut measured = EncodedSize::default();
+        let size = serde_json::to_writer(&mut measured, &made).map_or(usize::MAX, |()| measured.0);
         if !page.is_empty() && bytes.saturating_add(size) > CALL_READ_PAGE_BYTES {
             next = Some(position);
             break;
@@ -594,8 +692,6 @@ pub(crate) fn read_call_pinned(
         page.push(made);
     }
     let call = entry(address.clone(), call)?;
-    // Its input is what its maker wrote from all it had seen.
-    labels.extend(seen_before(&store, run_id, step_id, index, attempt)?);
     Ok((
         CallRead {
             schema: CallReadSchema::V1,
@@ -608,6 +704,21 @@ pub(crate) fn read_call_pinned(
         },
         ArtifactLabels::derived_from(labels.iter()),
     ))
+}
+
+/// Measure the JSON page without allocating a second copy of its payload.
+#[derive(Default)]
+struct EncodedSize(usize);
+
+impl io::Write for EncodedSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Why `call`, a `<step>/<index>` address in the root run `run_id`, isn't
@@ -628,36 +739,26 @@ pub(crate) fn not_decided_by(
     else {
         return Ok(Some(format!("{call} is no <step>/<index>")));
     };
-    for ((_, at), made) in calls_on(store, &format!("{run_id}/{step}@"))? {
-        let CallOutcomeEvent::Completed { receipt, .. } = &made.outcome else {
-            continue;
-        };
-        if at == index
-            && store
-                .blob_json::<runx_contracts::Receipt>(receipt)?
-                .id
-                .as_str()
-                == receipt_id
-        {
-            return Ok((!matches!(made.target, CallTarget::Skill { .. })).then(|| {
-                format!("{call} of run {run_id} called no skill, so it made no decision")
-            }));
-        }
+    let calls = calls_on(store, &format!("{run_id}/{step}@"))?;
+    if let Some(made) = pinned_call(store, &calls, index, receipt_id)? {
+        return Ok((!matches!(made.target, CallTarget::Skill { .. }))
+            .then(|| format!("{call} of run {run_id} called no skill, so it made no decision")));
     }
     Ok(Some(format!(
         "run {run_id} holds no call {call} that completed with receipt {receipt_id}"
     )))
 }
 
-fn pinned_call(
+type Calls = BTreeMap<(u32, u32), super::CallEvent>;
+
+fn pinned_call<'a>(
     store: &KernelStore,
-    run_id: &str,
-    step: &str,
+    calls: &'a Calls,
     index: u32,
     receipt_id: &str,
-) -> Result<(u32, super::CallEvent), RunRecordError> {
-    for ((attempt, at), call) in calls_on(store, &format!("{run_id}/{step}@"))? {
-        if at == index
+) -> Result<Option<&'a super::CallEvent>, RunRecordError> {
+    for call in calls.values() {
+        if call.index == index
             && let CallOutcomeEvent::Completed { receipt, .. } = &call.outcome
             && store
                 .blob_json::<runx_contracts::Receipt>(receipt)?
@@ -665,22 +766,23 @@ fn pinned_call(
                 .as_str()
                 == receipt_id
         {
-            return Ok((attempt, call));
+            return Ok(Some(call));
         }
     }
-    Err(invalid(
+    Ok(None)
+}
+
+fn missing_pin(run_id: &str, step: &str, index: u32, receipt_id: &str) -> RunRecordError {
+    invalid(
         run_id,
         format!("call {step}/{index} did not complete with receipt {receipt_id}"),
-    ))
+    )
 }
 
 /// The calls on the attempts' streams `prefix` names, `<run>/<step>@`, by
 /// attempt and index: each as its latest event has it. Only those streams
 /// are read, whatever else the run holds.
-fn calls_on(
-    store: &KernelStore,
-    prefix: &str,
-) -> Result<BTreeMap<(u32, u32), super::CallEvent>, RunRecordError> {
+fn calls_on(store: &KernelStore, prefix: &str) -> Result<Calls, RunRecordError> {
     let mut calls = BTreeMap::new();
     for head in store.heads_from::<RunEvent>(prefix)? {
         if head
@@ -691,13 +793,48 @@ fn calls_on(
         {
             continue;
         }
-        for recorded in store.read::<RunEvent>(&head.key)? {
+        visit_calls(store, &head.key, head.version, |call| {
+            calls.insert((call.attempt, call.index), call);
+        })?;
+    }
+    Ok(calls)
+}
+
+/// Visit one recorded snapshot of an attempt, verifying its chain in batches.
+fn visit_calls(
+    store: &KernelStore,
+    stream: &str,
+    through: u64,
+    mut visit: impl FnMut(super::CallEvent),
+) -> Result<(), RunRecordError> {
+    let mut after = 0;
+    while after < through {
+        let limit = (through - after).min(PAGE as u64) as usize;
+        let events = store.read_after::<RunEvent>(stream, after, limit)?;
+        if events.len() != limit {
+            return Err(invalid(
+                stream,
+                "its call stream ends before its head".to_owned(),
+            ));
+        }
+        for recorded in events {
+            after = recorded.version;
             if let RunEvent::Call(call) = recorded.event {
-                calls.insert((call.attempt, call.index), *call);
+                visit(*call);
             }
         }
     }
-    Ok(calls)
+    Ok(())
+}
+
+fn call_turn(
+    store: &KernelStore,
+    call: &super::CallEvent,
+) -> Result<Option<ResolutionRequest>, RunRecordError> {
+    call.turn
+        .as_ref()
+        .map(|turn| store.blob_json(&turn.request).map_err(Into::into))
+        .transpose()
 }
 
 /// The labels of all call `index` of step `step_id`'s maker had seen when it
@@ -708,23 +845,16 @@ fn seen_before(
     store: &KernelStore,
     run_id: &str,
     step_id: &str,
-    index: u32,
-    attempt: u32,
+    (attempt, index): (u32, u32),
+    calls: &Calls,
+    turn: Option<&ResolutionRequest>,
 ) -> Result<Vec<ArtifactLabels>, RunRecordError> {
-    let calls = calls_on(store, &format!("{run_id}/{step_id}@"))?;
     let mut labels = Vec::new();
-    for ((at, position), earlier) in &calls {
-        if *at == attempt && *position < index {
-            labels.push(call_labels(store, &earlier.outcome)?);
-        }
+    for (_, earlier) in calls.range((attempt, 0)..(attempt, index)) {
+        labels.push(call_labels(store, &earlier.outcome)?);
     }
     // What the turn was given is labelled as its context entries are.
-    if let Some(turn) = calls
-        .get(&(attempt, index))
-        .and_then(|call| call.turn.as_ref())
-        && let ResolutionRequest::Turn { invocation, .. } =
-            store.blob_json::<ResolutionRequest>(&turn.request)?
-    {
+    if let Some(ResolutionRequest::Turn { invocation, .. }) = turn {
         let envelope = &invocation.envelope;
         labels.extend(
             envelope
@@ -742,12 +872,19 @@ fn seen_before(
         .and_then(|(step, index)| Some((step, index.parse::<u32>().ok()?)))
         .filter(|(step, _)| !step.is_empty())
     {
+        let parent = calls_on(store, &format!("{run_id}/{script_step}@"))?;
+        let turn = parent
+            .get(&(attempt, script_index))
+            .map(|call| call_turn(store, call))
+            .transpose()?
+            .flatten();
         labels.extend(seen_before(
             store,
             run_id,
             script_step,
-            script_index,
-            attempt,
+            (attempt, script_index),
+            &parent,
+            turn.as_ref(),
         )?);
     }
     Ok(labels)
@@ -768,15 +905,22 @@ fn call_labels(
             record, outputs, ..
         } => {
             let Labelled { labels } = store.blob_json(record)?;
-            ArtifactLabels::derived_from(
-                labels
-                    .iter()
-                    .chain(outputs.iter().map(|part| &part.artifact.labels)),
-            )
+            completed_labels(labels, outputs)
         }
         CallOutcomeEvent::Read { artifact } => artifact.labels,
         _ => ArtifactLabels::CONFIGURED_MODEL,
     })
+}
+
+fn completed_labels(
+    labels: Option<ArtifactLabels>,
+    outputs: &[runx_contracts::RunCallOutput],
+) -> ArtifactLabels {
+    ArtifactLabels::derived_from(
+        labels
+            .iter()
+            .chain(outputs.iter().map(|part| &part.artifact.labels)),
+    )
 }
 
 /// The read position: the run, and the last commit of its tree returned.
@@ -820,7 +964,9 @@ struct StepStatus {
 /// outcome: its output, every field the record holds.
 #[derive(Deserialize)]
 struct CallOutput {
+    outcome: StepOutcome,
     contract: JsonObject,
+    labels: Option<ArtifactLabels>,
 }
 
 /// The part of a step's record a read reports beside its outcome: its
@@ -922,7 +1068,7 @@ fn project(
                 CallTarget::Load => loaded(store, paths, stream, &call.outcome)?,
                 _ => None,
             };
-            let outcome = call_outcome(store, call.outcome)?;
+            let (outcome, _) = call_outcome(store, call.outcome)?;
             RunEventFact::Call {
                 step_id: call.step_id.into(),
                 attempt: call.attempt,
@@ -978,16 +1124,22 @@ fn project(
 fn call_outcome(
     store: &KernelStore,
     outcome: CallOutcomeEvent,
-) -> Result<RunCallOutcome, RunRecordError> {
-    Ok(match outcome {
+) -> Result<(RunCallOutcome, ArtifactLabels), RunRecordError> {
+    let mut sharing = ArtifactLabels::CONFIGURED_MODEL;
+    let view = match outcome {
         CallOutcomeEvent::Completed {
             record,
             receipt,
             outputs,
             ..
         } => {
-            let (outcome, receipt_id) = step_status(store, &record, &receipt)?;
-            let CallOutput { mut contract } = store.blob_json(&record)?;
+            let CallOutput {
+                outcome,
+                mut contract,
+                labels,
+            } = store.blob_json(&record)?;
+            sharing = completed_labels(labels, &outputs);
+            let receipt_id = store.blob_json::<ReceiptId>(&receipt)?.id.into();
             // A field an artifact holds is the artifact's alone.
             for part in &outputs {
                 contract.remove(part.output.as_str());
@@ -1031,11 +1183,15 @@ fn call_outcome(
         },
         CallOutcomeEvent::Cancelled => RunCallOutcome::Cancelled,
         CallOutcomeEvent::Waited { at } => RunCallOutcome::Waited { at },
-        CallOutcomeEvent::Read { artifact } => RunCallOutcome::Read { artifact },
+        CallOutcomeEvent::Read { artifact } => {
+            sharing = artifact.labels;
+            RunCallOutcome::Read { artifact }
+        }
         CallOutcomeEvent::TooLarge { size_bytes, bound } => {
             RunCallOutcome::TooLarge { size_bytes, bound }
         }
-    })
+    };
+    Ok((view, sharing))
 }
 
 /// How the step a record names ended, and its receipt's id.

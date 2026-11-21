@@ -630,7 +630,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
             &loops,
             |_| false,
             |run, why| {
-                unreadable.push(format!("{run}: {why}"));
+                unreadable.push(format!("{run:?}: {why}"));
             }
         )?
         .is_empty(),

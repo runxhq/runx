@@ -1479,6 +1479,30 @@ runx mcp ./skills/github-issue-triage
 That MCP surface is a thin facade over the normal runx kernel path, so receipts,
 policy, approvals, and resolution requests still behave the same way.
 
+## Workspace data across upgrades
+
+The workspace kernel stores run events, inboxes, approval and effect
+records, and indexed receipts together. Keep the kernel database and its
+workspace files, including admitted artifacts and installed packages, in
+the same backup. Include external receipt directories and configured skill
+stores in the same backup if they hold evidence for those runs. A full
+service backup also includes the Runx home for workspace registration and
+private data. Stop the service and any independent writers before copying
+the state files, and
+verify restored receipt trees and resumable runs before using a restored
+workspace.
+
+The open-run index is built automatically the first time this build opens
+an existing version-5 kernel database. It is derived from run heads, and
+keeps the database version, events, and receipts unchanged. Both older
+version-5 binaries and this build can read the resulting database. A
+different kernel format still requires its original reader.
+
+Retain the entire run tree and the blobs and artifacts it references for
+as long as a run can resume, reconcile an effect, or supply audit evidence.
+A receipt by itself cannot reconstruct all of the run's model requests,
+context, and tool results.
+
 ## Receipts
 
 Local receipts are append-only JSON files under `.runx/receipts` unless `RUNX_RECEIPT_DIR` is set. `runx verify <receipt-id>` shows what a receipt says, with its signature's `verified`, `unverified`, or `invalid` status, and verifies the tree it belongs to. Once a skill package and method resolve, a blocked preparation also seals a `blocked` refusal receipt; the JSON failure returns its `receipt_id` and prepared-context digest so rejected input or context admission remains inspectable without echoing the rejected value.

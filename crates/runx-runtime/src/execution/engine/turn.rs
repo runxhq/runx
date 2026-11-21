@@ -1049,6 +1049,11 @@ where
     }
 }
 
+fn call_at_index(calls: &[RecordedCall], index: u32) -> Option<&RecordedCall> {
+    let position = calls.binary_search_by_key(&index, |call| call.index).ok()?;
+    calls.get(position)
+}
+
 impl<'a, A> CallLedger<'a, A>
 where
     A: SkillAdapter,
@@ -1404,11 +1409,22 @@ where
     }
 
     fn find_recorded_call(&self, index: u32) -> Result<Option<&RecordedCall>, RuntimeError> {
-        let calls = self.recorded()?;
-        Ok(calls
-            .binary_search_by_key(&index, |call| call.index)
-            .ok()
-            .map(|position| &calls[position]))
+        Ok(call_at_index(self.recorded()?, index))
+    }
+
+    /// Read a selection without building the ledger used to admit new calls.
+    fn inspect_calls<T>(
+        &self,
+        select: impl FnOnce(&[RecordedCall]) -> T,
+    ) -> Result<T, RuntimeError> {
+        if let Some(record) = self.record.get() {
+            return Ok(select(&record.calls));
+        }
+        Ok(self.scope.runtime.options.run.inspect_calls(
+            self.scope.step_id,
+            self.scope.attempt,
+            select,
+        )?)
     }
 
     /// What the step's script read of the clock, by position.
@@ -3865,22 +3881,53 @@ where
 
     fn call_at(&self, index: u32) -> Result<Option<TurnCallResult>, RuntimeError> {
         self.ledger
-            .find_recorded_call(index)?
+            .inspect_calls(|calls| call_at_index(calls, index).cloned())?
             .map(|call| {
                 self.ledger
-                    .result(&Made::of(call), &call.outcome, &call.outputs)
+                    .result(&Made::of(&call), &call.outcome, &call.outputs)
             })
             .transpose()
     }
 
     fn pending_calls(&self) -> Result<Vec<(u32, Vec<ResolutionRequest>)>, RuntimeError> {
-        let mut pending = Vec::new();
-        for call in self.ledger.recorded()? {
-            if let Some(waiting) = self.ledger.requests(&call.outcome)? {
-                pending.push((call.index, waiting));
-            }
+        // Resolving a child may reopen the same run log. Hold only pending
+        // outcomes, and resolve their requests after releasing the cache.
+        let (completed, open) = self.ledger.inspect_calls(|calls| {
+            let open = calls
+                .iter()
+                .filter_map(|call| match &call.outcome {
+                    outcome @ (CallOutcome::Pending(_)
+                    | CallOutcome::Claimed(_)
+                    | CallOutcome::Executing
+                    | CallOutcome::Child(_)) => Some((call.index, outcome.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (super::receipt_budget::completed_call_receipts(calls), open)
+        })?;
+        if open.is_empty() {
+            let scope = &self.ledger.scope;
+            let options = &scope.runtime.options;
+            options.receipts.count(
+                super::receipt_budget::calls_key(
+                    options.run.run_id(),
+                    scope.step_id,
+                    scope.attempt,
+                ),
+                completed,
+            );
+        } else {
+            // Unfinished calls can already own receipt slots and child trees.
+            self.ledger.step_record()?;
         }
-        Ok(pending)
+        open.into_iter()
+            .filter_map(|(index, outcome)| {
+                self.ledger
+                    .requests(&outcome)
+                    .map(|requests| requests.map(|requests| (index, requests)))
+                    .transpose()
+            })
+            .collect()
     }
 
     fn admit(

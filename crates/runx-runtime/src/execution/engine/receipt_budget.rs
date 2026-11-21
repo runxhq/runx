@@ -147,13 +147,7 @@ pub(crate) fn count_recorded_calls(
     attempt: u32,
     calls: &[&RecordedCall],
 ) -> Result<(), RuntimeError> {
-    let completed = calls
-        .iter()
-        .filter_map(|call| match &call.outcome {
-            CallOutcome::Completed(run) => Some(run.receipts()),
-            _ => None,
-        })
-        .sum();
+    let completed = completed_call_receipts(calls.iter().copied());
     tally.count(calls_key(log.run_id(), step_id, attempt), completed);
     for call in calls {
         if !seals_a_receipt(&call.target) {
@@ -182,6 +176,19 @@ pub(crate) fn count_recorded_calls(
         tally.count(call_key(log.run_id(), step_id, attempt, call.index), 1);
     }
     Ok(())
+}
+
+/// The receipts the settled calls already hold, without opening any children.
+pub(super) fn completed_call_receipts<'a>(
+    calls: impl IntoIterator<Item = &'a RecordedCall>,
+) -> usize {
+    calls
+        .into_iter()
+        .filter_map(|call| match &call.outcome {
+            CallOutcome::Completed(run) => Some(run.receipts()),
+            _ => None,
+        })
+        .sum()
 }
 
 /// Whether a call naming `target` seals a receipt once it completes: a

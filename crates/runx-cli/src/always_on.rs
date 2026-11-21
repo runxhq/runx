@@ -1572,9 +1572,9 @@ fn dispatch_run(bell: &Ringer) -> bool {
 
 /// Open the record only after dispatch. A sealed run needs no further drive.
 fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
-    let started = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
-        .map_err(|error| error.to_string())?
-        .run;
+    let (started, _) =
+        runx_runtime::run_record::read_run_standing(workspace.env(), workspace.cwd(), run)
+            .map_err(|error| error.to_string())?;
     if started.state == RunState::Sealed {
         return Ok(false);
     }
@@ -1650,41 +1650,24 @@ fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
         }
     };
     for workspace in served {
-        // A recorded submission can outlive the host between admission and
-        // dispatch. Recover that same run through its bound record.
-        let running = runx_runtime::run_record::list_runs(
-            workspace.env(),
-            workspace.cwd(),
-            &runx_runtime::run_record::RunFilter {
-                state: Some("running".to_owned()),
-                limit: Some(usize::MAX),
-                ..Default::default()
-            },
-        );
-        match running {
-            Ok(running) => {
-                for entry in running.runs.into_iter().rev() {
-                    if crate::commands::is_skill_submission(entry.run_id.as_str()) {
-                        enqueue_run(bell, &workspace, entry.run_id.to_string());
-                    }
-                }
-            }
-            Err(why) => log(&format!(
-                "finding pending submissions in {}: {why}",
-                workspace.cwd().display()
-            )),
-        }
         let ready = crate::loops::open(&workspace).and_then(|loops| {
             runx_loops::ready_standalone_runs(
                 &loops,
                 crate::commands::is_skill_submission,
                 |run, why| {
-                    run_troubled(
-                        bell,
-                        workspace.cwd(),
-                        run,
-                        Some(format!("run {run} can't go on: {why}")),
-                    );
+                    if let Some(run) = run {
+                        run_troubled(
+                            bell,
+                            workspace.cwd(),
+                            run,
+                            Some(format!("run {run} can't go on: {why}")),
+                        );
+                    } else {
+                        log(&format!(
+                            "finding loop ownership in {}: {why}",
+                            workspace.cwd().display()
+                        ));
+                    }
                 },
             )
             .map_err(|error| error.to_string())

@@ -437,6 +437,82 @@ fn heads_committed_in_one_instant_page_once_each_newest_first() {
 }
 
 #[test]
+fn open_runs_use_a_partial_index_on_existing_stores() {
+    use rusqlite::StatementStatus;
+
+    let (root, store) = store();
+    // Drop just the derived index to reproduce a version-5 database from an
+    // older binary. Keep answers, child streams, and evaluations represented.
+    store
+        .lock()
+        .execute_batch(
+            "
+        DROP INDEX kernel_open_runs;
+        INSERT INTO kernel_keys VALUES
+            ('run', 'queued', 1, 'started', '', '', 1),
+            ('run', 'answered', 2, 'answered', '', '', 2),
+            ('run', 'queued/child', 1, 'child_started', '', '', 3),
+            ('run', 'fixture', 1, 'evaluation_started', '', '', 4);
+        INSERT INTO kernel_events VALUES
+            ('run', 'queued', 1, 'started', '', '', '', 1, 'queued'),
+            ('run', 'answered', 1, 'started', '', '', '', 2, 'answered');
+    ",
+        )
+        .unwrap();
+    drop(store);
+    let store = std::thread::scope(|scope| {
+        let path = root.path();
+        let first = scope.spawn(|| KernelStore::open(path));
+        let second = KernelStore::open(path).unwrap();
+        assert!(Arc::ptr_eq(&first.join().unwrap().unwrap(), &second));
+        second
+    });
+    assert_eq!(store.open_run_keys().unwrap(), ["queued", "answered"]);
+    let statement_work = || {
+        let connection = store.lock();
+        let mut statement = connection.prepare(OPEN_RUN_KEYS).unwrap();
+        let keys = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(keys, ["queued", "answered"]);
+        statement.get_status(StatementStatus::VmStep)
+    };
+    let before = statement_work();
+    store
+        .lock()
+        .execute_batch(
+            "
+        WITH RECURSIVE sealed(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM sealed WHERE n < 50000)
+        INSERT INTO kernel_keys
+        SELECT 'run', 'sealed-' || n, 2, 'sealed', '', '', 4 + n FROM sealed;
+    ",
+        )
+        .unwrap();
+    assert_eq!(
+        statement_work(),
+        before,
+        "recovery performs no extra query work for sealed history"
+    );
+    assert_eq!(
+        store
+            .lock()
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        STORE_VERSION,
+    );
+    store
+        .lock()
+        .execute(
+            "UPDATE kernel_keys SET event_type = 'sealed' WHERE stream = 'run' AND key = 'queued'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(store.open_run_keys().unwrap(), ["answered"]);
+}
+
+#[test]
 fn a_store_closes_when_its_last_holder_drops_it() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let store = KernelStore::open(root.path())?;

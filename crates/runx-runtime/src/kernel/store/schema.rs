@@ -26,6 +26,13 @@ pub const STORE_VERSION: i64 = 5;
 /// less often. SQLite still checkpoints when the last connection closes.
 const WAL_CHECKPOINT_FRAMES: u32 = 16 * 1024;
 
+/// A projection of the existing heads. The runtime still judges a run from
+/// its record, including when an answer has advanced its head.
+const OPEN_RUN_INDEX: &str = "
+CREATE INDEX IF NOT EXISTS kernel_open_runs ON kernel_keys (sequence, key)
+ WHERE stream = 'run' AND instr(key, '/') = 0 AND event_type <> 'sealed';
+";
+
 /// `sequence` is the store's commit order: one number per event across every
 /// stream, assigned at commit, so it only grows and no two events share one.
 /// A key's row holds its newest event's. `tree` is the root key of the event's
@@ -86,12 +93,13 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     connection
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(database("setting the busy timeout"))?;
-    let application_id: i64 = connection
-        .pragma_query_value(None, "application_id", |row| row.get(0))
-        .map_err(database("reading the application id"))?;
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(database("reading the schema version"))?;
+    let (application_id, version) = connection
+        .query_row(
+            "SELECT application_id, user_version FROM pragma_application_id(), pragma_user_version()",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(database("reading the store marks"))?;
     if !marked(path, application_id, version)? {
         initialize(&mut connection, path)?;
     }
@@ -107,6 +115,20 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
         .pragma_update(None, "synchronous", "FULL")
         .map_err(database("requiring durable commits"))?;
     crate::durable::sync_in_full(&connection).map_err(database("syncing in full"))?;
+    // A current-format store from before the index keeps its events and its
+    // version. SQLite builds the index atomically from the existing heads.
+    let indexed: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'kernel_open_runs' AND type = 'index')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(database("checking the open-run index"))?;
+    if !indexed {
+        connection
+            .execute_batch(OPEN_RUN_INDEX)
+            .map_err(database("indexing open runs"))?;
+    }
     Ok(connection)
 }
 
@@ -165,6 +187,9 @@ fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStor
     transaction
         .execute_batch(SCHEMA)
         .map_err(database("creating the schema"))?;
+    transaction
+        .execute_batch(OPEN_RUN_INDEX)
+        .map_err(database("indexing open runs"))?;
     transaction
         .pragma_update(None, "application_id", APPLICATION_ID)
         .map_err(database("marking the store"))?;
