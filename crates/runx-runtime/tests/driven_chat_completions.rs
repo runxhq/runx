@@ -2927,6 +2927,7 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
             [
                 json!({"choices":[{"finish_reason":"length","message":{"content":"cut"}}],"usage":{"prompt_tokens":8,"completion_tokens":4}}),
                 ask("call-day", "day", "Which day?", ["Monday", "Friday"]),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"early-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"call:1\"}"}}]}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}),
                 ask("call-hour", "hour", "Which hour?", ["09:00", "17:00"]),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"day\":\"Monday 09:00\"}"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":3}}),
             ],
@@ -3031,6 +3032,22 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
     answer("day", "Monday")?;
     answer("hour", "09:00")?;
     let sent = finish_server(server)?;
+    let early_read = |request: &Value| {
+        request["messages"]
+            .as_array()
+            .and_then(|messages| {
+                messages
+                    .iter()
+                    .find(|message| message["tool_call_id"] == "early-read")
+            })
+            .cloned()
+    };
+    let before_hour = early_read(&sent[3]).ok_or("the early read got an answer")?;
+    assert_eq!(
+        early_read(&sent[4]),
+        Some(before_hour),
+        "replay must not give an earlier read the result of a later call"
+    );
     let history = serde_json::to_value(runx_runtime::run_record::read_run(&env, cwd, &run, None)?)?;
     let events = history["events"]
         .as_array()
@@ -3041,8 +3058,8 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
         .find(|event| event["kind"] == "step" && event["step_id"] == "ask")
         .ok_or("the turn has a recorded step")?;
     assert_eq!(step["usage"]["model_calls"], sent.len());
-    assert_eq!(step["usage"]["input_tokens"], 40);
-    assert_eq!(step["usage"]["output_tokens"], 11);
+    assert_eq!(step["usage"]["input_tokens"], 47);
+    assert_eq!(step["usage"]["output_tokens"], 12);
 
     let ended = glance()?;
     assert!(ended.waiting.is_empty(), "{ended:?}");

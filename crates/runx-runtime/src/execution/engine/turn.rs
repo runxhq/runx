@@ -66,6 +66,14 @@ pub trait Turn {
     /// for MCP.
     fn tools(&self) -> Result<Vec<TurnTool>, RuntimeError>;
 
+    /// The tools available with only the specified calls' loads visible.
+    fn tools_for(
+        &self,
+        _visible: Option<&dyn Fn(u32) -> bool>,
+    ) -> Result<Vec<TurnTool>, RuntimeError> {
+        self.tools()
+    }
+
     /// How each call the turn made so far ended.
     fn calls(&self) -> Result<Vec<TurnCallResult>, RuntimeError>;
 
@@ -3339,10 +3347,13 @@ where
 
     /// The loads this turn completed before call `index`, in order.
     fn loads_before(&self, index: u32) -> Result<Vec<TurnLoad>, RuntimeError> {
+        self.loads_where(|call| call < index)
+    }
+
+    fn loads_where(&self, visible: impl Fn(u32) -> bool) -> Result<Vec<TurnLoad>, RuntimeError> {
         self.recorded()?
             .iter()
-            .filter(|call| call.index < index)
-            .filter(|call| call.target == CallTarget::Load)
+            .filter(|call| call.target == CallTarget::Load && visible(call.index))
             .filter_map(|call| match &call.outcome {
                 CallOutcome::Completed(run) if run.outcome.succeeded() => Some(run),
                 _ => None,
@@ -3726,6 +3737,13 @@ where
     }
 
     fn tools(&self) -> Result<Vec<TurnTool>, RuntimeError> {
+        self.tools_for(None)
+    }
+
+    fn tools_for(
+        &self,
+        visible: Option<&dyn Fn(u32) -> bool>,
+    ) -> Result<Vec<TurnTool>, RuntimeError> {
         let allowance = &self.ledger.scope.allowance;
         let mut tools = Vec::new();
         for tool in &allowance.tools {
@@ -3755,7 +3773,11 @@ where
         }
         // What a load added, as it described it when it bound it: a package
         // that changed since is refused at its call, never re-read here.
-        for load in self.ledger.loads()? {
+        let loads = match visible {
+            Some(visible) => self.ledger.loads_where(visible)?,
+            None => self.ledger.loads()?,
+        };
+        for load in loads {
             tools.extend(load.tools.into_iter().filter(|tool| {
                 !matches!(&tool.target, CallTarget::Operation { requirement, operation }
                 if allowance.operations.iter().any(|allowed| {

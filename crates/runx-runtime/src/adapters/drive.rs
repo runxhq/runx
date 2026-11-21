@@ -155,7 +155,6 @@ impl Drive {
                     .as_ref()
                     .is_none_or(|id| !replayed.contains(id.as_str()))
             })
-            .cloned()
             .collect::<Vec<_>>();
         drop(replayed);
         let mut given = BTreeSet::new();
@@ -191,8 +190,12 @@ impl Drive {
             given,
             replaying,
             prior_model_usage: (history.calls, history.usage),
+            visible_results: BTreeMap::new(),
         };
-        calls.refresh(&recorded_calls)?;
+        for result in earlier {
+            calls.present(result);
+        }
+        calls.refresh()?;
         drop(recorded_calls);
         let end =
             run_agent_loop(&loop_config, model.as_ref(), &mut calls, prompt).map_err(|error| {
@@ -264,32 +267,40 @@ struct TurnCalls<'a> {
     /// The replies its model already gave in this turn, not yet taken again.
     replaying: VecDeque<ModelReply>,
     prior_model_usage: (u64, Option<CallUsage>),
+    /// Calls represented in this pass's transcript, keyed by their locator
+    /// index. The value records whether their exact output can be forwarded.
+    visible_results: BTreeMap<u32, bool>,
 }
 
 impl TurnCalls<'_> {
-    /// Read the turn's tools again. A load adds the methods it binds, which
-    /// the model calls from its next round.
-    fn refresh(&mut self, calls: &[TurnCallResult]) -> Result<(), RuntimeError> {
-        let tools = self.turn.tools()?;
-        let envelope = &self.turn.invocation().envelope;
-        let forwardable = calls
-            .iter()
-            .filter_map(|call| {
-                let TurnCallViewOutcome::Completed { output, .. } =
-                    TurnCallView::from(call).outcome
-                else {
-                    return None;
-                };
+    fn present(&mut self, call: &TurnCallResult) {
+        let forwardable = match TurnCallView::from(call).outcome {
+            TurnCallViewOutcome::Completed { output, .. } => {
                 validate_output_schema_value(&self.complete_schema, &JsonValue::Object(output))
                     .is_ok()
-                    .then(|| TurnLocator::Call(call.index).to_string())
-            })
+            }
+            _ => false,
+        };
+        self.visible_results.insert(call.index, forwardable);
+    }
+
+    /// Offer only the results and loaded methods reached in this pass.
+    fn refresh(&mut self) -> Result<(), RuntimeError> {
+        let tools = self
+            .turn
+            .tools_for(Some(&|index| self.visible_results.contains_key(&index)))?;
+        let envelope = &self.turn.invocation().envelope;
+        let forwardable = self
+            .visible_results
+            .iter()
+            .filter(|(_, forwardable)| **forwardable)
+            .map(|(&index, _)| TurnLocator::Call(index).to_string())
             .collect::<Vec<_>>();
         let locators = (0..envelope.current_context.len())
             .filter(|index| !self.inline_current.contains(index))
             .map(TurnLocator::Current)
             .chain((0..envelope.historical_context.len()).map(TurnLocator::Historical))
-            .chain(calls.iter().map(|call| TurnLocator::Call(call.index)))
+            .chain(self.visible_results.keys().copied().map(TurnLocator::Call))
             .map(|locator| JsonValue::String(locator.to_string()))
             .collect::<Vec<_>>();
         self.targets = tools
@@ -392,7 +403,11 @@ impl ToolExecutor for TurnCalls<'_> {
         let calls = self.turn.calls().map_err(|error| error.to_string())?;
         crate::execution::engine::turn::completion_output(
             completion,
-            &calls.iter().map(TurnCallView::from).collect::<Vec<_>>(),
+            &calls
+                .iter()
+                .filter(|call| self.visible_results.get(&call.index) == Some(&true))
+                .map(TurnCallView::from)
+                .collect::<Vec<_>>(),
         )
         .map(JsonValue::Object)
     }
@@ -500,7 +515,8 @@ impl ToolExecutor for TurnCalls<'_> {
             | TurnCallOutcome::Declined { .. }
             | TurnCallOutcome::Cancelled => true,
         };
-        self.refresh(&self.turn.calls()?)?;
+        self.present(&result);
+        self.refresh()?;
         let (view, guidance) = project_load(&result, &mut self.given)?;
         let mut content = json_text(&view)?;
         if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
@@ -737,7 +753,7 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
 fn build_prompt(
     task: &runx_contracts::schema::NonEmptyString,
     envelope: &runx_contracts::AgentContextEnvelope,
-    calls: &[TurnCallResult],
+    calls: &[&TurnCallResult],
     given: &mut BTreeSet<String>,
 ) -> Result<Prompt, DriveError> {
     let prompt_context = AgentPromptContext::new(task, envelope)?;
@@ -1136,7 +1152,7 @@ mod tests {
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
-            &[call, long],
+            &[&call, &long],
             &mut BTreeSet::new(),
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
@@ -1195,7 +1211,7 @@ mod tests {
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
-            &[load(0)?, load(1)?],
+            &[&load(0)?, &load(1)?],
             &mut given,
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
