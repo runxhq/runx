@@ -53,7 +53,7 @@ host:
         context_binding: {applied: []}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, draft, verify, digest-draft, review]
+  steps: [admit-evidence, admit, draft, assemble, verify, digest-draft, review]
   step_outputs:
     verify:
       subset:

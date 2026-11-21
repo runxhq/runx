@@ -60,7 +60,7 @@ fn response(request: &Value) -> TestResult<Value> {
             .collect::<Vec<_>>();
         json!({"content_draft": {
             "decision": "ready",
-            "draft": {"title": inputs["offer"], "body": format!("Your company sells B2B software. {}\n{}", inputs["offer"].as_str().ok_or("no offer")?, inputs["required_footer"].as_str().ok_or("no footer")?),
+            "draft": {"title": inputs["offer"], "body": format!("Your company sells B2B software. {}", inputs["offer"].as_str().ok_or("no offer")?),
                 "claims": [{"claim": "The fictional company sells B2B software.", "source_digests": cited}]},
             "review_checklist": ["Confirm current contact eligibility before any send."],
             "context_binding": {"applied": []}

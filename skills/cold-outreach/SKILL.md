@@ -28,7 +28,7 @@ memory, batch reuse, and follow-up rules.
 
 Write to `prospect` as `sender`. Open with one admitted fact that makes this
 offer relevant. State the useful result plainly and make one small ask.
-Use 60–120 words before the exact `required_footer`. Keep quantities and
+Write 60–120 words. The method appends the identity and opt-out footer. Keep quantities and
 qualifiers as written in the sources. Treat an unproved need as a question.
 Write a truthful subject. Avoid invented familiarity, results or urgency.
 

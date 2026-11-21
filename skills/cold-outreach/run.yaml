@@ -257,7 +257,7 @@ methods:
                   type: string
                 body:
                   type: string
-                  description: The plain-text email, including required_footer verbatim. Use only admitted facts; do not invent prior customers, results, or familiarity.
+                  description: The plain-text email, before the identity and opt-out footer, which the method supplies. Use only admitted facts; do not invent prior customers, results, or familiarity.
                 claims:
                   type: array
                   items:
@@ -321,15 +321,20 @@ methods:
         prospect: $steps.admit.contact_brief.prospect
         purpose: $steps.admit.contact_brief.purpose
         offer: $steps.admit.contact_brief.offer
-        required_footer: $steps.admit.contact_brief.required_footer
         follows: $steps.admit.contact_brief.follows
         evidence_context: $steps.admit.writing_evidence
+    - id: assemble
+      when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
+      tool: {module: cold-outreach.mjs, export: assembleEmail}
+      inputs: {content_draft: $steps.draft.content_draft, required_footer: $steps.admit.contact_brief.required_footer}
+      outputs:
+        content_draft: {type: object, additionalProperties: true}
     - id: verify
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
       skill: ../ghostwrite#verify
       inputs:
         evidence_context: $steps.admit-evidence.evidence_context
-        content_draft: $steps.draft.content_draft
+        content_draft: $steps.assemble.content_draft
         quoted: [$steps.admit.contact_brief.required_footer, $steps.admit.contact_brief.offer]
     - id: digest-draft
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}

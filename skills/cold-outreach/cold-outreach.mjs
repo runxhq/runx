@@ -93,6 +93,15 @@ export function admitContact({
   };
 }
 
+/** Finish the supported draft before its evidence is verified and its bytes digested. */
+export function assembleEmail({ content_draft: candidate, required_footer }) {
+  const body = candidate.draft?.body;
+  if (candidate.decision !== "ready" || typeof body !== "string" || !body.trim() || body.trimEnd().endsWith(required_footer)) {
+    return { content_draft: candidate };
+  }
+  return { content_draft: { ...candidate, draft: { ...candidate.draft, body: `${body.trimEnd()}\n\n${required_footer}` } } };
+}
+
 export function finalizeReview({ contact_brief: brief, content_draft_packet: draft, draft_packet_digest }) {
   const blockers = [...brief.blockers];
   if (brief.decision === "eligible_for_draft") {
@@ -106,7 +115,7 @@ export function finalizeReview({ contact_brief: brief, content_draft_packet: dra
     } else if (typeof draft.draft?.title !== "string" || typeof draft.draft?.body !== "string"
         || /[\r\n]/u.test(draft.draft.title)) {
       blockers.push("a single-line subject and plain-text body are required");
-    } else if (!draft.draft.body.includes(brief.required_footer)) {
+    } else if (!draft.draft.body.trimEnd().endsWith(brief.required_footer)) {
       blockers.push("the exact required footer is missing");
     } else if (brief.follows) {
       const again = repeated(draft.draft.body, brief.follows.earlier, brief.required_footer);
