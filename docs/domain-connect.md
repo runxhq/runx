@@ -1,6 +1,6 @@
 # Domain Connect
 
-This track starts at Runx OSS `a6187abfa50b` (0.12.0). The skill pins its
+This track starts at runx OSS `a6187abfa50b` (0.12.0). The skill pins its
 connector manifests. Stage those exact bytes together. The hosted OAuth
 provider entry and staging settings live in the Cloud worktree's
 `deploy/cloudflare-dns` directory.
@@ -14,10 +14,10 @@ result to decide when to run its own verification step.
 
 `cloudflare/dns` owns the Cloudflare API operations and their permission
 mapping. The local placement takes a zone-scoped API token. The hosted
-placement uses Runx Connect with a grant for the exact zone and connector
+placement uses runx Connect with a grant for the exact zone and connector
 revision. Nango handles the Cloudflare OAuth exchange, token storage and
-refresh. Runx checks the grant, approval and readback when executing the
-skill. For a staged connector and a signed-in Runx operator, the existing
+refresh. runx checks the grant, approval and readback when executing the
+skill. For a staged connector and a signed-in runx operator, the existing
 CLI opens authorization with:
 
 ```sh
@@ -28,19 +28,19 @@ runx connector use cloudflare/dns --hosted \
 
 Cloudflare's consent selects an account and grants Zone Read, DNS Read,
 DNS Write and User Details Read for this workflow. Connect records the
-signed-in Cloudflare user's stable ID, and the Runx grant narrows DNS access
+signed-in Cloudflare user's stable ID, and the runx grant narrows DNS access
 to one zone and the declared operations. Creating the OAuth application
 requires a Cloudflare administrator or an OAuth Client Write credential.
 
 A future Route 53 connector would use the same DNS workflow with its own
 operations and authentication. A scoped IAM role with temporary credentials
-would bind a hosted zone and its allowed record changes. The Runx grant and
+would bind a hosted zone and its allowed record changes. The runx grant and
 approval flow would still apply. This worktree implements Cloudflare.
 
 ## Test the contract
 
 Build `runx-cli` and `runx-js-worker` together from this worktree. Run
-`runx test ./skills/domain-connect --json` in an isolated project and Runx
+`runx test ./skills/domain-connect --json` in an isolated project and runx
 home. The fixture suite uses the real run, approval, connector and receipt
 paths. Its hosted provider responses simulate Connect and Cloudflare.
 
@@ -52,11 +52,11 @@ Record the test zone ID, account ID and authoritative nameservers before
 binding a credential.
 
 1. Bind a token scoped to this zone through the local `cloudflare/dns`
-   connector. Inject it as `CLOUDFLARE_DNS_TOKEN` in the isolated runner.
+   connector. Inject it as `CLOUDFLARE_DNS_TOKEN` in the isolated project.
    At the terminal, run `runx skill ./skills/domain-connect --inputs input.json`
    and use its native resume prompt for the displayed write. Inspect the
    method for its input fields.
-2. On staging, authorize the same connector revision through Runx Connect
+2. On staging, authorize the same connector revision through runx Connect
    using the private Cloudflare OAuth app. Use a grant targeted to
    `cloudflare://zones/<zone-id>` under the staging hosted runtime. Repeat
    the skill on the second child with its own stable idempotency key.
