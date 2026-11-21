@@ -491,11 +491,11 @@ function pageKeysFor(room) {
 /// doesn't reach reads as empty.
 class StreamPages {
   constructor(ctx, stream, query, pageKeys) {
-    Object.assign(this, { ctx, stream, query, pageKeys, keys: [], cursor: undefined, done: false });
+    Object.assign(this, { ctx, stream, query, pageKeys, keys: [], position: 0, cursor: undefined, done: false });
   }
 
   async head() {
-    if (this.keys.length === 0 && !this.done) {
+    if (this.position === this.keys.length && !this.done) {
       try {
         const page = await resultOf(
           this.ctx,
@@ -507,6 +507,7 @@ class StreamPages {
           }),
         );
         this.keys = page?.keys ?? [];
+        this.position = 0;
         this.cursor = page?.next_cursor ?? undefined;
         this.done = !this.cursor;
       } catch (error) {
@@ -515,11 +516,11 @@ class StreamPages {
         this.done = true;
       }
     }
-    return this.keys[0];
+    return this.keys[this.position];
   }
 
   take() {
-    return this.keys.shift();
+    return this.keys[this.position++];
   }
 }
 
@@ -536,9 +537,13 @@ function newer(left, right) {
 async function walk(pages, take) {
   for (;;) {
     let from;
+    let newest;
     for (const candidate of pages) {
       const head = await candidate.head();
-      if (head && (!from || newer(head, await from.head()))) from = candidate;
+      if (head && (!newest || newer(head, newest))) {
+        newest = head;
+        from = candidate;
+      }
     }
     if (!from) return;
     const head = from.take();
@@ -591,32 +596,18 @@ class Lines {
     return { at: low, peers: [lines[low - 1], lines[low]].filter(Boolean) };
   }
 
-  /// What showing `item` whole adds: its line, its group's header when the
-  /// group is new, and what its neighbours' keys grow by to stay apart from
-  /// it. With the key it would show.
-  cost({ stream, purpose, key, event }) {
-    let keyLength = SHORTEST_KEY;
-    let grows = 0;
-    for (const peer of this.neighbours(stream, key).peers) {
-      const shared = sharedStart(key, peer.key);
-      keyLength = Math.max(keyLength, shared + 1);
-      grows += Math.max(0, shared + 1 - peer.keyLength);
-    }
-    const group = this.groups.find((candidate) => candidate.stream === stream && candidate.purpose === purpose);
-    const header = group ? 0 : length(`memory:${stream}`);
-    const line = length(Lines.text({ key, event, keyLength, whole: true }));
-    return { characters: header + 1 + line + grows, keyLength };
-  }
-
-  /// Show `item` whole, after the lines its group already shows, and return
-  /// its line.
-  add(item) {
-    const { characters, keyLength } = this.cost(item);
-    const { at, peers } = this.neighbours(item.stream, item.key);
-    for (const peer of peers) {
-      peer.keyLength = Math.max(peer.keyLength, sharedStart(item.key, peer.key) + 1);
-    }
-    let group = this.groups.find((candidate) => candidate.stream === item.stream && candidate.purpose === item.purpose);
+  /// Show one whole line if it and the longer prefixes its neighbours need
+  /// fit. A rejected line changes neither the prefixes nor the running budget.
+  add(item, room = Infinity) {
+    const { stream, purpose, key, event } = item;
+    const { at, peers } = this.neighbours(stream, key);
+    const lengths = peers.map((peer) => sharedStart(key, peer.key) + 1);
+    const keyLength = Math.max(SHORTEST_KEY, ...lengths);
+    let group = this.groups.find((candidate) => candidate.stream === stream && candidate.purpose === purpose);
+    let characters = (group ? 0 : length(`memory:${stream}`)) + 1 + length(Lines.text({ key, event, keyLength, whole: true }));
+    for (const [i, peer] of peers.entries()) characters += Math.max(0, lengths[i] - peer.keyLength);
+    if (characters > room) return;
+    for (const [i, peer] of peers.entries()) peer.keyLength = Math.max(peer.keyLength, lengths[i]);
     if (!group) {
       group = { stream: item.stream, purpose: item.purpose, items: [] };
       this.groups.push(group);
@@ -722,11 +713,10 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
   // A fact's line whole while it fits; the first that doesn't ends the facts.
   const fact = (stream, key, event) => {
     const item = { stream, key, event, purpose: purposeOf({ stream, event }) };
-    if (shown.cost(item).characters > room()) {
+    if (!shown.add(item, room())) {
       omitted = true;
       return false;
     }
-    shown.add(item);
     seen.add(`${stream}#${key}`);
     return true;
   };
