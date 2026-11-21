@@ -1,9 +1,9 @@
 use runx_contracts::{
-    ApprovalGate, JsonObject, JsonValue, ResolutionRequest, StandingApproval, StandingCommands,
-    StandingEdits, StandingOperations,
+    ApprovalGate, JsonObject, JsonValue, ReferenceType, ResolutionRequest, StandingApproval,
+    StandingCommands, StandingEdits, StandingOperations,
 };
 
-use super::{Change, covering, covers, local_presented};
+use super::{Admitted, Change, covering, covers, local_presented};
 use crate::capability::LocalEffect;
 use crate::kernel::operation::OperationWrite;
 
@@ -407,4 +407,34 @@ fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
         "{presented:?}"
     );
     Ok(())
+}
+
+/// A person's approval at the floor seals the exact gate it answered, by its
+/// key, when they gave it, and who they are, never only that "a person"
+/// approved.
+#[test]
+fn a_persons_approval_seals_the_gate_it_answered_when_and_who() {
+    let admitted = Admitted::Person(crate::kernel::custody::ApprovalRecord::new(
+        runx_contracts::Actor::Person {
+            id: "person_kam".into(),
+            client: "client_app".into(),
+            proof: runx_contracts::ActorProof::ClientKey,
+        },
+        "sha256:gate".to_owned(),
+        "2026-11-21T07:05:16Z".to_owned(),
+    ));
+    let references = admitted.reference().unwrap();
+    assert_eq!(references.len(), 2, "{references:?}");
+    assert_eq!(references[0].reference_type, ReferenceType::Verification);
+    assert_eq!(references[0].uri.as_str(), "runx:approval:sha256:gate");
+    assert_eq!(
+        references[0].observed_at.as_ref().map(|at| at.as_str()),
+        Some("2026-11-21T07:05:16Z")
+    );
+    assert_eq!(references[1].reference_type, ReferenceType::Principal);
+    assert!(
+        references[1].uri.as_str().ends_with("person_kam"),
+        "{:?}",
+        references[1]
+    );
 }

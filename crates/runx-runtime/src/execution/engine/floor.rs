@@ -40,8 +40,9 @@ use crate::kernel::operation::OperationWrite;
 pub(super) enum Admitted {
     /// The step changes nothing, or the run's `effects` hold nothing.
     Free,
-    /// The person approved the exact effect.
-    Person,
+    /// The person approved the exact effect: who, the gate it answered by
+    /// its key, and when.
+    Person(crate::kernel::custody::ApprovalRecord),
     /// A standing approval the person granted covers it.
     Standing(StandingApproval),
     /// A write that waits on a person: its call's one gate, which admission
@@ -53,10 +54,22 @@ pub(super) enum Admitted {
 impl Admitted {
     /// The reference the step's receipt carries for whose confirmation let it
     /// run.
-    pub(super) fn reference(&self) -> Result<Option<Reference>, RuntimeError> {
+    pub(super) fn reference(&self) -> Result<Vec<Reference>, RuntimeError> {
         let mut reference = match self {
-            Self::Free | Self::Held => return Ok(None),
-            Self::Person => Reference::runx(ReferenceType::ScopeAdmission, "approval:person"),
+            Self::Free | Self::Held => return Ok(Vec::new()),
+            // The person's approval of the exact gate it answered, when they
+            // gave it, and who they are.
+            Self::Person(record) => {
+                let mut approval = Reference::with_uri(ReferenceType::Verification, record.uri());
+                approval.label = Some("approved by a person".into());
+                approval.observed_at = Some(record.recorded_at.clone().into());
+                return Ok(std::iter::once(approval)
+                    .chain(record.approved_by().map(|mut person| {
+                        person.label = Some("who approved".into());
+                        person
+                    }))
+                    .collect());
+            }
             Self::Standing(entry) => Reference::runx(
                 ReferenceType::ScopeAdmission,
                 &format!(
@@ -70,21 +83,15 @@ impl Admitted {
                 ),
             ),
         };
-        reference.label = Some(
-            match self {
-                Self::Person => "approved by a person",
-                _ => "a standing approval",
-            }
-            .into(),
-        );
-        Ok(Some(reference))
+        reference.label = Some("a standing approval".into());
+        Ok(vec![reference])
     }
 
     /// The standing approval that admitted the step, if one did.
     pub(super) fn standing(&self) -> Option<&StandingApproval> {
         match self {
             Self::Standing(entry) => Some(entry),
-            Self::Free | Self::Person | Self::Held => None,
+            Self::Free | Self::Person(_) | Self::Held => None,
         }
     }
 }
@@ -230,7 +237,13 @@ pub(super) fn hold<A>(
         }
     };
     match resolution {
-        ApprovalResolution::Approved { .. } => Ok(Admitted::Person),
+        ApprovalResolution::Approved {
+            by,
+            idempotency_key,
+            ..
+        } => Ok(Admitted::Person(
+            crate::kernel::custody::ApprovalRecord::new(by, idempotency_key, options.clock.now()),
+        )),
         ApprovalResolution::Declined { reason, .. } => Err(RuntimeError::Declined {
             step_id: step.id.clone(),
             reason: reason.unwrap_or_else(|| format!("the person declined {}", gate.reason)),
