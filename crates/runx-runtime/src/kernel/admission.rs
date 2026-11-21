@@ -33,7 +33,7 @@ use runx_parser::{ConnectorRequirement, OperationStepTarget};
 use super::authority::RunAuthority;
 use super::capability::{self, Capability, CapabilityRequest};
 use super::connectors::{ConnectorScope, LoadedConnector};
-use super::custody::{Done, EffectCustody, Pending, Settled};
+use super::custody::{Done, EffectCustody, Followed, Pending, Settled};
 use super::instances::Instances;
 use super::link::{ClaimId, Role};
 use super::operation::call::{ApprovalText, OperationCall};
@@ -744,18 +744,19 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
         Ok(covers)
     };
     let state = |error: &dyn std::fmt::Display| AdmitError::State(error.to_string());
+    // What the claim's link names is read first, before anything here can
+    // settle or send a prior attempt, and custody is kept where it says.
+    let custody = match (custody, evaluation.claim) {
+        (Some(custody), Some(claim)) => Some(linked(
+            custody,
+            claim,
+            intent_digest.as_str(),
+            evaluation.reconciliation,
+        )?),
+        (custody, _) => custody,
+    };
     let (pending, done, use_key, custody_head, custody_sequence) = match &custody {
         Some(custody) => {
-            // What the claim's link names is read first, before anything
-            // here can settle or send a prior attempt.
-            if let Some(claim) = evaluation.claim {
-                linked(
-                    custody,
-                    claim,
-                    intent_digest.as_str(),
-                    evaluation.reconciliation,
-                )?;
-            }
             let mut stands = custody.custody().map_err(|error| state(&error))?;
             if let Some(pending) = stands.pending.clone() {
                 let other = held(&pending, intent_digest.as_str(), mandate_ref.as_ref());
@@ -1036,26 +1037,75 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
 /// didn't take effect.
 const UNTAKEN: &str = "untaken";
 
-/// Why an unsettled attempt of the act holds a call: one of any other intent
-/// or mandate does, and the call waits on its retry while it settles.
-/// Check the call against the attempt its claim's link names
-/// (run-across-upgrades.md §3, "The link"). Custody is kept where the link
-/// says, and the exact attempt is read there: an act this build keys
-/// otherwise, an attempt custody doesn't hold, or one of another intent
-/// holds the call, with nothing sent. A sequence its provider refused
-/// settles the claim refused. One a person's retry said didn't take effect
-/// proves nothing at the provider, and only their retry sends it again. A
-/// claim with no link yet made no attempt this build can read.
+/// The attempt `claim`'s link for `role` names last, as custody holds it:
+/// custody opened by the key the link recorded, never by the one this runx
+/// derives for the act, and that exact attempt with what followed it. None
+/// when the claim links no attempt for the role; an attempt custody doesn't
+/// hold at the version its link names is a store that lost what it
+/// committed in one batch, and is said so.
+fn linked_attempt(
+    store: &Arc<KernelStore>,
+    claim: &ClaimId,
+    role: Role,
+) -> Result<Option<(EffectCustody, Followed)>, AdmitError> {
+    let state = |error: &dyn std::fmt::Display| AdmitError::State(error.to_string());
+    let entries = super::link::entries(store, claim, role).map_err(|error| state(&error))?;
+    let Some(entry) = entries.last() else {
+        return Ok(None);
+    };
+    let custody = EffectCustody::for_key(Arc::clone(store), entry.custody.clone());
+    let followed = custody
+        .followed(entry.attempted)
+        .map_err(|error| state(&error))?
+        .ok_or_else(|| {
+            AdmitError::State(format!(
+                "custody holds no attempt at version {} of {}, which the claim's link names, though each is committed with the other",
+                entry.attempted, entry.custody
+            ))
+        })?;
+    Ok(Some((custody, followed)))
+}
+
+/// Whether custody recorded a refusal its provider proved for the attempt
+/// `claim`'s act links: it settles the claim refused, with nobody asked and
+/// nothing sent (run-across-upgrades.md §3, "Recovery reads the links
+/// first"), as the call's admission says. A link custody can't answer is
+/// said so.
+pub(crate) fn refused_by_custody(
+    store: &Arc<KernelStore>,
+    claim: &ClaimId,
+) -> Result<bool, String> {
+    match linked_attempt(store, claim, Role::Act) {
+        Ok(Some((
+            _,
+            Followed {
+                settled: Some(Settled::Rejected { code }),
+                ..
+            },
+        ))) => Ok(code != UNTAKEN),
+        Ok(_) => Ok(false),
+        Err(AdmitError::State(message)) => Err(message),
+        Err(other) => Err(format!("{other:?}")),
+    }
+}
+
+/// The custody a call under `claim` is admitted with, checked against the
+/// attempt its claim's link names (run-across-upgrades.md §3, "The link").
+/// Custody is opened where the link says, and the exact attempt is read
+/// there, so a runx that keys the act otherwise than the one that attempted
+/// it still finds it. A sequence its provider refused settles the claim
+/// refused. An attempt of another intent holds the call, with nothing sent,
+/// until a person's retry says it didn't take effect. One their retry
+/// already said so of proves nothing at the provider, and only their retry
+/// sends it again. A claim with no link yet made no attempt, and is admitted
+/// with the custody this runx keys.
 fn linked(
-    custody: &EffectCustody,
+    custody: EffectCustody,
     (claim, role): (&ClaimId, Role),
     intent_digest: &str,
     reconciliation: Option<crate::effects::Reconciliation>,
-) -> Result<(), AdmitError> {
-    let state = |error: &dyn std::fmt::Display| AdmitError::State(error.to_string());
-    let entries =
-        super::link::entries(custody.store(), claim, role).map_err(|error| state(&error))?;
-    let Some(entry) = entries.last() else {
+) -> Result<EffectCustody, AdmitError> {
+    let Some((linked, followed)) = linked_attempt(custody.store(), claim, role)? else {
         // A claim made by a runx that links has no link only when it made no
         // attempt. One made without linking shows nothing by its links:
         // taken further with nobody asked, it waits on the person's retry.
@@ -1066,59 +1116,32 @@ fn linked(
                 reason: "the claim was made by a runx that kept no link to its act's attempts, so whether it was sent can't be read: it waits on its retry".to_owned(),
             });
         }
-        return Ok(());
+        return Ok(custody);
     };
-    let held = |idempotency_key: String, reason: String| AdmitError::Held {
-        plan_digest: intent_digest.to_owned(),
-        idempotency_key,
-        reason,
-    };
-    if entry.custody != custody.key() {
-        return Err(held(
-            String::new(),
-            format!(
-                "the act this call's claim attempted is kept in custody as {}, and this runx keys it as {}; nothing is sent until they agree",
-                entry.custody,
-                custody.key()
-            ),
-        ));
-    }
-    let Some(followed) = custody
-        .followed(entry.attempted)
-        .map_err(|error| state(&error))?
-    else {
-        return Err(held(
-            String::new(),
-            format!(
-                "custody holds no attempt at version {} of {}, which this call's claim names; nothing is sent",
-                entry.attempted, entry.custody
-            ),
-        ));
-    };
+    let retried = reconciliation == Some(crate::effects::Reconciliation::Retried);
     let attempt = followed.attempt;
-    if attempt.intent_digest != intent_digest {
-        return Err(AdmitError::Held {
-            plan_digest: attempt.intent_digest,
-            idempotency_key: attempt.idempotency_key,
-            reason: "the attempt this call's claim made carried another intent than this runx makes of the call; nothing is sent".to_owned(),
-        });
-    }
+    // How the attempt's sequence settled comes first: a refusal its provider
+    // proved settles the claim, whatever this runx makes of the call now.
     match followed.settled {
         Some(Settled::Rejected { code }) if code != UNTAKEN => Err(AdmitError::Rejected {
             plan_digest: attempt.intent_digest,
             idempotency_key: attempt.idempotency_key,
             code,
         }),
-        Some(Settled::Rejected { .. })
-            if reconciliation != Some(crate::effects::Reconciliation::Retried) =>
-        {
-            Err(AdmitError::Held {
-                plan_digest: attempt.intent_digest,
-                idempotency_key: attempt.idempotency_key,
-                reason: "a person's retry said the attempt this call's claim made didn't take effect, and only their retry sends it again".to_owned(),
-            })
-        }
-        _ => Ok(()),
+        Some(Settled::Rejected { .. }) if !retried => Err(AdmitError::Held {
+            plan_digest: attempt.intent_digest,
+            idempotency_key: attempt.idempotency_key,
+            reason: "a person's retry said the attempt this call's claim made didn't take effect, and only their retry sends it again".to_owned(),
+        }),
+        // An attempt of another intent may have reached its provider: with
+        // nobody asked nothing is sent, and a person's retry is their word
+        // that it didn't take effect, which settles it as any retry does.
+        _ if attempt.intent_digest != intent_digest && !retried => Err(AdmitError::Held {
+            plan_digest: attempt.intent_digest,
+            idempotency_key: attempt.idempotency_key,
+            reason: "the attempt this call's claim made carried another intent than this runx makes of the call; nothing is sent".to_owned(),
+        }),
+        _ => Ok(linked),
     }
 }
 

@@ -2461,11 +2461,13 @@ fn a_claims_attempt_its_provider_refused_is_never_sent_again() {
     assert_eq!(fixture.provider.calls(), 1, "nothing is sent again");
 }
 
-/// A claim whose link names custody this runx keys otherwise holds the call:
-/// a build that derives the act's key differently never reads it as never
-/// attempted, and nothing is sent.
+/// Custody is opened where a claim's link says, never where this runx keys
+/// the act, so a build that keys it otherwise reads the attempt its claim
+/// made. A link naming an attempt custody doesn't hold is a store that lost
+/// what it committed in one batch: the call stops there, saying so, and
+/// nothing is sent.
 #[test]
-fn a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call() {
+fn a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent() {
     let mut fixture = Fixture::new(&["channel.post"]);
     let claim = crate::kernel::link::ClaimId {
         stream: "run-1".to_owned(),
@@ -2490,15 +2492,23 @@ fn a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call() {
     .unwrap();
     store.append(vec![linked]).unwrap();
     fixture.claim = Some(claim);
-    fixture.reconciliation = Some(crate::effects::Reconciliation::Evidence);
-    let held = fixture
-        .run(
-            "post",
-            &post("hi"),
-            Some(runx_contracts::Actor::person_at_terminal("person".into())),
-        )
-        .expect_err("held");
-    assert!(held.contains("nothing is sent until they agree"), "{held}");
+    for reconciliation in [
+        crate::effects::Reconciliation::Evidence,
+        crate::effects::Reconciliation::Retried,
+    ] {
+        fixture.reconciliation = Some(reconciliation);
+        let stopped = fixture
+            .run(
+                "post",
+                &post("hi"),
+                Some(runx_contracts::Actor::person_at_terminal("person".into())),
+            )
+            .expect_err("stopped");
+        assert!(
+            stopped.contains("custody holds no attempt at version 1 of sha256:another-build's-key"),
+            "{stopped}"
+        );
+    }
     assert_eq!(fixture.provider.calls(), 0);
 }
 

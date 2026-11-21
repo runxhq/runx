@@ -1175,7 +1175,8 @@ where
     }
 
     /// Reconcile claimed call `call` from what custody holds of its act,
-    /// with nobody asked: a cached readback, an acknowledgement read back,
+    /// with nobody asked: a refusal its provider proved, which settles it
+    /// refused, a cached readback, an acknowledgement read back,
     /// the act already done under its key, or no attempt of it at all, which
     /// never reached its provider and so runs now. Only an operation's act is
     /// in custody, and nothing that may have been sent is sent again. `None`
@@ -1193,6 +1194,18 @@ where
         let Ok(step) = self.call_step(made.index, &made.target, &made.input, &made.context) else {
             return Ok(None);
         };
+        // It's taken further under the claim it was recorded with.
+        let claim = self.scope.runtime.options.run.call_claim(
+            self.scope.step_id,
+            self.scope.attempt,
+            call.version,
+            call.links,
+        );
+        // A refusal its provider proved, which custody recorded before the
+        // call did, settles it refused with nobody asked, as a person's retry
+        // of it would: its admission says so as it fails the call.
+        let refused =
+            super::admission::refused_by_custody(self.scope.runtime.options.run.store(), &claim)?;
         // The floor admitted it before its claim: it does again, or the call
         // keeps waiting as it was.
         let admitted = match super::floor::hold(
@@ -1208,13 +1221,6 @@ where
         };
         let admitted_by = admitted.reference()?.into_iter().collect::<Vec<_>>();
         let held_by_effects = admitted == super::floor::Admitted::Held;
-        // It's taken further under the claim it was recorded with.
-        let claim = self.scope.runtime.options.run.call_claim(
-            self.scope.step_id,
-            self.scope.attempt,
-            call.version,
-            call.links,
-        );
         let ran = self.scope.run_call_step(
             &step,
             &made.target,
@@ -1225,6 +1231,10 @@ where
         )?;
         match ran {
             Ran::Settled(outcome @ CallOutcome::Completed(_)) => {
+                let answers = host.answers;
+                self.settled(made, outcome, &answers).map(Some)
+            }
+            Ran::Settled(outcome @ CallOutcome::Failed(_)) if refused => {
                 let answers = host.answers;
                 self.settled(made, outcome, &answers).map(Some)
             }

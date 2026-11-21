@@ -571,6 +571,17 @@ impl WorkflowExecution {
         // Reconciled with nobody asked, it stands claimed as it was unless
         // what custody holds settles it.
         let reconciling = reconciliation == Some(crate::effects::Reconciliation::Evidence);
+        // A refusal its provider proved, which custody recorded before the
+        // run did, settles the step refused, with nobody asked or on the
+        // person's retry alike: nothing is left uncertain, and its admission
+        // says so as it fails the step. A link custody can't answer stops it
+        // here, before a retry claims it again.
+        let settled = match &stood_on {
+            Some(claim) if reconciliation.is_some() => {
+                super::admission::refused_by_custody(log.store(), claim)?
+            }
+            _ => false,
+        };
         // The floor decides before the claim, so a step waiting on the
         // person is held on its gate, never "may have run".
         let floor = self.floor(
@@ -657,7 +668,7 @@ impl WorkflowExecution {
                 }
             }
         };
-        if reconciling && result.is_err() {
+        if reconciling && !settled && result.is_err() {
             return Err(RuntimeError::Unsettled {
                 step_id: context.plan.step_id.to_owned(),
             });

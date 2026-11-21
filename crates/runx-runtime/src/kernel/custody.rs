@@ -616,13 +616,8 @@ impl EffectCustody {
     }
 
     /// The store the act's custody is kept in.
-    pub(crate) fn store(&self) -> &KernelStore {
+    pub(crate) fn store(&self) -> &Arc<KernelStore> {
         &self.store
-    }
-
-    /// The custody stream's key, which a claim's link names.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
     }
 
     /// What custody holds of the attempt committed at `attempted`: none when

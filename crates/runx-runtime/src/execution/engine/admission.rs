@@ -249,6 +249,18 @@ fn effect_receipt_request<'a>(
     }
 }
 
+/// Whether custody recorded a refusal its provider proved for the act of
+/// `claim` before the run recorded anything of it. The step or call it was
+/// made for then settles refused, as its admission says, with nobody asked
+/// and nothing sent. A link custody can't answer is said so here.
+pub(super) fn refused_by_custody(
+    store: &std::sync::Arc<crate::kernel::store::KernelStore>,
+    claim: &crate::kernel::link::ClaimId,
+) -> Result<bool, RuntimeError> {
+    crate::kernel::admission::refused_by_custody(store, claim)
+        .map_err(|message| RuntimeError::effect_state("reading the claim's link", message))
+}
+
 fn runtime_effect_error(step: &WorkflowStep, source: RuntimeEffectError) -> RuntimeError {
     match source {
         RuntimeEffectError::Denied { verb, message, .. } => authority_denied(step, verb, message),
