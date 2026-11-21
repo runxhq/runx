@@ -471,13 +471,13 @@ impl KernelStore {
         }
         // The batch commits after every earlier one, so its events follow
         // every committed event, in the batch's order.
-        let mut sequence = transaction
+        let committed = transaction
             .prepare_cached("SELECT COALESCE(MAX(sequence), 0) FROM kernel_events")
             .and_then(|mut statement| statement.query_row([], |row| row.get::<_, i64>(0)))
             .map_err(|source| self.database("reading the commit sequence", source))?
             as u64;
         let mut versions = Vec::with_capacity(batch.len());
-        for append in &batch {
+        for (sequence, append) in (committed + 1..).zip(&batch) {
             let head: Option<(u64, String)> = transaction
                 .prepare_cached(
                     "SELECT version, chain FROM kernel_keys WHERE stream = ?1 AND key = ?2",
@@ -499,7 +499,6 @@ impl KernelStore {
                 });
             }
             let version = actual + 1;
-            sequence += 1;
             let chain = chain_link(&previous_chain, &append.event_type, &append.data);
             transaction
                 .prepare_cached(
