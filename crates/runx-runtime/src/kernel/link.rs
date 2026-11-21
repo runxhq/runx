@@ -69,6 +69,15 @@ pub(crate) struct Entry {
     pub sequence: u64,
 }
 
+/// One attempt as a claim's link holds it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Linked {
+    custody: String,
+    attempted: u64,
+    sequence: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum LinkEvent {
@@ -83,6 +92,15 @@ enum LinkEvent {
         attempted: u64,
         sequence: u64,
     },
+    /// A retry's claim carries every attempt the claim it retries named, in
+    /// order, as one event: it commits in the new claim's batch, which holds
+    /// one append to each stream.
+    Carried {
+        claim_stream: String,
+        claim_version: u64,
+        role: Role,
+        attempts: Vec<Linked>,
+    },
 }
 
 impl StreamEvent for LinkEvent {
@@ -91,6 +109,7 @@ impl StreamEvent for LinkEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::Attempt { .. } => "attempt",
+            Self::Carried { .. } => "carried",
         }
     }
 }
@@ -147,44 +166,56 @@ pub(crate) fn attempted(
     append(claim, role, entry, position)
 }
 
-/// Every attempt `claim`'s `role` made, oldest first. An entry that names
-/// another claim or role than its key's is refused: the link is not read.
+/// Every attempt `claim`'s `role` made, oldest first, those it carried from
+/// the claim it retries among them. An event that names another claim or
+/// role than its key's is refused: the link is not read.
 pub(crate) fn entries(
     store: &KernelStore,
     claim: &ClaimId,
     role: Role,
 ) -> Result<Vec<Entry>, LinkError> {
-    store
-        .read::<LinkEvent>(&key(claim, role))?
-        .into_iter()
-        .map(|recorded| match recorded.event {
+    let mut entries = Vec::new();
+    for recorded in store.read::<LinkEvent>(&key(claim, role))? {
+        let (stream, version, recorded_role, attempts) = match recorded.event {
             LinkEvent::Attempt {
                 claim_stream,
                 claim_version,
-                role: recorded_role,
+                role,
                 custody,
                 attempted,
                 sequence,
-            } => {
-                if claim_stream != claim.stream
-                    || claim_version != claim.version
-                    || recorded_role != role
-                {
-                    return Err(LinkError::Foreign);
-                }
-                Ok(Entry {
+            } => (
+                claim_stream,
+                claim_version,
+                role,
+                vec![Linked {
                     custody,
                     attempted,
                     sequence,
-                })
-            }
-        })
-        .collect()
+                }],
+            ),
+            LinkEvent::Carried {
+                claim_stream,
+                claim_version,
+                role,
+                attempts,
+            } => (claim_stream, claim_version, role, attempts),
+        };
+        if stream != claim.stream || version != claim.version || recorded_role != role {
+            return Err(LinkError::Foreign);
+        }
+        entries.extend(attempts.into_iter().map(|linked| Entry {
+            custody: linked.custody,
+            attempted: linked.attempted,
+            sequence: linked.sequence,
+        }));
+    }
+    Ok(entries)
 }
 
 /// The appends that give `claim` every entry `predecessor`'s links hold, in
-/// each role: a retry's claim carries what the claim it retries left
-/// uncertain, committed with the new claim.
+/// each role, one event to a role: a retry's claim carries what the claim it
+/// retries left uncertain, committed with the new claim.
 pub(crate) fn inherited(
     store: &KernelStore,
     predecessor: &ClaimId,
@@ -192,9 +223,27 @@ pub(crate) fn inherited(
 ) -> Result<Vec<Append>, LinkError> {
     let mut appends = Vec::new();
     for role in Role::ALL {
-        for (position, entry) in entries(store, predecessor, role)?.iter().enumerate() {
-            appends.push(append(claim, role, entry, position as u64)?);
+        let attempts = entries(store, predecessor, role)?;
+        if attempts.is_empty() {
+            continue;
         }
+        appends.push(Append::kernel(
+            key(claim, role),
+            Expected::Absent,
+            &LinkEvent::Carried {
+                claim_stream: claim.stream.clone(),
+                claim_version: claim.version,
+                role,
+                attempts: attempts
+                    .into_iter()
+                    .map(|entry| Linked {
+                        custody: entry.custody,
+                        attempted: entry.attempted,
+                        sequence: entry.sequence,
+                    })
+                    .collect(),
+            },
+        )?);
     }
     Ok(appends)
 }

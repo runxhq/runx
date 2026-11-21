@@ -71,6 +71,30 @@ fn a_retry_carries_what_its_predecessor_linked_and_appends_after_it() {
     );
 }
 
+/// A retry of a claim whose link holds several attempts carries them all in
+/// the new claim's one batch, as one event: the store takes one append to
+/// each stream in a batch.
+#[test]
+fn a_retry_carries_several_attempts_in_one_batch() {
+    let (_root, store) = store();
+    let first = claim("run-1", 2);
+    for linked in [entry("sha256:act", 1), entry("sha256:act", 2)] {
+        let append = attempted(&store, &first, Role::Act, &linked).unwrap();
+        store.append(vec![append]).unwrap();
+    }
+    let retry = claim("run-1", 4);
+    store
+        .append(inherited(&store, &first, &retry).unwrap())
+        .unwrap();
+    assert_eq!(
+        entries(&store, &retry, Role::Act).unwrap(),
+        [entry("sha256:act", 1), entry("sha256:act", 2)]
+    );
+    let next = attempted(&store, &retry, Role::Act, &entry("sha256:act", 3)).unwrap();
+    store.append(vec![next]).unwrap();
+    assert_eq!(entries(&store, &retry, Role::Act).unwrap().len(), 3);
+}
+
 #[test]
 fn a_link_is_keyed_within_the_stores_limit_however_long_the_claims_stream() {
     let (_root, store) = store();
