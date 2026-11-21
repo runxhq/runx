@@ -511,25 +511,31 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
         waiting["workspace"].as_str().ok_or("a workspace")?,
         waiting["run"].as_str().ok_or("a run")?
     );
-    let mut read = |uri: &str| -> TestResult<Value> {
-        request += 1;
+    let read = |socket: &mut Socket, request: &mut u64, uri: &str| -> TestResult<Value> {
+        *request += 1;
         send(
-            &mut socket,
+            socket,
             client.frame(
                 "s1",
                 "s1",
-                &json!({"jsonrpc": "2.0", "id": request,
+                &json!({"jsonrpc": "2.0", "id": *request,
                     "method": "resources/read", "params": {"uri": uri}}),
             )?,
         )?;
-        let read = answer(&mut socket, request)?;
+        let read = answer(socket, *request)?;
         Ok(serde_json::from_str(
             read["result"]["contents"][0]["text"]
                 .as_str()
                 .ok_or_else(|| format!("{uri}: {read}"))?,
         )?)
     };
-    let today = read(&day)?;
+    // The run writes its file before it seals: the day is read again as it
+    // changes, until the run the answer took has ended.
+    let mut today = read(&mut socket, &mut request, &day)?;
+    while today["decided"][0]["what"]["after"]["as"] == "running" {
+        while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
+        today = read(&mut socket, &mut request, &day)?;
+    }
     let decided = &today["decided"][0]["what"];
     assert_eq!(decided["kind"], "answer", "{today}");
     assert_eq!(decided["said"], "approved", "{today}");
@@ -539,7 +545,7 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     );
     assert_eq!(decided["waited"]["request"], asked["request"], "{today}");
     assert_eq!(decided["after"]["as"], "ended", "{today}");
-    let run = read(&run_view)?;
+    let run = read(&mut socket, &mut request, &run_view)?;
     assert_eq!(run["answers"][0]["request"], asked["request"], "{run}");
     assert_eq!(
         run["answers"][0]["value"],
