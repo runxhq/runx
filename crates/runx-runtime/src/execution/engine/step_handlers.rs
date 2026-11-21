@@ -544,13 +544,16 @@ where
     let run = match &request.reused {
         Some(source) => reused_workflow_run(request.runtime, skill.method.workflow, source)?,
         None => {
-            let chain = child_chain(&request, &skill)?;
-            let (current_context, historical_context) = child_context(
-                &request.runtime.options,
-                request.workflow_dir,
-                &chain,
-                &request.context_entries,
-            )?;
+            let options = &request.runtime.options;
+            let (chain, inherits_context) =
+                child_chain_at(options, request.workflow_dir, request.step, &skill)?;
+            let current_context =
+                child_context(options, inherits_context, &request.context_entries);
+            let historical_context = if inherits_context {
+                options.historical_context.clone()
+            } else {
+                Vec::new()
+            };
             execute_nested_workflow(
                 request.runtime,
                 request.host,
@@ -561,7 +564,7 @@ where
                     inputs: &request.inputs,
                     act: request.child_act.as_ref(),
                     provenance: &request.provenance,
-                    env: &env,
+                    env,
                     skill_directory: &skill.directory,
                     admitted: skill.admitted.as_ref(),
                     chain,
@@ -703,7 +706,7 @@ struct NestedWorkflow<'a> {
     /// The parent step's provenance, carried to the steps that receive the
     /// same inputs.
     provenance: &'a [ProvenanceEntry],
-    env: &'a std::collections::BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
     skill_directory: &'a Path,
     /// The packages a load bound for the child, which it executes in place
     /// of its parent's.
@@ -723,51 +726,28 @@ struct NestedWorkflow<'a> {
 /// inputs, what it's passed, and the instructions every turn reads.
 pub(crate) fn child_context(
     options: &crate::execution::engine::RuntimeOptions,
-    workflow_dir: &Path,
-    child_chain: &[crate::identity::ChainLink],
+    inherits_context: bool,
     passed: &[ContextEntry],
-) -> Result<(Vec<ContextEntry>, Vec<ContextEntry>), RuntimeError> {
-    let parent = options.chain_at(workflow_dir)?;
-    let shared = match (parent.last(), child_chain.last()) {
-        (Some(parent), Some(child)) => parent.package == child.package,
-        // A workflow no package runs holds no package to stay within.
-        _ => true,
-    };
-    let (mut current, historical) = if shared {
-        (
-            options.current_context.clone(),
-            options.historical_context.clone(),
-        )
+) -> Vec<ContextEntry> {
+    let inherited = if inherits_context {
+        options.current_context.as_slice()
     } else {
-        (Vec::new(), Vec::new())
+        &[]
     };
-    current.extend(passed.iter().cloned());
-    Ok((current, historical))
-}
-
-/// The chain of the child run `skill` starts from the step in `request`: the
-/// parent run's, then the child's package as the step's reference reached it.
-fn child_chain<A>(
-    request: &StepHandlerCtx<'_, A>,
-    skill: &LoadedStepSkill,
-) -> Result<Vec<crate::identity::ChainLink>, RuntimeError> {
-    child_chain_at(
-        &request.runtime.options,
-        request.workflow_dir,
-        request.step,
-        skill,
-    )
+    let mut current = Vec::with_capacity(inherited.len() + passed.len());
+    current.extend(inherited.iter().chain(passed).cloned());
+    current
 }
 
 /// The chain of the child run `skill` starts from `step` in `workflow_dir`
-/// under `options`: its parent run's, then the child's package as the
-/// step's reference reached it.
+/// under `options`, and whether the child's package inherits its parent's
+/// context. Both decisions use the same resolved package identity.
 pub(crate) fn child_chain_at(
     options: &crate::execution::engine::RuntimeOptions,
     workflow_dir: &Path,
     step: &WorkflowStep,
     skill: &LoadedStepSkill,
-) -> Result<Vec<crate::identity::ChainLink>, RuntimeError> {
+) -> Result<(Vec<crate::identity::ChainLink>, bool), RuntimeError> {
     let mut chain = options.chain_at(workflow_dir)?;
     let package = match &skill.admitted {
         Some(admitted) => admitted.get(&skill.directory)?,
@@ -785,19 +765,25 @@ pub(crate) fn child_chain_at(
             Some(signed) => crate::identity::PackageIdentity::Signed(signed.clone()),
             None => crate::identity::skill_identity(&package, &options.env).map_err(refused)?,
         };
-        return Ok(vec![options.placed(
-            crate::identity::ChainLink::of(&identity, &package).map_err(refused)?,
-        )]);
+        return Ok((
+            vec![
+                options
+                    .placed(crate::identity::ChainLink::of(&identity, &package).map_err(refused)?),
+            ],
+            true,
+        ));
     };
+    if package.package_root == parent.root {
+        return Ok((chain, true));
+    }
     let link = options.placed(
         parent
             .child(&reference, &package, signed, &options.env)
             .map_err(refused)?,
     );
-    if link.root != parent.root {
-        chain.push(link);
-    }
-    Ok(chain)
+    let inherits_context = link.package == parent.package;
+    chain.push(link);
+    Ok((chain, inherits_context))
 }
 
 /// Run the child run a nested skill step runs as, or continue it from its
@@ -831,22 +817,33 @@ where
             reason,
         });
     }
-    let mut child_options = runtime.options.as_ref().clone();
+    let parent = &runtime.options;
     // A child holds what its parent step does, narrowed by its own method.
-    child_options.run_authority =
-        crate::RunAuthority::of_child(child_options.run_authority.take(), nested.step, &workflow);
-    let reach = child_options
-        .run_authority
+    let run_authority =
+        crate::RunAuthority::of_child(parent.run_authority.clone(), nested.step, &workflow);
+    let reach = run_authority
         .as_ref()
         .map_or_else(runx_contracts::Reach::default, |authority| authority.reach);
-    child_options.env = nested.env.clone();
-    child_options.run = log.clone();
-    if let Some(admitted) = nested.admitted {
-        child_options.packages = Some(admitted.clone());
-    }
-    child_options.chain = nested.chain;
-    child_options.current_context = nested.current_context;
-    child_options.historical_context = nested.historical_context;
+    let child_options = super::RuntimeOptions {
+        current_context: nested.current_context,
+        historical_context: nested.historical_context,
+        chain: nested.chain,
+        run_authority,
+        env: nested.env,
+        run: log.clone(),
+        packages: nested.admitted.cloned().or_else(|| parent.packages.clone()),
+        clock: parent.clock.clone(),
+        receipt_signature: parent.receipt_signature.clone(),
+        effects: parent.effects.clone(),
+        call_stops: parent.call_stops.clone(),
+        stream_scope: parent.stream_scope.clone(),
+        reads: parent.reads.clone(),
+        workspace: parent.workspace.clone(),
+        max_concurrency: parent.max_concurrency,
+        max_receipts: parent.max_receipts,
+        receipts: parent.receipts.clone(),
+        pool: parent.pool.clone(),
+    };
     let child_adapter: Box<dyn SkillAdapter + '_> =
         Box::new(BorrowedSkillAdapter::new(&runtime.configured_adapter));
     let child_runtime = Runtime::with_native_services(
@@ -870,7 +867,10 @@ where
     // does, decided from its own method: its scripts' declared operations
     // admitted, and its worker, if it has one, started on the session it
     // shares with its parent.
-    let start = if recorded.is_some_and(|record| record.sealed.is_some()) {
+    let start = if recorded
+        .as_ref()
+        .is_some_and(|record| record.sealed.is_some())
+    {
         None
     } else {
         Some(crate::implementation::start(
@@ -885,6 +885,7 @@ where
     };
     let runtime_alone = crate::implementation::runtime_alone();
     let existing = log.start_child(crate::execution::run_record::ChildStart {
+        existing: recorded.is_some(),
         parent: runtime.options.run.run_id(),
         step_id: &nested.step.id,
         skill: nested.skill,

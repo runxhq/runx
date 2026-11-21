@@ -309,6 +309,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
     assert!(
         child
             .start_child(ChildStart {
+                existing: false,
                 parent: "run_triage_4",
                 step_id: "review",
                 skill: "review",
@@ -333,6 +334,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
     // A child continues only under the parent step that started it.
     assert!(matches!(
         child.start_child(ChildStart {
+            existing: true,
             parent: "run_triage_4",
             step_id: "other",
             skill: "review",
@@ -357,6 +359,7 @@ fn a_child_records_the_reach_it_runs_under() {
     let child = parent.child("read").unwrap();
     child
         .start_child(ChildStart {
+            existing: false,
             parent: "run_reach",
             step_id: "read",
             skill: "read",
@@ -411,6 +414,7 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
     let child = paused.child("review").unwrap();
     child
         .start_child(ChildStart {
+            existing: false,
             parent: "run_triage_a",
             step_id: "review",
             skill: "review",
@@ -785,6 +789,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
     assert_eq!(local_request_id("answer"), "answer");
     child
         .start_child(ChildStart {
+            existing: false,
             parent: "run_tree_1",
             step_id: "answer/0",
             skill: "report",
@@ -878,6 +883,7 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
     let child = parent.child("review").unwrap();
     child
         .start_child(ChildStart {
+            existing: false,
             parent: "run_held_1",
             step_id: "review",
             skill: "review",
@@ -1386,6 +1392,7 @@ fn a_read_after_its_cursor_returns_only_new_events_in_every_stream() {
     let child = parent.child("review").unwrap();
     child
         .start_child(ChildStart {
+            existing: false,
             parent: "run_read_1",
             step_id: "review",
             skill: "review",
@@ -1506,6 +1513,7 @@ fn a_poll_reads_what_changed_since_its_cursor_not_the_tree() {
             let child = parent.child(&step_id).unwrap();
             child
                 .start_child(ChildStart {
+                    existing: false,
                     parent: "run_poll",
                     step_id: &step_id,
                     skill: "review",
@@ -1873,6 +1881,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
         let child = log.child("nested").unwrap();
         child
             .start_child(ChildStart {
+                existing: false,
                 parent: "run_synced",
                 step_id: "nested",
                 skill: "child",

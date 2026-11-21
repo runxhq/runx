@@ -2080,19 +2080,15 @@ where
             .iter()
             .filter_map(|fed| fed.edge.clone())
             .collect::<Vec<_>>();
-        let chain = super::step_handlers::child_chain_at(
+        let (chain, inherits_context) = super::step_handlers::child_chain_at(
             options,
             self.scope.workflow_dir,
             &call.step,
             skill,
         )?;
         // What the child is given, as the child run itself starts with it.
-        let (current_context, _) = super::step_handlers::child_context(
-            options,
-            self.scope.workflow_dir,
-            &chain,
-            &call.context,
-        )?;
+        let current_context =
+            super::step_handlers::child_context(options, inherits_context, &call.context);
         Ok(crate::execution::reuse::Today {
             options,
             local_artifacts: &self.scope.runtime.local_artifacts,

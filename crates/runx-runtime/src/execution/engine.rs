@@ -315,7 +315,10 @@ impl RunClock {
     /// `ctx.now()` reads it; none for a pinned instant that isn't a time.
     #[must_use]
     pub fn now_millis(&self) -> Option<i64> {
-        crate::time::millis_of(&self.now())
+        match self {
+            Self::System => Some(crate::time::now_millis()),
+            Self::Fixed(at) => crate::time::millis_of(at),
+        }
     }
 }
 

@@ -1810,12 +1810,14 @@ impl RunLog {
         Ok(log)
     }
 
-    /// Start, or continue, the child run a nested skill step runs as.
+    /// Start the child with an absent-stream check, or refresh an existing
+    /// child so a concurrent seal during admission is observed.
     pub(crate) fn start_child(
         &self,
         started: ChildStart<'_>,
     ) -> Result<Option<RunRecord>, RunRecordError> {
         let ChildStart {
+            existing,
             parent,
             step_id,
             skill,
@@ -1827,7 +1829,8 @@ impl RunLog {
             created_at,
         } = started;
         let inputs = Blob::json(inputs)?;
-        if let Some(existing) = self.load()? {
+        // A fresh child's append checks that the stream is still absent.
+        if existing && let Some(existing) = self.load()? {
             let Origin::Child(recorded) = &existing.origin else {
                 return Err(self.mismatch("origin"));
             };
@@ -2739,6 +2742,8 @@ pub(crate) struct StartRequest<'a> {
 
 /// What a child run is started with, by its parent's step.
 pub(crate) struct ChildStart<'a> {
+    /// Whether the caller observed a record during admission.
+    pub existing: bool,
     pub parent: &'a str,
     pub step_id: &'a str,
     pub skill: &'a str,
