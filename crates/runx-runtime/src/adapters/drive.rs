@@ -2,10 +2,14 @@
 //! when a run consents to it (`--drive`), and the turn is a driven turn. It is one more driver of the turn: each tool the model
 //! chooses is a call through the turn, admitted, executed and recorded by the
 //! run, and its final result answers the act. A call that waits on a human
-//! ends the pass with the turn open; a later pass continues from what the
-//! turn recorded. Model configuration alone never enables it.
+//! ends the pass with the turn open, and so does a stop. A later pass goes on
+//! from what the turn recorded: each reply its model gave is taken again as
+//! it gave it, each call it made is carried out under the id the model gave
+//! it, which is the call it was, and only a round its model hasn't answered
+//! is asked. So a model asked again never makes one act two. Model
+//! configuration alone never enables it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use runx_contracts::{
@@ -19,8 +23,8 @@ use super::agent::DriveError;
 use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
-    AgentLoopConfig, AgentTurn, ModelCaller, ModelMeterError, PromptParts, ToolExecutor,
-    ToolOutcome, Waiter, run_agent_loop,
+    AgentLoopConfig, AgentTurn, ModelCaller, ModelMeterError, ModelReply, PromptParts,
+    ToolExecutor, ToolOutcome, Waiter, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
@@ -124,18 +128,41 @@ impl Drive {
         if let Some(refusal) = kept_local(&config, envelope) {
             return Err(fail(refusal));
         }
+        // What its model already said in this turn, which this pass takes
+        // again in place of asking it, so it goes on from there.
+        let replaying = turn
+            .model_replies()?
+            .into_iter()
+            .map(JsonValue::deserialize_into::<ModelReply>)
+            .collect::<Result<VecDeque<_>, _>>()
+            .map_err(|error| {
+                RuntimeError::effect_state(
+                    "replaying a turn",
+                    format!("a model reply it kept can't be read: {error}"),
+                )
+            })?;
+        let replayed = replaying
+            .iter()
+            .flat_map(|reply| reply.tool_uses.iter().map(|tool_use| tool_use.id.as_str()))
+            .collect::<BTreeSet<_>>();
+        // The calls the replies made are made again as the pass replays them,
+        // so the prompt lists only the turn's others, as the first pass did.
+        let earlier = recorded_calls
+            .iter()
+            .filter(|call| {
+                call.call_id
+                    .as_ref()
+                    .is_none_or(|id| !replayed.contains(id.as_str()))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        drop(replayed);
         let mut given = BTreeSet::new();
         let Prompt {
             turns: prompt,
             parts,
             inline_current,
-        } = build_prompt(
-            &turn.invocation().task,
-            envelope,
-            &recorded_calls,
-            &mut given,
-        )
-        .map_err(&fail)?;
+        } = build_prompt(&turn.invocation().task, envelope, &earlier, &mut given).map_err(&fail)?;
         let model = caller(&config, turn.model_request_recorder()).map_err(&fail)?;
         let complete_schema = match &envelope.output_schema {
             Some(schema @ JsonValue::Object(_)) => schema.clone(),
@@ -161,6 +188,7 @@ impl Drive {
             targets: BTreeMap::new(),
             inline_current,
             given,
+            replaying,
         };
         calls.refresh(&recorded_calls)?;
         drop(recorded_calls);
@@ -231,6 +259,8 @@ struct TurnCalls<'a> {
     given: BTreeSet<String>,
     /// Current context already present in the model's first request.
     inline_current: BTreeSet<usize>,
+    /// The replies its model already gave in this turn, not yet taken again.
+    replaying: VecDeque<ModelReply>,
 }
 
 impl TurnCalls<'_> {
@@ -315,10 +345,22 @@ impl ToolExecutor for TurnCalls<'_> {
             })
     }
 
-    fn model_called(&mut self, call: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+    fn model_called(
+        &mut self,
+        call: runx_contracts::ModelCall,
+        reply: Option<&ModelReply>,
+    ) -> Result<(), ModelMeterError> {
+        let reply = reply
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| ModelMeterError::NotRecorded)?;
         self.turn
-            .record_model_call(&call)
+            .record_model_call(&call, reply.as_deref())
             .map_err(|_| ModelMeterError::NotRecorded)
+    }
+
+    fn replayed(&mut self) -> Option<ModelReply> {
+        self.replaying.pop_front()
     }
 
     fn forward_tool(&self) -> Option<&str> {
@@ -357,7 +399,12 @@ impl ToolExecutor for TurnCalls<'_> {
     }
 
     // The loop ends the turn on its final tool; it never runs here.
-    fn execute(&mut self, tool: &str, input: &JsonValue) -> Result<ToolOutcome, RuntimeError> {
+    fn execute(
+        &mut self,
+        tool: &str,
+        id: &str,
+        input: &JsonValue,
+    ) -> Result<ToolOutcome, RuntimeError> {
         if tool == TURN_READ_TOOL {
             // Reads have no capability handler to admit their inputs.
             // Enforce the exact schema offered this round before reading;
@@ -432,7 +479,12 @@ impl ToolExecutor for TurnCalls<'_> {
             )
         })?;
         let input = input.as_object().cloned().unwrap_or_default();
-        let result = self.turn.call(&mut *self.host, None, target, input)?;
+        // Made under the id its model gave it, a call made again as a pass
+        // replays its reply is the call it was: its result, or, claimed and
+        // unsettled, taken further by its act's evidence.
+        let result = self
+            .turn
+            .call(&mut *self.host, Some(id.to_owned()), target, input)?;
         let is_error = match &result.outcome {
             TurnCallOutcome::Pending { .. } => return Ok(ToolOutcome::Paused),
             TurnCallOutcome::Completed { .. } => false,

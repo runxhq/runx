@@ -178,8 +178,18 @@ pub trait Turn {
     fn reserve_model_call(&mut self, most_micro_usd: Option<u64>) -> Result<(), RuntimeError>;
 
     /// Record a call runx's own driver made to its model in this turn, as
-    /// it ended, settling what it held at what it cost.
-    fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError>;
+    /// it ended, settling what it held at what it cost, with the reply it
+    /// returned, as JSON, when it returned one.
+    fn record_model_call(
+        &mut self,
+        call: &runx_contracts::ModelCall,
+        reply: Option<&[u8]>,
+    ) -> Result<(), RuntimeError>;
+
+    /// The replies runx's own driver's model gave in this turn, in the
+    /// order the driver acted on them, as it recorded each, so a later pass
+    /// goes on from them and never asks its model a round again.
+    fn model_replies(&self) -> Result<Vec<JsonValue>, RuntimeError>;
 }
 
 /// How many times a model call's spend is held or settled again when
@@ -3598,7 +3608,11 @@ where
         ))
     }
 
-    fn record_model_call(&mut self, call: &runx_contracts::ModelCall) -> Result<(), RuntimeError> {
+    fn record_model_call(
+        &mut self,
+        call: &runx_contracts::ModelCall,
+        reply: Option<&[u8]>,
+    ) -> Result<(), RuntimeError> {
         let mut call = call.clone();
         call.request = self
             .model_request
@@ -3608,9 +3622,24 @@ where
             })?
             .take()
             .map(Box::new);
-        let call = &call;
         let scope = &self.ledger.scope;
         let run = &scope.runtime.options.run;
+        // The reply is kept before the driver acts on it, so a pass that
+        // stops while it does goes on from it.
+        if let Some(reply) = reply {
+            call.reply = Some(Box::new(
+                crate::services::persist_json_bytes(
+                    &run.store().project_dir().join(crate::paths::ARTIFACTS_DIR),
+                    run.run_id(),
+                    "model-replies",
+                    scope.step_id,
+                    reply.to_vec(),
+                    ArtifactLabels::LOCAL_ONLY,
+                )
+                .map_err(|message| RuntimeError::effect_state("keeping a model reply", message))?,
+            ));
+        }
+        let call = &call;
         let held = self.model_spend.take();
         for _ in 0..MODEL_SPEND_RETRIES {
             let spent = match &held {
@@ -3641,6 +3670,28 @@ where
 
     fn step_id(&self) -> &str {
         self.ledger.scope.step_id
+    }
+
+    fn model_replies(&self) -> Result<Vec<JsonValue>, RuntimeError> {
+        let scope = self.ledger.scope;
+        let run = &scope.runtime.options.run;
+        let artifacts = run.store().project_dir().join(crate::paths::ARTIFACTS_DIR);
+        let replaying = |message: String| RuntimeError::effect_state("replaying a turn", message);
+        run.model_replies(scope.step_id, scope.attempt)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, reply)| {
+                // A turn that can't go on from what its model said would ask
+                // it a round again, and an act it chose could be made twice.
+                let reply = reply.ok_or_else(|| {
+                    replaying(format!(
+                        "the runx that recorded its model's reply {} kept no reply, so the turn can't go on from it without asking its model again",
+                        index + 1
+                    ))
+                })?;
+                crate::services::read_json_artifact(&artifacts, &reply).map_err(replaying)
+            })
+            .collect()
     }
 
     fn model_request_recorder(&self) -> Option<ModelRequestRecorder> {

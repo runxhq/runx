@@ -461,6 +461,13 @@ pub struct ModelCall {
     /// operator's history reads it; a skill's `run.read` leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<Box<crate::Artifact>>,
+    /// The reply it returned, as runx read it, an artifact labelled
+    /// `local_only`. A later pass of its turn takes it in place of asking the
+    /// model again, so the turn goes on from what its model said, and never
+    /// from a second answer to a round it already answered. A skill's
+    /// `run.read` leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Box<crate::Artifact>>,
 }
 
 /// What a call to the model sent, in bytes, by part, as runx assembled it:

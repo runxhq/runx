@@ -1059,6 +1059,9 @@ struct KeptCalls {
     order: u64,
     /// How many calls runx's driver made to its model in the step's turn.
     model_calls: u64,
+    /// The reply of each of those calls that replied, in order, as the
+    /// driver acted on them: none where the runx that recorded it kept none.
+    replies: Vec<Option<runx_contracts::Artifact>>,
 }
 
 impl KeptCalls {
@@ -1088,7 +1091,12 @@ impl KeptCalls {
                 }
                 // A model call takes no call's place: the turn's calls are
                 // what it ordered.
-                RunEvent::ModelCall(_) => self.model_calls += 1,
+                RunEvent::ModelCall(called) => {
+                    self.model_calls += 1;
+                    if called.call.outcome == runx_contracts::ModelCallOutcome::Replied {
+                        self.replies.push(called.call.reply.map(|reply| *reply));
+                    }
+                }
                 _ => {
                     return Err(RunRecordError::Invalid {
                         run_id: stream.to_owned(),
@@ -1609,6 +1617,18 @@ impl RunLog {
     /// `step_id`'s `attempt` holds, as the step's calls stream records them.
     pub(crate) fn model_calls(&self, step_id: &str, attempt: u32) -> Result<u64, RunRecordError> {
         self.kept_calls(step_id, attempt, |calls| calls.model_calls)
+    }
+
+    /// The replies runx's driver's model gave in the turn `step_id`'s
+    /// `attempt` holds, in the order the driver acted on them, one for each
+    /// of its calls that replied: none where the runx that recorded the call
+    /// kept no reply.
+    pub(crate) fn model_replies(
+        &self,
+        step_id: &str,
+        attempt: u32,
+    ) -> Result<Vec<Option<runx_contracts::Artifact>>, RunRecordError> {
+        self.kept_calls(step_id, attempt, |calls| calls.replies.clone())
     }
 
     /// Reserve what a call to the model can cost against the run's money

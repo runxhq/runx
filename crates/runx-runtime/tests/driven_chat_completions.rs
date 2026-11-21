@@ -8,7 +8,8 @@ use std::{collections::BTreeMap, fs};
 use runx_contracts::{JsonObject, JsonValue};
 use runx_runtime::adapters::agent_chat_completions::ChatCompletionsCaller;
 use runx_runtime::adapters::agent_loop::{
-    AgentLoopConfig, AgentTurn, ModelMeterError, ToolExecutor, ToolOutcome, run_agent_loop,
+    AgentLoopConfig, AgentTurn, ModelMeterError, ModelReply, ToolExecutor, ToolOutcome,
+    run_agent_loop,
 };
 use runx_runtime::adapters::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
 use runx_runtime::{
@@ -25,7 +26,11 @@ impl ToolExecutor for ReadExecutor {
         Ok(())
     }
 
-    fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+    fn model_called(
+        &mut self,
+        _: runx_contracts::ModelCall,
+        _: Option<&ModelReply>,
+    ) -> Result<(), ModelMeterError> {
         Ok(())
     }
 
@@ -37,7 +42,12 @@ impl ToolExecutor for ReadExecutor {
         (tool == "fixture.read").then(|| tool.to_owned())
     }
 
-    fn execute(&mut self, tool: &str, input: &JsonValue) -> Result<ToolOutcome, RuntimeError> {
+    fn execute(
+        &mut self,
+        tool: &str,
+        _id: &str,
+        input: &JsonValue,
+    ) -> Result<ToolOutcome, RuntimeError> {
         assert_eq!(tool, "fixture.read");
         assert_eq!(
             input

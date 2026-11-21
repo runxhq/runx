@@ -122,7 +122,7 @@ impl std::fmt::Display for AgentLoopFailure {
 impl std::error::Error for AgentLoopFailure {}
 
 /// A tool-call request the model emitted on one round.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AgentToolUse {
     pub id: String,
     pub name: String,
@@ -151,7 +151,7 @@ pub enum AgentTurn {
 /// What one call to the model reported it used, in the provider's own
 /// counts: every input token it read, from a cache included, and every token
 /// it wrote.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -162,7 +162,7 @@ pub struct CallUsage {
 /// The model's reply to one call: its tool-use requests, named as the
 /// offered tools name them, what the call used when the provider reported
 /// it, and what the model wrote and the provider says of it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelReply {
     /// Only an adapter that explicitly requested a JSON schema may set this.
     /// Its text is a proposed final value and authorizes no tool execution.
@@ -367,7 +367,15 @@ pub trait ToolExecutor {
     /// records only a fixed sentinel for those attempts.
     fn admitted_tool_name(&self, tool: &str) -> Option<String>;
 
-    fn execute(&mut self, tool: &str, input: &JsonValue) -> Result<ToolOutcome, RuntimeError>;
+    /// Carry out the model's call `id` of `tool` with `input`. The same
+    /// call carried out again, as a pass replaying its model's replies does,
+    /// is the call it was.
+    fn execute(
+        &mut self,
+        tool: &str,
+        id: &str,
+        input: &JsonValue,
+    ) -> Result<ToolOutcome, RuntimeError>;
 
     /// The tool that can forward a completed result, if offered this round.
     fn forward_tool(&self) -> Option<&str> {
@@ -384,9 +392,22 @@ pub trait ToolExecutor {
     /// it. Nothing is held for a model that's unpriced.
     fn model_calling(&mut self, most_micro_usd: Option<u64>) -> Result<(), ModelMeterError>;
 
-    /// Record a call the loop made to its model, as it ended, settling what
-    /// it held at what the call cost, before the loop acts on it.
-    fn model_called(&mut self, call: runx_contracts::ModelCall) -> Result<(), ModelMeterError>;
+    /// Record a call the loop made to its model, as it ended, with the reply
+    /// it returned, settling what it held at what the call cost, before the
+    /// loop acts on it.
+    fn model_called(
+        &mut self,
+        call: runx_contracts::ModelCall,
+        reply: Option<&ModelReply>,
+    ) -> Result<(), ModelMeterError>;
+
+    /// The next reply its model already gave in this turn, which the loop
+    /// takes in place of asking the model again, in the order it gave them,
+    /// so a later pass goes on from what the model said: none once the
+    /// replies it recorded are taken.
+    fn replayed(&mut self) -> Option<ModelReply> {
+        None
+    }
 }
 
 /// Why the loop couldn't call its model, or record a call it made.
@@ -557,6 +578,7 @@ impl Meter<'_> {
             cost_is_most,
             sent: Some(sent),
             request: None,
+            reply: None,
         }
     }
 }
@@ -677,7 +699,9 @@ where
 /// reply cut at its cap is asked again with twice the room, up to
 /// `limits.max_output_tokens`. Any other failure ends the turn at once. Each
 /// call holds what it can cost before it's sent, and is recorded, settling
-/// what it cost, before anything is done with what it returned.
+/// what it cost, with what it returned, before anything is done with that. A
+/// reply the model already gave in this turn is taken as it gave it, and the
+/// model isn't asked.
 fn answered<M, T>(
     (model, executor): (&M, &mut T),
     tools: &AgentToolNameMap,
@@ -692,6 +716,11 @@ where
     T: ToolExecutor + ?Sized,
 {
     use runx_contracts::ModelCallOutcome;
+    if let Some(reply) = executor.replayed() {
+        *model_calls = model_calls.saturating_add(1);
+        *usage = joined(*usage, reply.usage);
+        return Ok(reply);
+    }
     let mut retried = 0_u32;
     loop {
         let sent = meter.sent(tools, transcript);
@@ -701,12 +730,15 @@ where
         let started_at = crate::time::now_iso8601();
         match model.reply(tools, transcript, &ask) {
             Ok(reply) => {
-                executor.model_called(meter.ended(
-                    (started_at, sent),
-                    ModelCallOutcome::Replied,
+                executor.model_called(
+                    meter.ended(
+                        (started_at, sent),
+                        ModelCallOutcome::Replied,
+                        Some(&reply),
+                        (reply.usage, most),
+                    ),
                     Some(&reply),
-                    (reply.usage, most),
-                ))?;
+                )?;
                 *usage = joined(*usage, reply.usage);
                 return Ok(reply);
             }
@@ -714,14 +746,17 @@ where
                 detail,
                 retry_after,
             }) => {
-                executor.model_called(meter.ended(
-                    (started_at, sent),
-                    ModelCallOutcome::Unavailable {
-                        detail: detail.clone(),
-                    },
+                executor.model_called(
+                    meter.ended(
+                        (started_at, sent),
+                        ModelCallOutcome::Unavailable {
+                            detail: detail.clone(),
+                        },
+                        None,
+                        (None, most),
+                    ),
                     None,
-                    (None, most),
-                ))?;
+                )?;
                 *usage = None;
                 if retried >= limits.retries {
                     return Err(TurnStop::Unavailable(format!(
@@ -745,12 +780,15 @@ where
                         output_tokens,
                         cached_input_tokens: 0,
                     });
-                executor.model_called(meter.ended(
-                    (started_at, sent),
-                    ModelCallOutcome::Cut { output_cap },
+                executor.model_called(
+                    meter.ended(
+                        (started_at, sent),
+                        ModelCallOutcome::Cut { output_cap },
+                        None,
+                        (used, most),
+                    ),
                     None,
-                    (used, most),
-                ))?;
+                )?;
                 *usage = joined(*usage, used);
                 if output_cap >= limits.max_output_tokens {
                     return Err(TurnStop::Provider(Some(format!(
@@ -764,14 +802,17 @@ where
                     RuntimeError::ModelProvider { detail } => Some(detail),
                     _ => None,
                 };
-                executor.model_called(meter.ended(
-                    (started_at, sent),
-                    ModelCallOutcome::Failed {
-                        detail: detail.clone(),
-                    },
+                executor.model_called(
+                    meter.ended(
+                        (started_at, sent),
+                        ModelCallOutcome::Failed {
+                            detail: detail.clone(),
+                        },
+                        None,
+                        (None, most),
+                    ),
                     None,
-                    (None, most),
-                ))?;
+                )?;
                 *usage = None;
                 return Err(TurnStop::Provider(detail));
             }
@@ -1117,7 +1158,7 @@ where
                 tools.push(tool_name.clone());
             }
 
-            let (content, is_error) = match executor.execute(&tool_name, &use_.input) {
+            let (content, is_error) = match executor.execute(&tool_name, &use_.id, &use_.input) {
                 Ok(ToolOutcome::Result {
                     content,
                     is_error,
@@ -1490,7 +1531,11 @@ mod tests {
             Ok(())
         }
 
-        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+        fn model_called(
+            &mut self,
+            _: runx_contracts::ModelCall,
+            _: Option<&ModelReply>,
+        ) -> Result<(), ModelMeterError> {
             Ok(())
         }
 
@@ -1505,6 +1550,7 @@ mod tests {
         fn execute(
             &mut self,
             _tool: &str,
+            _id: &str,
             _input: &JsonValue,
         ) -> Result<ToolOutcome, RuntimeError> {
             self.0.set(self.0.get() + 1);
@@ -1557,6 +1603,124 @@ mod tests {
             assert_eq!(error.reason(), AgentLoopFailureReason::ToolExecutionFailed);
             assert_eq!(executor.0.get(), 0);
         }
+        Ok(())
+    }
+
+    /// What a pass that replays its model's replies does: each reply taken
+    /// in order, the calls each made, by id, and what the model was asked.
+    struct Replaying {
+        replies: std::collections::VecDeque<ModelReply>,
+        made: Vec<String>,
+        recorded: u32,
+    }
+
+    impl ToolExecutor for Replaying {
+        fn model_calling(&mut self, _: Option<u64>) -> Result<(), ModelMeterError> {
+            Ok(())
+        }
+
+        fn model_called(
+            &mut self,
+            _: runx_contracts::ModelCall,
+            _: Option<&ModelReply>,
+        ) -> Result<(), ModelMeterError> {
+            self.recorded += 1;
+            Ok(())
+        }
+
+        fn replayed(&mut self) -> Option<ModelReply> {
+            self.replies.pop_front()
+        }
+
+        fn tools(&self) -> &AgentToolNameMap {
+            &NO_TOOLS
+        }
+
+        fn admitted_tool_name(&self, tool: &str) -> Option<String> {
+            (tool == "noop").then(|| tool.to_owned())
+        }
+
+        fn execute(
+            &mut self,
+            _tool: &str,
+            id: &str,
+            _input: &JsonValue,
+        ) -> Result<ToolOutcome, RuntimeError> {
+            self.made.push(id.to_owned());
+            Ok(tool_result("ok"))
+        }
+    }
+
+    /// Answers only once it reads a call's result, with the final result.
+    struct FinishesOnResults(Cell<u32>);
+
+    impl ModelCaller for FinishesOnResults {
+        fn reply(
+            &self,
+            _tools: &AgentToolNameMap,
+            transcript: &[AgentTurn],
+            _ask: &ModelAsk,
+        ) -> Result<ModelReply, RuntimeError> {
+            self.0.set(self.0.get() + 1);
+            assert!(
+                transcript.iter().any(|turn| matches!(turn, AgentTurn::ToolResults(results) if results.iter().any(|result| result.tool_use_id == "call-1"))),
+                "the round its model answered is carried into the transcript, never asked again"
+            );
+            Ok(unmetered(vec![AgentToolUse {
+                id: "final-1".to_owned(),
+                name: FINAL.to_owned(),
+                input: done_payload(),
+            }]))
+        }
+    }
+
+    /// A pass that goes on from what its model already said takes each
+    /// reply as it was given, carries out each of its calls under the id the
+    /// model gave it, and asks the model only the round after: the round it
+    /// answered is never asked again, so its calls are never chosen twice.
+    #[test]
+    fn a_pass_going_on_from_its_models_replies_asks_only_the_round_after() -> Result<(), String> {
+        let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
+            pricing: None,
+            max_rounds: 3,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: None,
+            final_result_schema: None,
+        };
+        let mut executor = Replaying {
+            replies: [unmetered(vec![AgentToolUse {
+                id: "call-1".to_owned(),
+                name: "noop".to_owned(),
+                input: JsonValue::Object(Default::default()),
+            }])]
+            .into(),
+            made: Vec::new(),
+            recorded: 0,
+        };
+        let model = FinishesOnResults(Cell::new(0));
+        let end = run_agent_loop(
+            &config,
+            &model,
+            &mut executor,
+            vec![AgentTurn::User("go".to_owned())],
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(end.answer, Some(done_payload()));
+        assert_eq!(
+            executor.made,
+            ["call-1"],
+            "its recorded call is carried out"
+        );
+        assert_eq!(
+            (model.0.get(), executor.recorded),
+            (1, 1),
+            "only the round after is asked, and only it is recorded"
+        );
         Ok(())
     }
 
@@ -1655,7 +1819,11 @@ mod tests {
             Ok(())
         }
 
-        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+        fn model_called(
+            &mut self,
+            _: runx_contracts::ModelCall,
+            _: Option<&ModelReply>,
+        ) -> Result<(), ModelMeterError> {
             Ok(())
         }
 
@@ -1670,6 +1838,7 @@ mod tests {
         fn execute(
             &mut self,
             _tool: &str,
+            _id: &str,
             _input: &JsonValue,
         ) -> Result<ToolOutcome, RuntimeError> {
             Ok(tool_result("charged"))
@@ -1749,6 +1918,7 @@ mod tests {
             fn model_called(
                 &mut self,
                 _: runx_contracts::ModelCall,
+                _: Option<&ModelReply>,
             ) -> Result<(), ModelMeterError> {
                 Ok(())
             }
@@ -1764,6 +1934,7 @@ mod tests {
             fn execute(
                 &mut self,
                 _tool: &str,
+                _id: &str,
                 _input: &JsonValue,
             ) -> Result<ToolOutcome, RuntimeError> {
                 self.0 += 1;
@@ -2375,7 +2546,11 @@ mod tests {
             Ok(())
         }
 
-        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+        fn model_called(
+            &mut self,
+            _: runx_contracts::ModelCall,
+            _: Option<&ModelReply>,
+        ) -> Result<(), ModelMeterError> {
             Ok(())
         }
 
@@ -2390,6 +2565,7 @@ mod tests {
         fn execute(
             &mut self,
             _tool: &str,
+            _id: &str,
             _input: &JsonValue,
         ) -> Result<ToolOutcome, RuntimeError> {
             self.calls.set(self.calls.get() + 1);
@@ -2590,6 +2766,7 @@ mod tests {
             fn model_called(
                 &mut self,
                 _: runx_contracts::ModelCall,
+                _: Option<&ModelReply>,
             ) -> Result<(), ModelMeterError> {
                 Ok(())
             }
@@ -2605,6 +2782,7 @@ mod tests {
             fn execute(
                 &mut self,
                 _tool: &str,
+                _id: &str,
                 _input: &JsonValue,
             ) -> Result<ToolOutcome, RuntimeError> {
                 Ok(tool_result("paid"))
@@ -2646,7 +2824,11 @@ mod tests {
             Ok(())
         }
 
-        fn model_called(&mut self, _: runx_contracts::ModelCall) -> Result<(), ModelMeterError> {
+        fn model_called(
+            &mut self,
+            _: runx_contracts::ModelCall,
+            _: Option<&ModelReply>,
+        ) -> Result<(), ModelMeterError> {
             Ok(())
         }
 
@@ -2661,6 +2843,7 @@ mod tests {
         fn execute(
             &mut self,
             _tool: &str,
+            _id: &str,
             _input: &JsonValue,
         ) -> Result<ToolOutcome, RuntimeError> {
             Ok(ToolOutcome::Result {

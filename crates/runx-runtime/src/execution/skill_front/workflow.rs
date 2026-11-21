@@ -1002,11 +1002,19 @@ impl RunHost {
 
     /// Whether this host brings something for a call that waits on
     /// `waiting`: an answer to one of them, an action on one of its turns, a
-    /// script for one of its turns, or the drive for a turn. A call
-    /// that waits on nothing, a child run that sealed or never started, or a
-    /// script's wait the clock has reached, is taken further by any host.
+    /// script for one of its turns, or the drive for a turn, which takes a
+    /// claimed call's retry further too: runx reconciles it from what custody
+    /// holds of its act before anyone is asked, and before it drives the
+    /// turn. A call that waits on nothing, a child run that sealed or never
+    /// started, or a script's wait the clock has reached, is taken further by
+    /// any host. An attached host's call made again takes its own claimed
+    /// call further.
     fn reaches(&self, waiting: &[ResolutionRequest]) -> Result<bool, RuntimeError> {
-        if waiting.is_empty() || waiting.iter().any(wait_is_due) {
+        if waiting.is_empty()
+            || waiting
+                .iter()
+                .any(|request| wait_is_due(request) || (self.manages() && claims_retry(request)))
+        {
             return Ok(true);
         }
         for request in waiting {
@@ -1242,12 +1250,20 @@ fn wait_is_due(request: &ResolutionRequest) -> bool {
 /// Whether `request` is the retry a claimed call waits on, which nothing but
 /// its act's evidence or a person settles; a bounded retry is runx's own.
 fn is_claims_retry(request: &PendingRequest) -> bool {
+    serde_json::to_value(&request.value)
+        .and_then(serde_json::from_value)
+        .is_ok_and(|request| claims_retry(&request))
+}
+
+/// Whether `request` is a claimed call's retry, as [`is_claims_retry`] reads
+/// a recorded one.
+fn claims_retry(request: &ResolutionRequest) -> bool {
     matches!(
-        serde_json::to_value(&request.value).and_then(serde_json::from_value),
-        Ok(ResolutionRequest::Retry {
+        request,
+        ResolutionRequest::Retry {
             retry_after_seconds: 0,
             ..
-        })
+        }
     )
 }
 

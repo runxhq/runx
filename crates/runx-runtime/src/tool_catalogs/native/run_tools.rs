@@ -287,11 +287,12 @@ fn read(invocation: &NativeInvocation<'_, RunReadInput>) -> Result<RunReadOutput
     )
     .map_err(|error| failed(error.to_string()))?;
     // A skill reads what each model call cost and how it ended. Its exact
-    // request is local_only, so it belongs to the operator's history and
-    // never shapes what this result may share.
+    // request and reply are local_only, so they belong to the operator's
+    // history and never shape what this result may share.
     for record in &mut run_read.events {
         if let RunEventFact::ModelCall { call, .. } = &mut record.event {
             call.request = None;
+            call.reply = None;
         }
     }
     Ok(RunReadOutput { run_read })

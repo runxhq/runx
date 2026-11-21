@@ -7520,6 +7520,10 @@ export const runxSchemaArtifacts = {
             "description": "The reasoning the provider returned with the reply, when it returns any.",
             "type": "string"
           },
+          "reply": {
+            "$ref": "https://schemas.runx.ai/runx/artifact/v1.json",
+            "description": "The reply it returned, as runx read it, an artifact labelled `local_only`. A later pass of its turn takes it in place of asking the model again, so the turn goes on from what its model said, and never from a second answer to a round it already answered. A skill's `run.read` leaves it out."
+          },
           "request": {
             "$ref": "https://schemas.runx.ai/runx/artifact/v1.json",
             "description": "The exact request it sent, an artifact labelled `local_only`. The operator's history reads it; a skill's `run.read` leaves it out."

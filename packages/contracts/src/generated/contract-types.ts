@@ -2284,6 +2284,8 @@ export type ModelCallContract = {
   readonly read_from_text?: readonly string[];
   /** The reasoning the provider returned with the reply, when it returns any. */
   readonly reasoning?: string;
+  /** The reply it returned, as runx read it, an artifact labelled `local_only`. A later pass of its turn takes it in place of asking the model again, so the turn goes on from what its model said, and never from a second answer to a round it already answered. A skill's `run.read` leaves it out. */
+  readonly reply?: ArtifactContract;
   /** The exact request it sent, an artifact labelled `local_only`. The operator's history reads it; a skill's `run.read` leaves it out. */
   readonly request?: ArtifactContract;
   /** The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round. */
