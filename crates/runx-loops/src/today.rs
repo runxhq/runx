@@ -20,7 +20,7 @@ use crate::pass::stamp;
 use crate::records::Ending;
 use crate::schedule::{Range, schedule_lanes};
 use crate::view::{loops_view, position};
-use crate::{Host, LoopError, LoopName, Loops, Status};
+use crate::{Host, LoopError, LoopName, Loops, Status, Waiting};
 
 /// How long past its time a loop that hasn't woken is overdue.
 const OVERDUE_AFTER: i64 = 120;
@@ -395,15 +395,18 @@ fn unready_model(loops: &Loops, outages: Vec<(String, String, String)>) -> Vec<U
     }]
 }
 
-/// Every paused run of the workspace that no loop drives, whose person
-/// answered while nothing took the answer: a host that restarted or
-/// replaced itself before its driver did. The host drives these on; the
-/// loops' own runs their passes drive.
+/// Paused runs that no loop drives, ready to resume after a host restart:
+/// the person answered, or the host was driving a submitted run's turn.
+/// A run that can't be read is reported through `unreadable`.
 ///
 /// # Errors
 ///
-/// Returns why a loop's record, a run's record or its inbox couldn't be read.
-pub fn answered_runs(loops: &Loops) -> Result<Vec<String>, LoopError> {
+/// Returns why the loops or runs couldn't be listed.
+pub fn ready_standalone_runs(
+    loops: &Loops,
+    is_submission: impl Fn(&str) -> bool,
+    mut unreadable: impl FnMut(&str, LoopError),
+) -> Result<Vec<String>, LoopError> {
     let runtime = |error: String| LoopError::Runtime(error);
     let mut owned = std::collections::BTreeSet::new();
     for name in loops.names()? {
@@ -421,20 +424,20 @@ pub fn answered_runs(loops: &Loops) -> Result<Vec<String>, LoopError> {
         },
     )
     .map_err(|error| runtime(error.to_string()))?;
-    let mut answered = Vec::new();
-    for entry in listing.runs {
+    let mut ready = Vec::new();
+    for entry in listing.runs.into_iter().rev() {
         let run = entry.run_id.to_string();
-        if !owned.contains(&run)
-            && runx_runtime::run_record::stranded(&loops.env, &loops.cwd, &run)
-                .map_err(|error| runtime(error.to_string()))?
-                .is_none()
-            && runx_runtime::run_record::answered(&loops.env, &loops.cwd, &run)
-                .map_err(|error| runtime(error.to_string()))?
-        {
-            answered.push(run);
+        if owned.contains(&run) {
+            continue;
+        }
+        match loops.waiting(&run) {
+            Ok(Some(Waiting::Answered)) => ready.push(run),
+            Ok(Some(Waiting::Turn)) if is_submission(&run) => ready.push(run),
+            Err(why) => unreadable(&run, why),
+            _ => {}
         }
     }
-    Ok(answered)
+    Ok(ready)
 }
 
 /// Every run of the workspace paused on the person, each with its requests

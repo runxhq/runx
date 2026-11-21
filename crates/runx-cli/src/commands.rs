@@ -614,35 +614,6 @@ fn close(workspace: &WorkspaceEnv, run: &str, by: &Answerers) -> Result<(), Stri
         .map_err(|error| error.to_string())
 }
 
-/// The resume that takes run `run` on once its person answered, bringing
-/// nothing itself, so it applies what the run's inbox holds: driven by runx,
-/// as nobody's watching, when runx drives the run's turns; when its host
-/// does, as far as runx goes before that host's next turn.
-///
-/// # Errors
-///
-/// Returns why the run's record couldn't be read.
-pub(crate) fn drive_on(workspace: &WorkspaceEnv, run: &str) -> Result<ResumeRequest, String> {
-    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
-        .map_err(|error| error.to_string())?;
-    Ok(ResumeRequest {
-        run_id: run.to_owned(),
-        answers: runx_runtime::Answers {
-            document: ResumeDocument::default(),
-            by: Answerers::runx(),
-        },
-        receipt_dir: None,
-        env: workspace.env().clone(),
-        cwd: workspace.cwd().to_path_buf(),
-        drive: match read.run.driver {
-            runx_contracts::RunDriver::Managed => DrivePolicy::unattended(),
-            runx_contracts::RunDriver::Attached => DrivePolicy::HostDriven,
-        },
-        package_digest: None,
-        closure_digest: None,
-    })
-}
-
 const SKILL_SUBMISSION_PREFIX: &str = "run_ui_";
 
 pub(crate) fn is_skill_submission(run: &str) -> bool {

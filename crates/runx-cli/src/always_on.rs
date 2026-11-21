@@ -1,7 +1,7 @@
 //! The always-on runx (the loop contract §15): one per runx home, holding a
 //! lock on a file in it, serving every workspace with a started loop, each
-//! where it lies and each loop on its own, so one's long wake never holds
-//! another's due work. It sleeps until the earliest time anything is due,
+//! where it lies. Due loops and standalone runs share the host's active
+//! slots. It sleeps until the earliest time anything can run,
 //! and wakes sooner when a command here rings it, on a loopback port, after
 //! changing something. A timed wait doesn't count the time a machine sleeps,
 //! so it reads the wall clock again at least every minute: a sleeping
@@ -17,7 +17,7 @@
 //! doing. While it's on it keeps the configured local model up
 //! (`local_model`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -29,13 +29,16 @@ use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
+use runx_contracts::{Answerers, RunDriver, RunState};
 use runx_loops::{Feed, LoopName, Trouble};
 use runx_runtime::link::LinkStanding;
+use runx_runtime::orchestrator::DrivePolicy;
 use runx_runtime::{ResumeRequest, WorkspaceEnv, WorkspaceLocation};
 use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
 const MOST_WAIT: StdDuration = StdDuration::from_secs(60);
+const DEFAULT_MAX_ACTIVE_RUNS: usize = 4;
 
 /// The file it notes it's running in, at most once in each `MOST_WAIT`.
 const ALIVE: &str = "alive";
@@ -503,16 +506,18 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
 struct Bell {
     /// A command here changed something: every loop not in a pass is passed.
     rung: bool,
-    /// A loop's pass ended: what it found is taken.
-    ended: bool,
+    /// A slot opened or a standalone run was queued.
+    dispatch_changed: bool,
     /// Loops a feed put events in the inbox of: each is passed.
     due: BTreeSet<Key>,
     off: bool,
-    /// Answered runs being driven on, each on its own thread: `off` and an
-    /// upgrade wait for them as they do for a pass.
-    driving: usize,
-    /// Going off or giving way to a new binary: no answered run starts being
-    /// driven, its answer kept in its inbox for the runx that comes next.
+    max_active: usize,
+    active: usize,
+    active_runs: BTreeSet<Arc<RunKey>>,
+    /// The durable run record or inbox owns the work. Keep only its key here.
+    queued: VecDeque<Arc<RunKey>>,
+    queued_runs: BTreeSet<Arc<RunKey>>,
+    /// Going off or giving way to a new binary: no new work starts.
     draining: bool,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
@@ -714,6 +719,15 @@ fn log(line: &str) {
 
 /// Be the always-on runx, in this process, until asked to stop.
 fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
+    let max_active = workspace.env().get("RUNX_MAX_ACTIVE_RUNS").map_or(
+        Ok(DEFAULT_MAX_ACTIVE_RUNS),
+        |value| {
+            value
+                .parse::<std::num::NonZeroUsize>()
+                .map(std::num::NonZeroUsize::get)
+                .map_err(|_| "RUNX_MAX_ACTIVE_RUNS must be a positive integer".to_owned())
+        },
+    )?;
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let lock = std::fs::OpenOptions::new()
@@ -747,6 +761,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let bell = Arc::new((
         Mutex::new(Bell {
             home: dir.clone(),
+            max_active,
             ..Bell::default()
         }),
         Condvar::new(),
@@ -762,7 +777,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         &serde_json::to_vec_pretty(&serving).map_err(|error| error.to_string())?,
     )?;
     log(&format!("on, process {}, port {port_number}", serving.pid));
-    drive_what_was_answered(workspace, &bell);
+    recover_runs(workspace, &bell);
     // The link: the relay's connection, held while runx is on, and a session
     // of the port's control server for each linked client's.
     let link = {
@@ -797,6 +812,8 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     };
     let in_pass = |served: &BTreeMap<Key, Served>| served.values().any(|entry| entry.in_pass);
     let mut rung = true;
+    // With just one slot, a due loop and a queued run take turns.
+    let mut prefer_run = false;
     // When it last ran, as the last runx here noted it, then as this one
     // turns; and when this one last noted it.
     let mut ran_at = last_alive(&dir);
@@ -849,11 +866,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         if off(&bell) {
             drain(&bell);
             let deadline = std::time::Instant::now() + OFF_GRACE;
-            while (in_pass(&served) || driving(&bell)) && std::time::Instant::now() < deadline {
+            while active(&bell) && std::time::Instant::now() < deadline {
                 std::thread::sleep(StdDuration::from_millis(100));
-                take_ended(&mut served);
             }
-            if in_pass(&served) || driving(&bell) {
+            if active(&bell) {
                 log("off: a run still being driven is left for recovery");
             }
             if sim.take().is_some() {
@@ -868,7 +884,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         if upgrading {
             drain(&bell);
         }
-        if upgrading && !in_pass(&served) && !driving(&bell) {
+        if upgrading && !active(&bell) {
             let _ = std::fs::remove_file(dir.join("state.json"));
             log("a new runx binary is in place: starting it");
             // The model runx serves stops, and the new runx starts it.
@@ -877,6 +893,9 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             }
             drop(lock);
             return Err(binary.replace(sim.is_some()));
+        }
+        if prefer_run && dispatch_run(&bell) {
+            prefer_run = false;
         }
         if !upgrading && let Some(listed) = loops_listed(&dir, &bell) {
             let now = runx_loops::now();
@@ -901,29 +920,33 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                     read_feed(reading, Arc::clone(&bell), stop);
                 }
             }
-            // Each loop on its own: one's long wake never holds another's
-            // due work. A loop not yet passed is due now.
             for key in listed.into_keys() {
-                let entry = served.entry(key.clone()).or_insert(Served {
+                let entry = served.entry(key).or_insert(Served {
                     in_pass: false,
                     next: now,
                 });
-                if sim.is_none() && !entry.in_pass && (rung || entry.next <= now) {
-                    entry.in_pass = true;
-                    pass(key, Arc::clone(&bell), found.clone());
+                if rung {
+                    entry.next = entry.next.min(now);
+                }
+            }
+            if sim.is_none() {
+                let mut due: Vec<_> = served
+                    .iter_mut()
+                    .filter(|(_, entry)| !entry.in_pass && entry.next <= now)
+                    .collect();
+                due.sort_by_key(|(_, entry)| entry.next);
+                for (key, entry) in due {
+                    let Some(slot) = ActiveRun::start_pass(&bell) else {
+                        break;
+                    };
+                    entry.started();
+                    prefer_run = true;
+                    pass(key.clone(), slot, found.clone());
                 }
             }
             // In sim mode one due time runs at a time, in order, as now, once
             // the last pass ended and the person has nothing to answer.
             if let Some(sim) = sim.as_mut() {
-                // A ring, as a person's run or answer makes, has every loop
-                // passed at the instant the clock stands at, so what the
-                // person did settles before the clock moves on.
-                if rung {
-                    for entry in served.values_mut().filter(|entry| !entry.in_pass) {
-                        entry.next = entry.next.min(now);
-                    }
-                }
                 let held = sim.holding();
                 let holding = !in_pass(&served) && sim.holds(workspace, now);
                 // Whoever watches hears when the clock starts or stops holding.
@@ -944,14 +967,19 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                         .filter(|(_, entry)| entry.next < DateTime::<Utc>::MAX_UTC)
                         .min_by_key(|(_, entry)| entry.next)
                         .map(|(key, entry)| (key.clone(), entry.next))
+                    && let Some(slot) = ActiveRun::start_pass(&bell)
                 {
                     sim.advance(due);
                     if let Some(entry) = served.get_mut(&key) {
-                        entry.in_pass = true;
+                        entry.started();
                     }
-                    pass(key, Arc::clone(&bell), found.clone());
+                    prefer_run = true;
+                    pass(key, slot, found.clone());
                 }
             }
+        }
+        while dispatch_run(&bell) {
+            prefer_run = false;
         }
         let earliest = served
             .values()
@@ -961,7 +989,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         // In sim mode nothing waits on the wall clock: the next due time is
         // taken at once, unless a pass is in hand, the person has something
         // to answer, or nothing is due, when it waits for the bell.
+        let (state, signal) = &*bell;
+        let held = state.lock().map_err(|_| "its bell broke".to_owned())?;
         let wait = match &sim {
+            _ if !held.can_start() => MOST_WAIT,
             Some(sim)
                 if !in_pass(&served)
                     && !sim.holding()
@@ -975,16 +1006,14 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 .unwrap_or(MOST_WAIT)
                 .min(MOST_WAIT),
         };
-        let (state, signal) = &*bell;
-        let held = state.lock().map_err(|_| "its bell broke".to_owned())?;
         let mut held = signal
             .wait_timeout_while(held, wait, |bell| {
-                !bell.rung && !bell.ended && !bell.off && bell.due.is_empty()
+                !bell.rung && !bell.dispatch_changed && !bell.off && bell.due.is_empty()
             })
             .map_err(|_| "its bell broke".to_owned())?
             .0;
         rung = std::mem::take(&mut held.rung);
-        held.ended = false;
+        held.dispatch_changed = false;
         let now = runx_loops::now();
         for key in std::mem::take(&mut held.due) {
             if let Some(entry) = served.get_mut(&key) {
@@ -1076,6 +1105,7 @@ fn off(bell: &Ringer) -> bool {
 
 /// A loop the host serves, by where its workspace lies and its name.
 type Key = (WorkspaceLocation, LoopName);
+type RunKey = (WorkspaceLocation, String);
 
 /// How a pass ended: with when the loop is next due, if anything is, or
 /// failed, as one that met a record moving under it does.
@@ -1092,6 +1122,13 @@ struct Served {
 }
 
 impl Served {
+    fn started(&mut self) {
+        self.in_pass = true;
+        // Keep any new wake signaled during the pass, even when the pass
+        // had already decided when it would next need to run.
+        self.next = DateTime::<Utc>::MAX_UTC;
+    }
+
     /// Its pass ended: a failed one, or one that found nothing next, is
     /// looked at again within the longest wait. In sim mode, where time
     /// moves only to what's due, one that found nothing next is due again
@@ -1099,11 +1136,12 @@ impl Served {
     fn ended(&mut self, end: PassEnd, now: DateTime<Utc>, simulating: bool) {
         self.in_pass = false;
         let again = now + chrono::Duration::from_std(MOST_WAIT).unwrap_or(chrono::Duration::MAX);
-        self.next = match end {
+        let next = match end {
             PassEnd::Next(Some(next)) => next,
             PassEnd::Next(None) if simulating => DateTime::<Utc>::MAX_UTC,
             PassEnd::Next(None) | PassEnd::Failed => again,
         };
+        self.next = self.next.min(next);
     }
 }
 
@@ -1370,15 +1408,10 @@ fn pause(wait: StdDuration, stopped: &dyn Fn() -> bool) {
 
 /// One pass over one loop, on its own thread: what it found, its earliest
 /// next time, is sent, then the bell rung. Going off, it claims no new wake.
-fn pass(key: Key, bell: Ringer, found: std::sync::mpsc::Sender<(Key, PassEnd)>) {
+fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Key, PassEnd)>) {
     std::thread::spawn(move || {
-        let next = pass_loop(&key.0, &key.1, &bell);
+        let next = pass_loop(&key.0, &key.1, &slot.bell);
         let _ = found.send((key, next));
-        let (state, signal) = &*bell;
-        if let Ok(mut state) = state.lock() {
-            state.ended = true;
-        }
-        signal.notify_all();
     });
 }
 
@@ -1425,144 +1458,190 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
     }
 }
 
-/// An answered run being driven on, counted in the bell until it's done.
-struct Driving(Ringer);
-
-impl Driving {
-    /// Count a drive in, unless runx is draining: then none starts, under
-    /// the same lock that counts them, so a drain that counted none has none.
-    fn start(bell: &Ringer) -> Option<Self> {
-        let mut state = bell.0.lock().ok()?;
-        if state.draining || state.off {
-            return None;
-        }
-        state.driving += 1;
-        Some(Self(Arc::clone(bell)))
+impl Bell {
+    fn can_start(&self) -> bool {
+        !self.draining && !self.off && self.active < self.max_active
     }
 }
 
-/// Stop answered runs starting to be driven, so what's in hand can drain.
+/// A loop pass or standalone drive holds one slot until its thread ends.
+struct ActiveRun {
+    bell: Ringer,
+    run: Option<Arc<RunKey>>,
+}
+
+impl ActiveRun {
+    fn start_pass(bell: &Ringer) -> Option<Self> {
+        let mut state = bell.0.lock().ok()?;
+        if !state.can_start() {
+            return None;
+        }
+        state.active += 1;
+        Some(Self {
+            bell: Arc::clone(bell),
+            run: None,
+        })
+    }
+}
+
+/// Stop dispatch, so what's in hand can drain.
 fn drain(bell: &Ringer) {
     if let Ok(mut state) = bell.0.lock() {
         state.draining = true;
     }
 }
 
-impl Drop for Driving {
+impl Drop for ActiveRun {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.0.0.lock() {
-            state.driving = state.driving.saturating_sub(1);
+        if let Ok(mut state) = self.bell.0.lock() {
+            state.active -= 1;
+            if let Some(run) = &self.run {
+                state.active_runs.remove(run);
+            }
+            state.dispatch_changed = true;
         }
-        self.0.1.notify_all();
+        self.bell.1.notify_all();
     }
 }
 
-/// Whether an answered run is being driven on now.
-fn driving(bell: &Ringer) -> bool {
-    bell.0.lock().is_ok_and(|state| state.driving > 0)
+fn active(bell: &Ringer) -> bool {
+    bell.0.lock().is_ok_and(|state| state.active > 0)
 }
 
-/// Drive run `resume` names on, now that its person answered, on a thread of
-/// its own: a run that can't go on is the host's trouble until one does.
-fn drive_answered(bell: &Ringer, workspace: WorkspaceEnv, resume: ResumeRequest) {
-    let bell = Arc::clone(bell);
-    let Some(driving) = Driving::start(&bell) else {
-        log(&format!(
-            "{} was answered while runx gives way: the next runx drives it on",
-            resume.run_id
-        ));
-        return;
+fn enqueue_run(bell: &Ringer, workspace: &WorkspaceEnv, run: String) {
+    let key = Arc::new((workspace.location(), run));
+    if let Ok(mut state) = bell.0.lock()
+        && !state.draining
+        && !state.off
+        && state.queued_runs.insert(key.clone())
+    {
+        state.queued.push_back(key);
+        state.dispatch_changed = true;
+        bell.1.notify_all();
+    }
+}
+
+fn dispatch_run(bell: &Ringer) -> bool {
+    let (key, slot) = {
+        let Ok(mut state) = bell.0.lock() else {
+            return false;
+        };
+        if !state.can_start() {
+            return false;
+        }
+        // Keep at most one pending wake for a live drive. An answer can arrive
+        // after that drive's last inbox check, so dropping its wake is unsafe.
+        let Some(run) = state
+            .queued
+            .iter()
+            .position(|key| !state.active_runs.contains(key))
+            .and_then(|index| state.queued.remove(index))
+        else {
+            return false;
+        };
+        state.queued_runs.remove(&run);
+        state.active_runs.insert(Arc::clone(&run));
+        state.active += 1;
+        let slot = ActiveRun {
+            bell: Arc::clone(bell),
+            run: Some(Arc::clone(&run)),
+        };
+        (run, slot)
     };
     std::thread::spawn(move || {
-        let _driving = driving;
-        let run = resume.run_id.clone();
-        let driven = crate::runtime::local_orchestrator(workspace.env())
+        let (location, run) = key.as_ref();
+        let driven = WorkspaceEnv::load_located(location)
             .map_err(|error| error.to_string())
-            .and_then(|orchestrator| {
-                if crate::commands::is_skill_submission(&run)
-                    && let Ok(read) = runx_runtime::run_record::read_run(
-                        workspace.env(),
-                        workspace.cwd(),
-                        &run,
-                        None,
-                    )
-                    && read.run.state == runx_contracts::RunState::Running
-                    && read.run.driver == runx_contracts::RunDriver::Managed
-                {
-                    let started = read.run;
-                    match orchestrator.run_skill_with_binding(
-                        &runx_runtime::SkillRunRequest {
-                            current_context: Vec::new(),
-                            historical_context: Vec::new(),
-                            run_authority: None,
-                            act: None,
-                            skill_path: workspace.paths().in_workspace(started.skill_path.as_str()),
-                            receipt_dir: None,
-                            run_id: Some(run.clone()),
-                            answers: None,
-                            inputs: BTreeMap::new(),
-                            env: workspace.env().clone(),
-                            cwd: workspace.cwd().to_path_buf(),
-                            drive: resume.drive.clone(),
-                        },
-                        Some(started.method.as_str()),
-                        Some(started.package_digest.as_str()),
-                        Some(started.closure_digest.as_str()),
-                    ) {
-                        Err(runx_runtime::orchestrator::OrchestratorError::SkillRun(error))
-                            if matches!(
-                                error.runtime_error(),
-                                Some(runx_runtime::RuntimeError::RunRecord(
-                                    runx_runtime::run_record::RunRecordError::Driven { .. }
-                                ))
-                            ) =>
-                        {
-                            Ok(None)
-                        }
-                        result => result.map(Some).map_err(|error| error.to_string()),
-                    }
-                } else {
-                    orchestrator
-                        .resume(&resume)
-                        .map(Some)
-                        .map_err(|error| error.to_string())
-                }
-            });
-        if matches!(driven, Ok(None)) {
-            return;
+            .and_then(|workspace| drive_run(&workspace, run));
+        if !matches!(driven, Ok(false)) {
+            run_troubled(
+                &slot.bell,
+                &location.workspace,
+                run,
+                driven
+                    .err()
+                    .map(|why| format!("run {run} can't go on: {why}")),
+            );
+            if let Ok(mut state) = slot.bell.0.lock() {
+                state.rung = true;
+            }
         }
-        run_troubled(
-            &bell,
-            workspace.cwd(),
-            &run,
-            driven
-                .err()
-                .map(|why| format!("run {run} can't go on: {why}")),
-        );
-        ring(&workspace);
     });
+    true
 }
 
-/// Drive run `run` on, now that its person answered, with its own drive: a
-/// run whose record can't be read for it is the host's trouble, and its
-/// answer stays taken.
-fn drive_on(bell: &Ringer, workspace: &WorkspaceEnv, run: &str) {
-    match crate::commands::drive_on(workspace, run) {
-        Ok(resume) => drive_answered(bell, workspace.clone(), resume),
-        Err(why) => run_troubled(
-            bell,
-            workspace.cwd(),
-            run,
-            Some(format!("run {run} can't go on: {why}")),
-        ),
+/// Open the record only after dispatch. A sealed run needs no further drive.
+fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
+    let started = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
+        .map_err(|error| error.to_string())?
+        .run;
+    if started.state == RunState::Sealed {
+        return Ok(false);
     }
+    let orchestrator =
+        crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
+    let drive = match started.driver {
+        RunDriver::Managed => DrivePolicy::unattended(),
+        RunDriver::Attached => DrivePolicy::HostDriven,
+    };
+    if crate::commands::is_skill_submission(run)
+        && started.state == RunState::Running
+        && started.driver == RunDriver::Managed
+    {
+        let result = orchestrator.run_skill_with_binding(
+            &runx_runtime::SkillRunRequest {
+                current_context: Vec::new(),
+                historical_context: Vec::new(),
+                run_authority: None,
+                act: None,
+                skill_path: workspace.paths().in_workspace(started.skill_path.as_str()),
+                receipt_dir: None,
+                run_id: Some(run.to_owned()),
+                answers: None,
+                inputs: BTreeMap::new(),
+                env: workspace.env().clone(),
+                cwd: workspace.cwd().to_path_buf(),
+                drive,
+            },
+            Some(started.method.as_str()),
+            Some(started.package_digest.as_str()),
+            Some(started.closure_digest.as_str()),
+        );
+        return match result {
+            Err(runx_runtime::orchestrator::OrchestratorError::SkillRun(error))
+                if matches!(
+                    error.runtime_error(),
+                    Some(runx_runtime::RuntimeError::RunRecord(
+                        runx_runtime::run_record::RunRecordError::Driven { .. }
+                    ))
+                ) =>
+            {
+                Ok(false)
+            }
+            result => result.map(|_| true).map_err(|error| error.to_string()),
+        };
+    }
+    orchestrator
+        .resume(&ResumeRequest {
+            run_id: run.to_owned(),
+            answers: runx_runtime::Answers {
+                document: Default::default(),
+                by: Answerers::runx(),
+            },
+            receipt_dir: None,
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+            drive,
+            package_digest: None,
+            closure_digest: None,
+        })
+        .map(|_| true)
+        .map_err(|error| error.to_string())
 }
 
-/// Drive on every run of `home`'s served workspaces whose person answered
-/// while nothing took the answer, which no loop drives: the runx before this
-/// one stopped, or replaced itself, before its driver did. A loop's own runs
-/// its pass drives.
-fn drive_what_was_answered(home: &WorkspaceEnv, bell: &Ringer) {
+/// Recover standalone submissions and unapplied answers from their records.
+/// A loop's own runs are recovered by its pass.
+fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
     let served = match served(home) {
         Ok(served) => served,
         Err(why) => {
@@ -1578,27 +1657,46 @@ fn drive_what_was_answered(home: &WorkspaceEnv, bell: &Ringer) {
             workspace.cwd(),
             &runx_runtime::run_record::RunFilter {
                 state: Some("running".to_owned()),
+                limit: Some(usize::MAX),
                 ..Default::default()
             },
         );
-        if let Ok(running) = running {
-            for entry in running.runs {
-                if crate::commands::is_skill_submission(entry.run_id.as_str()) {
-                    drive_on(bell, &workspace, entry.run_id.as_str());
-                }
-            }
-        }
-        let answered = crate::loops::open(&workspace)
-            .and_then(|loops| runx_loops::answered_runs(&loops).map_err(|error| error.to_string()));
-        match answered {
-            Ok(runs) => {
-                for run in runs {
-                    log(&format!("{run} was answered: driving it on"));
-                    drive_on(bell, &workspace, &run);
+        match running {
+            Ok(running) => {
+                for entry in running.runs.into_iter().rev() {
+                    if crate::commands::is_skill_submission(entry.run_id.as_str()) {
+                        enqueue_run(bell, &workspace, entry.run_id.to_string());
+                    }
                 }
             }
             Err(why) => log(&format!(
-                "finding what was answered in {}: {why}",
+                "finding pending submissions in {}: {why}",
+                workspace.cwd().display()
+            )),
+        }
+        let ready = crate::loops::open(&workspace).and_then(|loops| {
+            runx_loops::ready_standalone_runs(
+                &loops,
+                crate::commands::is_skill_submission,
+                |run, why| {
+                    run_troubled(
+                        bell,
+                        workspace.cwd(),
+                        run,
+                        Some(format!("run {run} can't go on: {why}")),
+                    );
+                },
+            )
+            .map_err(|error| error.to_string())
+        });
+        match ready {
+            Ok(runs) => {
+                for run in runs {
+                    enqueue_run(bell, &workspace, run);
+                }
+            }
+            Err(why) => log(&format!(
+                "finding ready paused runs in {}: {why}",
                 workspace.cwd().display()
             )),
         }
@@ -1621,7 +1719,7 @@ fn serve_port(
     let drives = Arc::clone(bell);
     let drive: crate::control::Drive = Arc::new(move |workspace, executed| {
         if let Some(run) = executed.drive {
-            drive_on(&drives, workspace, &run);
+            enqueue_run(&drives, workspace, run);
         }
     });
     let control = runx_runtime::adapters::mcp::Control::new(

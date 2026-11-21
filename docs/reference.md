@@ -532,6 +532,15 @@ once only narrows it: what runs at once is the least of the step's
 `concurrency`, the authority's limit and the host's ceiling, so nesting can't
 multiply it.
 
+The always-on service (`runx on`) also reads `RUNX_MAX_ACTIVE_RUNS` from its
+process environment. It takes a positive integer and defaults to 4. Across
+all workspaces served by one Runx home, a running loop pass or standalone
+drive takes one slot. Child calls share the run's existing concurrency
+budget. When all slots are busy, accepted submissions, answers, and due
+loop work stay in their existing stores and are picked up when a slot
+opens or the service restarts. Independently launched commands and MCP
+servers have their own execution lifetimes.
+
 A host may also hold a run to fewer receipts than the bound every verifier
 holds a tree to (see Receipts): the CLI reads the budget from
 `RUNX_MAX_RECEIPTS`, a positive integer narrowed to that bound, and refuses to

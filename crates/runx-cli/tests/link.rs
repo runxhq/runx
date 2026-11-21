@@ -755,3 +755,339 @@ fn install_and_remove(mut session: Session, root: &Path) -> TestResult {
     );
     Ok(())
 }
+
+/// A loop and a standalone run in different workspaces share the host's
+/// slots. Hold both while a linked person submits and retries 56 runs.
+#[test]
+#[allow(
+    clippy::print_stderr,
+    reason = "report the focused qualification counters"
+)]
+fn always_on_recovers_a_saturated_run_backlog() -> TestResult {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::{Duration, Instant};
+
+    use runx_contracts::{RunEventFact, RunOutcome, RunState};
+    use runx_runtime::run_record::{RunFilter, list_runs, read_run};
+    use runx_runtime::scripted_model::{complete, drive_env, write_chat_response};
+
+    const BACKLOG: usize = 56;
+    let temp = tempfile::tempdir()?;
+    let root = &temp.path().join("standalone");
+    let loop_root = &temp.path().join("scheduled");
+    let skill = root.join("skills/backlog");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: backlog\ndescription: Confirms a ticket.\n---\n\n## Agent task: confirm\n\nReturn the ticket unchanged.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  confirm:
+    inputs: {ticket: {type: string}}
+    steps:
+      - id: confirm
+        agent: confirm
+        inputs: {ticket: $input.ticket}
+        outputs: {ticket: {type: string}}
+"#,
+    )?;
+    let loop_skill = loop_root.join("skills/backlog");
+    fs::create_dir_all(&loop_skill)?;
+    fs::copy(skill.join("SKILL.md"), loop_skill.join("SKILL.md"))?;
+    fs::copy(skill.join("run.yaml"), loop_skill.join("run.yaml"))?;
+    fs::create_dir(loop_root.join("loops"))?;
+    fs::write(
+        loop_root.join("loops/backlog.yaml"),
+        "calls: ./skills/backlog#confirm\nbrief: Confirm the ticket.\ninputs: {ticket: hold-loop}\non: [{every: 1d}]\n",
+    )?;
+    for words in [["start", "backlog"], ["run", "backlog"]] {
+        let done = runx(loop_root, &words)
+            .env("RUNX_HOME", root.join("home"))
+            .env("RUNX_PROJECT_DIR", loop_root.join(".runx"))
+            .output()?;
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+
+    let model = TcpListener::bind("127.0.0.1:0")?;
+    model.set_nonblocking(true)?;
+    let mut config = drive_env(
+        &format!("http://{}/v1/chat/completions", model.local_addr()?),
+        "backlog-test",
+    );
+    config.push(("RUNX_MAX_ACTIVE_RUNS".into(), "2".into()));
+    let env = BTreeMap::from([
+        ("RUNX_HOME".into(), root.join("home").display().to_string()),
+        (
+            "RUNX_PROJECT_DIR".into(),
+            crate::support::project_dir().display().to_string(),
+        ),
+    ]);
+    let mut loop_env = env.clone();
+    loop_env.insert(
+        "RUNX_PROJECT_DIR".into(),
+        loop_root.join(".runx").display().to_string(),
+    );
+    let filter = RunFilter {
+        limit: Some(BACKLOG + 3),
+        ..Default::default()
+    };
+
+    let mut host = BacklogHost::start(root, &config)?;
+    let (ticket, held_loop) = backlog_request(&model, Instant::now() + Duration::from_secs(10))?;
+    assert_eq!(ticket, "hold-loop");
+    let (socket, code) = linked(root, &config)?;
+    socket
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut session = Session::open(socket, &code)?;
+    let views = session.request("resources/read", json!({"uri": "runx://loops"}))?;
+    let views: Vec<runx_contracts::views::LoopsView> = views["contents"]
+        .as_array()
+        .ok_or("loop views")?
+        .iter()
+        .map(|view| serde_json::from_str(view["text"].as_str().unwrap_or_default()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(views.len(), 2);
+    let workspace = &views
+        .iter()
+        .find(|view| view.loops.is_empty())
+        .ok_or("standalone workspace")?
+        .workspace;
+    let loaded = runx_runtime::load_validated_skill_package(&skill)?;
+    let submit = |session: &mut Session, number: usize, ticket: &str| -> TestResult<String> {
+        let submission = format!("00000000-0000-4000-8000-{number:012}");
+        let result = session.call(
+            "skill_run",
+            json!({
+                "workspace": workspace, "skill": "./skills/backlog", "method": "confirm",
+                "package_digest": loaded.package.package_digest,
+                "submission": submission, "inputs": {"ticket": ticket}
+            }),
+        )?;
+        let id = format!("run_ui_{submission}");
+        assert_eq!(result["structuredContent"]["run"], id, "{result}");
+        Ok(id)
+    };
+    let interrupted = submit(&mut session, 0, "hold-run")?;
+    let (ticket, held_run) = backlog_request(&model, Instant::now() + Duration::from_secs(10))?;
+    assert_eq!(ticket, "hold-run");
+    let mut accepted = BTreeMap::new();
+    for number in 1..=BACKLOG {
+        let ticket = format!("ticket-{number}");
+        let id = submit(&mut session, number, &ticket)?;
+        if number == 1 || number == BACKLOG {
+            assert_eq!(submit(&mut session, number, &ticket)?, id);
+        }
+        accepted.insert(id, ticket);
+    }
+
+    let queued = list_runs(&env, root, &filter)?;
+    let interrupted_loop = list_runs(&loop_env, loop_root, &filter)?
+        .runs
+        .into_iter()
+        .next()
+        .ok_or("no live loop run")?
+        .run_id
+        .to_string();
+    for run in queued
+        .runs
+        .iter()
+        .filter(|run| accepted.contains_key(run.run_id.as_str()))
+    {
+        assert_eq!(run.state, RunState::Running);
+    }
+    assert_eq!(
+        queued
+            .runs
+            .iter()
+            .filter(|run| accepted.contains_key(run.run_id.as_str()))
+            .count(),
+        BACKLOG
+    );
+    let before = Instant::now();
+    assert!(session.read("runx://loops")?["workspace"].is_string());
+    assert!(matches!(model.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    let saturated_read = before.elapsed();
+
+    // Persist a managed turn without a configured model. Recovery must also
+    // find this run, which is paused without an answer, after restart.
+    let parked = "run_ui_00000000-0000-4000-8000-000000000057";
+    let parked_run = unsigned_runx_command_at(root)
+        .envs(&env)
+        .args([
+            "skill",
+            "./skills/backlog#confirm",
+            "--drive",
+            "--run-id",
+            parked,
+            "-i",
+            "ticket=parked",
+            "--json",
+        ])
+        .output()?;
+    let paused = read_run(&env, root, parked, None)
+        .map_err(|why| format!("{why}: {}", String::from_utf8_lossy(&parked_run.stderr)))?;
+    assert_eq!(paused.run.state, RunState::Paused);
+    assert_eq!(paused.run.driver, runx_contracts::RunDriver::Managed);
+    assert!(
+        matches!(paused.waiting.as_slice(), [waited] if matches!(waited.request, runx_contracts::ResolutionRequest::Turn { .. }))
+    );
+
+    // Kill the real daemon with both slots occupied and all submissions durable.
+    host.0.kill()?;
+    host.0.wait()?;
+    drop((held_loop, held_run, session));
+    let restarted = Instant::now();
+    let _host = BacklogHost::start(root, &config)?;
+    accepted.insert(interrupted, "hold-run".into());
+    accepted.insert(interrupted_loop.clone(), "hold-loop".into());
+    accepted.insert(parked.into(), "parked".into());
+    let mut pending: BTreeSet<_> = accepted.values().cloned().collect();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !pending.is_empty() {
+        let (ticket, mut stream) = backlog_request(&model, deadline)?;
+        assert!(
+            pending.remove(&ticket),
+            "unexpected or duplicate model work for {ticket}"
+        );
+        write_chat_response(
+            &mut stream,
+            &complete("confirm", &json!({"ticket": ticket})),
+        )?;
+    }
+    loop {
+        let finished = list_runs(&env, root, &filter)?
+            .runs
+            .into_iter()
+            .chain(list_runs(&loop_env, loop_root, &filter)?.runs)
+            .filter(|run| {
+                accepted.contains_key(run.run_id.as_str())
+                    && run.outcome == Some(RunOutcome::Completed)
+            })
+            .count();
+        if finished == accepted.len() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "only {finished} runs completed after restart"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut receipts = BTreeSet::new();
+    for (id, ticket) in accepted {
+        let (env, root) = if id == interrupted_loop {
+            (&loop_env, loop_root)
+        } else {
+            (&env, root)
+        };
+        let read = read_run(env, root, &id, None)?;
+        assert!(!read.more);
+        let steps: Vec<_> = read
+            .events
+            .iter()
+            .filter_map(|event| match &event.event {
+                RunEventFact::Step {
+                    step_id,
+                    succeeded: true,
+                    output,
+                    ..
+                } if step_id.as_str() == "confirm" => Some(
+                    output
+                        .get("ticket")
+                        .and_then(runx_contracts::JsonValue::as_str),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steps, [Some(ticket.as_str())], "{id}");
+        assert_eq!(
+            read.events
+                .iter()
+                .filter(|event| matches!(event.event, RunEventFact::Sealed { .. }))
+                .count(),
+            1,
+            "{id}"
+        );
+        assert!(receipts.insert(read.run.receipt_id.ok_or("sealed receipt")?));
+    }
+    assert!(matches!(model.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    eprintln!(
+        "workspaces=2 active_limit=2 held_loop=1 held_standalone=1 queued={BACKLOG} duplicate_submissions=2 interrupted_recovered=2 parked_turn_recovered=1 completed={} unique_receipts={} saturated_read_ms={:.2} restart_to_verified_ms={:.2}",
+        receipts.len(),
+        receipts.len(),
+        saturated_read.as_secs_f64() * 1000.0,
+        restarted.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+/// Own the real foreground daemon so a failed check never leaves it running.
+struct BacklogHost(std::process::Child);
+
+impl BacklogHost {
+    fn start(root: &Path, config: &[(String, String)]) -> TestResult<Self> {
+        Ok(Self(
+            runx(root, &["on", "--foreground"])
+                .envs(config.iter().cloned())
+                .spawn()?,
+        ))
+    }
+}
+
+impl Drop for BacklogHost {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Keep the request open so the caller can decide when the slot is released.
+fn backlog_request(
+    listener: &TcpListener,
+    deadline: std::time::Instant,
+) -> TestResult<(String, TcpStream)> {
+    use std::io::ErrorKind::WouldBlock;
+    use std::time::{Duration, Instant};
+
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) if error.kind() == WouldBlock => {
+                return Err("model request timed out".into());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let request = runx_runtime::scripted_model::read_chat_request(&mut stream)?;
+    let prompt = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .ok_or("no prompt")?;
+    let context = prompt
+        .split_once("Run context (JSON)")
+        .and_then(|(_, rest)| rest.split_once(":\n"))
+        .ok_or("no run context")?
+        .1;
+    let context = serde_json::Deserializer::from_str(context)
+        .into_iter::<Value>()
+        .next()
+        .ok_or("no context JSON")??;
+    let ticket = context["inputs"]["ticket"].as_str().ok_or("no ticket")?;
+    Ok((ticket.to_owned(), stream))
+}

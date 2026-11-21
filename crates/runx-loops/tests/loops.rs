@@ -624,10 +624,19 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         Some(WaitsOn::Nothing),
         "answered, it no longer waits on the person"
     );
+    let mut unreadable = Vec::new();
     assert!(
-        runx_loops::answered_runs(&loops)?.is_empty(),
+        runx_loops::ready_standalone_runs(
+            &loops,
+            |_| false,
+            |run, why| {
+                unreadable.push(format!("{run}: {why}"));
+            }
+        )?
+        .is_empty(),
         "a loop's own run is its pass's to drive"
     );
+    assert!(unreadable.is_empty(), "{unreadable:?}");
     loops.pass(&asking, start + Duration::seconds(20))?;
     let answered = lane(&loops)?;
     let wake = &answered.wakes[0];

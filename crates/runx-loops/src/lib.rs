@@ -43,7 +43,7 @@ pub use state::{
     Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
     Status,
 };
-pub use today::{answered_runs, today_part};
+pub use today::{ready_standalone_runs, today_part};
 pub use view::{Host, Trouble, loop_view, loops_view};
 
 use runx_runtime::orchestrator::LocalOrchestrator;
