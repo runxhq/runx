@@ -19,6 +19,13 @@ const APPLICATION_ID: i64 = 0x5255_4e4b;
 /// runx is never read.
 pub const STORE_VERSION: i64 = 5;
 
+/// A busy run writes several WAL frames for each event and updates the same
+/// index pages repeatedly. Checkpointing at SQLite's default 1,000 frames
+/// backfills those pages repeatedly on the thread recording the call. At
+/// 16,384 frames (64 MiB of pages at the default page size), backfill happens
+/// less often. SQLite still checkpoints when the last connection closes.
+const WAL_CHECKPOINT_FRAMES: u32 = 16 * 1024;
+
 /// `sequence` is the store's commit order: one number per event across every
 /// stream, assigned at commit, so it only grows and no two events share one.
 /// A key's row holds its newest event's. `tree` is the root key of the event's
@@ -91,6 +98,9 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     connection
         .pragma_update(None, "journal_mode", "WAL")
         .map_err(database("enabling WAL"))?;
+    connection
+        .pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_FRAMES)
+        .map_err(database("setting the WAL checkpoint interval"))?;
     // Durable before acknowledged: a commit survives power loss, synced
     // with the full flush every store uses.
     connection
