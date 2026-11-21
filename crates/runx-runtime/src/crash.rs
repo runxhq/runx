@@ -5,7 +5,9 @@
 //!
 //! `RUNX_CRASH_AT=<boundary>@<call>` chooses the one point that aborts, where
 //! `<call>` is a call's address in its run, such as `prepare/1`, or a fixed
-//! step's, such as `read`.
+//! step's, such as `read`. The points inside an act, `after_attempt`,
+//! `before_acknowledgement` and `after_acknowledgement`, name the operation
+//! step as it runs, such as `post` or a write's own claim, `post.claim`.
 //!
 //! A power cut is a kill that also loses what no sync made durable. With
 //! `RUNX_POWER_LOSS_IMAGE` naming a directory, each sync keeps there what a
@@ -28,6 +30,36 @@ pub(crate) fn at(boundary: &str, call: &str) {
     };
     if named.split_once('@') == Some((boundary, call)) {
         std::process::abort();
+    }
+}
+
+std::thread_local! {
+    /// The operation steps this thread is carrying out, innermost last: a
+    /// write's claim is an operation of its own, run inside its write.
+    static ACTING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// This thread carries out operation step `step` until the guard drops, so
+/// a point deep in its act, where the step isn't known, names it.
+pub(crate) fn acting(step: &str) -> Acting {
+    ACTING.with(|acting| acting.borrow_mut().push(step.to_owned()));
+    Acting(())
+}
+
+/// The operation step a thread is carrying out, while it lives.
+pub(crate) struct Acting(());
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        ACTING.with(|acting| acting.borrow_mut().pop());
+    }
+}
+
+/// Abort if `RUNX_CRASH_AT` names `boundary` of the operation step this
+/// thread is carrying out.
+pub(crate) fn at_act(boundary: &str) {
+    if let Some(step) = ACTING.with(|acting| acting.borrow().last().cloned()) {
+        at(boundary, &step);
     }
 }
 

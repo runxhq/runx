@@ -1389,6 +1389,8 @@ pub(crate) fn execute(
     tools: &dyn Tools,
     dispatched: &mut Option<Dispatched>,
 ) -> Result<OperationOutcome, RuntimeError> {
+    #[cfg(feature = "crash-points")]
+    let _acting = crate::crash::acting(step_id);
     let admitted = &context.admitted;
     let plan = context
         .attempt
@@ -1626,6 +1628,9 @@ pub(crate) fn execute(
             admitted,
             step_id,
         )?;
+        // The attempt is durable and nothing is sent yet.
+        #[cfg(feature = "crash-points")]
+        crate::crash::at("after_attempt", step_id);
     }
 
     // An answer the connector cannot describe as it declares, its effect
@@ -2004,11 +2009,22 @@ fn dispatch(
         finds_by_key: operation.finds_by_key(),
         may_charge: operation.is_metered(),
     };
-    let mut record = |acknowledgement: &Acknowledgement| match &context.admitted.custody {
-        Some(custody) => custody
-            .acknowledged(acknowledgement.clone())
-            .map_err(|error| error.to_string()),
-        None => Ok(()),
+    let mut record = |acknowledgement: &Acknowledgement| {
+        // The provider answered and nothing of its answer is recorded yet.
+        #[cfg(feature = "crash-points")]
+        crate::crash::at_act("before_acknowledgement");
+        let recorded = match &context.admitted.custody {
+            Some(custody) => custody
+                .acknowledged(acknowledgement.clone())
+                .map_err(|error| error.to_string()),
+            None => Ok(()),
+        };
+        // The answer is recorded, and it isn't read back yet.
+        #[cfg(feature = "crash-points")]
+        if recorded.is_ok() {
+            crate::crash::at_act("after_acknowledgement");
+        }
+        recorded
     };
     let outcome = match implementation {
         Implementation::Http(spec) => {

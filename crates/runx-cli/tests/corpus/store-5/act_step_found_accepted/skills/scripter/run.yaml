@@ -1,0 +1,26 @@
+minimum_runx: 0.12.0
+methods:
+  post:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        script: {module: write.mjs}
+        inputs: {value: $input.value, operation: fixture/ledger/entry.post}
+        calls:
+          operations: [fixture/ledger/entry.post]
+        max_calls: 1
+        outputs:
+          entry: {type: string}
+  send:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        script: {module: write.mjs}
+        inputs: {value: $input.value, operation: fixture/ledger/entry.send}
+        calls:
+          operations: [fixture/ledger/entry.send]
+        max_calls: 1
+        outputs:
+          entry: {type: string}

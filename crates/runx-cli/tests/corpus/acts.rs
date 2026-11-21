@@ -1,0 +1,806 @@
+//! The stored runs whose act was in flight when runx stopped
+//! (run-across-upgrades §3, "The exception lifts"). Each was taken by one
+//! build, killed at one uncertain moment of one act, staged and verified
+//! before it was kept, and every later build resumes it. What reached the
+//! provider is checked request by request, as the provider logged each one,
+//! never by what it deduplicated: an act sent twice under one key is two
+//! requests, however many entries the provider keeps.
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::{TestResult, checkpoint, corpus, private_home, receipts_verify, runx, store_verifies};
+use crate::support::{copy_dir, temp_root};
+
+/// What makes the act.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A fixed operation step of the method.
+    Step,
+    /// A script step's call of the operation.
+    ScriptCall,
+}
+
+/// How the provider takes an act sent again.
+#[derive(Clone, Copy)]
+enum Provider {
+    /// It finds an entry by the key it was posted under (`entry.post`, its
+    /// readback `by_key`).
+    FoundByKey,
+    /// It finds nothing by key, and takes an entry sent again under the key
+    /// it holds as the one it holds (`entry.send`, `provider_idempotency:
+    /// enforced`), as most real providers do.
+    ResentUnderKey,
+}
+
+/// Where the act stood when runx stopped.
+#[derive(Clone, Copy)]
+enum Moment {
+    /// Claimed, its attempt not yet recorded.
+    Claimed,
+    /// Its attempt durable, and nothing sent.
+    Attempted,
+    /// The provider took it, and its answer isn't recorded.
+    Accepted,
+    /// Its answer recorded, and not yet read back.
+    Acknowledged,
+}
+
+/// One act stored in flight: made by `kind`, through `provider`, stopped at
+/// `moment`.
+struct Act {
+    kind: Kind,
+    provider: Provider,
+    moment: Moment,
+}
+
+/// Every act the corpus keeps: each kind, through each provider, at each
+/// moment.
+fn acts() -> Vec<Act> {
+    let mut acts = Vec::new();
+    for kind in [Kind::Step, Kind::ScriptCall] {
+        for provider in [Provider::FoundByKey, Provider::ResentUnderKey] {
+            for moment in [
+                Moment::Claimed,
+                Moment::Attempted,
+                Moment::Accepted,
+                Moment::Acknowledged,
+            ] {
+                acts.push(Act {
+                    kind,
+                    provider,
+                    moment,
+                });
+            }
+        }
+    }
+    acts
+}
+
+impl Act {
+    fn name(&self) -> String {
+        let kind = match self.kind {
+            Kind::Step => "step",
+            Kind::ScriptCall => "call",
+        };
+        let provider = match self.provider {
+            Provider::FoundByKey => "found",
+            Provider::ResentUnderKey => "resent",
+        };
+        let moment = match self.moment {
+            Moment::Claimed => "claimed",
+            Moment::Attempted => "attempted",
+            Moment::Accepted => "accepted",
+            Moment::Acknowledged => "acknowledged",
+        };
+        format!("act_{kind}_{provider}_{moment}")
+    }
+
+    fn run_id(&self) -> String {
+        format!("run_corpus_{}", self.name())
+    }
+
+    /// The method that makes the act, and its skill.
+    fn method(&self) -> String {
+        let skill = match self.kind {
+            Kind::Step => "poster",
+            Kind::ScriptCall => "scripter",
+        };
+        let method = match self.provider {
+            Provider::FoundByKey => "post",
+            Provider::ResentUnderKey => "send",
+        };
+        format!("skills/{skill}#{method}")
+    }
+
+    /// The operation step the act runs as: the fixed step, or the script's
+    /// first call.
+    fn step(&self) -> &'static str {
+        match (self.kind, self.provider) {
+            (Kind::Step, Provider::FoundByKey) => "post",
+            (Kind::Step, Provider::ResentUnderKey) => "send",
+            (Kind::ScriptCall, _) => "write/0",
+        }
+    }
+
+    /// The operation the provider logs the act under.
+    fn operation(&self) -> &'static str {
+        match self.provider {
+            Provider::FoundByKey => "entry.post",
+            Provider::ResentUnderKey => "entry.send",
+        }
+    }
+
+    /// Where the build that takes it stops.
+    fn crash(&self) -> String {
+        let boundary = match self.moment {
+            Moment::Claimed => "after_admission",
+            Moment::Attempted => "after_attempt",
+            Moment::Accepted => "before_acknowledgement",
+            Moment::Acknowledged => "after_acknowledgement",
+        };
+        format!("{boundary}@{}", self.step())
+    }
+
+    /// What the provider is asked, in order, from the take through the run's
+    /// end, as the contract says recovery goes:
+    /// - claimed: the claim says its kind links, and it holds no attempt, so
+    ///   it's sent for the first time;
+    /// - attempted, found by key: nothing is found, so it waits on the
+    ///   person's retry, their word that it didn't take effect, and it's sent;
+    /// - attempted, resent under key: nothing settles it with nobody asked,
+    ///   so it waits, sending nothing, and their retry sends it;
+    /// - accepted, found by key: what the provider holds under the key is its
+    ///   answer, and it's never sent again;
+    /// - accepted, resent under key: only sending it again under its key can
+    ///   show the provider has it, so it waits, and their retry sends it again;
+    /// - acknowledged: it's read back, never sent again.
+    fn asked(&self) -> &'static [&'static str] {
+        match (self.provider, self.moment) {
+            (_, Moment::Claimed | Moment::Acknowledged) => &["perform", "readback"],
+            (Provider::FoundByKey, Moment::Attempted) => &["lookup", "perform", "readback"],
+            (Provider::FoundByKey, Moment::Accepted) => &["perform", "lookup", "readback"],
+            (Provider::ResentUnderKey, Moment::Attempted) => &["perform", "readback"],
+            (Provider::ResentUnderKey, Moment::Accepted) => &["perform", "perform", "readback"],
+        }
+    }
+
+    /// Whether its run waits on the person's retry before it goes on.
+    fn waits_on_retry(&self) -> bool {
+        matches!(
+            (self.provider, self.moment),
+            (_, Moment::Attempted) | (Provider::ResentUnderKey, Moment::Accepted)
+        )
+    }
+
+    /// What custody settles refused on the way: the person's retry of an act
+    /// that can't be sent again unseen is their word that it didn't take
+    /// effect (`untaken`); one the provider takes again under its key needs
+    /// no such word.
+    fn refused(&self) -> &'static [&'static str] {
+        match (self.provider, self.moment) {
+            (Provider::FoundByKey, Moment::Attempted) => &["untaken"],
+            _ => &[],
+        }
+    }
+
+    /// What the provider had been asked when runx stopped.
+    fn asked_before(&self) -> &'static [&'static str] {
+        match self.moment {
+            Moment::Claimed | Moment::Attempted => &[],
+            Moment::Accepted | Moment::Acknowledged => &["perform"],
+        }
+    }
+}
+
+/// Every act stored in flight, resumed by this build, settles once, with
+/// the provider asked exactly what the contract says, and its store and
+/// receipts verifying.
+#[test]
+fn every_act_stored_in_flight_reaches_its_provider_as_it_should_and_settles_once() -> TestResult {
+    // Each act is its own case: one that fails doesn't hide what the others do.
+    let mut failed = Vec::new();
+    for act in &acts() {
+        let stored = corpus().join(act.name());
+        assert!(
+            stored.is_dir(),
+            "no run is stored at {}: run `cargo test -p runx-cli --test integration \
+             corpus::acts::take -- --ignored` with this build",
+            stored.display()
+        );
+        let root = temp_root(&format!("runx-corpus-{}", act.name()));
+        copy_dir(&stored, &root)?;
+        keyed_home(&root)?;
+        if let Err(error) = resumed(act, &root) {
+            failed.push(format!("the stored act {}: {error}", act.name()));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n").into())
+    }
+}
+
+/// Take each act this build doesn't store yet: its workspace is made in a
+/// scratch root, its run killed at its moment, and what that left verified
+/// before it's copied into the corpus. A run stored already is never taken
+/// again.
+#[test]
+#[ignore = "takes the acts stored in flight: run it once, with --ignored, when one is added or STORE_VERSION moves"]
+fn take() -> TestResult {
+    for act in &acts() {
+        let at = corpus().join(act.name());
+        if at.exists() {
+            continue;
+        }
+        let root = temp_root(&format!("runx-corpus-take-{}", act.name()));
+        workspace(&root)?;
+        keyed_home(&root)?;
+        let killed = ledger_runx(&root)
+            .args(start(act))
+            .env("RUNX_CRASH_AT", act.crash())
+            .output()?;
+        crate::crash_points::crashed(&killed);
+        staged(act, &root)
+            .map_err(|error| format!("{} didn't stop where it should: {error}", act.name()))?;
+        // The home's key is the corpus's, written again where it's resumed.
+        fs::remove_dir_all(root.join("home/keys"))?;
+        checkpoint(&root)?;
+        copy_dir(&root, &at)?;
+    }
+    Ok(())
+}
+
+/// What the take left, before it's kept: a store whose every chain and blob
+/// verifies, the run's claim made with links, and the act standing at its
+/// moment, in its link and in custody, with the provider asked only what it
+/// had been by then.
+fn staged(act: &Act, root: &Path) -> TestResult {
+    store_verifies(root)?;
+    let events = events(root)?;
+    let claim = claim(act, &events)?;
+    let effects = of(&events, "effect");
+    let links = of(&events, "claim_link");
+    match act.moment {
+        Moment::Claimed => {
+            if !effects.is_empty() || !links.is_empty() {
+                return Err(format!(
+                    "a claim with no attempt has {} custody events and {} link entries",
+                    effects.len(),
+                    links.len()
+                )
+                .into());
+            }
+        }
+        Moment::Attempted | Moment::Accepted | Moment::Acknowledged => {
+            let custody = one_act(&effects)?;
+            let last = effects
+                .last()
+                .map(|event| event.event_type.as_str())
+                .unwrap_or_default();
+            let standing = match act.moment {
+                Moment::Acknowledged => "acknowledged",
+                _ => "attempted",
+            };
+            if last != standing {
+                return Err(
+                    format!("custody stands {last}, where it should stand {standing}").into(),
+                );
+            }
+            let attempted = effects
+                .iter()
+                .find(|event| event.event_type == "attempted")
+                .ok_or("custody holds no attempt")?;
+            let [link] = links.as_slice() else {
+                return Err(format!("the claim has {} link entries, not one", links.len()).into());
+            };
+            let expected = json!({
+                "event": "attempt",
+                "claim_stream": claim.0,
+                "claim_version": claim.1,
+                "role": "act",
+                "custody": custody,
+                "attempted": attempted.version,
+                "sequence": 0,
+            });
+            if link.data != expected {
+                return Err(format!("its link entry is {}, not {expected}", link.data).into());
+            }
+        }
+    }
+    let asked = requests(root)?;
+    let phases = asked
+        .iter()
+        .map(|request| request.phase.as_str())
+        .collect::<Vec<_>>();
+    if phases != act.asked_before() {
+        return Err(format!("the provider was asked {phases:?} before runx stopped").into());
+    }
+    Ok(())
+}
+
+/// The stored act resumed: started again by its id, as a crash's recovery
+/// starts it, and answered with the person's retry where it waits on one.
+/// It settles once, the provider asked exactly what [`Act::asked`] says,
+/// under the key its attempt recorded, and keeping one entry.
+fn resumed(act: &Act, root: &Path) -> TestResult {
+    store_verifies(root).map_err(|error| format!("as stored: {error}"))?;
+    let run = act.run_id();
+    let again = output(ledger_runx(root).args(start(act)))?;
+    let ended = if act.waits_on_retry() {
+        if again["status"] == "sealed" {
+            return Err(format!("it ended without the person's retry: {again}").into());
+        }
+        retried(root, &run)?
+    } else {
+        again
+    };
+    if ended["status"] != "sealed" || ended["outcome"] != "completed" {
+        return Err(format!("it ended {} {}: {ended}", ended["status"], ended["outcome"]).into());
+    }
+    let events = events(root)?;
+    let effects = of(&events, "effect");
+    let custody = one_act(&effects)?;
+    let types = effects
+        .iter()
+        .map(|event| event.event_type.as_str())
+        .collect::<Vec<_>>();
+    // Only the person's retry of an act that can't go again unseen settles
+    // anything refused, and only as their word that it didn't take effect,
+    // which proves nothing at the provider: one resent under its key needs no
+    // such word.
+    let refused = effects
+        .iter()
+        .filter(|event| event.event_type == "rejected")
+        .map(|event| event.data["code"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    if types.last() != Some(&"finalized") || refused != act.refused() {
+        return Err(format!("custody {custody} went {types:?}, refused {refused:?}").into());
+    }
+    // Every attempt custody holds went under one key, the provider's.
+    let keys = effects
+        .iter()
+        .filter(|event| event.event_type == "attempted")
+        .map(|event| event.data["idempotency_key"].as_str().unwrap_or_default())
+        .collect::<std::collections::BTreeSet<_>>();
+    let [key] = keys.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!("its attempts went under keys {keys:?}").into());
+    };
+    let asked = requests(root)?;
+    let phases = asked
+        .iter()
+        .map(|request| request.phase.as_str())
+        .collect::<Vec<_>>();
+    if phases != act.asked() {
+        return Err(format!("the provider was asked {phases:?}, not {:?}", act.asked()).into());
+    }
+    for request in &asked {
+        if request.operation != act.operation()
+            || request.key != key
+            || request.to != "ann@example.test"
+            || request.body != "stored"
+        {
+            return Err(format!(
+                "the provider was asked {request:?}, not {} under {key} for ann@example.test",
+                act.operation()
+            )
+            .into());
+        }
+    }
+    let held = fs::read_to_string(root.join("provider/held"))?;
+    if held.lines().count() != 1 {
+        return Err(format!("the provider keeps {held:?}").into());
+    }
+    store_verifies(root).map_err(|error| format!("as resumed: {error}"))?;
+    receipts_verify(root, &run)
+}
+
+/// Answer `{"retry": true}` to every retry run `run` waits on, as the person
+/// does once they know the act may go again, and resume it.
+fn retried(root: &Path, run: &str) -> TestResult<Value> {
+    let read = output(ledger_runx(root).args(["history", run, "--json"]))?;
+    let mut approvals = serde_json::Map::new();
+    for waited in read["waiting"].as_array().into_iter().flatten() {
+        if waited["request"]["kind"] != "retry" {
+            return Err(format!("it waits on something besides its retry: {waited}").into());
+        }
+        let address = waited["address"].as_str().ok_or("a wait has no address")?;
+        approvals.insert(address.to_owned(), json!({"value": {"retry": true}}));
+    }
+    if approvals.is_empty() {
+        return Err(format!("it waits on no retry: {read}").into());
+    }
+    let answers = root.join("retry.json");
+    fs::write(
+        &answers,
+        crate::support::bind_resume(&read, json!({"approvals": approvals}))?.to_string(),
+    )?;
+    output(
+        ledger_runx(root)
+            .args(["resume", run])
+            .arg(&answers)
+            .arg("--json"),
+    )
+}
+
+/// The act's claim, as its stream and the version it was committed at: a
+/// fixed step's is its run's hold `claimed`, the run's last event; a call's
+/// is its `call` event with the outcome `claimed`, on its step's calls
+/// stream. Either is made with links.
+fn claim(act: &Act, events: &[Event]) -> TestResult<(String, u64)> {
+    let run = act.run_id();
+    let (claimed, made) = match act.kind {
+        Kind::Step => {
+            let last = events
+                .iter()
+                .rfind(|event| event.stream == "run" && event.key == run)
+                .ok_or("the run has no events")?;
+            let hold = &last.data["hold"];
+            let made = last.event_type == "suspended"
+                && hold["kind"] == "claimed"
+                && hold["links"] == true
+                && last.data["step_id"] == act.step();
+            (last, made)
+        }
+        Kind::ScriptCall => {
+            let calls = format!("{run}/write@1");
+            let call = events
+                .iter()
+                .rfind(|event| event.stream == "run" && event.key == calls)
+                .ok_or("the script made no call")?;
+            let outcome = &call.data["outcome"];
+            let made = call.event_type == "call"
+                && outcome["kind"] == "claimed"
+                && outcome["links"] == true
+                && call.data["index"] == 0;
+            (call, made)
+        }
+    };
+    if made {
+        Ok((claimed.key.clone(), claimed.version))
+    } else {
+        Err(format!("the act stands {}, not claimed with links", claimed.data).into())
+    }
+}
+
+/// The one act custody holds: every custody event's stream key.
+fn one_act(effects: &[&Event]) -> TestResult<String> {
+    let keys = effects
+        .iter()
+        .map(|event| event.key.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    match keys.into_iter().collect::<Vec<_>>()[..] {
+        [key] => Ok(key.to_owned()),
+        ref keys => Err(format!("custody holds {} acts, not one", keys.len()).into()),
+    }
+}
+
+/// One event of the store.
+struct Event {
+    stream: String,
+    key: String,
+    version: u64,
+    event_type: String,
+    data: Value,
+}
+
+/// Every event of the store at `root`, in the order it was committed.
+fn events(root: &Path) -> TestResult<Vec<Event>> {
+    let store = rusqlite::Connection::open(root.join(".runx/kernel-v2.sqlite"))?;
+    let mut rows = store.prepare(
+        "SELECT stream, key, version, event_type, data FROM kernel_events ORDER BY sequence",
+    )?;
+    let events = rows
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    events
+        .into_iter()
+        .map(|(stream, key, version, event_type, data)| {
+            Ok(Event {
+                stream,
+                key,
+                version: u64::try_from(version)?,
+                event_type,
+                data: serde_json::from_slice(&data)?,
+            })
+        })
+        .collect()
+}
+
+/// The events of the store's streams of `kind`.
+fn of<'a>(events: &'a [Event], kind: &str) -> Vec<&'a Event> {
+    events.iter().filter(|event| event.stream == kind).collect()
+}
+
+/// One request the provider was asked, as it logged it.
+#[derive(Debug)]
+struct Request {
+    operation: String,
+    phase: String,
+    key: String,
+    to: String,
+    body: String,
+}
+
+/// Every request the provider was asked, in order.
+fn requests(root: &Path) -> TestResult<Vec<Request>> {
+    let log = match fs::read_to_string(root.join("provider/requests")) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    log.lines()
+        .map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
+            [operation, phase, key, to, body] => Ok(Request {
+                operation: operation.to_owned(),
+                phase: phase.to_owned(),
+                key: key.to_owned(),
+                to: to.to_owned(),
+                body: body.to_owned(),
+            }),
+            _ => Err(format!("the provider logged {line:?}").into()),
+        })
+        .collect()
+}
+
+/// The arguments that start the act's run, and start it again by its id.
+fn start(act: &Act) -> Vec<String> {
+    vec![
+        "skill".to_owned(),
+        act.method(),
+        "-i".to_owned(),
+        "value=stored".to_owned(),
+        "--run-id".to_owned(),
+        act.run_id(),
+        "--json".to_owned(),
+    ]
+}
+
+/// What a `runx` command printed, as JSON.
+fn output(command: &mut std::process::Command) -> TestResult<Value> {
+    let ran = command.output()?;
+    Ok(serde_json::from_slice(&ran.stdout).map_err(|error| {
+        format!(
+            "{error}: {}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        )
+    })?)
+}
+
+/// The key the corpus's homes key a credential's fingerprint with: a
+/// fixture's, as the receipts' signing key is, so no stored home keeps a key
+/// of its own. An attempt pins the fingerprint of the credential it went
+/// with, so a resumed run's home holds the key its attempt was keyed under.
+const HOME_KEY: &str = "Q0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0M";
+
+/// The home at `root` holding [`HOME_KEY`], the person's own as runx keeps it.
+fn keyed_home(root: &Path) -> TestResult {
+    let keys = root.join("home/keys");
+    fs::create_dir_all(&keys)?;
+    fs::write(keys.join("local-config-secret"), HOME_KEY)?;
+    private_home(&root.join("home"))
+}
+
+/// The ledger's token, which every run of the workspace presents.
+const LEDGER_TOKEN: &str = "ledger-token";
+
+/// runx in the stored workspace, with the ledger's token.
+fn ledger_runx(root: &Path) -> std::process::Command {
+    let mut command = runx(root);
+    command.env("LEDGER_TOKEN", LEDGER_TOKEN);
+    command
+}
+
+/// The workspace the acts run in: the ledger, the skill whose fixed steps
+/// write to it, and the one whose script does.
+fn workspace(root: &Path) -> TestResult {
+    for (path, contents) in [
+        ("connectors/fixture/ledger/connector.yaml", LEDGER),
+        (
+            "connectors/fixture/ledger/tools/ledger/post/manifest.json",
+            &tool(
+                "post",
+                "Post one entry, read a posted one back, or find one by its key.",
+            ),
+        ),
+        (
+            "connectors/fixture/ledger/tools/ledger/post/ledger.sh",
+            LEDGER_SH,
+        ),
+        (
+            "connectors/fixture/ledger/tools/ledger/send/manifest.json",
+            &tool("send", "Send one entry, or read a sent one back."),
+        ),
+        (
+            "connectors/fixture/ledger/tools/ledger/send/ledger.sh",
+            LEDGER_SH,
+        ),
+        ("skills/poster/SKILL.md", POSTER_SKILL_MD),
+        ("skills/poster/run.yaml", POSTER_RUN_YAML),
+        ("skills/scripter/SKILL.md", SCRIPTER_SKILL_MD),
+        ("skills/scripter/run.yaml", SCRIPTER_RUN_YAML),
+        ("skills/scripter/write.mjs", SCRIPTER_WRITE),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().ok_or("a workspace file has no directory")?)?;
+        fs::write(path, contents)?;
+    }
+    Ok(())
+}
+
+/// The ledger's `ledger.<verb>` tool, run as `entry.<verb>`.
+fn tool(verb: &str, description: &str) -> String {
+    json!({
+        "schema": "runx.tool.manifest.v1",
+        "name": format!("ledger.{verb}"),
+        "version": "0.1.0",
+        "description": description,
+        "process": {"command": "sh", "args": ["./ledger.sh", format!("entry.{verb}")]},
+        "inputs": {
+            "to": {"type": "string", "description": "The account."},
+            "body": {"type": "string", "description": "The entry."},
+            "phase": {"type": "string", "description": "perform, readback or lookup."},
+            "idempotency_key": {"type": "string", "description": "The key the entry goes under."},
+            "acknowledgement": {"type": "object", "optional": true, "description": "What the write answered."}
+        }
+    })
+    .to_string()
+}
+
+const LEDGER: &str = r#"schema: runx.connector.v1
+name: fixture/ledger
+title: Fixture Ledger
+description: Write entries to a ledger fixture, which keeps each once under its key.
+auth:
+  credentials:
+    ledger_key:
+      kind: api_key
+      fields:
+        - {name: token, label: ledger token}
+      delivery: {env: LEDGER_TOKEN}
+      audience: ["*.ledger.fixture.invalid"]
+placements:
+  local:
+    auth: [credentials]
+operations:
+  entry.post:
+    description: Post one entry for one account. The ledger finds a posted entry by its key.
+    verb: write
+    scopes: [entry.post]
+    credentials: [ledger_key]
+    target:
+      template: {"$argument": "/to"}
+    result_fields: [entry_ref, to]
+    implementation:
+      process:
+        tool: ledger.post
+        readback:
+          by_key: true
+          matches:
+            - expected: {source: argument, path: to}
+              observed: to
+  entry.send:
+    description: Send one entry for one account. The ledger finds nothing by key, and keeps one entry sent again under its key as the one it holds.
+    verb: write
+    scopes: [entry.send]
+    credentials: [ledger_key]
+    target:
+      template: {"$argument": "/to"}
+    guarantees:
+      provider_idempotency: enforced
+    result_fields: [entry_ref, to]
+    implementation:
+      process:
+        tool: ledger.send
+        readback:
+          matches:
+            - expected: {source: argument, path: to}
+              observed: to
+"#;
+
+/// The ledger: every request it's asked is logged whole, in order. A sent
+/// entry is kept once under its key however many times it's sent, as
+/// `entry.send` declares; a posted one is kept each time it's posted, as
+/// `entry.post` promises nothing.
+const LEDGER_SH: &str = r#"#!/bin/sh
+set -eu
+book="$RUNX_CWD/provider"
+mkdir -p "$book"
+touch "$book/requests" "$book/held"
+operation="$1"
+key="$RUNX_INPUT_IDEMPOTENCY_KEY"
+to="${RUNX_INPUT_TO:-}"
+printf '%s\t%s\t%s\t%s\t%s\n' "$operation" "$RUNX_INPUT_PHASE" "$key" "$to" "${RUNX_INPUT_BODY:-}" >> "$book/requests"
+held() {
+  while read -r held_key held_to; do
+    if [ "$held_key" = "$key" ]; then
+      printf '{"entry_ref":"ledger://%s","to":"%s"}\n' "$key" "$held_to"
+      return 0
+    fi
+  done < "$book/held"
+  return 1
+}
+case "$RUNX_INPUT_PHASE" in
+  lookup) held || echo null ;;
+  readback) held || { echo "the ledger keeps no entry under this key" >&2; exit 1; } ;;
+  perform)
+    # entry.send's provider keeps a write sent again under its key as the one
+    # it holds; entry.post's declares nothing of the kind, so keeps each.
+    case "$operation" in
+      entry.send) held > /dev/null || printf '%s %s\n' "$key" "$to" >> "$book/held" ;;
+      *) printf '%s %s\n' "$key" "$to" >> "$book/held" ;;
+    esac
+    held ;;
+esac
+"#;
+
+const POSTER_SKILL_MD: &str = "---\nname: poster\ndescription: Writes one entry to the ledger.\n---\n# Poster\n\nWrite the entry.\n";
+
+const POSTER_RUN_YAML: &str = "minimum_runx: 0.12.0
+methods:
+  post:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: post
+        operation: fixture/ledger/entry.post
+        idempotency_key: entry-1
+        inputs: {to: ann@example.test, body: $input.value}
+  send:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: send
+        operation: fixture/ledger/entry.send
+        idempotency_key: entry-1
+        inputs: {to: ann@example.test, body: $input.value}
+";
+
+const SCRIPTER_SKILL_MD: &str = "---\nname: scripter\ndescription: Writes one entry to the ledger from a script.\n---\n# Scripter\n\nWrite the entry.\n";
+
+const SCRIPTER_RUN_YAML: &str = "minimum_runx: 0.12.0
+methods:
+  post:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        script: {module: write.mjs}
+        inputs: {value: $input.value, operation: fixture/ledger/entry.post}
+        calls:
+          operations: [fixture/ledger/entry.post]
+        max_calls: 1
+        outputs:
+          entry: {type: string}
+  send:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        script: {module: write.mjs}
+        inputs: {value: $input.value, operation: fixture/ledger/entry.send}
+        calls:
+          operations: [fixture/ledger/entry.send]
+        max_calls: 1
+        outputs:
+          entry: {type: string}
+";
+
+const SCRIPTER_WRITE: &str = r#"// Write one entry to ann's account under one key, and say which entry it is.
+export default async function (ctx, { value, operation }) {
+  const written = await ctx.operation(operation, { to: "ann@example.test", body: value }, { idempotency_key: "entry-1" });
+  return { entry: written.provider_operation.result.entry_ref };
+}
+"#;

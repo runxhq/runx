@@ -1,0 +1,49 @@
+schema: runx.connector.v1
+name: fixture/ledger
+title: Fixture Ledger
+description: Write entries to a ledger fixture, which keeps each once under its key.
+auth:
+  credentials:
+    ledger_key:
+      kind: api_key
+      fields:
+        - {name: token, label: ledger token}
+      delivery: {env: LEDGER_TOKEN}
+      audience: ["*.ledger.fixture.invalid"]
+placements:
+  local:
+    auth: [credentials]
+operations:
+  entry.post:
+    description: Post one entry for one account. The ledger finds a posted entry by its key.
+    verb: write
+    scopes: [entry.post]
+    credentials: [ledger_key]
+    target:
+      template: {"$argument": "/to"}
+    result_fields: [entry_ref, to]
+    implementation:
+      process:
+        tool: ledger.post
+        readback:
+          by_key: true
+          matches:
+            - expected: {source: argument, path: to}
+              observed: to
+  entry.send:
+    description: Send one entry for one account. The ledger finds nothing by key, and keeps one entry sent again under its key as the one it holds.
+    verb: write
+    scopes: [entry.send]
+    credentials: [ledger_key]
+    target:
+      template: {"$argument": "/to"}
+    guarantees:
+      provider_idempotency: enforced
+    result_fields: [entry_ref, to]
+    implementation:
+      process:
+        tool: ledger.send
+        readback:
+          matches:
+            - expected: {source: argument, path: to}
+              observed: to

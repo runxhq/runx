@@ -1,0 +1,19 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/scripter",
+  "packages": [
+    {
+      "directory": "skills/scripter",
+      "package_root": "skills/scripter",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:1c5b70640eddd1ed98afcef843befeb04c9b10639ddc7505cfc2453486782374",
+      "files": {
+        "SKILL.md": "c72f060f99cdd1c72b574ccf4f59a5e1afd8fe88300c23b347de83bc61182961",
+        "run.yaml": "99538c564b4194fa24fe384562b3af58a7be577aff3044bb8bb51e826196de62",
+        "write.mjs": "8d9c41b01dd9a6eae23eaef265e07d73de590611e05513f386a7ae90cc40b69e"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

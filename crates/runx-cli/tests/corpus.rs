@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::support::{copy_dir, temp_root, unsigned_runx_command_at};
 
+mod acts;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A stored run: how its workspace is made and its run started, left where
@@ -83,6 +85,8 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
         let root = temp_root(&format!("runx-corpus-{}", stored.name));
         copy_dir(&corpus.join(stored.name), &root)?;
         private_home(&root.join("home"))?;
+        store_verifies(&root)
+            .map_err(|error| format!("the stored run {} as stored: {error}", stored.name))?;
         let ended = finish(stored, &root)
             .map_err(|error| format!("the stored run {}: {error}", stored.name))?;
         (stored.ended)(&root, &ended).map_err(|error| {
@@ -91,13 +95,17 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
                 stored.name
             )
         })?;
+        store_verifies(&root)
+            .and_then(|()| receipts_verify(&root, &run_id(stored)))
+            .map_err(|error| format!("the stored run {} as resumed: {error}", stored.name))?;
     }
     Ok(())
 }
 
 /// Take the runs of a new store version, each where it waits, into the
-/// corpus. A run stored already is never taken again: the version's stores
-/// only grow.
+/// corpus: each is made in a scratch root and its store verified before it's
+/// copied in. A run stored already is never taken again: the version's
+/// stores only grow.
 #[test]
 #[ignore = "takes the stored runs of a new store version: run it once, with --ignored, after STORE_VERSION moves"]
 fn take() -> TestResult {
@@ -108,19 +116,98 @@ fn take() -> TestResult {
         }
         let root = temp_root(&format!("runx-corpus-take-{}", stored.name));
         (stored.make)(&root, &run_id(stored))?;
-        // The corpus keeps a store's database alone, so everything a run
-        // left in its log, as a killed one does, is checkpointed into it.
-        let store = root.join(".runx/kernel-v2.sqlite");
-        rusqlite::Connection::open(&store)?.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
-        for log in ["kernel-v2.sqlite-wal", "kernel-v2.sqlite-shm"] {
-            match fs::remove_file(root.join(".runx").join(log)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-        }
+        store_verifies(&root)
+            .map_err(|error| format!("the run {} stored nothing sound: {error}", stored.name))?;
+        checkpoint(&root)?;
         copy_dir(&root, &at)?;
+    }
+    Ok(())
+}
+
+/// Every receipt in the workspace at `root` verifies under the corpus's
+/// signing key, and only that key.
+fn receipts_verify(root: &Path, run: &str) -> TestResult {
+    let mut verify = runx(root);
+    crate::support::apply_fixture_verifying(&mut verify, "corpus");
+    let verified = verify
+        .args(["verify", "--trust", "configured", "--json"])
+        .output()?;
+    let report: Value = serde_json::from_slice(&verified.stdout)
+        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&verified.stderr)))?;
+    let trees = report["trees"].as_array().map_or(0, Vec::len);
+    if report["valid"] == true && trees > 0 && report["unreadable_files"] == json!([]) {
+        Ok(())
+    } else {
+        Err(format!("{run}'s receipts don't verify: {report}").into())
+    }
+}
+
+/// The corpus keeps a store's database alone, so everything a run left in
+/// its log, as a killed one does, is checkpointed into it.
+fn checkpoint(root: &Path) -> TestResult {
+    let store = root.join(".runx/kernel-v2.sqlite");
+    rusqlite::Connection::open(&store)?.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+    for log in ["kernel-v2.sqlite-wal", "kernel-v2.sqlite-shm"] {
+        match fs::remove_file(root.join(".runx").join(log)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The store at `root` verifies whole: each stream's events run from version
+/// one with every chain link `sha256(previous || 0 || type || 0 || data)`, as
+/// the store writes it; each stream's head names its last event; and each
+/// blob is the bytes its digest names.
+fn store_verifies(root: &Path) -> TestResult {
+    let store = rusqlite::Connection::open(root.join(".runx/kernel-v2.sqlite"))?;
+    let mut heads = std::collections::BTreeMap::new();
+    let mut events = store.prepare(
+        "SELECT stream, key, version, event_type, data, chain FROM kernel_events \
+         ORDER BY stream, key, version",
+    )?;
+    let mut rows = events.query([])?;
+    while let Some(row) = rows.next()? {
+        let (stream, key) = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+        let (version, event_type) = (row.get::<_, i64>(2)?, row.get::<_, String>(3)?);
+        let (data, chain) = (row.get::<_, Vec<u8>>(4)?, row.get::<_, String>(5)?);
+        let (previous_version, previous_chain) = heads
+            .remove(&(stream.clone(), key.clone()))
+            .unwrap_or((0, String::new()));
+        let mut linked = previous_chain.into_bytes();
+        linked.push(0);
+        linked.extend_from_slice(event_type.as_bytes());
+        linked.push(0);
+        linked.extend_from_slice(&data);
+        if version != previous_version + 1 || runx_contracts::sha256_hex(&linked) != chain {
+            return Err(format!("{stream} {key} breaks at version {version}").into());
+        }
+        heads.insert((stream, key), (version, chain));
+    }
+    let mut keys = store.prepare("SELECT stream, key, version, chain FROM kernel_keys")?;
+    let mut rows = keys.query([])?;
+    let mut headed = 0;
+    while let Some(row) = rows.next()? {
+        let (stream, key) = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+        let head = (row.get::<_, i64>(2)?, row.get::<_, String>(3)?);
+        if heads.get(&(stream.clone(), key.clone())) != Some(&head) {
+            return Err(format!("{stream} {key}'s head isn't its last event").into());
+        }
+        headed += 1;
+    }
+    if headed != heads.len() {
+        return Err(format!("{} streams have events and {headed} heads", heads.len()).into());
+    }
+    let mut blobs = store.prepare("SELECT digest, data FROM kernel_blobs")?;
+    let mut rows = blobs.query([])?;
+    while let Some(row) = rows.next()? {
+        let (digest, data) = (row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?);
+        if runx_contracts::sha256_prefixed(&data) != digest {
+            return Err(format!("the blob {digest} holds other bytes").into());
+        }
     }
     Ok(())
 }

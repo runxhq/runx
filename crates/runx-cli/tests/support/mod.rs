@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FIXTURE_SIGNING_SEED: &str = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
+/// The Ed25519 public key of [`FIXTURE_SIGNING_SEED`], under which what
+/// [`apply_fixture_signing`] signed verifies.
+const FIXTURE_SIGNING_PUBLIC_KEY: &str = "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=";
 static NEXT_TEMP_ROOT: AtomicU64 = AtomicU64::new(0);
 
 pub mod port_client;
@@ -208,6 +211,18 @@ pub fn apply_fixture_signing(command: &mut Command, signing_key_id: &str) {
         FIXTURE_SIGNING_SEED,
     );
     command.env("RUNX_RECEIPT_SIGN_ISSUER_TYPE", "hosted");
+}
+
+/// Trust what [`apply_fixture_signing`] signed as `signing_key_id`, and only
+/// that, when `command` verifies receipts.
+pub fn apply_fixture_verifying(command: &mut Command, signing_key_id: &str) {
+    command
+        .env("RUNX_RECEIPT_VERIFY_ISSUER_TYPE", "hosted")
+        .env("RUNX_RECEIPT_VERIFY_KID", signing_key_id)
+        .env(
+            "RUNX_RECEIPT_VERIFY_ED25519_PUBLIC_KEY_BASE64",
+            FIXTURE_SIGNING_PUBLIC_KEY,
+        );
 }
 
 /// JSON commands keep their machine envelope on stdout. A governed skill run
