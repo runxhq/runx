@@ -66,6 +66,8 @@ methods:
           kinds: {type: array, items: {type: string}}
           brief: {type: string}
           late: {type: object, optional: true}
+          first: {type: string, optional: true}
+          said: {type: array, items: {type: string}, optional: true}
   tick_then_fail:
     inputs:
       label: {type: string}
@@ -82,6 +84,8 @@ methods:
           kinds: {type: array, items: {type: string}}
           brief: {type: string}
           late: {type: object, optional: true}
+          first: {type: string, optional: true}
+          said: {type: array, items: {type: string}, optional: true}
       - id: fail
         script: {module: tick.mjs, export: tick}
         inputs: {label: $input.label, fail: true}
@@ -122,6 +126,8 @@ methods:
     kinds: batch.events.map((event) => event.kind),
     brief: wake.brief,
     ...(wake.late ? { late: wake.late } : {}),
+    first: entries[0].type,
+    said: (entries.find((entry) => entry.type === "runx.loop.message")?.data.messages ?? []).map((message) => message.text),
   };
 }
 "#,
@@ -389,6 +395,38 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
 
 /// A wake that asks the person stays the loop's live wake, and says it waits
 /// on them, so a listing tells them to answer it rather than that it works.
+/// The person's message is the first thing its wake's run reads, as their
+/// own mandate in their words, and never evidence in the batch beside a
+/// feed's events.
+#[test]
+fn a_persons_message_leads_what_the_run_it_wakes_reads() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non: [{every: 1h}]\n",
+    )?;
+    let loops = Loops::open(env(root), root, orchestrator()?)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.pass(&acme, start)?;
+
+    loops.message(&acme, &kam(), "tell me a story")?;
+    let woke = loops.pass(&acme, start + Duration::seconds(5))?;
+    let run = woke
+        .woke
+        .clone()
+        .ok_or_else(|| format!("no wake: {woke:?}"))?;
+    let told = result(root, &run)?;
+    assert_eq!(told["first"], "runx.loop.message", "{told}");
+    assert_eq!(told["said"], serde_json::json!(["tell me a story"]));
+    assert_eq!(told["kinds"], serde_json::json!([]), "{told}");
+    Ok(())
+}
+
 #[test]
 fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     let temp = tempfile::tempdir()?;

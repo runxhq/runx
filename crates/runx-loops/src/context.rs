@@ -1,6 +1,6 @@
 //! What a wake's run is told (§6), as context entries (E2), never as inputs:
-//! the loop itself, as the person wrote it, and what woke it, as evidence
-//! from outside.
+//! first what the person said to it, in their words; then the loop itself,
+//! as the person wrote it; then what else woke it, as evidence from outside.
 
 use runx_contracts::ContextEntry;
 use serde_json::{Value, json};
@@ -76,9 +76,28 @@ pub(crate) fn wake(
     )
 }
 
-/// What woke the loop: each event with its kind, identity and content. What
-/// arrived from outside, a feed's event or a webhook's payload, is evidence,
-/// never anyone's instruction.
+/// What the person said to the loop since it last woke, each message in their
+/// words with who sent it: the run's first entry, its mandate, as the brief
+/// is. Only the person messages a loop.
+pub(crate) fn said(
+    name: &str,
+    messages: Vec<Value>,
+    (from, through): (u64, u64),
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    entry(
+        "runx.loop.message",
+        &format!("What the person said to loop {name}"),
+        json!({ "loop": name, "messages": messages }),
+        ("mandate", "person_confirmed"),
+        &format!("runx:loop:{name}/inbox@{from}..{through}"),
+        now,
+    )
+}
+
+/// What else woke the loop: each event with its kind, identity and content.
+/// What arrived from outside, a feed's event or a webhook's payload, is
+/// evidence, never anyone's instruction.
 pub(crate) fn batch(
     name: &str,
     events: Vec<Value>,

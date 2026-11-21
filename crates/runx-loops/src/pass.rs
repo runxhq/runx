@@ -438,35 +438,55 @@ impl Loops {
             }
             _ => None,
         });
-        let batch = events
+        // What the person said to the loop is theirs, never evidence from
+        // outside: it leads what the run reads, and the batch holds the rest.
+        let (said, others): (Vec<_>, Vec<_>) = events
             .iter()
-            .map(|(version, event)| {
-                let mut value = serde_json::to_value(event)
-                    .map_err(|error| LoopError::json("a loop's batch", &error))?;
-                let mut entry = value
-                    .get_mut("data")
-                    .map(Value::take)
-                    .unwrap_or(Value::Null);
-                if let Some(object) = entry.as_object_mut() {
-                    object.insert("kind".to_owned(), json!(event.kind()));
-                    object.insert("version".to_owned(), json!(version));
-                }
-                Ok(entry)
-            })
-            .collect::<Result<Vec<_>, LoopError>>()?;
+            .partition(|(_, event)| matches!(event, InboxEvent::Message { .. }));
+        let entries = |events: Vec<&(u64, InboxEvent)>| {
+            events
+                .into_iter()
+                .map(|(version, event)| {
+                    let mut value = serde_json::to_value(event)
+                        .map_err(|error| LoopError::json("a loop's batch", &error))?;
+                    let mut entry = value
+                        .get_mut("data")
+                        .map(Value::take)
+                        .unwrap_or(Value::Null);
+                    if let Some(object) = entry.as_object_mut() {
+                        object.insert("kind".to_owned(), json!(event.kind()));
+                        object.insert("version".to_owned(), json!(version));
+                    }
+                    Ok(entry)
+                })
+                .collect::<Result<Vec<_>, LoopError>>()
+        };
+        let (said, batch) = (entries(said)?, entries(others)?);
         let now_text = stamp(now);
-        let current_context = vec![
-            context::wake(
+        let mut current_context = Vec::with_capacity(3);
+        if !said.is_empty() {
+            current_context.push(context::said(
                 name.as_str(),
-                &file.brief,
-                &revision,
+                said,
+                (from, through),
                 &now_text,
-                (state.last_answered_at.as_deref(), late),
-                &state.answers,
-                (&day, &stamp(start), &stamp(end)),
-            )?,
-            context::batch(name.as_str(), batch, (from, through), &now_text)?,
-        ];
+            )?);
+        }
+        current_context.push(context::wake(
+            name.as_str(),
+            &file.brief,
+            &revision,
+            &now_text,
+            (state.last_answered_at.as_deref(), late),
+            &state.answers,
+            (&day, &stamp(start), &stamp(end)),
+        )?);
+        current_context.push(context::batch(
+            name.as_str(),
+            batch,
+            (from, through),
+            &now_text,
+        )?);
         // A wake runs with nobody watching: each turn only on a model that
         // costs nothing, read at that turn.
         let request = self.request(
