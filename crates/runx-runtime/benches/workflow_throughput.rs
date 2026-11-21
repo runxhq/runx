@@ -39,9 +39,11 @@ const RECEIPT_STORE_SCALE_LARGE: usize = 128;
 fn bench_workflow_throughput(c: &mut Criterion) {
     runtime_paths::register(c);
     volume_paths::register(c);
-    long_runs_journey::register();
-    memory_journey::register();
-    reflection_journey::register();
+    if resource_metrics_requested() {
+        long_runs_journey::register();
+        memory_journey::register();
+        reflection_journey::register();
+    }
 
     c.bench_function("workflow_planning", |b| {
         let steps = sequential_steps(192);
@@ -103,8 +105,14 @@ fn session_metric(stats: runx_runtime::adapters::javascript::JavaScriptSessionSt
     ]))
 }
 
+const RESOURCE_METRICS_PATH: &str = "RUNX_PERF_RESOURCE_METRICS_PATH";
+
+fn resource_metrics_requested() -> bool {
+    std::env::var_os(RESOURCE_METRICS_PATH).is_some()
+}
+
 fn record_resource_metrics(metrics: &JsonObject) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(path) = std::env::var_os("RUNX_PERF_RESOURCE_METRICS_PATH") else {
+    let Some(path) = std::env::var_os(RESOURCE_METRICS_PATH) else {
         return Ok(());
     };
     fs::write(path, serde_json::to_vec(metrics)?)?;
@@ -112,7 +120,7 @@ fn record_resource_metrics(metrics: &JsonObject) -> Result<(), Box<dyn std::erro
 }
 
 fn record_resource_metric(name: &str, metric: JsonValue) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(path) = std::env::var_os("RUNX_PERF_RESOURCE_METRICS_PATH") else {
+    let Some(path) = std::env::var_os(RESOURCE_METRICS_PATH) else {
         return Ok(());
     };
     let mut metrics = match fs::read(&path) {
@@ -126,7 +134,7 @@ fn record_resource_metric(name: &str, metric: JsonValue) -> Result<(), Box<dyn s
 
 /// The journeys recorded so far, when a capture asks for them.
 fn recorded_journeys() -> Result<Option<JsonObject>, Box<dyn std::error::Error>> {
-    let Some(path) = std::env::var_os("RUNX_PERF_RESOURCE_METRICS_PATH") else {
+    let Some(path) = std::env::var_os(RESOURCE_METRICS_PATH) else {
         return Ok(None);
     };
     Ok(Some(match fs::read(&path) {

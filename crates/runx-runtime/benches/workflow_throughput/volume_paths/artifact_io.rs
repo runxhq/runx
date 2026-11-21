@@ -20,11 +20,13 @@ const PAGE_BYTES: u64 = 64 * 1024;
 
 #[allow(clippy::expect_used)]
 pub(super) fn register(c: &mut Criterion) {
-    crate::record_journey(
-        "7",
-        artifacts_journey().expect("the artifacts journey must read and copy each artifact"),
-    )
-    .expect("the artifacts journey must be recorded");
+    if crate::resource_metrics_requested() {
+        crate::record_journey(
+            "7",
+            artifacts_journey().expect("the artifacts journey must read and copy each artifact"),
+        )
+        .expect("the artifacts journey must be recorded");
+    }
     register_admission(c, "artifact_admission", LARGE_BYTES);
     register_continuation(c, "artifact_page_continuation", LARGE_BYTES);
     register_continuation(c, "artifact_page_continuation_scale_small", SMALL_BYTES);

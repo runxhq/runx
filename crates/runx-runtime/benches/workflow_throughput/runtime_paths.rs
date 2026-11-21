@@ -36,30 +36,32 @@ const LARGE_INPUT_BYTES: usize = 4 * 1024 * 1024 - 64;
 #[allow(clippy::expect_used)]
 pub(super) fn register(c: &mut Criterion) {
     let fixtures = RuntimePathFixtures::new().expect("runtime-path benchmark fixtures must load");
-    let mut resources = fixtures
-        .smoke()
-        .expect("runtime-path benchmark fixtures must execute successfully");
-    // performance.md's journeys 2 and 3, by count, on the runtimes the smoke
-    // warmed.
-    resources.insert(
-        "journeys".to_owned(),
-        JsonValue::Object(JsonObject::from([
-            (
-                "2".to_owned(),
-                fixtures
-                    .warm_execution()
-                    .expect("the warm-execution journey must run each of its calls"),
-            ),
-            (
-                "3".to_owned(),
-                fixtures
-                    .composition()
-                    .expect("the composition journey must settle each of its calls"),
-            ),
-        ])),
-    );
-    record_resource_metrics(&resources)
-        .expect("runtime-path benchmark resource metrics must be recorded");
+    if super::resource_metrics_requested() {
+        let mut resources = fixtures
+            .smoke()
+            .expect("runtime-path benchmark fixtures must execute successfully");
+        // performance.md's journeys 2 and 3, by count, on the runtimes the smoke
+        // warmed.
+        resources.insert(
+            "journeys".to_owned(),
+            JsonValue::Object(JsonObject::from([
+                (
+                    "2".to_owned(),
+                    fixtures
+                        .warm_execution()
+                        .expect("the warm-execution journey must run each of its calls"),
+                ),
+                (
+                    "3".to_owned(),
+                    fixtures
+                        .composition()
+                        .expect("the composition journey must settle each of its calls"),
+                ),
+            ])),
+        );
+        record_resource_metrics(&resources)
+            .expect("runtime-path benchmark resource metrics must be recorded");
+    }
 
     c.bench_function("native_capability_dispatch", |b| {
         b.iter_batched(
