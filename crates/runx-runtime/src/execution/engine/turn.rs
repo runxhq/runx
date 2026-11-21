@@ -651,6 +651,15 @@ pub(super) enum Maker {
 struct StepRecord {
     calls: Vec<RecordedCall>,
     clock: BTreeMap<u32, i64>,
+    local_results: usize,
+}
+
+fn local_result(outcome: &CallOutcome, reads_local_only: bool) -> bool {
+    match outcome {
+        CallOutcome::Completed(run) => reads_local_only && run.labels.is_local_only(),
+        CallOutcome::Read(artifact) => artifact.labels.is_local_only(),
+        _ => false,
+    }
 }
 
 /// The open turn of one agent step: the act it answers, and its calls.
@@ -1382,20 +1391,13 @@ where
     /// from its own input, since a step may copy into a call anything it
     /// holds. A result the step was withheld it never read.
     fn given_of(&self, input: &JsonObject) -> Result<ArtifactLabels, RuntimeError> {
-        let recorded = self.recorded()?;
-        let read = recorded
-            .iter()
-            .filter(|call| !self.withholds(&call.outcome))
-            .filter_map(|call| match &call.outcome {
-                CallOutcome::Completed(run) => Some(run.labels),
-                CallOutcome::Read(artifact) => Some(artifact.labels),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        Ok(ArtifactLabels::derived_from(read.iter().chain([
+        if self.step_record()?.local_results > 0 {
+            return Ok(ArtifactLabels::LOCAL_ONLY);
+        }
+        Ok(ArtifactLabels::derived_from([
             &self.scope.given,
             &self.scope.runtime.local_artifacts.labels_of_fields(input),
-        ])))
+        ]))
     }
 
     /// The step whose calls these are: a turn's, or its script call's.
@@ -1434,7 +1436,15 @@ where
             self.scope.attempt,
             &calls.iter().collect::<Vec<_>>(),
         )?;
-        Ok(self.record.get_or_init(|| StepRecord { calls, clock }))
+        let local_results = calls
+            .iter()
+            .filter(|call| local_result(&call.outcome, self.scope.reads_local_only))
+            .count();
+        Ok(self.record.get_or_init(|| StepRecord {
+            calls,
+            clock,
+            local_results,
+        }))
     }
 
     /// Record the script's wait at position `index` until `until`: a request
@@ -1559,11 +1569,10 @@ where
         Ok(next)
     }
 
-    fn recorded_mut(&mut self) -> Result<&mut Vec<RecordedCall>, RuntimeError> {
+    fn record_mut(&mut self) -> Result<&mut StepRecord, RuntimeError> {
         self.recorded()?;
         self.record
             .get_mut()
-            .map(|record| &mut record.calls)
             .ok_or_else(|| RuntimeError::EngineInvariant {
                 context: "recording a turn call",
                 message: "the turn's calls were not read".to_owned(),
@@ -2638,7 +2647,8 @@ where
         // Each event takes the next place among the step's call events.
         let order = self.next_order()?;
         self.events.set(Some(order + 1));
-        let calls = self.recorded_mut()?;
+        let reads_local_only = self.scope.reads_local_only;
+        let record = self.record_mut()?;
         let call = RecordedCall {
             step_id,
             attempt,
@@ -2658,7 +2668,10 @@ where
             version,
             links,
         };
-        crate::execution::run_record::settle_call(calls, call);
+        record.local_results += usize::from(local_result(&call.outcome, reads_local_only));
+        if let Some(previous) = crate::execution::run_record::settle_call(&mut record.calls, call) {
+            record.local_results -= usize::from(local_result(&previous.outcome, reads_local_only));
+        }
         Ok(outputs)
     }
 

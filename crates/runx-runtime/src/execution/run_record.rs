@@ -1114,10 +1114,10 @@ impl KeptCalls {
                         Some(waits) => self.waiting.insert(call.index, waits),
                         None => self.waiting.remove(&call.index),
                     };
-                    settle_call(
+                    drop(settle_call(
                         &mut self.calls,
                         recorded_call(store, *call, self.order, recorded.version)?,
-                    );
+                    ));
                     self.order += 1;
                 }
                 RunEvent::Clock(read) => {
@@ -1149,9 +1149,7 @@ impl KeptCalls {
 
     /// The calls by index, and the clock reads.
     fn read(&self) -> (Vec<RecordedCall>, BTreeMap<u32, i64>) {
-        let mut calls = self.calls.clone();
-        calls.sort_by_key(|call| call.index);
-        (calls, self.clock.clone())
+        (self.calls.clone(), self.clock.clone())
     }
 }
 
@@ -3116,21 +3114,26 @@ impl RunRecord {
 
 /// A later event for a call's index settles the call.
 /// Take `recorded` as its call's latest event among `calls`.
-pub(crate) fn settle_call(calls: &mut Vec<RecordedCall>, recorded: RecordedCall) {
-    match calls.iter_mut().find(|known| {
-        known.step_id == recorded.step_id
-            && known.attempt == recorded.attempt
-            && known.index == recorded.index
-    }) {
+/// Replace a call in its step attempt's projection, kept in position order.
+pub(crate) fn settle_call(
+    calls: &mut Vec<RecordedCall>,
+    mut recorded: RecordedCall,
+) -> Option<RecordedCall> {
+    match calls.binary_search_by_key(&recorded.index, |call| call.index) {
         // What it asked of reuse is on its first event alone.
-        Some(known) => {
-            let reuse = known.reuse.take();
-            *known = RecordedCall {
-                reuse: recorded.reuse.clone().or(reuse),
-                ..recorded
-            };
+        Ok(position) => {
+            let known = &mut calls[position];
+            debug_assert_eq!(known.step_id, recorded.step_id);
+            debug_assert_eq!(known.attempt, recorded.attempt);
+            if recorded.reuse.is_none() {
+                recorded.reuse = known.reuse.take();
+            }
+            Some(std::mem::replace(known, recorded))
         }
-        None => calls.push(recorded),
+        Err(position) => {
+            calls.insert(position, recorded);
+            None
+        }
     }
 }
 

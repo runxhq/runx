@@ -557,7 +557,7 @@ where
         Ok::<(), RuntimeError>(())
     };
     match detached {
-        // Each call runs on a thread of its own with its own host.
+        // Calls share a bounded set of workers, each using its own host.
         Some(hosts) => {
             let scope = ledger.scope();
             // A call on its own thread still stops as the work it's part of
@@ -570,33 +570,31 @@ where
             for call in admitted.iter().take(concurrency) {
                 call.dispatch();
             }
-            std::thread::scope(|threads| {
-                run_bounded(
-                    admitted.into_iter().zip(hosts),
-                    concurrency,
-                    |(call, mut detached), done| {
-                        call.dispatch();
-                        threads.spawn(move || {
-                            let executed = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                crate::interrupt::while_working_under(working, || {
-                                    scope.execute_call(&mut detached, call)
-                                })
-                            }))
-                            .unwrap_or_else(|_| {
-                                Err(RuntimeError::EngineInvariant {
-                                    context: "running a script's call",
-                                    message: "the call's execution panicked".to_owned(),
-                                })
-                            });
-                            let _ = done.send((executed, detached));
-                        });
-                    },
-                    |(executed, detached)| {
-                        detached.hand_back(host)?;
-                        concluded(ledger, executed?)
-                    },
-                )
-            })?;
+            run_bounded(
+                admitted.into_iter().zip(hosts),
+                concurrency,
+                |(call, _)| {
+                    call.dispatch();
+                },
+                |(call, mut detached)| {
+                    let executed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        crate::interrupt::while_working_under(working, || {
+                            scope.execute_call(&mut detached, call)
+                        })
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(RuntimeError::EngineInvariant {
+                            context: "running a script's call",
+                            message: "the call's execution panicked".to_owned(),
+                        })
+                    });
+                    (executed, detached)
+                },
+                |(executed, detached)| {
+                    detached.hand_back(host)?;
+                    concluded(ledger, executed?)
+                },
+            )?;
         }
         None => {
             for call in admitted {
