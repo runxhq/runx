@@ -77,12 +77,11 @@ fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     // A script a pass left waiting stays live until the next request that
     // isn't its settlement.
     let mut live: Option<LiveScriptThread> = None;
-    // An output a script returned past what its answer carries stays until
-    // the next request that isn't for one of its parts.
+    // A large script output stays until its last part or another invocation.
     let mut returned: Option<Returned> = None;
     while let Some(request) = read_frame::<WorkerRequest>(&mut reader, MAX_FRAME_BYTES)? {
         if let WorkerRequest::OutputPart(part) = request {
-            let Some(json) = returned
+            let Some((json, finished)) = returned
                 .as_ref()
                 .filter(|returned| {
                     returned.invocation_id == part.invocation_id
@@ -99,6 +98,9 @@ fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
                 )?;
                 break;
             };
+            if finished {
+                returned = None;
+            }
             write_frame(
                 &mut writer,
                 &WorkerResponse::OutputPart {
@@ -290,8 +292,9 @@ fn spooled(response: WorkerResponse, output_bytes: usize) -> (WorkerResponse, Op
 }
 
 /// The part of `json` from byte `offset`: at most [`MAX_OUTPUT_PART_BYTES`],
-/// ending on a character. None when `offset` starts no part.
-fn output_part(json: &str, offset: u64) -> Option<String> {
+/// ending on a character, and whether it reaches the end. None when
+/// `offset` starts no part.
+fn output_part(json: &str, offset: u64) -> Option<(String, bool)> {
     let start = usize::try_from(offset).ok()?;
     if start >= json.len() || !json.is_char_boundary(start) {
         return None;
@@ -300,7 +303,7 @@ fn output_part(json: &str, offset: u64) -> Option<String> {
     while !json.is_char_boundary(end) {
         end -= 1;
     }
-    Some(json[start..end].to_owned())
+    Some((json[start..end].to_owned(), end == json.len()))
 }
 
 /// A live script: the thread that owns its JavaScript context, which is
@@ -494,10 +497,11 @@ mod tests {
         let mut parts = 0;
         while whole.len() < json.len() {
             let offset = u64::try_from(whole.len()).unwrap_or(u64::MAX);
-            let part = output_part(&json, offset).unwrap_or_default();
+            let (part, finished) = output_part(&json, offset).unwrap_or_default();
             assert!(!part.is_empty(), "no part at {offset}");
             assert!(part.len() <= MAX_OUTPUT_PART_BYTES, "{} bytes", part.len());
             whole.push_str(&part);
+            assert_eq!(finished, whole.len() == json.len());
             parts += 1;
         }
         assert_eq!(whole, json);

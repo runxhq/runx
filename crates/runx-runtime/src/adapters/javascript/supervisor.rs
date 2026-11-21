@@ -269,8 +269,8 @@ impl LiveScript<'_> {
     }
 
     /// The part of the output the script returned from `offset` bytes into
-    /// its JSON. The script has ended, and its worker keeps the output until
-    /// the host asks it for something else.
+    /// its JSON. The script has ended, and its worker drops the output after
+    /// sending the last part.
     pub(super) fn output_part(&mut self, offset: u64) -> Result<String, RuntimeError> {
         let request = WorkerRequest::OutputPart(Box::new(ScriptOutputPartRequest {
             protocol_version: PROTOCOL_VERSION,
@@ -284,6 +284,11 @@ impl LiveScript<'_> {
                 "the worker answered a request for an output's part with something else",
             )),
         }
+    }
+
+    /// The host received and decoded the whole output.
+    pub(super) fn output_drained(&mut self) {
+        self.discard = false;
     }
 
     fn exchange(
@@ -304,11 +309,18 @@ impl LiveScript<'_> {
                         ..
                     }
                 );
-                if let WorkerInvocationResult::Failure {
-                    fate: WorkerFate::Discard,
-                    ..
-                } = result
-                {
+                // A script may end before the host needs all it returned,
+                // such as when replay diverges. Only pool a fully drained worker.
+                if matches!(
+                    result,
+                    WorkerInvocationResult::Failure {
+                        fate: WorkerFate::Discard,
+                        ..
+                    } | WorkerInvocationResult::Passed {
+                        ending: ScriptEnding::ReturnedInParts { .. },
+                        ..
+                    }
+                ) {
                     self.discard = true;
                 }
                 Ok(result)

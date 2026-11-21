@@ -98,17 +98,16 @@ impl WorkerPool {
     }
 
     fn release(&self, mut session: WorkerSession, fate: WorkerFate) {
-        if fate == WorkerFate::Discard {
+        let reuse = fate == WorkerFate::Reuse && !session.over_working_set();
+        if !reuse {
             session.terminate();
         }
         if let Ok(mut state) = self.state.lock() {
             state.in_flight = state.in_flight.saturating_sub(1);
-            match fate {
-                WorkerFate::Reuse => state.idle.push(session),
-                WorkerFate::Discard => {
-                    state.total = state.total.saturating_sub(1);
-                    drop(session);
-                }
+            if reuse {
+                state.idle.push(session);
+            } else {
+                state.total = state.total.saturating_sub(1);
             }
             self.available.notify_one();
         }
@@ -117,7 +116,8 @@ impl WorkerPool {
     /// Take back a worker a live script owned, once the script has ended:
     /// idle again while the pool has room, ended otherwise.
     pub(super) fn adopt(&self, mut session: WorkerSession) {
-        if let Ok(mut state) = self.state.lock()
+        if !session.over_working_set()
+            && let Ok(mut state) = self.state.lock()
             && state.total.saturating_add(state.starting) < self.maximum
         {
             state.total = state.total.saturating_add(1);

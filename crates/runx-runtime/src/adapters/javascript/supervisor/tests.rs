@@ -115,6 +115,52 @@ fn pooled_worker_never_reuses_a_session_for_a_different_runtime_path()
     Ok(())
 }
 
+#[test]
+fn only_a_drained_script_output_returns_its_worker_to_the_pool()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{ScriptEnding, ScriptPassInvocation};
+
+    let supervisor = JavaScriptWorkerSupervisor::new(1);
+    for drained in [false, true] {
+        let (mut script, result) = supervisor.start_script(ScriptPassInvocation {
+            entry_module: "main.mjs".to_owned(),
+            export_name: "default".to_owned(),
+            modules: BTreeMap::from([(
+                "main.mjs".to_owned(),
+                "export default () => 'text';".to_owned(),
+            )]),
+            inputs: serde_json::json!({}),
+            references: Vec::new(),
+            worker_path: None,
+            limits: InvocationLimits {
+                output_bytes: 1,
+                ..InvocationLimits::default()
+            },
+            max_calls: 1,
+            settled: Vec::new(),
+            now: 0,
+            context: serde_json::Value::Null,
+        })?;
+        assert!(matches!(
+            result,
+            WorkerInvocationResult::Passed {
+                ending: ScriptEnding::ReturnedInParts { size_bytes: 6 },
+                ..
+            }
+        ));
+        if drained {
+            assert_eq!(script.output_part(0)?, "\"text\"");
+            script.output_drained();
+        }
+    }
+    supervisor.invoke(invocation(
+        "export default () => ({ ready: true });",
+        InvocationLimits::default().cpu_milliseconds,
+    ))?;
+    assert_eq!(supervisor.spawn_count(), 2);
+    Ok(())
+}
+
 /// The real worker returns before the first idle check. Its entire invocation
 /// must still be charged against the CPU budget at the response boundary.
 #[cfg(target_os = "macos")]

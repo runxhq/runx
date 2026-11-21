@@ -126,6 +126,7 @@ fn whole(
     }
     let output = serde_json::from_str(&json)
         .map_err(|source| RuntimeError::json("reading a script's output from its parts", source))?;
+    script.output_drained();
     Ok(ScriptPassed {
         calls: passed.calls,
         ending: ScriptEnding::Returned { output },

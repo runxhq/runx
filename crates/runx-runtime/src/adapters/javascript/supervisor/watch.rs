@@ -43,6 +43,8 @@ pub(super) struct CpuClock {
     process: Option<winsafe::guard::CloseHandleGuard<winsafe::HPROCESS>>,
     #[cfg(target_os = "macos")]
     timebase: cidre::mach::TimeBaseInfo,
+    #[cfg(target_os = "macos")]
+    over_working_set: bool,
     #[cfg(not(any(target_os = "macos", windows)))]
     system: System,
 }
@@ -61,6 +63,8 @@ impl CpuClock {
             .ok(),
             #[cfg(target_os = "macos")]
             timebase: cidre::mach::TimeBaseInfo::new(),
+            #[cfg(target_os = "macos")]
+            over_working_set: false,
             #[cfg(not(any(target_os = "macos", windows)))]
             system: System::new(),
         }
@@ -70,10 +74,21 @@ impl CpuClock {
     pub(super) fn spent(&mut self) -> Option<Duration> {
         use libproc::libproc::pid_rusage::{RUsageInfoV0, pidrusage};
         let usage = pidrusage::<RUsageInfoV0>(i32::try_from(self.pid).ok()?).ok()?;
+        self.over_working_set =
+            usage.ri_phys_footprint > runx_contracts::javascript_worker::WORKER_WORKING_SET_BYTES;
         let ticks = u128::from(usage.ri_user_time) + u128::from(usage.ri_system_time);
         let nanos = (ticks * u128::from(self.timebase.numer))
             .checked_div(u128::from(self.timebase.denom))?;
         Some(Duration::from_nanos(nanos.try_into().ok()?))
+    }
+
+    /// macOS's CPU sample also reports the process's physical footprint.
+    /// A successful worker can keep many freed pages in allocator caches.
+    pub(super) fn over_working_set(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.over_working_set;
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     /// The CPU time the process has spent, or none once it can't be read,

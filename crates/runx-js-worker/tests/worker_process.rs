@@ -3,7 +3,8 @@ use std::io::BufReader;
 use std::process::{Command, Stdio};
 
 use runx_js_worker::protocol::{
-    InvocationLimits, MAX_FRAME_BYTES, MAX_WORKER_POOL_SIZE, PROTOCOL_VERSION, WorkerFate,
+    InvocationLimits, MAX_FRAME_BYTES, MAX_WORKER_POOL_SIZE, PROTOCOL_VERSION, ScriptEnding,
+    ScriptOutputPartRequest, ScriptPassRequest, WorkerFailureCode, WorkerFate,
     WorkerInvocationRequest, WorkerRequest, WorkerResponse, read_frame, write_frame,
 };
 
@@ -72,6 +73,77 @@ fn packaged_worker_performs_the_versioned_handshake_and_invocation()
         })
     );
 
+    drop(stdin);
+    assert!(child.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn a_drained_script_output_cannot_be_read_again_from_the_worker()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_runx-js-worker"))
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("worker stdin was not piped")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("worker stdout was not piped")?);
+    let mut exchange = |request| {
+        write_frame(&mut stdin, &request, MAX_FRAME_BYTES)?;
+        read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)
+    };
+    assert!(matches!(
+        exchange(WorkerRequest::Hello {
+            protocol_version: PROTOCOL_VERSION
+        })?,
+        Some(WorkerResponse::Ready { .. })
+    ));
+    let invocation_id = "drain-test".to_owned();
+    assert!(matches!(
+        exchange(WorkerRequest::Pass(Box::new(ScriptPassRequest {
+            protocol_version: PROTOCOL_VERSION,
+            invocation_id: invocation_id.clone(),
+            entry_module: "main.mjs".to_owned(),
+            export_name: "default".to_owned(),
+            modules: BTreeMap::from([(
+                "main.mjs".to_owned(),
+                "export default () => 'text';".to_owned()
+            )]),
+            inputs: serde_json::json!({}),
+            references: Vec::new(),
+            limits: InvocationLimits {
+                output_bytes: 1,
+                ..InvocationLimits::default()
+            },
+            max_calls: 1,
+            settled: Vec::new(),
+            now: 0,
+            context: serde_json::Value::Null,
+        })))?,
+        Some(WorkerResponse::Passed {
+            ending: ScriptEnding::ReturnedInParts { size_bytes: 6 },
+            ..
+        })
+    ));
+    let part = || {
+        WorkerRequest::OutputPart(Box::new(ScriptOutputPartRequest {
+            protocol_version: PROTOCOL_VERSION,
+            invocation_id: invocation_id.clone(),
+            offset: 0,
+        }))
+    };
+    assert!(matches!(
+        exchange(part())?,
+        Some(WorkerResponse::OutputPart { json, .. }) if json == "\"text\""
+    ));
+    assert!(matches!(
+        exchange(part())?,
+        Some(WorkerResponse::Failure {
+            code: WorkerFailureCode::InvalidRequest,
+            fate: WorkerFate::Discard,
+            ..
+        })
+    ));
     drop(stdin);
     assert!(child.wait()?.success());
     Ok(())
