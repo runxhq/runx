@@ -1,0 +1,19 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/claimer",
+  "packages": [
+    {
+      "directory": "skills/claimer",
+      "package_root": "skills/claimer",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:d009e5e28609b500d59d604590a37da1767c071b3f69af4f74100d67263be7a5",
+      "files": {
+        "SKILL.md": "7ab83f4d9cb2ab22c3c80956f9d9df4475d3f3463154ce1728aa4d94b31c0c75",
+        "run.yaml": "b9d3efe8a619eecb6341ba4cd3bb17c5ff1aa55c7d63f730a20c6e8c3d7c876e",
+        "write.mjs": "964ca5b17eb5b4b9550a6500702360607b179060e52eb3d48ce836edbd87e003"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

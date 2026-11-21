@@ -24,6 +24,9 @@ enum Kind {
     Step,
     /// A script step's call of the operation.
     ScriptCall,
+    /// The append a script call's write makes to its package's own store,
+    /// claiming the record its decision was made on, before the write.
+    OwnAppend,
 }
 
 /// How the provider takes an act sent again.
@@ -75,11 +78,17 @@ struct Act {
 }
 
 /// Every act the corpus keeps: each kind, through each provider, at each
-/// moment.
+/// moment. An own append's provider is the package's store, whatever its
+/// write goes to, so its write goes through one.
 fn acts() -> Vec<Act> {
+    let both: &[Provider] = &[Provider::FoundByKey, Provider::ResentUnderKey];
     let mut acts = Vec::new();
-    for kind in [Kind::Step, Kind::ScriptCall] {
-        for provider in [Provider::FoundByKey, Provider::ResentUnderKey] {
+    for (kind, providers) in [
+        (Kind::Step, both),
+        (Kind::ScriptCall, both),
+        (Kind::OwnAppend, &[Provider::FoundByKey][..]),
+    ] {
+        for &provider in providers {
             for moment in [
                 Moment::Claimed,
                 Moment::Attempted,
@@ -111,6 +120,7 @@ impl Act {
         let kind = match self.kind {
             Kind::Step => "step",
             Kind::ScriptCall => "call",
+            Kind::OwnAppend => "append",
         };
         let provider = match self.provider {
             Provider::FoundByKey => "found",
@@ -138,6 +148,7 @@ impl Act {
         let skill = match self.kind {
             Kind::Step => "poster",
             Kind::ScriptCall => "scripter",
+            Kind::OwnAppend => "claimer",
         };
         let method = match self.provider {
             Provider::FoundByKey => "post",
@@ -146,13 +157,22 @@ impl Act {
         format!("skills/{skill}#{method}")
     }
 
-    /// The operation step the act runs as: the fixed step, or the script's
-    /// first call.
+    /// The operation step the act runs as: the fixed step; the script's
+    /// first call; or its write's claim, once that is past its own claim.
     fn step(&self) -> &'static str {
-        match (self.kind, self.provider) {
-            (Kind::Step, Provider::FoundByKey) => "post",
-            (Kind::Step, Provider::ResentUnderKey) => "send",
-            (Kind::ScriptCall, _) => "write/0",
+        match (self.kind, self.provider, self.moment) {
+            (Kind::Step, Provider::FoundByKey, _) => "post",
+            (Kind::Step, Provider::ResentUnderKey, _) => "send",
+            (Kind::ScriptCall, ..) | (Kind::OwnAppend, _, Moment::Claimed) => "write/0",
+            (Kind::OwnAppend, ..) => "write/0.claim",
+        }
+    }
+
+    /// The role the act's attempts are linked to its claim under.
+    fn role(&self) -> &'static str {
+        match self.kind {
+            Kind::OwnAppend => "append",
+            _ => "act",
         }
     }
 
@@ -193,7 +213,14 @@ impl Act {
     /// as that attempt would; a retry stopped before its attempt keeps the
     /// uncertainty its claim carries, looked up again before the person's
     /// next retry.
+    ///
+    /// An own append in flight is settled by the store, by its key, with
+    /// nobody asked, before its write goes: the write is sent for the first
+    /// time.
     fn asked(&self) -> &'static [&'static str] {
+        if let Kind::OwnAppend = self.kind {
+            return &["perform", "readback"];
+        }
         if self.case == Case::RetryStopped {
             return &["lookup", "lookup", "perform", "readback"];
         }
@@ -208,10 +235,11 @@ impl Act {
 
     /// Whether its run waits on the person's retry before it goes on.
     fn waits_on_retry(&self) -> bool {
-        matches!(
-            (self.provider, self.moment),
-            (_, Moment::Attempted) | (Provider::ResentUnderKey, Moment::Accepted)
-        )
+        !matches!(self.kind, Kind::OwnAppend)
+            && matches!(
+                (self.provider, self.moment),
+                (_, Moment::Attempted) | (Provider::ResentUnderKey, Moment::Accepted)
+            )
     }
 
     /// What custody settles refused on the way: the person's retry of an act
@@ -219,8 +247,9 @@ impl Act {
     /// effect (`untaken`); one the provider takes again under its key needs
     /// no such word.
     fn refused(&self) -> &'static [&'static str] {
-        match (self.provider, self.moment) {
-            (Provider::FoundByKey, Moment::Attempted) => &["untaken"],
+        match (self.kind, self.provider, self.moment) {
+            (Kind::OwnAppend, ..) => &[],
+            (_, Provider::FoundByKey, Moment::Attempted) => &["untaken"],
             _ => &[],
         }
     }
@@ -231,6 +260,7 @@ impl Act {
             return &["lookup"];
         }
         match self.moment {
+            _ if matches!(self.kind, Kind::OwnAppend) => &[],
             Moment::Claimed | Moment::Attempted => &[],
             Moment::Accepted | Moment::Acknowledged => &["perform"],
         }
@@ -428,7 +458,7 @@ fn staged(act: &Act, root: &Path) -> TestResult {
                 "event": "attempt",
                 "claim_stream": claim.0,
                 "claim_version": claim.1,
-                "role": "act",
+                "role": act.role(),
                 "custody": custody,
                 "attempted": attempted.version,
                 "sequence": 0,
@@ -488,8 +518,32 @@ fn resumed(act: &Act, root: &Path, builds: &(Value, Value)) -> TestResult {
         return Err(format!("it ended {} {}: {ended}", ended["status"], ended["outcome"]).into());
     }
     let events = events(root)?;
-    let effects = of(&events, "effect");
-    let custody = one_act(&effects)?;
+    if let Kind::OwnAppend = act.kind {
+        // The claim's append settled once: the record moved by one event, and
+        // its custody settled with nothing refused.
+        let appended = linked(&events, "append")?;
+        let types = of(&events, "effect")
+            .into_iter()
+            .filter(|event| event.key == appended)
+            .map(|event| event.event_type.as_str())
+            .collect::<Vec<_>>();
+        if types.last() != Some(&"finalized") || types.contains(&"rejected") {
+            return Err(format!("the claim's append went {types:?}").into());
+        }
+        let claimed = rusqlite::Connection::open(root.join(".runx/store.sqlite"))?.query_row(
+            "SELECT count(*) FROM store_events WHERE stream = 'project:claimer/entries' AND key = 'ann'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        if claimed != 1 {
+            return Err(format!("the claimed record holds {claimed} events, not one").into());
+        }
+    }
+    let custody = linked(&events, "act")?;
+    let effects = of(&events, "effect")
+        .into_iter()
+        .filter(|event| event.key == custody)
+        .collect::<Vec<_>>();
     let types = effects
         .iter()
         .map(|event| event.event_type.as_str())
@@ -662,7 +716,7 @@ fn claim(act: &Act, events: &[Event]) -> TestResult<(String, u64)> {
                 && last.data["step_id"] == act.step();
             (last, made)
         }
-        Kind::ScriptCall => {
+        Kind::ScriptCall | Kind::OwnAppend => {
             let calls = format!("{run}/write@1");
             let call = events
                 .iter()
@@ -680,6 +734,33 @@ fn claim(act: &Act, events: &[Event]) -> TestResult<(String, u64)> {
         Ok((claimed.key.clone(), claimed.version))
     } else {
         Err(format!("the act stands {}, not claimed with links", claimed.data).into())
+    }
+}
+
+/// The one act custody holds under `role` for the run's claims, as their
+/// link entries name it: each attempt's own entry, and those a retry's claim
+/// carries.
+fn linked(events: &[Event], role: &str) -> TestResult<String> {
+    let mut named = std::collections::BTreeSet::new();
+    for link in of(events, "claim_link") {
+        if link.data["role"] != role {
+            continue;
+        }
+        match link.data["event"].as_str() {
+            Some("attempt") => {
+                named.insert(link.data["custody"].as_str().unwrap_or_default().to_owned());
+            }
+            Some("carried") => {
+                for attempt in link.data["attempts"].as_array().into_iter().flatten() {
+                    named.insert(attempt["custody"].as_str().unwrap_or_default().to_owned());
+                }
+            }
+            _ => return Err(format!("a link entry reads {}", link.data).into()),
+        }
+    }
+    match named.into_iter().collect::<Vec<_>>()[..] {
+        [ref custody] => Ok(custody.clone()),
+        ref named => Err(format!("its claims link {role} to {named:?}, not one act").into()),
     }
 }
 
@@ -849,6 +930,9 @@ fn workspace(root: &Path) -> TestResult {
         ("skills/scripter/SKILL.md", SCRIPTER_SKILL_MD),
         ("skills/scripter/run.yaml", SCRIPTER_RUN_YAML),
         ("skills/scripter/write.mjs", SCRIPTER_WRITE),
+        ("skills/claimer/SKILL.md", CLAIMER_SKILL_MD),
+        ("skills/claimer/run.yaml", CLAIMER_RUN_YAML),
+        ("skills/claimer/write.mjs", CLAIMER_WRITE),
     ] {
         let path = root.join(path);
         fs::create_dir_all(path.parent().ok_or("a workspace file has no directory")?)?;
@@ -1018,6 +1102,35 @@ methods:
 const SCRIPTER_WRITE: &str = r#"// Write one entry to ann's account under one key, and say which entry it is.
 export default async function (ctx, { value, operation }) {
   const written = await ctx.operation(operation, { to: "ann@example.test", body: value }, { idempotency_key: "entry-1" });
+  return { entry: written.provider_operation.result.entry_ref };
+}
+"#;
+
+const CLAIMER_SKILL_MD: &str = "---\nname: claimer\ndescription: Claims ann's entry in its own record, then writes it to the ledger.\n---\n# Claimer\n\nClaim, then write the entry.\n";
+
+const CLAIMER_RUN_YAML: &str = "minimum_runx: 0.12.0
+methods:
+  post:
+    inputs:
+      value: {type: string}
+    steps:
+      - id: write
+        script: {module: write.mjs}
+        inputs: {value: $input.value}
+        calls:
+          operations: [fixture/ledger/entry.post, store/events.append]
+        max_calls: 1
+        outputs:
+          entry: {type: string}
+";
+
+const CLAIMER_WRITE: &str = r#"// Claim ann's entry in the package's own record, at the version it was decided at, then write it.
+export default async function (ctx, { value }) {
+  const written = await ctx.operation(
+    "fixture/ledger/entry.post",
+    { to: "ann@example.test", body: value },
+    { idempotency_key: "entry-1", claim: { stream: "entries", key: "ann", expected_version: 0, type: "entry.writing", data: {} } },
+  );
   return { entry: written.provider_operation.result.entry_ref };
 }
 "#;
