@@ -1615,8 +1615,8 @@ mod tests {
                 self.replies.len() as u64,
                 self.replies
                     .iter()
-                    .fold(Some(CallUsage::default()), |sum, reply| {
-                        joined_model_usage(sum, reply.usage)
+                    .try_fold(CallUsage::default(), |sum, reply| {
+                        joined_model_usage(Some(sum), reply.usage)
                     }),
             )
         }
