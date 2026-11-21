@@ -23,6 +23,7 @@ const WORKER_START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) struct WorkerSession {
     child: Option<Child>,
+    cpu: CpuClock,
     _active_process: crate::interrupt::ActiveProcessGroup,
     stdin: Option<ChildStdin>,
     responses: mpsc::Receiver<WorkerFrameResult>,
@@ -132,8 +133,10 @@ impl WorkerSession {
             })?;
         let (response_tx, response_rx) = mpsc::channel();
         let stderr = Arc::new(Mutex::new(BoundedStderr::default()));
+        let child = starting.take()?;
         let mut session = Self {
-            child: Some(starting.take()?),
+            cpu: CpuClock::of(child.id()),
+            child: Some(child),
             _active_process: active_process,
             stdin: Some(stdin),
             responses: response_rx,
@@ -201,15 +204,18 @@ impl WorkerSession {
                 "deterministic JavaScript worker session is closed",
             ));
         }
-        let mut cpu = CpuClock::of(self.child_id()?);
-        let mut watch = Watch::start(cpu_budget, cpu.spent().unwrap_or_default(), clock.now());
+        let mut watch = Watch::start(
+            cpu_budget,
+            self.cpu.spent().unwrap_or_default(),
+            clock.now(),
+        );
         self.write_request(request)?;
         let response = loop {
             match self.receive_response(SAMPLE_EVERY) {
                 Ok(Ok(response)) => break response,
                 Ok(Err(message)) => return Err(self.failure_with_stderr(message)),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let message = match watch.observe(cpu.spent(), clock.now()) {
+                    let message = match watch.observe(self.cpu.spent(), clock.now()) {
                         Verdict::Working => continue,
                         Verdict::OverBudget => format!(
                             "deterministic JavaScript worker exceeded its {} ms CPU time limit",
@@ -275,13 +281,6 @@ impl WorkerSession {
                 "deterministic JavaScript worker response mismatch: {response:?}"
             ))),
         }
-    }
-
-    fn child_id(&self) -> Result<u32, RuntimeError> {
-        self.child
-            .as_ref()
-            .map(std::process::Child::id)
-            .ok_or_else(|| worker_error("deterministic JavaScript worker process is gone"))
     }
 
     fn receive_response(
