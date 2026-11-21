@@ -231,32 +231,43 @@ impl Loops {
 
     /// The person's messages to loop `name` before inbox event `before` and
     /// its runs' replies, oldest first: the newest that fit, and how many
-    /// earlier ones were left out.
+    /// earlier ones were left out. Each reply follows the last message its
+    /// run took, by the inbox's order, not by any clock's.
     fn exchanges(&self, name: &LoopName, before: u64) -> Result<(Vec<Value>, usize), LoopError> {
-        let mut said = Vec::new();
+        let mut all = Vec::new();
         self.each_inbox(name, |version, at, event| {
             if let InboxEvent::Message { text, about, .. } = event
                 && version < before
             {
-                said.push(json!({ "at": at, "from": "person", "text": text, "about": about }));
+                all.push((
+                    (version, 0),
+                    json!({ "at": at, "from": "person", "text": text, "about": about }),
+                ));
             }
         })?;
-        let mut replied = Vec::new();
-        self.each_fact(name, |_, event| {
-            if let RecordEvent::Proposed {
+        let mut took = std::collections::BTreeMap::new();
+        self.each_fact(name, |_, event| match event {
+            RecordEvent::Woke { run, through, .. } => {
+                took.insert(run, through);
+            }
+            RecordEvent::Proposed {
                 run,
                 proposal: Proposal::Reply { text },
                 refused: None,
                 at,
                 ..
-            } = event
-            {
-                replied.push(json!({ "at": at, "from": name.as_str(), "run": run, "text": text }));
+            } => {
+                // A reply is given only by a wake that took a message.
+                let place = took.get(&run).copied().unwrap_or(u64::MAX);
+                all.push((
+                    (place, 1),
+                    json!({ "at": at, "from": name.as_str(), "run": run, "text": text }),
+                ));
             }
+            _ => {}
         })?;
-        let mut all = said;
-        all.extend(replied);
-        all.sort_by(|left, right| left["at"].as_str().cmp(&right["at"].as_str()));
+        all.sort_by_key(|(place, _)| *place);
+        let mut all: Vec<Value> = all.into_iter().map(|(_, exchange)| exchange).collect();
         for exchange in &mut all {
             if let Some(object) = exchange.as_object_mut() {
                 object.retain(|_, value| !value.is_null());
