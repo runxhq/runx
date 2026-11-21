@@ -3122,6 +3122,124 @@ fn a_packet_one_call_returned_feeds_the_next_by_reference() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn equal_packet_bytes_preserve_the_selected_call_origin() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    let inspector = root.join("packet-inspector");
+    crate::support::write_test_skill_package(
+        &inspector,
+        "---\nname: packet-inspector\ndescription: Inspect a bound packet.\n---\n# Packet inspector\n\n## Agent task: inspect\n\nInspect the packet.\n",
+        r#"minimum_runx: 0.12.0
+methods:
+  inspect:
+    inputs:
+      packet: {packet: runx.data.digest.v1}
+    steps:
+      - id: inspect
+        agent: inspect
+        inputs: $input
+        outputs:
+          answer: {type: string}
+"#,
+    )?;
+    let parent = root.join("packet-origin");
+    crate::support::write_test_skill_package(
+        &parent,
+        "---\nname: packet-origin\ndescription: Pass packets to an inspector.\n---\n# Packet origin\n\n## Agent task: answer\n\nPass packets to the inspector.\n",
+        r#"minimum_runx: 0.12.0
+methods:
+  answer:
+    inputs:
+      question: {type: string}
+    steps:
+      - id: answer
+        agent: answer
+        calls:
+          tools: [data.digest]
+          skills: [../packet-inspector]
+        inputs: $input
+        outputs:
+          answer: {type: string}
+"#,
+    )?;
+    let paused = Paused::start(root, parent, TURN)?;
+    let turn = paused.open()?;
+    let digest = |id| -> TestResult<TurnCallResult> {
+        Ok(turn.call(
+            TURN,
+            "data_digest",
+            Some(id),
+            input(serde_json::json!({"value": "same", "encoding": "utf8_text"}))?,
+        )?)
+    };
+    let first = digest("first")?;
+    let second = digest("second")?;
+    let TurnCallOutcome::Completed {
+        artifacts: first_artifacts,
+        receipt_id: first_receipt,
+        ..
+    } = &first.outcome
+    else {
+        return Err("the first call should complete".into());
+    };
+    let TurnCallOutcome::Completed {
+        output,
+        artifacts,
+        receipt_id,
+    } = &second.outcome
+    else {
+        return Err("the second call should complete".into());
+    };
+    assert_ne!(first_receipt, receipt_id);
+    let selected = &artifacts["digest_result"];
+    let first_artifact = &first_artifacts["digest_result"];
+    assert_eq!(selected.digest, first_artifact.digest);
+    assert_ne!(selected.path, first_artifact.path);
+    let data = output
+        .get("digest_result")
+        .ok_or("the packet should be present")?;
+    let elsewhere = runx_runtime::persist_json_artifact(
+        &runx_runtime::RunxPaths::resolve(&env(root), root).artifacts(),
+        "rx_earlier",
+        "packets",
+        "digest",
+        data,
+        runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
+    )?;
+    assert_eq!(elsewhere.digest, selected.digest);
+
+    drop(turn);
+    let turn = paused.open()?;
+    for (descriptor, expected_origin) in [(selected, Some(receipt_id)), (&elsewhere, None)] {
+        let call = turn.call(
+            TURN,
+            "skill__packet-inspector",
+            None,
+            input(serde_json::json!({"packet": descriptor}))?,
+        )?;
+        let requests = waiting_on(&call)?;
+        let child = requests
+            .first()
+            .ok_or("the inspector should open its turn")?;
+        let envelope = turn.status(child)?.invocation.envelope;
+        assert_eq!(envelope.inputs.get("packet"), Some(data));
+        if let Some(receipt) = expected_origin {
+            let [origin] = envelope.provenance.as_slice() else {
+                return Err(format!("expected one source: {:?}", envelope.provenance).into());
+            };
+            assert_eq!(origin.input.as_str(), "packet");
+            assert_eq!(origin.output.as_str(), "digest_result");
+            assert_eq!(origin.from_step.as_deref(), Some("answer/1"));
+            assert_eq!(origin.receipt_id.as_deref(), Some(receipt.as_str()));
+        } else {
+            assert!(envelope.provenance.is_empty(), "{:?}", envelope.provenance);
+        }
+        turn.complete(child, input(serde_json::json!({"answer": "inspected"}))?)?;
+    }
+    Ok(())
+}
+
 fn requests(result: &RunResult) -> TestResult<Vec<String>> {
     Ok(result
         .pending_requests

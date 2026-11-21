@@ -193,7 +193,7 @@ impl Drive {
             visible_results: BTreeMap::new(),
         };
         for result in earlier {
-            calls.present(result);
+            calls.present(&TurnCallView::from(result));
         }
         calls.refresh()?;
         drop(recorded_calls);
@@ -273,11 +273,10 @@ struct TurnCalls<'a> {
 }
 
 impl TurnCalls<'_> {
-    fn present(&mut self, call: &TurnCallResult) {
-        let forwardable = match TurnCallView::from(call).outcome {
+    fn present(&mut self, call: &TurnCallView) {
+        let forwardable = match &call.outcome {
             TurnCallViewOutcome::Completed { output, .. } => {
-                validate_output_schema_value(&self.complete_schema, &JsonValue::Object(output))
-                    .is_ok()
+                validate_output_schema_value(&self.complete_schema, output).is_ok()
             }
             _ => false,
         };
@@ -400,15 +399,15 @@ impl ToolExecutor for TurnCalls<'_> {
         if !matches!(completion, TurnOutput::Call { .. }) {
             return Err("turn_forward takes only from, a completed call locator.".to_owned());
         }
-        let calls = self.turn.calls().map_err(|error| error.to_string())?;
-        crate::execution::engine::turn::completion_output(
-            completion,
-            &calls
-                .iter()
-                .filter(|call| self.visible_results.get(&call.index) == Some(&true))
-                .map(TurnCallView::from)
-                .collect::<Vec<_>>(),
-        )
+        crate::execution::engine::turn::completion_output(completion, |index| {
+            if self.visible_results.get(&index) != Some(&true) {
+                return Ok(None);
+            }
+            self.turn
+                .call_at(index)
+                .map(|call| call.as_ref().map(TurnCallView::from))
+                .map_err(|error| error.to_string())
+        })
         .map(JsonValue::Object)
     }
 
@@ -515,9 +514,10 @@ impl ToolExecutor for TurnCalls<'_> {
             | TurnCallOutcome::Declined { .. }
             | TurnCallOutcome::Cancelled => true,
         };
-        self.present(&result);
+        let mut view = TurnCallView::from(&result);
+        self.present(&view);
         self.refresh()?;
-        let (view, guidance) = project_load(&result, &mut self.given)?;
+        let guidance = project_load(&result, &mut view, &mut self.given)?;
         let mut content = json_text(&view)?;
         if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
             let preview = call_line(&view).map_err(|error| {
@@ -541,9 +541,9 @@ impl ToolExecutor for TurnCalls<'_> {
 /// record keeps the whole load.
 fn project_load(
     result: &TurnCallResult,
+    view: &mut TurnCallView,
     given: &mut BTreeSet<String>,
-) -> Result<(TurnCallView, Option<String>), RuntimeError> {
-    let mut view = TurnCallView::from(result);
+) -> Result<Option<String>, RuntimeError> {
     let reading = |error: String| RuntimeError::effect_state("reading a load", error);
     let (
         CallTarget::Load,
@@ -551,7 +551,7 @@ fn project_load(
         TurnCallViewOutcome::Completed { output: viewed, .. },
     ) = (&result.target, &result.outcome, &mut view.outcome)
     else {
-        return Ok((view, None));
+        return Ok(None);
     };
     let load = JsonValue::Object(output.clone())
         .deserialize_into::<TurnLoad>()
@@ -569,7 +569,7 @@ fn project_load(
     };
     viewed.remove("manual");
     viewed.remove("tools");
-    Ok((view, guidance))
+    Ok(guidance)
 }
 
 fn forward_schema(forwardable: &[String]) -> Result<JsonValue, RuntimeError> {
@@ -767,7 +767,8 @@ fn build_prompt(
     let mut manuals = String::new();
     let mut made = String::new();
     for call in calls {
-        let (view, manual) = project_load(call, given)
+        let mut view = TurnCallView::from(*call);
+        let manual = project_load(call, &mut view, given)
             .map_err(|error| DriveError::sanitized(format!("a load could not be read: {error}")))?;
         if let Some(manual) = manual {
             manuals.push_str("\n\n");
@@ -1227,7 +1228,9 @@ mod tests {
         assert!(!instructions.contains("sha256:"), "{instructions}");
         assert_eq!(given, BTreeSet::from(["sha256:manual".to_owned()]));
         // A load later in the pass gives a manual already given no second time.
-        let (later, manual) = project_load(&load(2)?, &mut given)?;
+        let load = load(2)?;
+        let mut later = TurnCallView::from(&load);
+        let manual = project_load(&load, &mut later, &mut given)?;
         assert_eq!(manual, None);
         // The agent reads the load's view: never its manual twice, nor the
         // digests runx bound it by.

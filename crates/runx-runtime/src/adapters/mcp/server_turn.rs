@@ -271,10 +271,9 @@ pub(super) fn execute_mcp_turn_tool(
                     } else {
                         runx_contracts::TurnOutput::Call { from: text(&arguments, "from")?.to_owned().into() }
                     };
-                    let calls = if arguments.contains_key("from") {
-                        session.status(turn).map_err(|error| error.to_string())?.calls
-                    } else { Vec::new() };
-                    let output = crate::execution::engine::turn::completion_output(completion, &calls)?;
+                    let output = crate::execution::engine::turn::completion_output(completion, |index| {
+                        session.inspect_call(turn, index).map_err(|error| error.to_string())
+                    })?;
                     let mut answer = crate::execution::outcome::with_met_requirements(
                         JsonValue::Object(output),
                         &met,

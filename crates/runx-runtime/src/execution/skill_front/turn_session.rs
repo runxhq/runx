@@ -135,6 +135,19 @@ impl TurnSession {
         }
     }
 
+    #[cfg(feature = "mcp")]
+    pub(crate) fn inspect_call(
+        &self,
+        turn: &str,
+        index: u32,
+    ) -> Result<Option<runx_contracts::TurnCallView>, SkillRunError> {
+        let driver = self.quiet();
+        match self.pass(&driver, turn, TurnAction::InspectCall(index))?.0 {
+            TurnActed::InspectedCall(call) => Ok(call.map(|call| *call)),
+            _ => Err(invalid("reading a turn's call did something else")),
+        }
+    }
+
     /// A page of what `locator` names in the turn at `turn`: an entry of
     /// its act's context, an input of its act, or a call it made.
     pub fn read(

@@ -77,6 +77,23 @@ pub trait Turn {
     /// How each call the turn made so far ended.
     fn calls(&self) -> Result<Vec<TurnCallResult>, RuntimeError>;
 
+    /// How the call at this index stands, if the turn holds it.
+    fn call_at(&self, index: u32) -> Result<Option<TurnCallResult>, RuntimeError> {
+        Ok(self.calls()?.into_iter().find(|call| call.index == index))
+    }
+
+    /// Calls that have not settled and the requests each waits on.
+    fn pending_calls(&self) -> Result<Vec<(u32, Vec<ResolutionRequest>)>, RuntimeError> {
+        Ok(self
+            .calls()?
+            .into_iter()
+            .filter_map(|call| match call.outcome {
+                TurnCallOutcome::Pending { waiting } => Some((call.index, waiting)),
+                _ => None,
+            })
+            .collect())
+    }
+
     /// The turn as its agent reads it, its act's context as an index.
     fn status(&self) -> Result<TurnStatus, RuntimeError> {
         Ok(TurnStatus {
@@ -113,9 +130,7 @@ pub trait Turn {
             TurnLocator::Historical(index) => entry(&envelope.historical_context, *index),
             TurnLocator::Input(name) => envelope.inputs.get(name).cloned(),
             TurnLocator::Call(index) => self
-                .calls()?
-                .into_iter()
-                .find(|call| call.index == *index)
+                .call_at(*index)?
                 .map(|call| JsonValue::from_serialize(&TurnCallView::from(&call)))
                 .transpose()
                 .map_err(|error| RuntimeError::effect_state("reading a call", error.to_string()))?,
@@ -259,7 +274,7 @@ pub(crate) const TURN_FORWARD_TOOL: &str = "turn_forward";
 #[cfg(any(feature = "agent", feature = "mcp"))]
 pub(crate) fn completion_output(
     completion: runx_contracts::TurnOutput,
-    calls: &[TurnCallView],
+    call_at: impl FnOnce(u32) -> Result<Option<TurnCallView>, String>,
 ) -> Result<JsonObject, String> {
     match completion {
         runx_contracts::TurnOutput::Value { output } => Ok(output),
@@ -267,14 +282,8 @@ pub(crate) fn completion_output(
             let Some(TurnLocator::Call(index)) = TurnLocator::parse(from.as_str()) else {
                 return Err("from names a completed call of this turn, as call:<index>".to_owned());
             };
-            match calls
-                .iter()
-                .find(|call| call.index == index)
-                .map(|call| &call.outcome)
-            {
-                Some(runx_contracts::TurnCallViewOutcome::Completed { output, .. }) => {
-                    Ok(output.clone())
-                }
+            match call_at(index)?.map(|call| call.outcome) {
+                Some(runx_contracts::TurnCallViewOutcome::Completed { output, .. }) => Ok(output),
                 _ => Err(format!("{from} has no completed result in this turn")),
             }
         }
@@ -1388,13 +1397,18 @@ where
     }
 
     fn recorded_call(&self, index: u32) -> Result<&RecordedCall, RuntimeError> {
-        let calls = self.recorded()?;
-        calls
-            .binary_search_by_key(&index, |call| call.index)
-            .map(|position| &calls[position])
-            .map_err(|_| RuntimeError::ContinuationRejected {
+        self.find_recorded_call(index)?
+            .ok_or_else(|| RuntimeError::ContinuationRejected {
                 reason: format!("step {} has no call {index}", self.scope.step_id),
             })
+    }
+
+    fn find_recorded_call(&self, index: u32) -> Result<Option<&RecordedCall>, RuntimeError> {
+        let calls = self.recorded()?;
+        Ok(calls
+            .binary_search_by_key(&index, |call| call.index)
+            .ok()
+            .map(|position| &calls[position]))
     }
 
     /// What the step's script read of the clock, by position.
@@ -2815,26 +2829,11 @@ where
                 reason: crate::execution::run_record::RETRY_DECLINED.into(),
                 receipt_id: None,
             },
-            CallOutcome::Pending(request) | CallOutcome::Claimed(request) => {
-                TurnCallOutcome::Pending {
-                    waiting: vec![resolution_request(request)?],
-                }
-            }
-            // A safe read in flight waits on nothing.
-            CallOutcome::Executing => TurnCallOutcome::Pending {
-                waiting: Vec::new(),
-            },
-            CallOutcome::Child(run_id) => TurnCallOutcome::Pending {
-                waiting: self
-                    .scope
-                    .runtime
-                    .options
-                    .run
-                    .log_of(run_id)?
-                    .waiting()?
-                    .iter()
-                    .map(resolution_request)
-                    .collect::<Result<_, _>>()?,
+            CallOutcome::Pending(_)
+            | CallOutcome::Claimed(_)
+            | CallOutcome::Executing
+            | CallOutcome::Child(_) => TurnCallOutcome::Pending {
+                waiting: self.requests(outcome)?.unwrap_or_default(),
             },
             CallOutcome::Cancelled => TurnCallOutcome::Cancelled,
             CallOutcome::Waited(_) | CallOutcome::Read(_) | CallOutcome::TooLarge { .. } => {
@@ -2855,6 +2854,30 @@ where
             call_id: made.call_id.clone().map(Into::into),
             outcome,
         })
+    }
+
+    fn requests(
+        &self,
+        outcome: &CallOutcome,
+    ) -> Result<Option<Vec<ResolutionRequest>>, RuntimeError> {
+        Ok(Some(match outcome {
+            CallOutcome::Pending(request) | CallOutcome::Claimed(request) => {
+                vec![resolution_request(request)?]
+            }
+            // A safe read in flight waits on nothing.
+            CallOutcome::Executing => Vec::new(),
+            CallOutcome::Child(run_id) => self
+                .scope
+                .runtime
+                .options
+                .run
+                .log_of(run_id)?
+                .waiting()?
+                .iter()
+                .map(resolution_request)
+                .collect::<Result<_, _>>()?,
+            _ => return Ok(None),
+        }))
     }
 
     /// The step a call runs as, a skill call's act, and the inputs it gave
@@ -3154,11 +3177,10 @@ where
         Ok(fed)
     }
 
-    /// The content of the artifact the reference given as input `name`
-    /// names, read from the project's artifact store, and how the call's
-    /// receipt names it: the artifact a call of the turn or script recorded,
-    /// when one did. A script gives only those, or one of its own inputs it
-    /// was given by reference.
+    /// The content of the artifact the reference given as input names, and
+    /// its evidence. A producer is known when the descriptor selects its
+    /// recorded artifact. Equal bytes can come from different calls.
+    /// A script gives only a returned artifact or one of its own inputs.
     fn referenced(&self, name: &str, value: &JsonValue) -> Result<(JsonValue, Fed), String> {
         let named = value
             .clone()
@@ -3166,25 +3188,26 @@ where
             .map_err(|error| {
                 format!("input {name} is not a project artifact reference: {error}")
             })?;
+        let matches = |artifact: &Artifact| {
+            artifact.path == named.path
+                && artifact.digest == named.digest
+                && artifact.reference == named.reference
+                && artifact.size_bytes == named.size_bytes
+                && artifact.media_type == named.media_type
+        };
         let recorded = self.recorded().map_err(|error| error.to_string())?;
         let produced = recorded.iter().find_map(|call| {
             let CallOutcome::Completed(run) = &call.outcome else {
                 return None;
             };
             call.outputs.iter().find_map(|part| {
-                let output = &part.output;
-                (part.artifact.digest == named.digest).then_some((
-                    call,
-                    run,
-                    output,
-                    &part.artifact,
-                ))
+                matches(&part.artifact).then_some((call, run, &part.output, &part.artifact))
             })
         });
-        let input = self
-            .given
-            .iter()
-            .find(|artifact| artifact.digest == named.digest);
+        if produced.is_some_and(|(call, _, _, _)| self.withholds(&call.outcome)) {
+            return Err(format!("input {name}: its producing call is withheld"));
+        }
+        let input = self.given.iter().find(|artifact| matches(artifact));
         if self.maker == Maker::Script && produced.is_none() && input.is_none() {
             return Err(format!(
                 "input {name}: {} names no artifact a call of step {} returned",
@@ -3838,6 +3861,26 @@ where
                     .result(&Made::of(call), &call.outcome, &call.outputs)
             })
             .collect()
+    }
+
+    fn call_at(&self, index: u32) -> Result<Option<TurnCallResult>, RuntimeError> {
+        self.ledger
+            .find_recorded_call(index)?
+            .map(|call| {
+                self.ledger
+                    .result(&Made::of(call), &call.outcome, &call.outputs)
+            })
+            .transpose()
+    }
+
+    fn pending_calls(&self) -> Result<Vec<(u32, Vec<ResolutionRequest>)>, RuntimeError> {
+        let mut pending = Vec::new();
+        for call in self.ledger.recorded()? {
+            if let Some(waiting) = self.ledger.requests(&call.outcome)? {
+                pending.push((call.index, waiting));
+            }
+        }
+        Ok(pending)
     }
 
     fn admit(

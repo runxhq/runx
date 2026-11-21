@@ -211,7 +211,7 @@ pub fn validate_output_value(
 /// diagnostics as a field-map contract. The schema remains authoritative.
 pub fn validate_output_schema_value(
     schema: &JsonValue,
-    value: &JsonValue,
+    value: &impl Serialize,
 ) -> Result<(), OutputValidationError> {
     use jsonschema::error::ValidationErrorKind;
 

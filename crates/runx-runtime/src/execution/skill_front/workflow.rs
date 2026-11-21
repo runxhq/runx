@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use runx_contracts::{
     CallAct, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse, RunDriver,
-    TurnCallOutcome, TurnCallResult, TurnStatus,
+    TurnCallResult, TurnStatus,
 };
 use runx_parser::{SkillMethodDefinition, Workflow};
 
@@ -754,6 +754,8 @@ pub(super) struct TurnAct {
 
 pub(super) enum TurnAction {
     Status,
+    #[cfg(feature = "mcp")]
+    InspectCall(u32),
     /// Read a page of what a locator of the turn names.
     Read {
         locator: String,
@@ -785,6 +787,8 @@ pub(super) enum TurnAction {
 /// What an action on a turn did.
 pub(super) enum TurnActed {
     Status(Box<TurnStatus>),
+    #[cfg(feature = "mcp")]
+    InspectedCall(Option<Box<runx_contracts::TurnCallView>>),
     Read(Box<runx_contracts::TurnReadPage>),
     Admitted(Box<Admission>),
     Executed(Box<ExecutedCall>),
@@ -970,20 +974,15 @@ impl RunHost {
     fn settle(&mut self, turn: &mut dyn Turn) -> Result<(), RuntimeError> {
         let address = turn.invocation().id.as_str().to_owned();
         let mut reached = Vec::new();
-        for call in turn.calls()? {
-            let leads = |host: &Self| {
-                host.leads_to_act(&waiting_of(&call.outcome))
-                    || host.leads_to_call(&format!("{address}/{}", call.index))
-            };
-            if let TurnCallOutcome::Pending { waiting } = &call.outcome
-                && !self.in_flight.contains(&(address.clone(), call.index))
+        for (index, waiting) in turn.pending_calls()? {
+            if !self.in_flight.contains(&(address.clone(), index))
                 && if self.goes_to_act() {
-                    leads(self)
+                    self.leads_to_act(&waiting) || self.leads_to_call(&format!("{address}/{index}"))
                 } else {
-                    self.reaches(waiting)?
+                    self.reaches(&waiting)?
                 }
             {
-                reached.push(call.index);
+                reached.push(index);
             }
         }
         for index in reached {
@@ -1031,14 +1030,6 @@ impl RunHost {
             }
         }
         Ok(false)
-    }
-}
-
-/// What a call waits on, as its outcome says: nothing once it settled.
-fn waiting_of(outcome: &TurnCallOutcome) -> Vec<ResolutionRequest> {
-    match outcome {
-        TurnCallOutcome::Pending { waiting } => waiting.clone(),
-        _ => Vec::new(),
     }
 }
 
@@ -1186,6 +1177,12 @@ impl Host for RunHost {
         if let Some(act) = self.act.take_if(|act| act.turn == address) {
             self.acted = Some(match act.action {
                 TurnAction::Status => TurnActed::Status(Box::new(turn.status()?)),
+                #[cfg(feature = "mcp")]
+                TurnAction::InspectCall(index) => TurnActed::InspectedCall(
+                    turn.call_at(index)?
+                        .as_ref()
+                        .map(|call| Box::new(runx_contracts::TurnCallView::from(call))),
+                ),
                 TurnAction::Read {
                     locator,
                     offset,
