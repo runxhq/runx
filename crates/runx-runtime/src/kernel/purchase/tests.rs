@@ -398,13 +398,24 @@ impl Project {
         limit: Option<u64>,
         clock: &crate::RunClock,
     ) -> Result<Bought, RuntimeError> {
+        self.buy_with(runx, buyer, limit, clock, &JsonObject::new())
+    }
+
+    /// The purchase of a call with `inputs`, made in a run observing `clock`.
+    fn buy_with(
+        &self,
+        runx: &Runx,
+        buyer: &mut Buyer,
+        limit: Option<u64>,
+        clock: &crate::RunClock,
+        inputs: &JsonObject,
+    ) -> Result<Bought, RuntimeError> {
         let paid = Self::paid();
-        let inputs = JsonObject::new();
         let hosted = HostedClient::with_transport(Arc::new(runx.clone()));
         buy(
             &PurchaseCall {
                 paid: &paid,
-                inputs: &inputs,
+                inputs,
                 run_id: "run_1",
                 step_id: "purchase",
                 address: "purchase",
@@ -651,6 +662,71 @@ fn an_unknown_outcome_holds_and_the_next_pass_sends_the_same_purchase_again() {
         "the same purchase under the same key"
     );
     assert_eq!(project.committed(), 50_000, "reserved once");
+}
+
+/// A purchase sent again is the request its attempt recorded, byte for byte:
+/// never a body rebuilt from the call as a later pass makes it, whose inputs
+/// may read otherwise (run-across-upgrades §3, "A purchase").
+#[test]
+fn a_purchase_sent_again_is_the_request_its_attempt_recorded() {
+    let project = Project::new();
+    let runx = Runx::new(
+        quote(NETWORK, 5),
+        vec![
+            (503, json!({"code": "unavailable"})),
+            (201, purchase("fulfilled")),
+        ],
+    );
+    let Err(RuntimeError::ProviderEffectUnknown { .. }) =
+        project.buy(&runx, &mut project.approve(), Some(1_000_000))
+    else {
+        panic!("an unanswered purchase holds");
+    };
+    let later = JsonObject::from([(
+        "mailbox".to_owned(),
+        runx_contracts::JsonValue::String("other".to_owned()),
+    )]);
+    let Ok(Bought::Fulfilled { .. }) = project.buy_with(
+        &runx,
+        &mut Buyer::pending(),
+        Some(1_000_000),
+        &crate::RunClock::Fixed(RUN_CLOCK.to_owned()),
+        &later,
+    ) else {
+        panic!("the decided purchase is bought");
+    };
+    let purchases = runx.purchases();
+    assert_eq!(purchases.len(), 2);
+    assert_eq!(
+        purchases[0], purchases[1],
+        "the request its attempt recorded, under its key"
+    );
+    assert_eq!(purchases[1].0["inputs"], json!({}));
+}
+
+/// A purchase whose answer was lost is read before it goes again: one that
+/// paid is followed, never sent a second time.
+#[test]
+fn a_purchase_whose_answer_was_lost_is_read_first_and_one_that_paid_is_never_sent_again() {
+    let project = Project::new();
+    let runx = Runx::new(
+        quote(NETWORK, 5),
+        vec![(503, json!({"code": "unavailable"}))],
+    );
+    // runx took the purchase and paid it, and its answer never came back.
+    *runx.after_submission_purchase.lock().unwrap() =
+        Some(purchase("fulfilled")["purchase"].clone());
+    let Err(RuntimeError::ProviderEffectUnknown { .. }) =
+        project.buy(&runx, &mut project.approve(), Some(1_000_000))
+    else {
+        panic!("an unanswered purchase holds");
+    };
+    let followed = project.buy(&runx, &mut Buyer::pending(), Some(1_000_000));
+    assert!(
+        matches!(followed, Err(RuntimeError::ProviderReadbackPending { .. })),
+        "a purchase that paid is followed until its seller's run ends"
+    );
+    assert_eq!(runx.purchases().len(), 1, "nothing is sent again");
 }
 
 /// A purchase is made in a run, so its buyer's approval is recorded at the

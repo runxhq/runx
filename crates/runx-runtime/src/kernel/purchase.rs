@@ -216,6 +216,11 @@ enum PurchaseEvent {
         /// The run whose ledger reserved the amount, and its key there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spend: Option<(String, String)>,
+        /// The exact route and body it sends, which a resend sends byte for
+        /// byte, never a body rebuilt from the call as a later runx makes it.
+        /// Absent where the runx that decided it kept none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<SentRequest>,
     },
     Answered {
         idempotency_key: String,
@@ -231,6 +236,14 @@ impl StreamEvent for PurchaseEvent {
             Self::Answered { .. } => "answered",
         }
     }
+}
+
+/// The exact request a decided purchase sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentRequest {
+    route: String,
+    body: String,
 }
 
 /// Cloud's quote for one call's inputs: the unpaid purchase it admitted, the
@@ -284,12 +297,6 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
             "a run no person answers cannot buy; a paid skill is bought where its buyer decides",
         ));
     }
-    let Some(route) = call.paid.route() else {
-        return Ok(refused(
-            "purchase_invalid",
-            format!("paid skill {} is not publisher/name", call.paid.skill_id),
-        ));
-    };
     let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(call.env, call.cwd))
         .map_err(state)?;
     // The call's one time, read once from its run's clock: its quote's and
@@ -306,8 +313,17 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
         let session = client
             .session(call.env, call.cwd)
             .map_err(|reason| unknown(call.step_id, &pending, reason))?;
-        return recover(call, &route, &session, &store, &custody, &key, &pending);
+        return recover(call, &session, &store, &custody, &key, &pending);
     }
+
+    // A purchase in flight goes to the route its attempt recorded; a new one
+    // to the route its seller's skill names.
+    let Some(route) = call.paid.route() else {
+        return Ok(refused(
+            "purchase_invalid",
+            format!("paid skill {} is not publisher/name", call.paid.skill_id),
+        ));
+    };
 
     let session = match client.session(call.env, call.cwd) {
         Ok(session) => session,
@@ -444,11 +460,16 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
     let spend = spend_cover
         .as_ref()
         .map(|_| (call.run_id.to_owned(), purchase_key.clone()));
+    let request = SentRequest {
+        route,
+        body: purchase_body(call, &method.paid, quote.purchase.purchase_id.as_str())?,
+    };
     let decided = PurchaseEvent::Decided {
         idempotency_key: purchase_key.clone(),
         purchase: Box::new(Commitments::of(&quote.purchase)),
         method: method.paid.clone(),
         spend: spend.clone(),
+        request: Some(request.clone()),
     };
     let approval = ApprovalRecord::new(response.by.clone(), request_digest.clone(), at.clone());
     custody
@@ -484,10 +505,10 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
         recovering: false,
         idempotency_key: purchase_key,
         purchase: Commitments::of(&quote.purchase),
-        method: method.paid.clone(),
         spend,
+        request,
     };
-    send(call, &route, &session, &store, &custody, &key, &sent)
+    send(call, &session, &store, &custody, &key, &sent)
 }
 
 /// What an attempt sends, and what it reserved.
@@ -495,15 +516,40 @@ struct Sent {
     recovering: bool,
     idempotency_key: String,
     purchase: Commitments,
-    method: Paid,
     spend: Option<(String, String)>,
+    request: SentRequest,
 }
 
-/// Continue an attempt an earlier pass left unsettled: read back the
-/// purchase it bought, or send it again under its key.
+/// The exact body a purchase of `call`, paid by `method`, sends for the
+/// quoted purchase `purchase_id`.
+fn purchase_body(
+    call: &PurchaseCall<'_>,
+    method: &Paid,
+    purchase_id: &str,
+) -> Result<String, RuntimeError> {
+    let mut account_payment = serde_json::to_value(method)
+        .map_err(|error| RuntimeError::json("writing the purchase", error))?;
+    if let Some(object) = account_payment.as_object_mut() {
+        object.insert("purchase_id".to_owned(), serde_json::json!(purchase_id));
+    }
+    let mut body = serde_json::json!({
+        "method": call.paid.method,
+        "inputs": call.inputs,
+        "account_payment": account_payment,
+    });
+    if let (Some(version), Some(object)) = (&call.paid.version, body.as_object_mut()) {
+        object.insert("version".to_owned(), serde_json::json!(version));
+    }
+    Ok(body.to_string())
+}
+
+/// Continue an attempt an earlier pass left unsettled, as it was decided:
+/// read back the purchase it bought; read it first where its answer wasn't
+/// recorded, and follow it when it paid or started; only an unpaid,
+/// unstarted purchase is sent again, under its key, with the body its
+/// attempt recorded.
 fn recover(
     call: &PurchaseCall<'_>,
-    route: &str,
     session: &HostedSession,
     store: &Arc<KernelStore>,
     custody: &EffectCustody,
@@ -521,15 +567,25 @@ fn recover(
             PurchaseEvent::Decided {
                 idempotency_key,
                 purchase,
-                method,
                 spend,
+                request,
+                ..
             } if idempotency_key == pending.idempotency_key => {
+                // A purchase decided by a runx that kept no request can't be
+                // sent again as it was decided.
+                let request = request.ok_or_else(|| {
+                    unknown(
+                        call.step_id,
+                        pending,
+                        "the runx that decided the purchase kept no request to send it again with; read it at runx before resuming".to_owned(),
+                    )
+                })?;
                 sent = Some(Sent {
                     recovering: true,
                     idempotency_key,
                     purchase: *purchase,
-                    method,
                     spend,
+                    request,
                 });
             }
             PurchaseEvent::Answered { idempotency_key }
@@ -548,44 +604,35 @@ fn recover(
         ));
     };
     if answered {
-        follow(call, session, custody, &sent)
-    } else {
-        send(call, route, session, store, custody, key, &sent)
+        return follow(call, session, custody, &sent);
     }
+    // Its answer may have been lost: what runx holds of the purchase says
+    // whether it paid or started, and only one that did neither goes again.
+    let reading = read_sent(call, session, custody, &sent)?;
+    if reading.purchase.payment_state != PurchasePaymentState::Unpaid
+        || reading.purchase.execution_state != PurchaseExecutionState::Unstarted
+    {
+        return settle_or_follow(call, session, custody, reading, &sent);
+    }
+    send(call, session, store, custody, key, &sent)
 }
 
-/// Send the purchase under its key: runx pays it from the chosen method
-/// against the quote, and runs the seller.
+/// Send the purchase under its key, with the route and body its attempt
+/// recorded: runx pays it from the chosen method against the quote, and runs
+/// the seller.
 fn send(
     call: &PurchaseCall<'_>,
-    route: &str,
     session: &HostedSession,
     store: &Arc<KernelStore>,
     custody: &EffectCustody,
     key: &str,
     sent: &Sent,
 ) -> Result<Bought, RuntimeError> {
-    let mut account_payment = serde_json::to_value(&sent.method)
-        .map_err(|error| RuntimeError::json("writing the purchase", error))?;
-    if let Some(object) = account_payment.as_object_mut() {
-        object.insert(
-            "purchase_id".to_owned(),
-            serde_json::json!(sent.purchase.purchase_id),
-        );
-    }
-    let mut body = serde_json::json!({
-        "method": call.paid.method,
-        "inputs": call.inputs,
-        "account_payment": account_payment,
-    });
-    if let (Some(version), Some(object)) = (&call.paid.version, body.as_object_mut()) {
-        object.insert("version".to_owned(), serde_json::json!(version));
-    }
     let hold = |reason: String| held(call, custody, sent, reason);
     let response = match session.exchange(
         HttpMethod::Post,
-        route,
-        Some(body.to_string()),
+        &sent.request.route,
+        Some(sent.request.body.clone()),
         Some(&sent.idempotency_key),
         "application/json",
     ) {
