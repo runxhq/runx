@@ -11,7 +11,7 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use runx_contracts::connector::{ConnectorBinding, OperationAccess, OperationName};
+use runx_contracts::connector::{ConnectorBinding, OperationName};
 use runx_contracts::javascript_worker::{ScriptContext, ScriptInputReference};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
@@ -2824,7 +2824,7 @@ where
         context: &[ScriptContext],
     ) -> Result<CallStep, String> {
         let step_id = call_step_id(self.scope.step_id, index);
-        let mut inputs = input.clone();
+        let mut inputs = std::borrow::Cow::Borrowed(input);
         let mut act = None;
         let mut script = None;
         let kind = match target {
@@ -2846,7 +2846,7 @@ where
                     self.loaded_binding(requirement.as_str())
                         .map_err(|error| error.to_string())?,
                 )?;
-                inputs = arguments;
+                inputs = std::borrow::Cow::Owned(arguments);
                 // A claim is the package's own store append, so it's a
                 // script's, made only where the step's calls list the append.
                 if inputs.contains_key("claim") {
@@ -2869,14 +2869,13 @@ where
                 // written by its package's deterministic steps, a script's
                 // calls among them, since a script is the package's own code.
                 // Admission still holds a write to the package's own streams.
-                if self.turn.is_some()
-                    && let Some(write) = crate::kernel::operation::operation_write(
-                        &target,
-                        &inputs,
-                        &self.scope.runtime.options.env,
-                        self.scope.workflow_dir,
-                    )
-                    .filter(|write| write.store)
+                if let Some(write) = crate::kernel::operation::operation_write(
+                    &target,
+                    &inputs,
+                    &self.scope.runtime.options.env,
+                    self.scope.workflow_dir,
+                )?
+                .filter(|write| self.turn.is_some() && write.store)
                 {
                     return Err(format!(
                         "{}/{} writes to store, and a turn's own call never does: writes to store go through a package's deterministic step",
@@ -2888,6 +2887,7 @@ where
             CallTarget::Skill { skill, method, .. } => {
                 // `act` is never a skill input: it is why the skill is run.
                 act = inputs
+                    .to_mut()
                     .remove("act")
                     .map(|value| CallAct::parse(&value))
                     .transpose()?;
@@ -2918,10 +2918,10 @@ where
                     .turn
                     .clone()
                     .ok_or("a script call is a turn's, and this ledger has no turn")?;
-                inputs = match from {
+                inputs = std::borrow::Cow::Owned(match from {
                     Some(value) => bind_script_inputs(&turn, &step_id, &value)?,
                     None => literal,
-                };
+                });
                 script = Some(TurnScript {
                     source,
                     turn,
@@ -2983,7 +2983,7 @@ where
             outputs: None,
             // An agent's call carries values, never workflow bindings. An
             // operation call's act is one of its fields.
-            inputs,
+            inputs: inputs.into_owned(),
             output_bindings: Vec::new(),
             bindings: Vec::new(),
             act: None,
@@ -3875,9 +3875,7 @@ pub(super) fn operation_descriptor(
 ) -> Result<TurnTool, RuntimeError> {
     let describing =
         |message: String| RuntimeError::effect_state("describing an operation", message);
-    let writes = described
-        .iter()
-        .any(|(_, operation)| operation.access() == OperationAccess::Mutate);
+    let needs_key = described.iter().any(|(_, op)| op.requires_request_key());
     let amount = described
         .iter()
         .any(|(_, operation)| operation.amount.requires_amount());
@@ -3893,7 +3891,7 @@ pub(super) fn operation_descriptor(
     };
     let mut properties = vec![("input", input)];
     let mut required = vec!["input"];
-    if writes {
+    if needs_key {
         properties.push(("idempotency_key", string_schema()));
         required.push("idempotency_key");
     }
@@ -3945,9 +3943,9 @@ pub(super) fn operation_descriptor(
         .map(|(id, operation)| format!("{id}/{}: {}", allowed.operation, operation.description))
         .collect::<Vec<_>>()
         .join("; ");
-    let description = if writes {
+    let description = if needs_key {
         format!(
-            "{description} A write: name it with an idempotency_key you reuse when retrying it."
+            "{description} Put idempotency_key beside input at the top level. Reuse the key when retrying."
         )
     } else {
         description

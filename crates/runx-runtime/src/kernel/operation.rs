@@ -325,24 +325,32 @@ pub(crate) fn operation_write(
     inputs: &JsonObject,
     env: &BTreeMap<String, String>,
     workflow_dir: &Path,
-) -> Option<OperationWrite> {
-    let declared = Declared::of(target, inputs, env, workflow_dir)?;
-    let operation = declared.operation()?;
-    (operation.access() == OperationAccess::Mutate).then(|| OperationWrite {
-        connector: declared.connector.name.as_str().to_owned(),
-        operation: declared.name.as_str().to_owned(),
-        approved: declared.call.approval.is_some()
-            || operation.approval == runx_contracts::connector::ApprovalFloor::Required,
-        store: matches!(operation.implementation, Some(Implementation::Store(_))),
-        persons_words: admission::is_private(&declared.connector)
-            && declared.name.as_str() == "events.append"
-            && declared
-                .call
-                .inputs
-                .get("stream")
-                .and_then(JsonValue::as_str)
-                .is_some_and(|stream| stream.starts_with(PERSONS_WORDS)),
-    })
+) -> Result<Option<OperationWrite>, String> {
+    let call = OperationCall::decode(inputs)?;
+    let Some(declared) = Declared::resolve(target, call, env, workflow_dir) else {
+        return Ok(None);
+    };
+    let Some(operation) = declared.operation() else {
+        return Ok(None);
+    };
+    declared.call.request_key(operation)?;
+    Ok(
+        (operation.access() == OperationAccess::Mutate).then(|| OperationWrite {
+            connector: declared.connector.name.as_str().to_owned(),
+            operation: declared.name.as_str().to_owned(),
+            approved: declared.call.approval.is_some()
+                || operation.approval == runx_contracts::connector::ApprovalFloor::Required,
+            store: matches!(operation.implementation, Some(Implementation::Store(_))),
+            persons_words: admission::is_private(&declared.connector)
+                && declared.name.as_str() == "events.append"
+                && declared
+                    .call
+                    .inputs
+                    .get("stream")
+                    .and_then(JsonValue::as_str)
+                    .is_some_and(|stream| stream.starts_with(PERSONS_WORDS)),
+        }),
+    )
 }
 
 /// Whether the operation step `target` with `inputs` only reads: its
@@ -431,7 +439,20 @@ impl Declared {
         env: &BTreeMap<String, String>,
         workflow_dir: &Path,
     ) -> Option<Self> {
-        let call = OperationCall::decode(inputs).ok()?;
+        Self::resolve(
+            target,
+            OperationCall::decode(inputs).ok()?,
+            env,
+            workflow_dir,
+        )
+    }
+
+    fn resolve(
+        target: &runx_parser::OperationStepTarget,
+        call: OperationCall,
+        env: &BTreeMap<String, String>,
+        workflow_dir: &Path,
+    ) -> Option<Self> {
         let scope = ConnectorScope::of_operation(
             target,
             workflow_dir,

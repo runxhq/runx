@@ -365,6 +365,18 @@ host:
       calls:
         - tool: fixture_chat__channel_post
           input:
+            input: {{channel_locator: chat://T123/C456, text: Deploy finished., idempotency_key: post-1}}
+          expect:
+            subset:
+              outcome: {{status: refused, reason: "put idempotency_key at the top level of the call, alongside its arguments"}}
+        - tool: fixture_chat__channel_post
+          input:
+            input: {{channel_locator: chat://T123/C456, text: Deploy finished.}}
+          expect:
+            subset:
+              outcome: {{status: refused, reason: "a mutation needs an idempotency_key at the top level of the call"}}
+        - tool: fixture_chat__channel_post
+          input:
             input: {{channel_locator: chat://T123/C456, text: Deploy finished.}}
             idempotency_key: post-1
             act: {{form: reply, purpose: Tell the channel, reason: In the agent's own words.}}
@@ -373,7 +385,7 @@ host:
               outcome: {{status: completed}}
       output: {{answer: posted}}
   approvals:
-    turn/0: true
+    turn/2: true
 providers:
   hosted:
     principal_id: operator-fixture
@@ -403,7 +415,7 @@ expect:
         .steps
         .iter()
         .flat_map(|step| step.nested_receipts.iter())
-        .find(|receipt| receipt.subject.reference.uri.as_str().ends_with("#turn/0"))
+        .find(|receipt| receipt.subject.reference.uri.as_str().ends_with("#turn/2"))
         .expect("the call's own receipt");
     let act = &call.acts[0];
     assert_eq!(act.form, ActForm::Reply);

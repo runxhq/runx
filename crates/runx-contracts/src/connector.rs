@@ -718,6 +718,13 @@ pub struct ConnectorOperation {
 }
 
 impl ConnectorOperation {
+    /// The caller supplies a stable request key when the operation changes
+    /// state or the provider uses a key to deduplicate a read.
+    pub fn requires_request_key(&self) -> bool {
+        self.access() == OperationAccess::Mutate
+            || self.guarantees.provider_idempotency == ProviderIdempotency::Enforced
+    }
+
     /// The connector declares metered usage without a monetary quote.
     #[must_use]
     pub fn is_unpriced_metered(&self) -> bool {

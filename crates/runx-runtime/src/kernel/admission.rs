@@ -2483,26 +2483,10 @@ fn call_shape(
     if target.trim().is_empty() || target.len() > 512 || target.chars().any(char::is_control) {
         return Err("the rendered target must be a safe non-empty value".to_owned());
     }
-    let request_key = call.idempotency_key.as_deref();
-    let request_key = match access {
-        OperationAccess::Mutate => Some(
-            request_key
-                .ok_or("a mutation needs an idempotency_key")?
-                .to_owned(),
-        ),
-        OperationAccess::Read => {
-            if call.approval.is_some() && !operation.is_metered() {
-                return Err("a read takes approval only for a declared provider charge".to_owned());
-            }
-            if operation.guarantees.provider_idempotency
-                == runx_contracts::connector::ProviderIdempotency::Enforced
-                && request_key.is_none()
-            {
-                return Err("a provider-deduplicated read needs an idempotency_key".to_owned());
-            }
-            request_key.map(str::to_owned)
-        }
-    };
+    if access == OperationAccess::Read && call.approval.is_some() && !operation.is_metered() {
+        return Err("a read takes approval only for a declared provider charge".to_owned());
+    }
+    let request_key = call.request_key(operation)?.map(str::to_owned);
     let expected_amount = operation.amount.resolve(&arguments)?;
     match (&expected_amount, &call.amount) {
         (None, Some(_)) => return Err("the operation takes no amount".to_owned()),

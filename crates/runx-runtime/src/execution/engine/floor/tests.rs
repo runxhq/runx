@@ -262,7 +262,7 @@ impl Plugin {
         requirement: &str,
         operation: &str,
         extra: serde_json::Value,
-    ) -> Result<Option<OperationWrite>, serde_json::Error> {
+    ) -> Result<Option<OperationWrite>, Box<dyn std::error::Error>> {
         let name = runx_contracts::connector::OperationName::new(operation.to_owned());
         let target = runx_parser::OperationStepTarget {
             requirement: requirement.to_owned(),
@@ -286,7 +286,7 @@ impl Plugin {
             &serde_json::from_value(call)?,
             &self.env,
             &self.root.path().join("skill"),
-        ))
+        )?)
     }
 }
 
@@ -341,21 +341,22 @@ fn a_write_is_named_with_whether_it_carries_its_own_approval_or_writes_store()
 fn only_an_append_to_a_said_stream_on_private_keeps_the_persons_words()
 -> Result<(), Box<dyn std::error::Error>> {
     let plugin = Plugin::new()?;
-    let append = |connector: &str, stream: &str| -> Result<Option<bool>, serde_json::Error> {
-        Ok(plugin
-            .write(
-                connector,
-                "events.append",
-                serde_json::json!({"inputs": {
-                    "stream": stream,
-                    "key": "words",
-                    "expected_version": 0,
-                    "type": "words.kept",
-                    "data": {},
-                }}),
-            )?
-            .map(|write| write.persons_words))
-    };
+    let append =
+        |connector: &str, stream: &str| -> Result<Option<bool>, Box<dyn std::error::Error>> {
+            Ok(plugin
+                .write(
+                    connector,
+                    "events.append",
+                    serde_json::json!({"inputs": {
+                        "stream": stream,
+                        "key": "words",
+                        "expected_version": 0,
+                        "type": "words.kept",
+                        "data": {},
+                    }}),
+                )?
+                .map(|write| write.persons_words))
+        };
     assert_eq!(append("private", "said:personal")?, Some(true));
     assert_eq!(append("private", "said:brand:ws_1:acme")?, Some(true));
     // An observation, and a stream that only starts like the person's words.

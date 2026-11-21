@@ -110,7 +110,7 @@ pub(crate) fn leaves(
                 env,
                 workflow_dir,
             )
-            .is_some_and(|write| write.store) =>
+            .is_ok_and(|write| write.is_some_and(|write| write.store)) =>
         {
             Leaves::OwnState
         }

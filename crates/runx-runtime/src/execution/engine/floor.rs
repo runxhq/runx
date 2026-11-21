@@ -267,7 +267,9 @@ fn change<A>(
         inputs,
         &runtime.options.env,
         workflow_dir,
-    ) else {
+    )
+    .map_err(|reason| RuntimeError::step_failed(&step.id, reason))?
+    else {
         return Ok(None);
     };
     if write.persons_words || (effects == Effects::Ask && (write.approved || write.store)) {

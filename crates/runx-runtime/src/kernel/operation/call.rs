@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use runx_contracts::connector::OperationName;
+use runx_contracts::connector::{ConnectorOperation, OperationAccess, OperationName};
 use runx_contracts::{CallAct, JsonObject, OperationAmount};
 use serde::Deserialize;
 
@@ -158,10 +158,27 @@ impl OperationCall {
         }
         if call.inputs.contains_key("idempotency_key") {
             return Err(
-                "inputs must not carry idempotency_key; runx derives the provider key".to_owned(),
+                "put idempotency_key at the top level of the call, alongside its arguments"
+                    .to_owned(),
             );
         }
         Ok(call)
+    }
+
+    pub(crate) fn request_key(
+        &self,
+        operation: &ConnectorOperation,
+    ) -> Result<Option<&str>, String> {
+        if self.idempotency_key.is_none() && operation.requires_request_key() {
+            let kind = match operation.access() {
+                OperationAccess::Mutate => "a mutation",
+                OperationAccess::Read => "a provider-deduplicated read",
+            };
+            return Err(format!(
+                "{kind} needs an idempotency_key at the top level of the call"
+            ));
+        }
+        Ok(self.idempotency_key.as_deref())
     }
 
     pub(crate) fn shape(&self) -> Result<ResultShape, String> {
