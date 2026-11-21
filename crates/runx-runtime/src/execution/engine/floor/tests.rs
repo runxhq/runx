@@ -413,7 +413,8 @@ fn runxs_own_effects_read_as_the_change_and_the_command_they_are()
 /// key, when they gave it, and who they are, never only that "a person"
 /// approved.
 #[test]
-fn a_persons_approval_seals_the_gate_it_answered_when_and_who() {
+fn a_persons_approval_seals_the_gate_it_answered_when_and_who()
+-> Result<(), Box<dyn std::error::Error>> {
     let admitted = Admitted::Person(crate::kernel::custody::ApprovalRecord::new(
         runx_contracts::Actor::Person {
             id: "person_kam".into(),
@@ -423,7 +424,7 @@ fn a_persons_approval_seals_the_gate_it_answered_when_and_who() {
         "sha256:gate".to_owned(),
         "2026-11-21T07:05:16Z".to_owned(),
     ));
-    let references = admitted.reference().unwrap();
+    let references = admitted.reference()?;
     assert_eq!(references.len(), 2, "{references:?}");
     assert_eq!(references[0].reference_type, ReferenceType::Verification);
     assert_eq!(references[0].uri.as_str(), "runx:approval:sha256:gate");
@@ -437,4 +438,5 @@ fn a_persons_approval_seals_the_gate_it_answered_when_and_who() {
         "{:?}",
         references[1]
     );
+    Ok(())
 }
