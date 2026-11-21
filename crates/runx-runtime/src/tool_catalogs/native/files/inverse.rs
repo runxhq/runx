@@ -255,33 +255,26 @@ fn recorded_edits(
         })?;
         let RunCallOutcome::Completed {
             succeeded: true,
+            output,
             outputs,
             ..
         } = &recorded.outcome
         else {
             return Err(refused(format!("call {call_id} did not complete")));
         };
-        let artifact = outputs
-            .iter()
-            .find(|output| output.output.as_str() == packet)
-            .ok_or_else(|| refused(format!("call {call_id} recorded no {packet}")))?;
-        let output = match crate::services::read_json_artifact(&artifacts, &artifact.artifact)
-            .map_err(|message| refused(format!("call {call_id}: {message}")))?
-        {
-            JsonValue::Object(object) => match object.get("data") {
-                Some(JsonValue::Object(data)) => data.clone(),
-                _ => object,
-            },
-            _ => return Err(refused(format!("call {call_id} recorded no object"))),
-        };
-        match output.get("journal") {
-            Some(JsonValue::Number(runx_contracts::JsonNumber::U64(bundle))) => Some(*bundle),
-            Some(JsonValue::Number(runx_contracts::JsonNumber::I64(bundle))) => {
-                u64::try_from(*bundle).ok()
+        let bundle = match output.get(packet) {
+            Some(value) => journal_of(value),
+            None => {
+                let artifact = outputs
+                    .iter()
+                    .find(|part| part.output.as_str() == packet)
+                    .ok_or_else(|| refused(format!("call {call_id} recorded no {packet}")))?;
+                let value = crate::services::read_json_artifact(&artifacts, &artifact.artifact)
+                    .map_err(|message| refused(format!("call {call_id}: {message}")))?;
+                journal_of(&value)
             }
-            _ => None,
-        }
-        .ok_or_else(|| refused(format!("call {call_id} journaled no change")))
+        };
+        bundle.ok_or_else(|| refused(format!("call {call_id} journaled no change")))
     };
     // Every run of a tree journals its changes under its root's key, the
     // run id each inherits, so a change is its journal's bundle there.
@@ -355,24 +348,20 @@ fn journals(output: &JsonValue) -> Vec<u64> {
     let JsonValue::Object(fields) = output else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for value in fields.values() {
-        let JsonValue::Object(packet) = value else {
-            continue;
-        };
-        let data = match packet.get("data") {
-            Some(JsonValue::Object(data)) => data,
-            _ => packet,
-        };
-        match data.get("journal") {
-            Some(JsonValue::Number(runx_contracts::JsonNumber::U64(bundle))) => found.push(*bundle),
-            Some(JsonValue::Number(runx_contracts::JsonNumber::I64(bundle))) => {
-                found.extend(u64::try_from(*bundle).ok());
-            }
-            _ => {}
-        }
+    fields.values().filter_map(journal_of).collect()
+}
+
+fn journal_of(value: &JsonValue) -> Option<u64> {
+    let packet = value.as_object()?;
+    let fields = packet
+        .get("data")
+        .and_then(JsonValue::as_object)
+        .unwrap_or(packet);
+    match fields.get("journal")? {
+        JsonValue::Number(runx_contracts::JsonNumber::U64(bundle)) => Some(*bundle),
+        JsonValue::Number(runx_contracts::JsonNumber::I64(bundle)) => u64::try_from(*bundle).ok(),
+        _ => None,
     }
-    found
 }
 
 /// One call as the run recorded it, by its latest outcome.

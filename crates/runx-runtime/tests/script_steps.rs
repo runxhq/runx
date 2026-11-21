@@ -266,6 +266,28 @@ fn a_script_calls_a_tool_and_a_skill_and_replays_its_record_to_seal() -> TestRes
         call_events(temp.path(), &run_id)?,
         [(0, "executing"), (0, "completed"), (1, "child")]
     );
+    let before = runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
+    let (inline, artifacts) = before
+        .events
+        .iter()
+        .find_map(|record| match &record.event {
+            RunEventFact::Call {
+                index: 0, outcome, ..
+            } => match outcome.as_ref() {
+                RunCallOutcome::Completed {
+                    output, outputs, ..
+                } => Some((output, outputs)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .ok_or("missing completed digest call")?;
+    assert!(artifacts.is_empty());
+    let inline = serde_json::to_value(inline)?;
+    assert_eq!(
+        inline["digest_result"]["data"]["digest"],
+        runx_contracts::sha256_prefixed(b"hello")
+    );
 
     let sealed = resume(
         temp.path(),

@@ -2539,8 +2539,8 @@ where
         self.result(&made, &outcome_now, &outputs)
     }
 
-    /// Record a call's latest word on its index. A completed call's output
-    /// is persisted first, as project artifacts its event names.
+    /// Record a call's latest word on its index. Persist any output artifacts
+    /// before the record that names them.
     fn record(
         &mut self,
         made: &Made,
@@ -2675,13 +2675,10 @@ where
         Ok(outputs)
     }
 
-    /// The fields of a completed call's output that are project artifacts of
-    /// its run, one each: a packet output, holding the packet's data, and a
-    /// field a script takes by reference, past its inline bound. Each is
-    /// content-addressed and durable before the call's record names it, and
-    /// the record holds its reference, never a second copy. Every other field
-    /// is the record's alone. Each carries the call step's labels: everything
-    /// it was given or read, and what it made.
+    /// Export a turn's packet outputs and fields a script takes by reference.
+    /// A script's inline fields are already persisted in its call record.
+    /// The exported artifacts are durable before the record names them and
+    /// carry the call step's labels.
     fn output_artifacts(
         &self,
         made: &Made,
@@ -2709,13 +2706,11 @@ where
         };
         let mut outputs = Vec::new();
         for (name, value) in &run.contract {
-            let held = if run.artifact_outputs.contains(name) {
-                run.output(name).unwrap_or(value)
-            } else if past_inline_bound(value, inline_bound)? {
-                value
-            } else {
+            let packet = run.artifact_outputs.contains(name);
+            let held = run.output(name).unwrap_or(value);
+            if !(packet && inline_bound.is_none()) && !past_inline_bound(held, inline_bound)? {
                 continue;
-            };
+            }
             let output = NonEmptyString::new(name.clone()).ok_or_else(|| {
                 RuntimeError::effect_state(
                     "persisting a call's output",

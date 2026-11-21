@@ -341,8 +341,8 @@ pub enum RunCallOutcome {
         /// `outputs` names.
         #[serde(default, skip_serializing_if = "JsonObject::is_empty")]
         output: JsonObject,
-        /// The call's output a project artifact of its run holds, one each:
-        /// each packet output, and a script's field past its inline bound.
+        /// The call's output held by project artifacts: a turn's packet
+        /// outputs and a script's fields past its inline bound.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outputs: Vec<RunCallOutput>,
         /// Why a call that ran did not succeed.

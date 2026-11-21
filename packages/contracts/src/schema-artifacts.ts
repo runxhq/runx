@@ -11059,7 +11059,7 @@ export const runxSchemaArtifacts = {
                 "type": "object"
               },
               "outputs": {
-                "description": "The call's output a project artifact of its run holds, one each: each packet output, and a script's field past its inline bound.",
+                "description": "The call's output held by project artifacts: a turn's packet outputs and a script's fields past its inline bound.",
                 "items": {
                   "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCallOutput"
                 },
