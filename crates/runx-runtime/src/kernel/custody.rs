@@ -805,6 +805,8 @@ impl Settlement {
 /// under the caller's key. None for a call without a key, which names no act.
 pub(crate) fn act(intent: &OperationIntent) -> Option<String> {
     let request_key = intent.request_key_digest.as_ref()?;
+    #[cfg(feature = "crash-points")]
+    let request_key = crate::crash::act_key(request_key.as_str());
     Some(sha256_prefixed(
         format!(
             "act\0{}\0{}\0{}\0{}\0{request_key}",

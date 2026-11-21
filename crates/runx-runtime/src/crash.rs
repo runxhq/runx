@@ -6,8 +6,9 @@
 //! `RUNX_CRASH_AT=<boundary>@<call>` chooses the one point that aborts, where
 //! `<call>` is a call's address in its run, such as `prepare/1`, or a fixed
 //! step's, such as `read`. The points inside an act, `after_attempt`,
-//! `before_acknowledgement` and `after_acknowledgement`, name the operation
-//! step as it runs, such as `post` or a write's own claim, `post.claim`.
+//! `before_acknowledgement`, `after_acknowledgement` and `after_rejection`,
+//! name the operation step as it runs, such as `post` or a write's own claim,
+//! `post.claim`.
 //!
 //! A power cut is a kill that also loses what no sync made durable. With
 //! `RUNX_POWER_LOSS_IMAGE` naming a directory, each sync keeps there what a
@@ -60,6 +61,23 @@ impl Drop for Acting {
 pub(crate) fn at_act(boundary: &str) {
     if let Some(step) = ACTING.with(|acting| acting.borrow().last().cloned()) {
         at(boundary, &step);
+    }
+}
+
+/// The environment variable a test sets to simulate another build's act
+/// keys: this build keys each act otherwise, as a later build that derives
+/// the key differently would, so a stored run's link names an act this build
+/// keys otherwise. It's no setting: this module is compiled only with
+/// crash points, which no build that ships has
+/// (`only_a_test_build_has_crash_points`), so a release build never reads it.
+const ANOTHER_BUILDS_ACT_KEY: &str = "RUNX_SIMULATE_ANOTHER_BUILDS_ACT_KEY";
+
+/// The request key an act's key is derived from, salted with what
+/// `RUNX_SIMULATE_ANOTHER_BUILDS_ACT_KEY` names, when it names something.
+pub(crate) fn act_key(request_key: &str) -> String {
+    match std::env::var(ANOTHER_BUILDS_ACT_KEY) {
+        Ok(salt) => format!("{request_key}\0{salt}"),
+        Err(_) => request_key.to_owned(),
     }
 }
 

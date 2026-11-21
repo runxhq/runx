@@ -1718,6 +1718,9 @@ pub(crate) fn execute(
                     .map_err(|error| {
                         RuntimeError::effect_state("recording the rejection", error.to_string())
                     })?;
+                // Custody holds the provider's refusal, and the run doesn't yet.
+                #[cfg(feature = "crash-points")]
+                crate::crash::at("after_rejection", step_id);
                 if context.call.confirms.is_some() {
                     return Err(read_failure(context, step_id, reason));
                 }
