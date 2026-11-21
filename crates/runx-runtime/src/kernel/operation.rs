@@ -326,6 +326,30 @@ pub(crate) fn operation_write(
     env: &BTreeMap<String, String>,
     workflow_dir: &Path,
 ) -> Result<Option<OperationWrite>, String> {
+    Ok(declared_call(target, inputs, env, workflow_dir)?.and_then(|call| call.write))
+}
+
+/// A call of an operation step, as its declared operation reads it.
+pub(crate) struct DeclaredCall {
+    /// What it writes, when its operation writes.
+    pub(crate) write: Option<OperationWrite>,
+    /// Why it can't go, when its operation needs a key, a write's or a read
+    /// its provider deduplicates, and the call names none. Its caller says
+    /// so after its own refusals, which no key would answer, and before
+    /// anything is claimed.
+    pub(crate) unkeyed: Option<String>,
+}
+
+/// The call the operation step `target` makes with `inputs`, as its
+/// declared operation reads it, or none when it names no operation its
+/// requirement resolves to: admission refuses that, with its own reason. A
+/// call whose shape can't be read is refused here.
+pub(crate) fn declared_call(
+    target: &runx_parser::OperationStepTarget,
+    inputs: &JsonObject,
+    env: &BTreeMap<String, String>,
+    workflow_dir: &Path,
+) -> Result<Option<DeclaredCall>, String> {
     let call = OperationCall::decode(inputs)?;
     let Some(declared) = Declared::resolve(target, call, env, workflow_dir) else {
         return Ok(None);
@@ -333,9 +357,9 @@ pub(crate) fn operation_write(
     let Some(operation) = declared.operation() else {
         return Ok(None);
     };
-    declared.call.request_key(operation)?;
-    Ok(
-        (operation.access() == OperationAccess::Mutate).then(|| OperationWrite {
+    Ok(Some(DeclaredCall {
+        unkeyed: declared.call.request_key(operation).err(),
+        write: (operation.access() == OperationAccess::Mutate).then(|| OperationWrite {
             connector: declared.connector.name.as_str().to_owned(),
             operation: declared.name.as_str().to_owned(),
             approved: declared.call.approval.is_some()
@@ -350,7 +374,7 @@ pub(crate) fn operation_write(
                     .and_then(JsonValue::as_str)
                     .is_some_and(|stream| stream.starts_with(PERSONS_WORDS)),
         }),
-    )
+    }))
 }
 
 /// Whether the operation step `target` with `inputs` only reads: its

@@ -2890,18 +2890,26 @@ where
                 // written by its package's deterministic steps, a script's
                 // calls among them, since a script is the package's own code.
                 // Admission still holds a write to the package's own streams.
-                if let Some(write) = crate::kernel::operation::operation_write(
+                // That's said first, since no key the model adds answers it;
+                // a call that names no key it needs is refused after.
+                let declared = crate::kernel::operation::declared_call(
                     &target,
                     &inputs,
                     &self.scope.runtime.options.env,
                     self.scope.workflow_dir,
-                )?
-                .filter(|write| self.turn.is_some() && write.store)
+                )?;
+                if let Some(write) = declared
+                    .as_ref()
+                    .and_then(|call| call.write.as_ref())
+                    .filter(|write| self.turn.is_some() && write.store)
                 {
                     return Err(format!(
                         "{}/{} writes to store, and a turn's own call never does: writes to store go through a package's deterministic step",
                         write.connector, write.operation
                     ));
+                }
+                if let Some(reason) = declared.and_then(|call| call.unkeyed) {
+                    return Err(reason);
                 }
                 StepKind::Operation(target)
             }

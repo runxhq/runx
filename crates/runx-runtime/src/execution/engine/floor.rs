@@ -262,14 +262,18 @@ fn change<A>(
     let StepKind::Operation(target) = &step.kind else {
         return Ok(local_effect(runtime, workflow_dir, step, inputs)?.map(Change::Local));
     };
-    let Some(write) = crate::kernel::operation::operation_write(
-        target,
-        inputs,
-        &runtime.options.env,
-        workflow_dir,
-    )
-    .map_err(|reason| RuntimeError::step_failed(&step.id, reason))?
+    let refused = |reason| RuntimeError::step_failed(&step.id, reason);
+    let Some(call) =
+        crate::kernel::operation::declared_call(target, inputs, &runtime.options.env, workflow_dir)
+            .map_err(refused)?
     else {
+        return Ok(None);
+    };
+    // A call that can't go is refused before anyone is asked about it.
+    if let Some(reason) = call.unkeyed {
+        return Err(refused(reason));
+    }
+    let Some(write) = call.write else {
         return Ok(None);
     };
     if write.persons_words || (effects == Effects::Ask && (write.approved || write.store)) {
