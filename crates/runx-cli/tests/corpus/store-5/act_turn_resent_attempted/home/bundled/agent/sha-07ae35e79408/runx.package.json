@@ -1,0 +1,12 @@
+{
+  "schema": "runx.registry.package_bundle.v1",
+  "dependencies": [],
+  "connectors": [
+    {
+      "from": ".",
+      "connector": "exa",
+      "manifest_digest": "sha256:7ebdf0cae908acd04e7f080b81ecf1bd394e7989d6caf3f4ba8041f970bf552e",
+      "connector_digest": "sha256:94b9694674943d3f7f8c72abf0917ac2918c982e8f95323641cb6d5f0cdcecb8"
+    }
+  ]
+}

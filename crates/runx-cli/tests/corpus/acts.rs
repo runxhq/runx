@@ -27,6 +27,8 @@ enum Kind {
     /// The append a script call's write makes to its package's own store,
     /// claiming the record its decision was made on, before the write.
     OwnAppend,
+    /// A call an attached turn makes, its host driving it over `runx mcp`.
+    TurnCall,
 }
 
 /// How the provider takes an act sent again.
@@ -87,6 +89,7 @@ fn acts() -> Vec<Act> {
         (Kind::Step, both),
         (Kind::ScriptCall, both),
         (Kind::OwnAppend, &[Provider::FoundByKey][..]),
+        (Kind::TurnCall, both),
     ] {
         for &provider in providers {
             for moment in [
@@ -121,6 +124,7 @@ impl Act {
             Kind::Step => "step",
             Kind::ScriptCall => "call",
             Kind::OwnAppend => "append",
+            Kind::TurnCall => "turn",
         };
         let provider = match self.provider {
             Provider::FoundByKey => "found",
@@ -149,6 +153,7 @@ impl Act {
             Kind::Step => "poster",
             Kind::ScriptCall => "scripter",
             Kind::OwnAppend => "claimer",
+            Kind::TurnCall => return "agent#write".to_owned(),
         };
         let method = match self.provider {
             Provider::FoundByKey => "post",
@@ -165,6 +170,15 @@ impl Act {
             (Kind::Step, Provider::ResentUnderKey, _) => "send",
             (Kind::ScriptCall, ..) | (Kind::OwnAppend, _, Moment::Claimed) => "write/0",
             (Kind::OwnAppend, ..) => "write/0.claim",
+            (Kind::TurnCall, ..) => "write/1",
+        }
+    }
+
+    /// The tool an attached turn calls the act with.
+    fn tool(&self) -> &'static str {
+        match self.provider {
+            Provider::FoundByKey => "fixture_ledger__entry_post",
+            Provider::ResentUnderKey => "fixture_ledger__entry_send",
         }
     }
 
@@ -335,12 +349,27 @@ fn take() -> TestResult {
 fn taken(act: &Act, root: &Path) -> TestResult {
     workspace(root)?;
     keyed_home(root)?;
-    crate::crash_points::crashed(
-        &ledger_runx(root)
-            .args(start(act))
-            .env("RUNX_CRASH_AT", act.crash())
-            .output()?,
-    );
+    match act.kind {
+        Kind::TurnCall => {
+            turn_started(act, root)?;
+            // The server answered its host's greeting, and stopped before it
+            // answered the call.
+            let (answered, ended) = turn_call(act, root, Some(&act.crash()))?;
+            if ended.status.success() || answered.is_some() {
+                return Err(format!(
+                    "{} went on past its crash point: {ended:?} answered {answered:?}",
+                    act.name()
+                )
+                .into());
+            }
+        }
+        _ => crate::crash_points::crashed(
+            &ledger_runx(root)
+                .args(start(act))
+                .env("RUNX_CRASH_AT", act.crash())
+                .output()?,
+        ),
+    }
     match act.case {
         Case::Plain => {}
         Case::Unlinked => {
@@ -505,14 +534,18 @@ fn resumed(act: &Act, root: &Path, builds: &(Value, Value)) -> TestResult {
     if started != *this {
         return kept_on_its_build(act, root);
     }
-    let again = output(ledger_runx(root).args(start(act)))?;
-    let ended = if act.waits_on_retry() {
-        if again["status"] == "sealed" {
-            return Err(format!("it ended without the person's retry: {again}").into());
+    let ended = match act.kind {
+        Kind::TurnCall => turned(act, root)?,
+        _ => {
+            let again = output(ledger_runx(root).args(start(act)))?;
+            if !act.waits_on_retry() {
+                again
+            } else if again["status"] == "sealed" {
+                return Err(format!("it ended without the person's retry: {again}").into());
+            } else {
+                retried(root, &run)?
+            }
         }
-        retried(root, &run)?
-    } else {
-        again
     };
     if ended["status"] != "sealed" || ended["outcome"] != "completed" {
         return Err(format!("it ended {} {}: {ended}", ended["status"], ended["outcome"]).into());
@@ -613,7 +646,13 @@ fn resumed(act: &Act, root: &Path, builds: &(Value, Value)) -> TestResult {
 /// build, its restart refused for its act in flight, nothing more reaching
 /// the provider, and its store as sound as it was.
 fn kept_on_its_build(act: &Act, root: &Path) -> TestResult {
-    let refused = output(ledger_runx(root).args(start(act)))?.to_string();
+    let refused = match act.kind {
+        Kind::TurnCall => {
+            let (answered, ended) = turn_call(act, root, None)?;
+            format!("{answered:?} {}", String::from_utf8_lossy(&ended.stderr))
+        }
+        _ => output(ledger_runx(root).args(start(act)))?.to_string(),
+    };
     if !refused.contains("an act of its was under way")
         && !refused.contains(
             "a run with an act in flight resumes only under the implementation that started it",
@@ -668,8 +707,11 @@ fn retry_answers(root: &Path, run: &str) -> TestResult<std::path::PathBuf> {
     let read = output(ledger_runx(root).args(["history", run, "--json"]))?;
     let mut approvals = serde_json::Map::new();
     for waited in read["waiting"].as_array().into_iter().flatten() {
-        if waited["request"]["kind"] != "retry" {
-            return Err(format!("it waits on something besides its retry: {waited}").into());
+        match waited["request"]["kind"].as_str() {
+            Some("retry") => {}
+            // An attached turn waits on its host as well, which goes on with it.
+            Some("turn") => continue,
+            _ => return Err(format!("it waits on something besides its retry: {waited}").into()),
         }
         let address = waited["address"].as_str().ok_or("a wait has no address")?;
         approvals.insert(address.to_owned(), json!({"value": {"retry": true}}));
@@ -697,6 +739,160 @@ fn retried(root: &Path, run: &str) -> TestResult<Value> {
     )
 }
 
+/// The attached turn's run started, its host's agent at `write` with its
+/// writes allowed, and the ledger loaded into its turn once the person trusts
+/// it, as a host's agent loads a project's own connector.
+fn turn_started(act: &Act, root: &Path) -> TestResult {
+    let run = act.run_id();
+    let started = output(ledger_runx(root).args([
+        "skill",
+        "agent#write",
+        "--run-authority",
+        r#"{"effects":"allow","reach":"workspace"}"#,
+        "--run-id",
+        &run,
+        "--json",
+    ]))?;
+    if started["status"] != "needs_agent" {
+        return Err(format!("the turn didn't wait on its host: {started}").into());
+    }
+    let load = || {
+        turn_tool(
+            root,
+            &run,
+            "turn_call",
+            json!({"turn": "write", "tool": "load", "call_id": "load", "input": {"connector": "fixture/ledger"}}),
+            None,
+        )
+    };
+    load()?;
+    let read = output(ledger_runx(root).args(["history", &run, "--json"]))?;
+    let trusted = read["waiting"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|waited| waited["request"]["kind"] == "approval")
+        .filter_map(|waited| waited["address"].as_str())
+        .map(|address| (address.to_owned(), Value::Bool(true)))
+        .collect::<serde_json::Map<_, _>>();
+    let answers = root.join("trust.json");
+    fs::write(
+        &answers,
+        crate::support::bind_resume(&read, json!({"approvals": trusted}))?.to_string(),
+    )?;
+    output(
+        ledger_runx(root)
+            .args(["resume", &run])
+            .arg(&answers)
+            .arg("--json"),
+    )?;
+    fs::remove_file(&answers)?;
+    let (loaded, _) = load()?;
+    match loaded {
+        Some(loaded) if loaded["outcome"]["status"] == "completed" => Ok(()),
+        loaded => Err(format!("the ledger didn't load: {loaded:?}").into()),
+    }
+}
+
+/// The turn's call of the act, as its host makes it, on its own
+/// `runx mcp --run`, stopping at `crash` when given.
+fn turn_call(
+    act: &Act,
+    root: &Path,
+    crash: Option<&str>,
+) -> TestResult<(Option<Value>, std::process::Output)> {
+    turn_tool(
+        root,
+        &act.run_id(),
+        "turn_call",
+        json!({
+            "turn": "write",
+            "tool": act.tool(),
+            "call_id": "entry",
+            "input": {"idempotency_key": "entry-1", "input": {"to": "ann@example.test", "body": "stored"}},
+        }),
+        crash,
+    )
+}
+
+/// One `tool` the host calls on its own `runx mcp --run` for run `run`, at
+/// `crash` when given: what it answered, if it did, and how the server
+/// ended.
+fn turn_tool(
+    root: &Path,
+    run: &str,
+    tool: &str,
+    arguments: Value,
+    crash: Option<&str>,
+) -> TestResult<(Option<Value>, std::process::Output)> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut command = ledger_runx(root);
+    command
+        .args(["mcp", "--run", run])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(crash) = crash {
+        command.env("RUNX_CRASH_AT", crash);
+    }
+    let mut server = command.spawn()?;
+    let mut stdin = server.stdin.take().ok_or("the server takes no input")?;
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "corpus", "version": "1"},
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}),
+    ] {
+        writeln!(stdin, "{message}")?;
+    }
+    drop(stdin);
+    let ended = server.wait_with_output()?;
+    let answered = String::from_utf8_lossy(&ended.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| message["id"] == 2)
+        .map(|message| message["result"]["structuredContent"].clone());
+    Ok((answered, ended))
+}
+
+/// The attached turn after runx stopped: its host makes the same call again,
+/// as a host does once runx is back, the person answering its retry where it
+/// waits on one and the host calling again, and then completes the turn. Its
+/// run's end, as `runx skill` says one.
+fn turned(act: &Act, root: &Path) -> TestResult<Value> {
+    let call = || -> TestResult<Value> {
+        turn_call(act, root, None)?
+            .0
+            .map(|called| called["outcome"].clone())
+            .ok_or_else(|| "the host's call went unanswered".into())
+    };
+    let mut outcome = call()?;
+    if act.waits_on_retry() {
+        if outcome["status"] == "completed" {
+            return Err(format!("it went on without the person's retry: {outcome}").into());
+        }
+        retried(root, &act.run_id())?;
+        outcome = call()?;
+    }
+    if outcome["status"] != "completed" {
+        return Err(format!("the turn's call came to {outcome}").into());
+    }
+    let (completed, _) = turn_tool(
+        root,
+        &act.run_id(),
+        "turn_complete",
+        json!({"turn": "write", "output": {"summary": "Wrote ann's entry to the ledger."}}),
+        None,
+    )?;
+    let runx = completed
+        .map(|completed| completed["runx"].clone())
+        .unwrap_or_default();
+    Ok(json!({"status": runx["status"], "outcome": runx["outcome"], "turn": runx}))
+}
+
 /// The act's claim, as its stream and the version it was committed at: a
 /// fixed step's is its run's hold `claimed`, the run's last event; a call's
 /// is its `call` event with the outcome `claimed`, on its step's calls
@@ -716,17 +912,20 @@ fn claim(act: &Act, events: &[Event]) -> TestResult<(String, u64)> {
                 && last.data["step_id"] == act.step();
             (last, made)
         }
-        Kind::ScriptCall | Kind::OwnAppend => {
+        Kind::ScriptCall | Kind::OwnAppend | Kind::TurnCall => {
+            // A script's call is its first; a turn's follows its load.
             let calls = format!("{run}/write@1");
+            let index = if let Kind::TurnCall = act.kind { 1 } else { 0 };
             let call = events
                 .iter()
-                .rfind(|event| event.stream == "run" && event.key == calls)
-                .ok_or("the script made no call")?;
+                .rfind(|event| {
+                    event.stream == "run" && event.key == calls && event.data["index"] == index
+                })
+                .ok_or("the act's call was never made")?;
             let outcome = &call.data["outcome"];
             let made = call.event_type == "call"
                 && outcome["kind"] == "claimed"
-                && outcome["links"] == true
-                && call.data["index"] == 0;
+                && outcome["links"] == true;
             (call, made)
         }
     };

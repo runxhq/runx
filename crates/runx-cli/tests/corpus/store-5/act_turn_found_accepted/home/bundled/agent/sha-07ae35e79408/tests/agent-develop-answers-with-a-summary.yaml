@@ -1,0 +1,8 @@
+name: agent-develop-answers-with-a-summary
+method: write
+host:
+  answers:
+    write:
+      summary: Fixed the typo in README.md.
+expect:
+  status: sealed
