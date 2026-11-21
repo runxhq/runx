@@ -38,7 +38,7 @@ deny = [
   # keeps rmcp out of pure crates and the CLI.
   { name = "serde_yaml", reason = "Unapproved YAML backend; the parser backend is serde_norway." },
   { name = "serde_yml", reason = "Retired YAML backend candidate; the parser backend is serde_norway." },
-  { name = "tokio", wrappers = ["runx-runtime", "process-wrap", "reqwest", "rmcp", "async-compression", "h2", "hyper", "hyper-rustls", "hyper-util", "tokio-rustls", "tokio-stream", "tokio-util", "tower", "tower-http", "postgres", "tokio-postgres", "tokio-postgres-rustls"], reason = "Approved only inside runx-runtime async-http/MCP, the store connector's PostgreSQL backend (postgres over tokio-postgres) and Windows owned-process boundaries, and their reviewed transport/process wrappers; pure crates must not depend on tokio." },
+  { name = "tokio", wrappers = ["runx-runtime", "process-wrap", "reqwest", "rmcp", "async-compression", "h2", "hyper", "hyper-rustls", "hyper-util", "tokio-rustls", "tokio-stream", "tokio-tungstenite", "tokio-util", "tower", "tower-http", "postgres", "tokio-postgres", "tokio-postgres-rustls"], reason = "Approved only inside runx-runtime async-http/MCP and the link's relay transport (tokio-tungstenite), the store connector's PostgreSQL backend (postgres over tokio-postgres) and Windows owned-process boundaries, and their reviewed transport/process wrappers; pure crates must not depend on tokio." },
   { name = "ureq", reason = "No HTTP client exception is approved; adapter-side HTTP needs a scoped spec first." },
 ]
 
