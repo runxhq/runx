@@ -59,6 +59,7 @@ struct ParsedVerifyArgs {
     notary: Option<ReceiptInput>,
     notary_keys: Vec<PathBuf>,
     trust: Option<ReceiptTrust>,
+    expire_copies_before: Option<String>,
     json: bool,
 }
 
@@ -181,11 +182,29 @@ pub fn run_verify_command_with_stdin<R: Read>(
     // A receipt a run sealed is read back from the run's record where its
     // file was lost or torn.
     let store = LocalReceiptStore::of_project(&resolved.path, &paths);
+    let signature_policy = RuntimeReceiptSignaturePolicy::verifying(&verifier);
+    if let Some(before) = parsed.expire_copies_before.as_deref() {
+        let expired = store
+            .expire_copies(before, signature_policy)
+            .map_err(|error| VerifyCliError::Store(error.to_string()))?;
+        let output = if parsed.json {
+            format!(
+                "{}\n",
+                serde_json::to_string(&expired).map_err(VerifyCliError::Serialize)?
+            )
+        } else {
+            format!(
+                "Expired {} receipt copies ({} bytes).\n",
+                expired.copies, expired.bytes
+            )
+        };
+        return Ok(VerifyCliResult {
+            output,
+            failed: false,
+        });
+    }
     let verification = store
-        .verify_trees(
-            parsed.receipt_id.as_deref(),
-            RuntimeReceiptSignaturePolicy::verifying(&verifier),
-        )
+        .verify_trees(parsed.receipt_id.as_deref(), signature_policy)
         .map_err(|error| match error {
             ReceiptStoreError::ReceiptNotInStore { .. } => {
                 VerifyCliError::InvalidArgs(error.to_string())
@@ -200,7 +219,7 @@ pub fn run_verify_command_with_stdin<R: Read>(
             &store
                 .read_exact_without_proof(receipt_id)
                 .map_err(|error| VerifyCliError::Store(error.to_string()))?,
-            RuntimeReceiptSignaturePolicy::verifying(&verifier),
+            signature_policy,
         )),
         None => None,
     };
@@ -230,6 +249,15 @@ fn parse_verify_args(args: &[OsString]) -> Result<ParsedVerifyArgs, VerifyCliErr
         };
         match text {
             "--json" | "-j" => parsed.json = true,
+            "--expire-copies-before" => {
+                let value = iter
+                    .next()
+                    .and_then(|value| value.to_str())
+                    .ok_or_else(|| {
+                        invalid_args("--expire-copies-before requires an RFC 3339 timestamp")
+                    })?;
+                parsed.expire_copies_before = Some(value.to_owned());
+            }
             "--trust" => {
                 let value = iter
                     .next()
@@ -290,6 +318,16 @@ fn parse_verify_args(args: &[OsString]) -> Result<ParsedVerifyArgs, VerifyCliErr
                 parsed.receipt_id = Some(other.to_owned());
             }
         }
+    }
+    if parsed.expire_copies_before.is_some()
+        && (parsed.receipt_id.is_some()
+            || parsed.receipt_dir.is_some()
+            || parsed.receipt.is_some()
+            || parsed.notary.is_some())
+    {
+        return Err(invalid_args(
+            "--expire-copies-before applies to the default project receipt store",
+        ));
     }
     if parsed.receipt.is_some() && (parsed.receipt_id.is_some() || parsed.receipt_dir.is_some()) {
         return Err(invalid_args(

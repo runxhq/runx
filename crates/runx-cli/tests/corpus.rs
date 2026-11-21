@@ -82,12 +82,43 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
          with the build that set it",
         corpus.display()
     );
-    for stored in STORED {
+    resume_stored(&corpus, STORED, false)
+}
+
+/// These are the last v4 corpus as it stood before the v5 cutover.
+#[test]
+fn v4_upgrade_preserves_replay() -> TestResult {
+    let corpus = corpus().with_file_name("store-4");
+    resume_stored(&corpus, STORED, true)
+}
+
+fn resume_stored(corpus: &Path, specimens: &[Stored], upgrade: bool) -> TestResult {
+    for stored in specimens {
         let root = temp_root(&format!("runx-corpus-{}", stored.name));
         copy_dir(&corpus.join(stored.name), &root)?;
         private_home(&root.join("home"))?;
         store_verifies(&root)
             .map_err(|error| format!("the stored run {} as stored: {error}", stored.name))?;
+        if upgrade {
+            let path = root.join(".runx/kernel-v2.sqlite");
+            let db = rusqlite::Connection::open(&path)?;
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+                4
+            );
+            let rows = store_rows(&db)?;
+            db.execute_batch(include_str!("../../../scripts/upgrade-kernel-store-v4.sql"))?;
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+                STORE_VERSION
+            );
+            assert_eq!(
+                rows,
+                store_rows(&db)?,
+                "{} changed during upgrade",
+                stored.name
+            );
+        }
         let ended = finish(stored, &root)
             .map_err(|error| format!("the stored run {}: {error}", stored.name))?;
         (stored.ended)(&root, &ended).map_err(|error| {
@@ -100,6 +131,127 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
             .and_then(|()| receipts_verify(&root, &run_id(stored)))
             .map_err(|error| format!("the stored run {} as resumed: {error}", stored.name))?;
     }
+    Ok(())
+}
+
+fn store_rows(db: &rusqlite::Connection) -> TestResult<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT json_array(stream, key, version, event_type, chain, committed_at, sequence, tree, hex(data))
+         FROM kernel_events
+         UNION ALL SELECT json_array(stream, key, version, event_type, chain, updated_at, sequence, '', '')
+         FROM kernel_keys ORDER BY 1",
+    )?;
+    let mut rows = query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut blobs =
+        db.prepare("SELECT json_array(digest, hex(data)) FROM kernel_blobs ORDER BY digest")?;
+    rows.extend(
+        blobs
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    let mut receipts = db.prepare(
+        "SELECT json_array(receipt_id, tree, digest) FROM kernel_receipts ORDER BY receipt_id",
+    )?;
+    rows.extend(
+        receipts
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    Ok(rows)
+}
+
+#[test]
+fn receipt_retention_preserves_verification_and_replay() -> TestResult {
+    let stored = &STORED[0];
+    let root = temp_root("runx-corpus-retention");
+    copy_dir(&corpus().join(stored.name), &root)?;
+    let ended = finish(stored, &root)?;
+    (stored.ended)(&root, &ended)?;
+    let id = run_id(stored);
+    let history = || runx(&root).args(["history", &id, "--json"]).output();
+    let before = history()?;
+    assert!(before.status.success());
+    let receipt_dir = root.join(".runx/receipts");
+    let copies = || -> TestResult<Vec<PathBuf>> {
+        Ok(fs::read_dir(&receipt_dir)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+                    && path.file_name().is_some_and(|name| name != "index.json")
+            })
+            .collect())
+    };
+    let initial = copies()?;
+    assert!(!initial.is_empty());
+    let expire = |cutoff| -> TestResult<Value> {
+        let mut command = runx(&root);
+        crate::support::apply_fixture_verifying(&mut command, "corpus");
+        let output = command
+            .args([
+                "verify",
+                "--expire-copies-before",
+                cutoff,
+                "--trust",
+                "configured",
+                "--json",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    assert_eq!(expire("2000-01-01T00:00:00Z")?["copies"], 0);
+    let bytes: u64 = initial
+        .iter()
+        .map(|path| path.metadata().map(|meta| meta.len()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .sum();
+    let expired = expire("2099-01-01T00:00:00Z")?;
+    assert_eq!(expired["copies"], initial.len());
+    assert_eq!(expired["bytes"], bytes);
+    receipts_verify(&root, &id)?;
+    let after = history()?;
+    assert!(after.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&before.stdout)?,
+        serde_json::from_slice::<Value>(&after.stdout)?
+    );
+    assert!(
+        copies()?.is_empty(),
+        "bulk reads re-created expired receipt copies"
+    );
+    assert_eq!(
+        expire("2099-01-01T00:00:00Z")?,
+        json!({"copies": 0, "bytes": 0})
+    );
+    fs::rename(
+        root.join(".runx/kernel-v2.sqlite"),
+        root.join("retained-kernel.sqlite"),
+    )?;
+    let mut verify = runx(&root);
+    crate::support::apply_fixture_verifying(&mut verify, "corpus");
+    let missing = verify
+        .args(["verify", "--trust", "configured", "--json"])
+        .output()?;
+    assert!(
+        !missing.status.success(),
+        "verification hid the missing receipts"
+    );
+    let report: Value = serde_json::from_slice(&missing.stdout)?;
+    assert_eq!(report["valid"], false);
+    assert_eq!(
+        report["unreadable_files"].as_array().map(Vec::len),
+        Some(initial.len())
+    );
     Ok(())
 }
 

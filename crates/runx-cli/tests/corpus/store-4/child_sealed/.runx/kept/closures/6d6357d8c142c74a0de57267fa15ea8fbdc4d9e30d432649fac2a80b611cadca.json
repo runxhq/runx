@@ -1,0 +1,31 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "script-demo",
+  "packages": [
+    {
+      "directory": "confirm-child",
+      "package_root": "confirm-child",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:66f7bab2f84545f38cc4c0a8e81a6beef4e744c3a0f2142d14c353c86c19c9eb",
+      "files": {
+        "SKILL.md": "c63086fdfbd27d4fc63bdaf2e484f4332666b2381249a00bf210249152cd7c24",
+        "run.yaml": "fc39d6deef047641af828a30beab3d239c4a7e7eda8f447bde7d2f2005f0a3d1"
+      },
+      "symlinks": [],
+      "signature": null
+    },
+    {
+      "directory": "script-demo",
+      "package_root": "script-demo",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:3f8b2f91f4aa71817e321045c1f0e6d8bcb09eba1f95281e788685a26a992b3b",
+      "files": {
+        "SKILL.md": "ab1ebc5d15b660e9c077a169870df519b30dd1b945207626be7f7aa04679c481",
+        "prepare.mjs": "6c721f07907e18004f5be8a1e2e6fa9d1816369f6a47dcc7f3e999744b622261",
+        "run.yaml": "a388e3707a11d0618400cf0d679d028d939f4af92053d9a718c12e8c9f0cb55b"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

@@ -1507,6 +1507,10 @@ context, and tool results.
 
 Local receipts are append-only JSON files under `.runx/receipts` unless `RUNX_RECEIPT_DIR` is set. `runx verify <receipt-id>` shows what a receipt says, with its signature's `verified`, `unverified`, or `invalid` status, and verifies the tree it belongs to. Once a skill package and method resolve, a blocked preparation also seals a `blocked` refusal receipt; the JSON failure returns its `receipt_id` and prepared-context digest so rejected input or context admission remains inspectable without echoing the rejected value.
 
+In the default project store, `runx verify --expire-copies-before <RFC3339 timestamp> --json` removes old receipt files whose exact signed bytes the kernel already holds for a sealed run. It reports the copies and bytes removed. The default bulk audit includes sealed workspace receipts from the kernel. Preserve the kernel database when moving the receipt store. Verifying a specific receipt ID can restore its tree's files. Standalone receipts, open runs, journal events, and artifacts have no time-based expiry.
+
+To upgrade a v4 kernel store, stop its writers and keep the original workspace, including its kept packages, artifacts, and any SQLite WAL. On an offline copy, run `sqlite3 -bail .runx/kernel-v2.sqlite < /path/to/runx/scripts/upgrade-kernel-store-v4.sql` from the workspace root. The script checks the store format and updates the version in one transaction. Verify receipts and inspect paused runs on the copy before using it. Historical records retain the evidence they originally carried. Runs with unresolved effects can still require the build that started them. Stores earlier than v4 require their original reader.
+
 A receipt store's `index.jsonl` marks it as one this runx wrote. A receipt
 directory from before runx 0.12, which holds receipts and no such index, is
 refused by every read and write, saying 0.12 doesn't read it and to move it

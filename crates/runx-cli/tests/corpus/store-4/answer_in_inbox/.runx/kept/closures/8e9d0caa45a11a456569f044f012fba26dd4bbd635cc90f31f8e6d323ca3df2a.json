@@ -1,0 +1,18 @@
+{
+  "schema": "runx.kept_closure.v1",
+  "root": "skills/gate",
+  "packages": [
+    {
+      "directory": "skills/gate",
+      "package_root": "skills/gate",
+      "profile_path": "run.yaml",
+      "package_digest": "sha256:a6cadeb9d0759f8bf983babb8b9704ba7a1fc40a06520fdb44ecd458c1d4cd82",
+      "files": {
+        "SKILL.md": "af5f41df0f812c7ec1c7c4a20a5dd0e965f186c7d5e2fa4526fe296932581fbe",
+        "run.yaml": "c84db96df6550b76f3aebbc16f58cbd6e2bd38942e29b1438bec44755143d0ab"
+      },
+      "symlinks": [],
+      "signature": null
+    }
+  ]
+}

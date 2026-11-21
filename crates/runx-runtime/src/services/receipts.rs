@@ -6,7 +6,8 @@ use runx_contracts::Receipt;
 use crate::RuntimeError;
 use crate::paths::RunxPaths;
 use crate::receipts::paths::{
-    ReceiptPathInputs, ResolvedReceiptPath, RuntimeReceiptConfig, resolve_receipt_path,
+    ReceiptPathInputs, ReceiptPathSource, ResolvedReceiptPath, RuntimeReceiptConfig,
+    resolve_receipt_path,
 };
 use crate::receipts::store::{LocalReceiptStore, ReceiptStoreError};
 use crate::receipts::{
@@ -106,7 +107,10 @@ impl ReceiptServices {
         record: &std::sync::Arc<crate::kernel::store::KernelStore>,
     ) -> Result<(), ReceiptStoreError> {
         LocalReceiptStore::new(&path.path)
-            .with_record(std::sync::Arc::clone(record))
+            .with_record(
+                std::sync::Arc::clone(record),
+                path.source == ReceiptPathSource::ProjectDefault,
+            )
             .write_sealed(receipts, self.signature_config.signature_policy())
     }
 

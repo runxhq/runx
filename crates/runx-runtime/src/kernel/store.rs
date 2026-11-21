@@ -970,6 +970,36 @@ impl KernelStore {
         Ok(receipts)
     }
 
+    /// Retained receipt ids from sealed root runs. Open runs still publish
+    /// receipt projections through their normal completion path.
+    pub(crate) fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
+        let connection = self.lock();
+        let mut query = connection
+            .prepare_cached(
+                "SELECT receipt_id FROM kernel_receipts AS receipt
+                 JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
+                 WHERE head.event_type = 'sealed' ORDER BY receipt_id",
+            )
+            .map_err(|source| self.database("preparing sealed receipt inventory", source))?;
+        query
+            .query_map([], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|source| self.database("listing sealed receipts", source))
+    }
+
+    pub(crate) fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
+        self.lock()
+            .query_row(
+                "SELECT digest FROM kernel_receipts AS receipt
+                 JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
+                 WHERE receipt_id = ?1 AND head.event_type = 'sealed'",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|source| self.database("finding a sealed receipt", source))
+    }
+
     /// A blob decoded as JSON.
     pub(crate) fn blob_json<T: DeserializeOwned>(
         &self,

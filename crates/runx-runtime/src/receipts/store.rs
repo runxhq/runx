@@ -33,7 +33,11 @@ const SHA256_RECEIPT_FILE_PREFIX: &str = "sha256-";
 #[derive(Clone, Debug)]
 pub struct LocalReceiptStore {
     root: PathBuf,
-    record: Option<std::sync::Arc<crate::kernel::store::KernelStore>>,
+    record: Result<
+        Option<std::sync::Arc<crate::kernel::store::KernelStore>>,
+        std::sync::Arc<crate::kernel::store::KernelStoreError>,
+    >,
+    project_inventory: bool,
 }
 
 impl LocalReceiptStore {
@@ -41,7 +45,8 @@ impl LocalReceiptStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            record: None,
+            record: Ok(None),
+            project_inventory: false,
         }
     }
 
@@ -49,18 +54,22 @@ impl LocalReceiptStore {
     /// receipts its runs sealed back from their record where it has one.
     #[must_use]
     pub fn of_project(root: impl Into<PathBuf>, paths: &crate::paths::RunxPaths) -> Self {
-        let store = Self::new(root);
+        let mut store = Self::new(root);
+        store.project_inventory = store.root == paths.project().join("receipts");
         let recorded = paths
             .project()
             .join(crate::kernel::store::KERNEL_STORE_FILE)
             .is_file();
-        match recorded
-            .then(|| crate::kernel::store::KernelStore::for_project(paths))
-            .and_then(Result::ok)
-        {
-            Some(record) => store.with_record(record),
-            None => store,
+        if recorded {
+            match crate::kernel::store::KernelStore::for_project(paths) {
+                Ok(record) => store.record = Ok(Some(record)),
+                Err(error) if store.project_inventory => {
+                    store.record = Err(std::sync::Arc::new(error))
+                }
+                Err(_) => {}
+            }
         }
+        store
     }
 
     /// This store, reading the receipts a run sealed back from `record`, the
@@ -69,8 +78,10 @@ impl LocalReceiptStore {
     pub(crate) fn with_record(
         mut self,
         record: std::sync::Arc<crate::kernel::store::KernelStore>,
+        project_inventory: bool,
     ) -> Self {
-        self.record = Some(record);
+        self.project_inventory = project_inventory;
+        self.record = Ok(Some(record));
         self
     }
 
@@ -143,7 +154,7 @@ impl LocalReceiptStore {
     /// sealed `receipt_id` that isn't its record's bytes: lost, or torn,
     /// whose digest fails. Whether the record holds `receipt_id`.
     fn restore_beside(&self, receipt_id: &str) -> Result<bool, ReceiptStoreError> {
-        let Some(record) = &self.record else {
+        let Some(record) = self.record()? else {
             return Ok(false);
         };
         let unreadable =
@@ -271,11 +282,15 @@ impl LocalReceiptStore {
         &self,
         signature_policy: RuntimeReceiptSignaturePolicy<'_>,
     ) -> Result<Vec<Receipt>, ReceiptStoreError> {
-        self.read_directory(|path, id| read_receipt_file(path, id, signature_policy))
+        self.read_directory(|path, id| {
+            let receipt = self.read_project_receipt(path, id)?;
+            verify_stored_receipt_proof(path, &receipt, signature_policy)?;
+            Ok(receipt)
+        })
     }
 
     pub(crate) fn list_without_proof_for_history(&self) -> Result<Vec<Receipt>, ReceiptStoreError> {
-        self.read_directory(read_receipt_file_without_proof)
+        self.read_directory(|path, id| self.read_project_receipt(path, id))
     }
 
     /// Read in receipt-id order. Rebuilding the index retains one small row
@@ -284,8 +299,18 @@ impl LocalReceiptStore {
         &self,
         mut read: impl FnMut(&Path, &str) -> Result<T, ReceiptStoreError>,
     ) -> Result<Vec<T>, ReceiptStoreError> {
+        self.receipt_files(true)?
+            .into_iter()
+            .map(|(id, path)| read(&path, &id))
+            .collect()
+    }
+
+    fn receipt_files(
+        &self,
+        include_record: bool,
+    ) -> Result<BTreeMap<String, PathBuf>, ReceiptStoreError> {
         self.ensure_store_dir()?;
-        let mut files = Vec::new();
+        let mut files = BTreeMap::new();
         for entry in
             fs::read_dir(&self.root).map_err(|source| ReceiptStoreError::StoreUnreadable {
                 path: self.root.clone(),
@@ -307,20 +332,155 @@ impl LocalReceiptStore {
             else {
                 continue;
             };
-            files.push((receipt_id, path));
+            files.insert(receipt_id, path);
         }
-        files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        files
-            .into_iter()
-            .map(|(id, path)| read(&path, &id))
-            .collect()
+        if include_record && self.project_inventory {
+            if let Some(record) = self.project_record()? {
+                for id in record
+                    .sealed_receipt_ids()
+                    .map_err(|error| self.backing_error(error))?
+                {
+                    let path = self.receipt_path(&id)?;
+                    files.entry(id).or_insert(path);
+                }
+            } else if self.index_path().exists() {
+                // A detached project may still hold its index after losing
+                // its kernel. Keep the missing ids visible to the audit.
+                for entry in self.read_index()?.entries {
+                    let path = self.receipt_path(&entry.receipt_id)?;
+                    files.entry(entry.receipt_id).or_insert(path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn record(&self) -> Result<Option<&crate::kernel::store::KernelStore>, ReceiptStoreError> {
+        self.record
+            .as_ref()
+            .map(|record| record.as_deref())
+            .map_err(|error| self.backing_error(std::sync::Arc::clone(error)))
+    }
+
+    fn project_record(
+        &self,
+    ) -> Result<Option<&crate::kernel::store::KernelStore>, ReceiptStoreError> {
+        if self.project_inventory {
+            self.record()
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn backing_error(
+        &self,
+        error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> ReceiptStoreError {
+        ReceiptStoreError::StoreUnreadable {
+            path: self.root.clone(),
+            source: std::io::Error::other(error),
+        }
+    }
+
+    fn read_project_receipt(&self, path: &Path, id: &str) -> Result<Receipt, ReceiptStoreError> {
+        match read_receipt_file_without_proof(path, id) {
+            Err(ReceiptStoreError::MissingReceipt { .. })
+                if let Some(record) = self.project_record()?
+                    && let Some(digest) = record
+                        .sealed_receipt_blob(id)
+                        .map_err(|error| self.backing_error(error))? =>
+            {
+                let bytes = record
+                    .blob(&digest)
+                    .map_err(|error| self.backing_error(error))?;
+                let contents = std::str::from_utf8(&bytes).map_err(|error| {
+                    ReceiptStoreError::MalformedJson {
+                        path: path.to_path_buf(),
+                        message: error.to_string(),
+                    }
+                })?;
+                parse_receipt_contents_without_proof(contents, path, id)
+            }
+            read => read,
+        }
+    }
+
+    /// Discard only verified receipt file copies whose exact bytes are held
+    /// by the sealed kernel record. Logical reads still include them.
+    pub fn expire_copies(
+        &self,
+        before: &str,
+        signature_policy: RuntimeReceiptSignaturePolicy<'_>,
+    ) -> Result<ExpiredReceiptCopies, ReceiptStoreError> {
+        let before = runx_core::policy::parse_rfc3339_moment(before).ok_or_else(|| {
+            ReceiptStoreError::StoreUnreadable {
+                path: self.root.clone(),
+                source: std::io::Error::other("receipt retention requires an RFC 3339 cutoff"),
+            }
+        })?;
+        let record = self
+            .project_record()?
+            .ok_or_else(|| ReceiptStoreError::StoreUnreadable {
+                path: self.root.clone(),
+                source: std::io::Error::other(
+                    "receipt retention requires the default project receipt store and its kernel",
+                ),
+            })?;
+        self.ensure_store_dir()?;
+        let _lock = self.lock_mutations()?;
+        let mut expired = ExpiredReceiptCopies::default();
+        for (id, path) in self.receipt_files(false)? {
+            let metadata = fs::symlink_metadata(&path).map_err(|source| {
+                ReceiptStoreError::ReceiptUnreadable {
+                    path: path.clone(),
+                    source,
+                }
+            })?;
+            if !metadata.is_file() {
+                continue;
+            }
+            let Some(digest) = record
+                .sealed_receipt_blob(&id)
+                .map_err(|error| self.backing_error(error))?
+            else {
+                continue;
+            };
+            let contents = fs::read_to_string(&path).map_err(|source| {
+                ReceiptStoreError::ReceiptUnreadable {
+                    path: path.clone(),
+                    source,
+                }
+            })?;
+            if contents.as_bytes()
+                != record
+                    .blob(&digest)
+                    .map_err(|error| self.backing_error(error))?
+            {
+                continue;
+            }
+            let receipt = parse_receipt_contents_without_proof(&contents, &path, &id)?;
+            let created = runx_core::policy::parse_rfc3339_moment(receipt.created_at.as_str())
+                .ok_or_else(|| ReceiptStoreError::MalformedReceipt {
+                    path: path.clone(),
+                    message: "expected an RFC 3339 creation time".to_owned(),
+                })?;
+            if created >= before {
+                continue;
+            }
+            verify_stored_receipt_proof(&path, &receipt, signature_policy)?;
+            fs::remove_file(&path)
+                .map_err(|source| ReceiptStoreError::ReceiptUnreadable { path, source })?;
+            expired.copies += 1;
+            expired.bytes += contents.len() as u64;
+        }
+        Ok(expired)
     }
 
     pub fn read_exact_without_proof(&self, receipt_id: &str) -> Result<Receipt, ReceiptStoreError> {
         let file_path = self.receipt_path(receipt_id)?;
         let read = || {
             self.ensure_store_dir()?;
-            read_receipt_file_without_proof(&file_path, receipt_id)
+            self.read_project_receipt(&file_path, receipt_id)
         };
         match read() {
             Err(_) if self.restore_beside(receipt_id)? => read(),
@@ -334,11 +494,15 @@ impl LocalReceiptStore {
     ) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
         self.ensure_store_dir()?;
         let _lock = self.lock_mutations()?;
-        self.rebuild_index_with(|path, id| read_receipt_file(path, id, signature_policy))
+        self.rebuild_index_with(|path, id| {
+            let receipt = self.read_project_receipt(path, id)?;
+            verify_stored_receipt_proof(path, &receipt, signature_policy)?;
+            Ok(receipt)
+        })
     }
 
     fn rebuild_index_projection(&self) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
-        self.rebuild_index_with(read_receipt_file_without_proof)
+        self.rebuild_index_with(|path, id| self.read_project_receipt(path, id))
     }
 
     /// The index as the log holds it: each receipt once, in id order. Its
@@ -347,20 +511,29 @@ impl LocalReceiptStore {
     pub fn index(&self) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
         self.ensure_store_dir()?;
         let index_path = self.index_path();
-        let contents = fs::read_to_string(&index_path).map_err(|source| {
-            ReceiptStoreError::StoreUnreadable {
-                path: index_path.clone(),
-                source,
-            }
-        })?;
-        let index = parse_index(&contents, &index_path)?;
-        if self.receipt_file_count()? != index.entries.len() {
+        let index = self.read_index()?;
+        let count = if self.project_record()?.is_some() {
+            self.receipt_files(true)?.len()
+        } else {
+            self.receipt_file_count()?
+        };
+        if count != index.entries.len() {
             return Err(ReceiptStoreError::ReceiptIndexStale {
                 path: index_path,
-                message: "index entries do not cover every receipt JSON file".to_owned(),
+                message: "index entries do not cover every stored receipt".to_owned(),
             });
         }
         Ok(index)
+    }
+
+    fn read_index(&self) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
+        let path = self.index_path();
+        let contents =
+            fs::read_to_string(&path).map_err(|source| ReceiptStoreError::StoreUnreadable {
+                path: path.clone(),
+                source,
+            })?;
+        parse_index(&contents, &path)
     }
 
     fn rebuild_index_with(
@@ -590,6 +763,12 @@ impl LocalReceiptStore {
     }
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct ExpiredReceiptCopies {
+    pub copies: u64,
+    pub bytes: u64,
+}
+
 struct ReceiptStoreMutationLock {
     file: File,
 }
@@ -806,24 +985,10 @@ impl LocalReceiptStore {
         if let Some(receipt_id) = receipt_id {
             self.restore_beside(receipt_id)?;
         }
-        self.ensure_store_dir()?;
-        let unreadable_store = |source| ReceiptStoreError::StoreUnreadable {
-            path: self.root.clone(),
-            source,
-        };
         let mut links = Vec::new();
         let mut unreadable = Vec::new();
-        for entry in fs::read_dir(&self.root).map_err(unreadable_store)? {
-            let path = entry.map_err(unreadable_store)?.path();
-            let Some(expected_id) = path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .filter(|_| is_receipt_json_path(&path))
-                .and_then(receipt_id_from_file_stem)
-            else {
-                continue;
-            };
-            match read_receipt_file_without_proof(&path, &expected_id) {
+        for (expected_id, path) in self.receipt_files(true)? {
+            match self.read_project_receipt(&path, &expected_id) {
                 Ok(receipt) => links.push(runx_receipts::ReceiptLinks::of(&receipt)),
                 Err(error) => unreadable.push(UnreadableReceiptFile {
                     file: path,
@@ -872,7 +1037,7 @@ impl LocalReceiptStore {
         drop(links);
         let read = |id: &str| {
             let path = self.receipt_path(id).ok()?;
-            read_receipt_file_without_proof(&path, id).ok()
+            self.read_project_receipt(&path, id).ok()
         };
         let mut trees = Vec::with_capacity(groups.len());
         for group in groups {

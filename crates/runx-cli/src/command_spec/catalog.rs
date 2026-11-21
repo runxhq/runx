@@ -18,6 +18,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         top_level_usage: &[],
         usage: &[
             "runx verify [receipt-id] [--receipt-dir dir] [--receipt <path|->] [--trust home|configured] [--notary <path|-> --notary-key trusted.pem] [-j|--json]",
+            "runx verify --expire-copies-before <timestamp> [--trust home|configured] [-j|--json]",
         ],
         notes: &[
             "A receipt id names one receipt: the report shows what it says, and verifies the tree it belongs to.",
@@ -29,6 +30,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "--trust home|configured  Trust this home's key and configured keys, or configured keys only",
             "--notary <path|->",
             "--notary-key trusted.pem",
+            "--expire-copies-before <timestamp>  Remove old local copies backed by sealed runs (RFC 3339)",
             "-j, --json",
         ],
     },

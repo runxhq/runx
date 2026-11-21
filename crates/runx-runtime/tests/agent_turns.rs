@@ -556,6 +556,151 @@ fn a_turns_context_is_an_index_each_entry_of_which_reads_by_its_ref() -> TestRes
 }
 
 #[test]
+#[allow(
+    clippy::print_stderr,
+    reason = "report the bounded storage latency sample"
+)]
+fn concurrent_turns_share_a_store() -> TestResult {
+    use std::sync::Barrier;
+    use std::time::{Duration, Instant};
+
+    const ROUNDS: usize = 48;
+    let temp = tempdir()?;
+    let skill = write_turn_skill(temp.path())?;
+    let payload = input(serde_json::json!({
+        "value": "q".repeat(4096), "encoding": "utf8_text"
+    }))?;
+    let prep = || -> TestResult<(Paused, TurnSession, String)> {
+        let paused = Paused::start(temp.path(), skill.clone(), TURN)?;
+        let turn = paused.open()?;
+        let seed = turn.call(TURN, "data_digest", Some("seed"), payload.clone())?;
+        assert!(matches!(seed.outcome, TurnCallOutcome::Completed { .. }));
+        let evidence = turn.read(TURN, "call:0", 0, None)?.text;
+        Ok((paused, turn, evidence))
+    };
+    let access = |turn: &TurnSession, evidence: &str, write: bool, round: usize| -> TestResult {
+        if write {
+            let called = turn.call(
+                TURN,
+                "data_digest",
+                Some(&format!("mixed-{round}")),
+                payload.clone(),
+            )?;
+            if called.index as usize != round + 1
+                || !matches!(called.outcome, TurnCallOutcome::Completed { .. })
+            {
+                return Err(
+                    format!("call {round} did not complete exactly once: {called:?}").into(),
+                );
+            }
+        } else if turn.read(TURN, "call:0", 0, None)?.text != evidence {
+            return Err("a read returned different evidence".into());
+        }
+        Ok(())
+    };
+    let finish = |paused: &Paused, turn: &TurnSession, writes: usize| -> TestResult {
+        let sealed = turn.complete(TURN, input(serde_json::json!({"answer": "complete"}))?)?;
+        assert_eq!(paused.sealed_step_children(&sealed)?, writes + 1);
+        Ok(())
+    };
+    let (paused, solo, evidence) = prep()?;
+    let mut standalone = [Vec::new(), Vec::new()];
+    for round in 0..ROUNDS {
+        for write in [false, true] {
+            let began = Instant::now();
+            access(&solo, &evidence, write, round)?;
+            standalone[usize::from(write)].push(began.elapsed());
+        }
+    }
+    finish(&paused, &solo, ROUNDS)?;
+
+    let mut prepared = (0..4).map(|_| prep()).collect::<TestResult<Vec<_>>>()?;
+    let barrier = Barrier::new(prepared.len());
+    let grouped = std::thread::scope(|scope| {
+        let workers = prepared
+            .drain(..)
+            .enumerate()
+            .map(|(worker, (paused, turn, evidence))| {
+                let barrier = &barrier;
+                let access = &access;
+                let finish = &finish;
+                scope.spawn(move || -> Result<_, String> {
+                    let write = worker % 2 == 1;
+                    let mut spans = Vec::new();
+                    let mut failure = None;
+                    for round in 0..ROUNDS {
+                        barrier.wait();
+                        let began = Instant::now();
+                        if let Err(error) = access(&turn, &evidence, write, round) {
+                            failure = Some(error.to_string());
+                        }
+                        spans.push((began, began.elapsed()));
+                    }
+                    if let Some(why) = failure {
+                        return Err(why);
+                    }
+                    finish(&paused, &turn, if write { ROUNDS } else { 0 })
+                        .map_err(|why| why.to_string())?;
+                    Ok((write, spans))
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| "a reader or writer panicked".to_owned())?
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let (reads, writes): (Vec<_>, Vec<_>) = grouped.iter().partition(|(write, _)| !write);
+    assert!(
+        reads
+            .iter()
+            .any(|(_, reads)| writes.iter().any(|(_, writes)| {
+                reads
+                    .iter()
+                    .zip(writes)
+                    .any(|((read, read_span), (write, write_span))| {
+                        *read < *write + *write_span && *write < *read + *read_span
+                    })
+            })),
+        "the native reads and durable writes must overlap"
+    );
+
+    fn report(label: &str, samples: impl IntoIterator<Item = Duration>) {
+        let mut samples = samples.into_iter().collect::<Vec<_>>();
+        samples.sort_unstable();
+        let ms = |percent: usize| {
+            samples[(samples.len() * percent).div_ceil(100) - 1].as_secs_f64() * 1000.0
+        };
+        eprintln!(
+            "storage_latency {label} n={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
+            samples.len(),
+            ms(50),
+            ms(95),
+            ms(99)
+        );
+    }
+    report("solo_read", standalone[0].iter().copied());
+    report("solo_write", standalone[1].iter().copied());
+    report(
+        "mixed_read",
+        reads
+            .into_iter()
+            .flat_map(|(_, samples)| samples.iter().map(|(_, span)| *span)),
+    );
+    report(
+        "mixed_write",
+        writes
+            .into_iter()
+            .flat_map(|(_, samples)| samples.iter().map(|(_, span)| *span)),
+    );
+    Ok(())
+}
+
+#[test]
 fn a_turn_inside_a_child_skill_is_worked_at_its_own_address() -> TestResult {
     let temp = tempdir()?;
     let child_turn = "delegate#answer";
