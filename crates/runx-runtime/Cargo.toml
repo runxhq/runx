@@ -91,11 +91,6 @@ globset = "0.4.20"
 same-file = "1.0.6"
 # The unified diff an edit's approval shows.
 similar = "3.2.0"
-# The CPU time a JavaScript worker's invocation spends, read from outside its
-# sandbox: std has no safe call for another process's CPU clock on macOS or
-# Windows, and runx keeps unsafe_code forbidden, so the OS calls stay in this
-# audited dependency, as process-wrap, win32job and signal-hook hold theirs.
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
 rusqlite = { version = "0.41.0", default-features = false, features = ["backup", "bundled", "cache"] }
 postgres = { version = "0.19.14", default-features = false, optional = true }
 tokio-postgres-rustls = { version = "0.14.0", optional = true }
@@ -135,11 +130,22 @@ url.workspace = true
 wait-timeout = "0.2.1"
 zeroize.workspace = true
 
+# The supervisor reads one child PID's CPU clock outside the sandbox. Darwin
+# reports Mach ticks. Keep both platform calls behind safe Rust bindings.
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "=0.15.0"
+cidre = { version = "=0.30.1", default-features = false }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+
 [target.'cfg(unix)'.dependencies]
 # A graceful stop on SIGTERM, beside ctrlc's forced interrupt on SIGINT.
 signal-hook = { version = "0.4.5", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# Expose the result of the worker's CPU query, including a successful zero.
+winsafe = { version = "=0.0.29", features = ["kernel"] }
 # std::process does not expose race-free Job Object assignment. process-wrap
 # creates children suspended, assigns them to a per-execution job, then resumes
 # them; win32job owns the outer kill-on-close job that covers abrupt runx exit.

@@ -59,7 +59,7 @@ test("the shared process environment runs the Windows startup regression", () =>
 });
 
 test("platform-sensitive runtime fixtures run the Windows compilation proof", () => {
-  for (const file of ["crates/runx-runtime/src/services.rs", "crates/runx-runtime/tests/call_cancel.rs", "crates/runx-runtime/tests/skill_run.rs"]) {
+  for (const file of ["crates/runx-runtime/src/services.rs", "crates/runx-runtime/src/adapters/javascript/supervisor/watch.rs", "crates/runx-runtime/src/adapters/javascript/supervisor/tests.rs", "crates/runx-runtime/tests/call_cancel.rs", "crates/runx-runtime/tests/skill_run.rs"]) {
     const result = classifyFiles([file], core);
     assert.equal(result.full, true, file);
     assert.equal(result.windows, true, file);

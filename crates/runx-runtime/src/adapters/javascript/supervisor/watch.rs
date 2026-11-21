@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(not(any(target_os = "macos", windows)))]
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// A worker that spends no CPU time and answers nothing this long is
@@ -16,9 +17,13 @@ pub(super) const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(60);
 /// answered yet.
 pub(super) const SAMPLE_EVERY: Duration = Duration::from_millis(20);
 
-/// Where an invocation reads the time it measures a worker's idleness by.
+/// The supervisor's sampling cadence and monotonic time for measuring idleness.
 pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> Instant;
+
+    fn sample_interval(&self) -> Duration {
+        SAMPLE_EVERY
+    }
 }
 
 /// The system's monotonic clock.
@@ -32,29 +37,67 @@ impl Clock for SystemClock {
 
 /// A worker process's CPU clock: the CPU time it has spent since it started.
 pub(super) struct CpuClock {
+    #[cfg(not(windows))]
+    pid: u32,
+    #[cfg(windows)]
+    process: Option<winsafe::guard::CloseHandleGuard<winsafe::HPROCESS>>,
+    #[cfg(target_os = "macos")]
+    timebase: cidre::mach::TimeBaseInfo,
+    #[cfg(not(any(target_os = "macos", windows)))]
     system: System,
-    pid: Pid,
 }
 
 impl CpuClock {
-    pub(super) fn of(process_id: u32) -> Self {
+    pub(super) fn of(pid: u32) -> Self {
         Self {
+            #[cfg(not(windows))]
+            pid,
+            #[cfg(windows)]
+            process: winsafe::HPROCESS::OpenProcess(
+                winsafe::co::PROCESS::QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            )
+            .ok(),
+            #[cfg(target_os = "macos")]
+            timebase: cidre::mach::TimeBaseInfo::new(),
+            #[cfg(not(any(target_os = "macos", windows)))]
             system: System::new(),
-            pid: Pid::from_u32(process_id),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn spent(&mut self) -> Option<Duration> {
+        use libproc::libproc::pid_rusage::{RUsageInfoV0, pidrusage};
+        let usage = pidrusage::<RUsageInfoV0>(i32::try_from(self.pid).ok()?).ok()?;
+        let ticks = u128::from(usage.ri_user_time) + u128::from(usage.ri_system_time);
+        let nanos = (ticks * u128::from(self.timebase.numer))
+            .checked_div(u128::from(self.timebase.denom))?;
+        Some(Duration::from_nanos(nanos.try_into().ok()?))
     }
 
     /// The CPU time the process has spent, or none once it can't be read,
     /// as when it has exited.
+    #[cfg(not(any(target_os = "macos", windows)))]
     pub(super) fn spent(&mut self) -> Option<Duration> {
+        let pid = Pid::from_u32(self.pid);
         self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[self.pid]),
+            ProcessesToUpdate::Some(&[pid]),
             true,
             ProcessRefreshKind::nothing().with_cpu(),
         );
         self.system
-            .process(self.pid)
+            .process(pid)
             .map(|process| Duration::from_millis(process.accumulated_cpu_time()))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn spent(&mut self) -> Option<Duration> {
+        // Keep one query handle for the child. GetProcessTimes distinguishes
+        // an unreadable clock from a valid reading of zero; each tick is 100 ns.
+        let (_, _, kernel, user) = self.process.as_ref()?.GetProcessTimes().ok()?;
+        let ticks = u64::from(kernel).checked_add(u64::from(user))?;
+        Some(Duration::from_millis(ticks / 10_000))
     }
 }
 
@@ -62,6 +105,8 @@ impl CpuClock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
     Working,
+    /// The worker replied without a valid final CPU reading.
+    Unmeasured,
     /// The invocation has spent more CPU time than its limit.
     OverBudget,
     /// The worker has spent no CPU time and answered nothing for
@@ -88,9 +133,18 @@ impl Watch {
         }
     }
 
-    /// The verdict on a reading `cpu` of the worker's CPU clock taken at
-    /// `now`; an unreadable clock counts as no CPU spent.
-    pub(super) fn observe(&mut self, cpu: Option<Duration>, now: Instant) -> Verdict {
+    /// Missing or regressed readings show no progress while waiting. A reply
+    /// requires a valid reading so the final CPU interval can be charged.
+    pub(super) fn observe(
+        &mut self,
+        cpu: Option<Duration>,
+        now: Instant,
+        answered: bool,
+    ) -> Verdict {
+        let cpu = cpu.filter(|reading| *reading >= self.last);
+        if answered && cpu.is_none() {
+            return Verdict::Unmeasured;
+        }
         let cpu = cpu.unwrap_or(self.last);
         if cpu.saturating_sub(self.started) > self.budget {
             return Verdict::OverBudget;
@@ -100,10 +154,34 @@ impl Watch {
             self.progressed_at = now;
             return Verdict::Working;
         }
-        if now.saturating_duration_since(self.progressed_at) >= UNRESPONSIVE_AFTER {
+        if !answered && now.saturating_duration_since(self.progressed_at) >= UNRESPONSIVE_AFTER {
             Verdict::Unresponsive
         } else {
             Verdict::Working
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{CpuClock, Verdict, Watch};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn windows_clock_rejects_a_handle_without_query_rights_at_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let process = winsafe::HPROCESS::OpenProcess(
+            winsafe::co::PROCESS::SYNCHRONIZE,
+            false,
+            std::process::id(),
+        )?;
+        assert!(process.GetProcessTimes().is_err());
+        let mut clock = CpuClock {
+            process: Some(process),
+        };
+        let now = Instant::now();
+        let mut watch = Watch::start(Duration::from_millis(1), Duration::ZERO, now);
+        assert_eq!(watch.observe(clock.spent(), now, true), Verdict::Unmeasured);
+        Ok(())
     }
 }

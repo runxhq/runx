@@ -34,7 +34,7 @@ const windowsPatterns = [
   /^crates\/Cargo\.lock$/u,
   /^rust-toolchain\.toml$/u,
   /^crates\/runx-runtime\/Cargo\.toml$/u,
-  /^crates\/runx-runtime\/src\/(?:adapters\/javascript\/supervisor\/(?:process|session)|execution_environment|path_util|private_file|process|receipts\/(?:local_key|store)|services)\.rs$/u,
+  /^crates\/runx-runtime\/src\/(?:adapters\/javascript\/supervisor\/(?:process|session|tests|watch)|execution_environment|path_util|private_file|process|receipts\/(?:local_key|store)|services)\.rs$/u,
   /^crates\/runx-runtime\/src\/process\//u,
   /^crates\/runx-runtime\/src\/registry\/(?:install|connector_install)\.rs$/u,
   /^crates\/runx-runtime\/tests\/(?:call_cancel|skill_run|registry_install|registry_connector_install)\.rs$/u,

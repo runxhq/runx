@@ -12,7 +12,7 @@ use crate::RuntimeError;
 
 use super::process::{BoundedStderr, capture_stderr, resolve_worker_path, spawn_child, stop_child};
 use super::response_reader::{WorkerFrameResult, read_responses};
-use super::watch::{Clock, CpuClock, SAMPLE_EVERY, UNRESPONSIVE_AFTER, Verdict, Watch};
+use super::watch::{Clock, CpuClock, UNRESPONSIVE_AFTER, Verdict, Watch};
 use super::{WorkerInvocationResult, lock, worker_error};
 
 // This bounds process startup and the protocol handshake, not JavaScript
@@ -204,41 +204,47 @@ impl WorkerSession {
                 "deterministic JavaScript worker session is closed",
             ));
         }
-        let mut watch = Watch::start(
-            cpu_budget,
-            self.cpu.spent().unwrap_or_default(),
-            clock.now(),
-        );
+        let started = self.cpu.spent().ok_or_else(|| {
+            self.failure_with_stderr("could not read the JavaScript worker's initial CPU time")
+        })?;
+        let mut watch = Watch::start(cpu_budget, started, clock.now());
         self.write_request(request)?;
         let response = loop {
-            match self.receive_response(SAMPLE_EVERY) {
-                Ok(Ok(response)) => break response,
+            let response = match self.receive_response(clock.sample_interval()) {
+                Ok(Ok(response)) => Some(response),
                 Ok(Err(message)) => return Err(self.failure_with_stderr(message)),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let message = match watch.observe(self.cpu.spent(), clock.now()) {
-                        Verdict::Working => continue,
-                        Verdict::OverBudget => format!(
-                            "deterministic JavaScript worker exceeded its {} ms CPU time limit",
-                            cpu_budget.as_millis()
-                        ),
-                        Verdict::Unresponsive => format!(
-                            "deterministic JavaScript worker spent no CPU time and answered nothing for {} s, so it is discarded as unresponsive",
-                            UNRESPONSIVE_AFTER.as_secs()
-                        ),
-                    };
-                    self.terminate();
-                    return Ok(WorkerInvocationResult::Failure {
-                        code: runx_contracts::javascript_worker::WorkerFailureCode::ResourceLimit,
-                        message: self.failure_message_with_stderr(message),
-                        fate: WorkerFate::Discard,
-                    });
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(self.failure_with_stderr(
                         "deterministic JavaScript worker exited without a response",
                     ));
                 }
-            }
+            };
+            let message = match watch.observe(self.cpu.spent(), clock.now(), response.is_some()) {
+                Verdict::Unmeasured => {
+                    return Err(self.failure_with_stderr(
+                        "could not establish the JavaScript worker's final CPU time",
+                    ));
+                }
+                Verdict::Working => match response {
+                    Some(response) => break response,
+                    None => continue,
+                },
+                Verdict::OverBudget => format!(
+                    "deterministic JavaScript worker exceeded its {} ms CPU time limit",
+                    cpu_budget.as_millis()
+                ),
+                Verdict::Unresponsive => format!(
+                    "deterministic JavaScript worker spent no CPU time and answered nothing for {} s, so it is discarded as unresponsive",
+                    UNRESPONSIVE_AFTER.as_secs()
+                ),
+            };
+            self.terminate();
+            return Ok(WorkerInvocationResult::Failure {
+                code: runx_contracts::javascript_worker::WorkerFailureCode::ResourceLimit,
+                message: self.failure_message_with_stderr(message),
+                fate: WorkerFate::Discard,
+            });
         };
         match response {
             WorkerResponse::Result {
