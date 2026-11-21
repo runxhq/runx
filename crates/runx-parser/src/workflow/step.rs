@@ -262,13 +262,13 @@ fn bind_schema_nodes(
         let (_, parsed) = parse_whole(schema, previous_steps, field)?;
         let [binding] = parsed.as_slice() else {
             return Err(validation_error(format!(
-                "{field}.{} is a schema or a reference to a method input.",
+                "{field}.{} is a schema or a reference to a method input or earlier step output.",
                 at.join(".")
             )));
         };
-        if !matches!(binding.source, Source::Input { .. }) {
+        if !matches!(binding.source, Source::Input { .. } | Source::Step { .. }) {
             return Err(validation_error(format!(
-                "{field}.{} reads its schema from a method input, such as $input.schema.",
+                "{field}.{} reads its schema from a method input or earlier step output.",
                 at.join(".")
             )));
         }

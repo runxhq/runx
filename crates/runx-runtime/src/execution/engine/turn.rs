@@ -1364,16 +1364,10 @@ where
                 _ => None,
             })
             .collect::<Vec<_>>();
-        Ok(ArtifactLabels::derived_from(
-            read.iter().chain([
-                &self.scope.given,
-                &self
-                    .scope
-                    .runtime
-                    .local_artifacts
-                    .labels_of(&JsonValue::Object(input.clone())),
-            ]),
-        ))
+        Ok(ArtifactLabels::derived_from(read.iter().chain([
+            &self.scope.given,
+            &self.scope.runtime.local_artifacts.labels_of_fields(input),
+        ])))
     }
 
     /// The step whose calls these are: a turn's, or its script call's.

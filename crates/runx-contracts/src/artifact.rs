@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::schema::{IsoDateTime, NonEmptyString, RunxSchema};
-use crate::{ActAddress, ContextSharing, Digest, JsonValue, Reference};
+use crate::{ActAddress, ContextSharing, Digest, JsonObject, JsonValue, Reference};
 
 pub const ARTIFACT_SCHEMA: &str = "runx.artifact.v1";
 
@@ -61,42 +61,48 @@ impl ArtifactLabels {
     /// label in it, at any depth. A value with none is `configured_model`.
     #[must_use]
     pub fn of_value(value: &JsonValue) -> Self {
-        let mut found = Vec::new();
-        collect_labels(value, &mut found);
-        Self::derived_from(&found)
+        match value {
+            JsonValue::Object(fields) => Self::of_fields(fields),
+            JsonValue::Array(items) if items.iter().any(|v| Self::of_value(v).is_local_only()) => {
+                Self::LOCAL_ONLY
+            }
+            _ => Self::CONFIGURED_MODEL,
+        }
+    }
+
+    /// Derive labels from borrowed object fields, including an artifact named
+    /// by the object itself even when some other descriptor fields are absent.
+    #[must_use]
+    fn of_fields(fields: &JsonObject) -> Self {
+        if Self::declared_by(fields).is_local_only()
+            || fields.values().any(|v| Self::of_value(v).is_local_only())
+        {
+            Self::LOCAL_ONLY
+        } else {
+            Self::CONFIGURED_MODEL
+        }
+    }
+
+    /// The label of this artifact descriptor alone.
+    #[must_use]
+    pub fn declared_by(fields: &JsonObject) -> Self {
+        let local = fields.get("schema").and_then(JsonValue::as_str) == Some(ARTIFACT_SCHEMA)
+            && fields
+                .get("labels")
+                .and_then(JsonValue::as_object)
+                .and_then(|labels| labels.get("sharing"))
+                .and_then(JsonValue::as_str)
+                == Some("local_only");
+        if local {
+            Self::LOCAL_ONLY
+        } else {
+            Self::CONFIGURED_MODEL
+        }
     }
 
     #[must_use]
     pub fn is_local_only(self) -> bool {
         self.sharing == ContextSharing::LocalOnly
-    }
-}
-
-/// Every sharing label `value` states through an object that names
-/// `runx.artifact.v1`, read on its own, so a `local_only` label counts whether
-/// or not the rest of the object is an artifact: the label fails closed.
-fn collect_labels(value: &JsonValue, found: &mut Vec<ArtifactLabels>) {
-    match value {
-        JsonValue::Object(object) => {
-            if object.get("schema").and_then(JsonValue::as_str) == Some(ARTIFACT_SCHEMA)
-                && let Some(sharing) = object
-                    .get("labels")
-                    .and_then(JsonValue::as_object)
-                    .and_then(|labels| labels.get("sharing"))
-                && let Ok(sharing) = sharing.clone().deserialize_into::<ContextSharing>()
-            {
-                found.push(ArtifactLabels { sharing });
-            }
-            for nested in object.values() {
-                collect_labels(nested, found);
-            }
-        }
-        JsonValue::Array(items) => {
-            for nested in items {
-                collect_labels(nested, found);
-            }
-        }
-        _ => {}
     }
 }
 

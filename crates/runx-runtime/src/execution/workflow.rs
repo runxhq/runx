@@ -286,22 +286,58 @@ pub(crate) fn bind_run_inputs(
 /// Bind a supplied schema as schema data, never as an output declaration:
 /// caller annotations named optional or packet cannot alter runx's contract.
 fn bind_output_schemas(step: &mut WorkflowStep, input: &JsonValue) -> Result<(), RuntimeError> {
+    bind_available_schemas(step, |binding| {
+        Ok(match &binding.source {
+            Source::Input { path } => value_at(input, path).cloned(),
+            _ => None,
+        })
+    })
+}
+
+/// Borrow the common static declaration. A dynamic declaration is resolved
+/// from the very same settled output that supplies its provenance and labels.
+pub(crate) fn step_with_bound_schemas<'a>(
+    step: &'a WorkflowStep,
+    prior: &PriorRunIndex<'_>,
+) -> Result<std::borrow::Cow<'a, WorkflowStep>, RuntimeError> {
+    if step.output_bindings.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(step));
+    }
+    let mut resolved = step.clone();
+    bind_available_schemas(&mut resolved, |binding| match &binding.source {
+        Source::Step { step: from, path } => prior
+            .output(
+                &step.id,
+                &format!("outputs.{}", binding.at.join(".")),
+                from,
+                path,
+            )
+            .map(Some),
+        _ => Err(RuntimeError::step_failed(
+            step.id.clone(),
+            format!(
+                "output schema {} was not supplied",
+                binding.source.reference()
+            ),
+        )),
+    })?;
+    Ok(std::borrow::Cow::Owned(resolved))
+}
+
+fn bind_available_schemas(
+    step: &mut WorkflowStep,
+    resolve: impl Fn(&Binding) -> Result<Option<JsonValue>, RuntimeError>,
+) -> Result<(), RuntimeError> {
     if step.output_bindings.is_empty() {
         return Ok(());
     }
     let mut waiting = Vec::new();
     for binding in std::mem::take(&mut step.output_bindings) {
-        let Source::Input { path } = &binding.source else {
-            return Err(RuntimeError::step_failed(
-                step.id.clone(),
-                "output schemas read method inputs",
-            ));
-        };
-        let Some(schema) = value_at(input, path) else {
+        let Some(schema) = resolve(&binding)? else {
             waiting.push(binding);
             continue;
         };
-        let mut schema = schema.clone();
+        let mut schema = schema;
         if let JsonValue::Object(object) = &mut schema
             && !object.contains_key("$id")
         {
@@ -1078,6 +1114,7 @@ pub(crate) fn bound_step_labels(
     let mut bound = step
         .bindings
         .iter()
+        .chain(&step.output_bindings)
         .chain(step.act.iter().flat_map(|act| act.bindings.iter()))
         .filter_map(|binding| match &binding.source {
             Source::Step { step: from, .. } => Some(prior_run_index.labels(from)),
@@ -1149,9 +1186,16 @@ pub(crate) fn materialize_step_invocation_provenance_with_index(
 ) -> Result<Vec<runx_contracts::ProvenanceEntry>, RuntimeError> {
     step.bindings
         .iter()
-        .filter_map(|binding| match &binding.source {
+        .map(|binding| (binding, false))
+        .chain(step.output_bindings.iter().map(|binding| (binding, true)))
+        .filter_map(|(binding, schema)| match &binding.source {
             Source::Step { step: from, path } => {
-                Some(prior_run_index.provenance(&step.id, &binding_label(binding), from, path))
+                let label = if schema {
+                    format!("outputs.{}", binding.at.join("."))
+                } else {
+                    binding_label(binding)
+                };
+                Some(prior_run_index.provenance(&step.id, &label, from, path))
             }
             Source::Input { .. }
             | Source::Act { .. }

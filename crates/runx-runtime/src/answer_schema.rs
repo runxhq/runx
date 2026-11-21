@@ -312,36 +312,42 @@ fn clean(schema: &JsonValue) -> JsonValue {
     let JsonValue::Object(object) = schema else {
         return schema.clone();
     };
-    JsonValue::Object(
-        object
-            .iter()
-            .filter(|(keyword, _)| {
-                !matches!(
-                    keyword.as_str(),
-                    "$id" | "$schema" | "$comment" | "$defs" | "definitions" | "title"
-                ) && !keyword.starts_with("x-runx")
-            })
-            .map(|(keyword, value)| {
-                let value = match value {
-                    JsonValue::Object(map) if SCHEMA_MAP_KEYWORDS.contains(&keyword.as_str()) => {
-                        JsonValue::Object(
-                            map.iter()
-                                .map(|(name, schema)| (name.clone(), clean(schema)))
-                                .collect(),
-                        )
-                    }
-                    JsonValue::Array(list) if SCHEMA_LIST_KEYWORDS.contains(&keyword.as_str()) => {
-                        JsonValue::Array(list.iter().map(clean).collect())
-                    }
-                    JsonValue::Object(_) if SCHEMA_KEYWORDS.contains(&keyword.as_str()) => {
-                        clean(value)
-                    }
-                    other => other.clone(),
-                };
-                (keyword.clone(), value)
-            })
-            .collect(),
-    )
+    let mut cleaned: JsonObject = object
+        .iter()
+        .filter(|(keyword, _)| {
+            !matches!(
+                keyword.as_str(),
+                "$id" | "$schema" | "$comment" | "$defs" | "definitions" | "title"
+            ) && !keyword.starts_with("x-runx")
+        })
+        .map(|(keyword, value)| {
+            let value = match value {
+                JsonValue::Object(map) if SCHEMA_MAP_KEYWORDS.contains(&keyword.as_str()) => {
+                    JsonValue::Object(
+                        map.iter()
+                            .map(|(name, schema)| (name.clone(), clean(schema)))
+                            .collect(),
+                    )
+                }
+                JsonValue::Array(list) if SCHEMA_LIST_KEYWORDS.contains(&keyword.as_str()) => {
+                    JsonValue::Array(list.iter().map(clean).collect())
+                }
+                JsonValue::Object(_) if SCHEMA_KEYWORDS.contains(&keyword.as_str()) => clean(value),
+                other => other.clone(),
+            };
+            (keyword.clone(), value)
+        })
+        .collect();
+    // A bound schema is an embedded JSON Schema document. Once its references
+    // have been resolved, its sole allOf member is the whole constraint.
+    if cleaned.len() == 1
+        && let Some(JsonValue::Array(members)) = cleaned.get_mut("allOf")
+        && members.len() == 1
+        && let Some(member) = members.pop()
+    {
+        return member;
+    }
+    JsonValue::Object(cleaned)
 }
 
 /// Merge into `schema` each member of its `allOf` that describes the same
@@ -495,6 +501,23 @@ mod tests {
 
     fn at(value: &JsonValue, pointer: &str) -> Option<serde_json::Value> {
         serde_json::to_value(value).ok()?.pointer(pointer).cloned()
+    }
+
+    #[test]
+    fn nested_admitted_schema_reaches_the_model_without_a_document_wrapper() {
+        let full = json(
+            serde_json::json!({"type":"object","properties":{"draft":{"type":"object","properties":{
+                "profiles":{"allOf":[{"$id":"urn:admission","const":[]}]},
+                "example":{"const":{"allOf":[{"secret":"literal data"}]}}
+            }}}}),
+        );
+        let schema = serde_json::to_value(offered(&full)).unwrap_or_default();
+        let properties = &schema["properties"]["draft"]["properties"];
+        assert_eq!(properties["profiles"], serde_json::json!({"const":[]}));
+        assert_eq!(
+            properties["example"]["const"],
+            serde_json::json!({"allOf":[{"secret":"literal data"}]})
+        );
     }
 
     /// A packet's schema as a model is offered it: one plain object, its

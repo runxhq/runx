@@ -291,8 +291,9 @@ only is runx's to state, so it isn't offered, and runx states it before it
 checks the answer. When runx drives a turn with `--drive`, it is the turn's
 host, and its model reads the same brief, the project's instructions included.
 
-A step may take an output's schema from an admitted method input, for example
-`outputs: {value: $input.schema}`. runx resolves the whole schema before the
+A step may take an output's schema from an admitted method input or an earlier
+step's settled output, for example `outputs: {value: $steps.admit.schema}`.
+A source step's sharing labels and provenance also apply to the resulting schema. runx resolves the whole schema before the
 step executes and uses it for the turn and its answer checks. The input must
 contain a self-contained JSON Schema; a missing or invalid schema fails before
 the turn opens. Schema annotations cannot change whether the output is required

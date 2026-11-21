@@ -896,18 +896,21 @@ methods:
       - id: first
         agent: answer
         outputs:
-          answer: {type: string}
+          selection: {type: object}
       - id: second
         agent: answer
         outputs:
-          answer: {type: string}
+          answer: $steps.first.selection
 "#,
     )?;
     let paused = Paused::start(temp.path(), skill_dir, "first")?;
     let step = |status: TurnStatus| status.invocation.envelope.step_id.map(|id| id.to_string());
     let first = paused.open()?;
     assert_eq!(step(first.status("first")?), Some("first".to_owned()));
-    let next = first.complete("first", input(serde_json::json!({"answer": "one"}))?)?;
+    let next = first.complete(
+        "first",
+        input(serde_json::json!({"selection": {"enum": ["two"]}}))?,
+    )?;
     assert_eq!(
         requests(&next)?,
         ["second"],
@@ -916,6 +919,11 @@ methods:
     drop(first);
     let second = paused.open()?;
     assert_eq!(step(second.status("second")?), Some("second".to_owned()));
+    assert!(
+        second
+            .complete("second", input(serde_json::json!({"answer": "one"}))?)
+            .is_err()
+    );
     let sealed = second.complete("second", input(serde_json::json!({"answer": "two"}))?)?;
     assert_eq!(text(object(&sealed.output)?, "status"), Some("sealed"));
     Ok(())

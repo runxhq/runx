@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use runx_contracts::{Artifact, ArtifactLabels, Digest, JsonValue};
+use runx_contracts::{Artifact, ArtifactLabels, Digest, JsonObject, JsonValue};
 
 use super::{WorkspaceFile, WorkspaceFileError};
 
@@ -78,39 +78,35 @@ impl LocalArtifactService {
     /// snapshot of this run it names. What a step or a call is given, and
     /// what it makes, is labelled by this one derivation.
     pub(crate) fn labels_of(&self, value: &JsonValue) -> ArtifactLabels {
-        ArtifactLabels::derived_from([
-            &ArtifactLabels::of_value(value),
-            &self.labels_named_in(value),
-        ])
-    }
-
-    /// The labels of what's read from the snapshots `value` names by
-    /// reference, at any depth: a page of a `local_only` snapshot is
-    /// `local_only`. A string that names no snapshot of this run adds none.
-    pub(crate) fn labels_named_in(&self, value: &JsonValue) -> ArtifactLabels {
-        let mut found = Vec::new();
-        self.collect_named(value, &mut found);
-        ArtifactLabels::derived_from(&found)
-    }
-
-    fn collect_named(&self, value: &JsonValue, found: &mut Vec<ArtifactLabels>) {
         match value {
-            JsonValue::String(text) if storage::is_reference(text) => {
-                if let Ok(snapshot) = self.store.resolve(text) {
-                    found.push(snapshot.descriptor.labels);
-                }
-            }
-            JsonValue::Object(object) => {
-                for nested in object.values() {
-                    self.collect_named(nested, found);
-                }
-            }
-            JsonValue::Array(items) => {
-                for nested in items {
-                    self.collect_named(nested, found);
-                }
-            }
-            _ => {}
+            JsonValue::Object(fields) => self.labels_of_fields(fields),
+            JsonValue::Array(items) => self.labels_of_values(items.iter()),
+            JsonValue::String(text) if storage::is_reference(text) => self
+                .store
+                .resolve(text)
+                .map_or(ArtifactLabels::CONFIGURED_MODEL, |snapshot| {
+                    snapshot.descriptor.labels
+                }),
+            _ => ArtifactLabels::CONFIGURED_MODEL,
+        }
+    }
+
+    pub(crate) fn labels_of_fields(&self, fields: &JsonObject) -> ArtifactLabels {
+        if ArtifactLabels::declared_by(fields).is_local_only() {
+            ArtifactLabels::LOCAL_ONLY
+        } else {
+            self.labels_of_values(fields.values())
+        }
+    }
+
+    fn labels_of_values<'a>(
+        &self,
+        mut values: impl Iterator<Item = &'a JsonValue>,
+    ) -> ArtifactLabels {
+        if values.any(|value| self.labels_of(value).is_local_only()) {
+            ArtifactLabels::LOCAL_ONLY
+        } else {
+            ArtifactLabels::CONFIGURED_MODEL
         }
     }
 

@@ -497,23 +497,22 @@ fn turn_unchanged(
     let mut provenance =
         super::workflow::materialize_step_invocation_provenance_with_index(step, prior)?;
     provenance.extend(today.inherited.get(&step.id).into_iter().flatten().cloned());
+    let bound_labels = super::workflow::bound_step_labels(step, prior);
+    let step = super::workflow::step_with_bound_schemas(step, prior)?;
     let given = runx_contracts::ArtifactLabels::derived_from([
-        &today
-            .local_artifacts
-            .labels_of(&runx_contracts::JsonValue::Object(step.inputs.clone())),
-        &today
-            .local_artifacts
-            .labels_of(&runx_contracts::JsonValue::Object(
-                step.outputs.clone().unwrap_or_default(),
-            )),
-        &super::workflow::bound_step_labels(step, prior),
+        &today.local_artifacts.labels_of_fields(&step.inputs),
+        &step.outputs.as_ref().map_or(
+            runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
+            |outputs| today.local_artifacts.labels_of_fields(outputs),
+        ),
+        &bound_labels,
     ]);
     let package = match &today.skill.admitted {
         Some(admitted) => admitted.get(&today.skill.directory)?,
         None => today.options.package(&today.skill.directory)?,
     };
     let (request, _) = super::engine::ask_turn(super::engine::TurnAsk {
-        step,
+        step: &step,
         workflow_dir: &today.skill.directory,
         run_authority: today.authority.as_ref(),
         env: &today.env,

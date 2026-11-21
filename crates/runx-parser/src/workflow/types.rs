@@ -244,8 +244,7 @@ pub struct WorkflowStep {
     /// not have to reparse the raw manifest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs: Option<JsonObject>,
-    /// Output schemas supplied by the method's admitted inputs. Bound once,
-    /// before execution, with the same reference syntax as step inputs.
+    /// Output schemas bound from admitted method inputs or settled step outputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output_bindings: Vec<Binding>,
     /// The values the step is invoked with, as written: literals, with each
@@ -341,6 +340,7 @@ impl WorkflowStep {
         for step in self
             .bindings
             .iter()
+            .chain(&self.output_bindings)
             .chain(self.act.iter().flat_map(|act| &act.bindings))
             .map(|binding| &binding.source)
             .filter_map(Source::step)

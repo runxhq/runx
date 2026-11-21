@@ -349,9 +349,7 @@ where
     run.labels = ArtifactLabels::derived_from([
         &given,
         &run.labels,
-        &runtime
-            .local_artifacts
-            .labels_of(&JsonValue::Object(run.contract.clone())),
+        &runtime.local_artifacts.labels_of_fields(&run.contract),
     ]);
     run.input_digest = input_digest;
     Ok(run)

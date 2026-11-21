@@ -42,15 +42,7 @@ pub(super) fn run_step_with_loaded_skill_index<A>(
 where
     A: SkillAdapter,
 {
-    if let Some(binding) = request.step.output_bindings.first() {
-        return Err(RuntimeError::step_failed(
-            request.step.id.clone(),
-            format!(
-                "output schema {} was not supplied",
-                binding.source.reference()
-            ),
-        ));
-    }
+    let step = super::super::workflow::step_with_bound_schemas(request.step, prior_run_index)?;
     let inputs = materialize_step_invocation_inputs_with_index(request.step, prior_run_index)?;
     // A skill step's act is its child run's; an operation step's is already
     // one of its call's fields.
@@ -72,20 +64,19 @@ where
     // What the step is given: its inputs, the artifacts they name, and the
     // earlier steps' outputs it binds, each as that step labelled it.
     let given = runx_contracts::ArtifactLabels::derived_from([
-        &request
-            .runtime
-            .local_artifacts
-            .labels_of(&runx_contracts::JsonValue::Object(inputs.clone())),
-        &request
-            .runtime
-            .local_artifacts
-            .labels_of(&runx_contracts::JsonValue::Object(
-                request.step.outputs.clone().unwrap_or_default(),
-            )),
+        &request.runtime.local_artifacts.labels_of_fields(&inputs),
+        &step.outputs.as_ref().map_or(
+            runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
+            |outputs| request.runtime.local_artifacts.labels_of_fields(outputs),
+        ),
         &bound_step_labels(request.step, prior_run_index),
     ]);
     run_step_with_loaded_skill_inputs(
-        request,
+        LoadedStepExecutionRequest {
+            step: &step,
+            host: &mut *request.host,
+            ..request
+        },
         StepValues {
             inputs,
             child_act,

@@ -2200,6 +2200,62 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_settled_output_supplies_its_schema_and_sharing_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::execution::{workflow, workflow_index::PriorRunIndex};
+        let graph = workflow::testing::method_workflow(
+            "profiles",
+            r#"minimum_runx: 0.12.0
+methods:
+  run:
+    steps:
+      - id: admit
+        tool: data.digest
+        inputs: {value: packet}
+      - id: author
+        agent: write
+        outputs:
+          applied: $steps.admit.profile_schema
+"#,
+        )?;
+        let author = &graph.steps[1];
+        assert_eq!(author.needs(), ["admit"]);
+        let positions = BTreeMap::from([("admit".to_owned(), 0)]);
+        let mut admitted = test_step(
+            "profiles",
+            "admit",
+            serde_json::from_value(serde_json::json!({
+                "profile_schema": {"const": []}
+            }))?,
+        )?;
+        admitted.labels = runx_contracts::ArtifactLabels::LOCAL_ONLY;
+        let runs = [admitted];
+        let prior = PriorRunIndex::from_positions(&runs, &positions);
+        let bound = workflow::step_with_bound_schemas(author, &prior)?;
+        assert!(bound.output_bindings.is_empty());
+        assert_eq!(
+            serde_json::to_value(&bound.outputs)?["applied"]["allOf"][0]["const"],
+            serde_json::json!([])
+        );
+        assert!(workflow::bound_step_labels(author, &prior).is_local_only());
+        let provenance =
+            workflow::materialize_step_invocation_provenance_with_index(author, &prior)?;
+        assert_eq!(provenance[0].input.as_ref(), "outputs.applied");
+        assert_eq!(
+            provenance[0].receipt_id.as_deref(),
+            Some(runs[0].receipt.id.as_str())
+        );
+        assert!(
+            workflow::step_with_bound_schemas(
+                author,
+                &PriorRunIndex::from_positions(&[], &positions)
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
     fn test_step(
         workflow_name: &str,
         step_id: &str,
