@@ -35,6 +35,7 @@ const SCOPE: runx_runtime::receipts::RunScope<'static> = runx_runtime::receipts:
 const RECEIPT_STORE_SCALE_SMALL: usize = 16;
 const RECEIPT_STORE_SCALE_LARGE: usize = 128;
 
+#[allow(clippy::expect_used)]
 fn bench_workflow_throughput(c: &mut Criterion) {
     runtime_paths::register(c);
     volume_paths::register(c);
@@ -52,9 +53,14 @@ fn bench_workflow_throughput(c: &mut Criterion) {
         let signature = fixture_signature();
         let template = synthetic_step_runs(&signature, 32);
         b.iter(|| {
-            let steps = black_box(template.clone());
-            workflow_receipt(SCOPE, &steps, CREATED_AT, signature.signature_policy())
-                .map(|receipt| receipt.digest)
+            workflow_receipt(
+                SCOPE,
+                black_box(&template),
+                CREATED_AT,
+                signature.signature_policy(),
+            )
+            .expect("the benchmark workflow receipt must seal")
+            .digest
         })
     });
 
@@ -161,62 +167,51 @@ fn record_journey_measure(
     record_resource_metric("journeys", JsonValue::Object(journeys))
 }
 
+#[allow(clippy::expect_used)]
 fn register_receipt_store_append(c: &mut Criterion, name: &str, count: usize) {
     c.bench_function(name, |b| {
         let signature = fixture_signature();
         let mut receipts = synthetic_receipts(&signature, count.saturating_add(1));
-        let pending = receipts.pop();
-        b.iter_batched(
-            || prepare_receipt_append(&signature, &receipts),
-            |prepared| match (prepared, pending.as_ref()) {
-                (Ok(fixture), Some(receipt)) => fixture
-                    .store
-                    .write_receipt(black_box(receipt), signature.signature_policy())
-                    .map(|()| black_box(fixture.directory.path().to_path_buf()))
-                    .map_err(|error| error.to_string()),
-                (Err(message), _) => Err(message),
-                (_, None) => Err("receipt append benchmark has no pending receipt".to_owned()),
+        let pending = receipts
+            .pop()
+            .expect("the fixture includes the receipt to append");
+        b.iter_batched_ref(
+            || prepare_receipt_store(&signature, &receipts),
+            |(_, store)| {
+                store
+                    .write_receipt(black_box(&pending), signature.signature_policy())
+                    .expect("the measured receipt must be appended");
             },
             BatchSize::PerIteration,
         )
     });
 }
 
-struct ReceiptAppendFixture {
-    directory: TempDir,
-    store: runx_runtime::LocalReceiptStore,
-}
-
-fn prepare_receipt_append(
+// Keep the directory alive until Criterion finishes timing the operation.
+#[allow(clippy::expect_used)]
+fn prepare_receipt_store(
     signature: &RuntimeReceiptSignatureConfig,
     history: &[runx_contracts::Receipt],
-) -> Result<ReceiptAppendFixture, String> {
-    let directory = TempDir::new().map_err(|source| source.to_string())?;
+) -> (TempDir, runx_runtime::LocalReceiptStore) {
+    let directory = TempDir::new().expect("the fixture needs a temporary receipt store");
     let store = runx_runtime::LocalReceiptStore::new(directory.path().join("receipts"));
     store
         .write_receipts(history, signature.signature_policy())
-        .map_err(|error| error.to_string())?;
-    Ok(ReceiptAppendFixture { directory, store })
+        .expect("the fixture receipts must be written before timing");
+    (directory, store)
 }
 
+#[allow(clippy::expect_used)]
 fn register_receipt_store_index(c: &mut Criterion, name: &str, count: usize) {
     c.bench_function(name, |b| {
         let signature = fixture_signature();
         let receipts = synthetic_receipts(&signature, count);
-        let temp_dir = TempDir::new().map_err(|source| source.to_string());
-        let temp_dir = match temp_dir {
-            Ok(temp_dir) => temp_dir,
-            Err(message) => return b.iter(|| Err::<usize, String>(message.clone())),
-        };
-        let store = runx_runtime::LocalReceiptStore::new(temp_dir.path().join("receipts"));
-        if let Err(error) = store.write_receipts(&receipts, signature.signature_policy()) {
-            return b.iter(|| Err::<usize, String>(error.to_string()));
-        }
+        let (_directory, store) = prepare_receipt_store(&signature, &receipts);
         b.iter(|| {
-            store
+            let index = store
                 .rebuild_index(signature.signature_policy())
-                .map(|index| black_box(index.entries.len()))
-                .map_err(|error| error.to_string())
+                .expect("the measured receipt index must rebuild");
+            black_box(index.entries.len())
         })
     });
 }
