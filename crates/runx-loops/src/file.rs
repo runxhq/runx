@@ -215,7 +215,7 @@ impl Trigger {
         };
         let tz = || -> Result<TimeZone, LoopError> {
             let zone = text("tz")?;
-            TimeZone::get(zone).map_err(|_| {
+            named_zone(zone).ok_or_else(|| {
                 invalid(&format!(
                     "tz: {zone} isn't an IANA time zone, such as Australia/Hobart"
                 ))
@@ -515,7 +515,7 @@ impl LoopFile {
             }
         }
         if let Some(zone) = &file.policy.day {
-            TimeZone::get(zone).map_err(|_| {
+            named_zone(zone).ok_or_else(|| {
                 LoopError::Invalid(format!(
                     "policy.day: {zone} isn't an IANA time zone, such as Australia/Hobart"
                 ))
@@ -537,12 +537,7 @@ impl LoopFile {
     /// The zone the loop's spending day is counted in.
     #[must_use]
     pub fn day_zone(&self) -> DayZone {
-        if let Some(zone) = self
-            .policy
-            .day
-            .as_deref()
-            .and_then(|zone| TimeZone::get(zone).ok())
-        {
+        if let Some(zone) = self.policy.day.as_deref().and_then(named_zone) {
             return DayZone::Zone(zone);
         }
         self.on
@@ -612,6 +607,16 @@ pub fn digest(bytes: &[u8]) -> String {
         hex.push_str(&format!("{byte:02x}"));
     }
     hex
+}
+
+/// The zone IANA names `name`, from the time zone data runx ships, never the
+/// host's: a loop file means the same on every machine, whatever zones its
+/// host's packages hold. A host's own data can lack a name, as Ubuntu 24.04's
+/// leaves `US/Eastern` to `tzdata-legacy`.
+pub(crate) fn named_zone(name: &str) -> Option<TimeZone> {
+    static SHIPPED: std::sync::LazyLock<jiff::tz::TimeZoneDatabase> =
+        std::sync::LazyLock::new(jiff::tz::TimeZoneDatabase::bundled);
+    SHIPPED.get(name).ok()
 }
 
 #[cfg(test)]
@@ -686,7 +691,7 @@ mod tests {
     fn a_skipped_calendar_date_ends_the_previous_day_at_the_transition()
     -> Result<(), Box<dyn std::error::Error>> {
         let at = chrono::DateTime::parse_from_rfc3339("2011-12-29T20:00:00Z")?.to_utc();
-        let zone = super::DayZone::Zone(jiff::tz::TimeZone::get("Pacific/Apia")?);
+        let zone = super::DayZone::Zone(super::named_zone("Pacific/Apia").ok_or("no Apia")?);
         let (day, start, end) = zone.day_bounds(at)?;
         assert_eq!(day, "2011-12-29");
         assert_eq!(start.to_rfc3339(), "2011-12-29T10:00:00+00:00");
@@ -701,7 +706,8 @@ mod tests {
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-17T20:00:00Z")?
             .with_timezone(&chrono::Utc);
         let (date, start, end) =
-            super::DayZone::Zone(jiff::tz::TimeZone::get("Australia/Hobart")?).day_bounds(at)?;
+            super::DayZone::Zone(super::named_zone("Australia/Hobart").ok_or("no Hobart")?)
+                .day_bounds(at)?;
         assert_eq!(date, "2026-11-18");
         assert_eq!(start.to_rfc3339(), "2026-11-17T13:00:00+00:00");
         assert_eq!(end.to_rfc3339(), "2026-11-18T13:00:00+00:00");
