@@ -280,42 +280,11 @@ methods:
               type: array
               items:
                 type: string
-            context_binding:
-              type: object
-              properties:
-                applied:
-                  type: array
-                  description: Bind only evidence_context.writing_contexts. Return an empty array when writing_contexts is empty.
-                  items:
-                    type: object
-                    properties:
-                      packet_digest:
-                        type: string
-                        description: The packet_digest of the admitted writing_contexts entry this binds.
-                      applied_rules:
-                        type: array
-                        items:
-                          type: string
-                      scope_review:
-                        type: object
-                        properties:
-                          decision:
-                            type: string
-                            enum: [applies, out_of_scope, uncertain]
-                          reason:
-                            type: string
-                        required:
-                        - decision
-                        - reason
-                    required:
-                    - packet_digest
-                    - applied_rules
-                    - scope_review
-              required:
-              - applied
+            context_binding: $steps.admit-evidence.profile_schema
           required:
           - decision
           - draft
+          - context_binding
       inputs:
         sender: $steps.admit.contact_brief.sender
         prospect: $steps.admit.contact_brief.prospect

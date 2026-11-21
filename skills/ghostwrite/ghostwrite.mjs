@@ -119,7 +119,27 @@ export function prepareEvidence(inputs) {
   if (!isDigest(evidencePacketDigest))
     blockers.push("native evidence packet digest is missing");
 
+  const applied = inputs.profile_schema?.properties?.applied;
   return {
+    // Constrain the writer's offer to this admission. Verification still
+    // judges every scope decision and applied rule against the source packet.
+    profile_schema: writingContexts.length ? {
+      type: "object",
+      required: ["applied"],
+      properties: {
+        applied: {
+          ...applied,
+          maxItems: writingContexts.length,
+          items: {
+            ...applied?.items,
+            properties: {
+              ...applied?.items?.properties,
+              packet_digest: { enum: writingContexts.map(({ packet_digest }) => packet_digest) },
+            },
+          },
+        },
+      },
+    } : { const: { applied: [] } },
     evidence_context: {
       decision: blockers.length === 0 ? "ready" : "needs_more_evidence",
       objective,

@@ -5,6 +5,41 @@ catalog:
   visibility: public
   category: content
 shared_inputs:
+  profile_schema:
+    type: object
+    default:
+      type: object
+      required: [applied]
+      properties:
+        applied:
+          type: array
+          description: Bind only evidence_context.writing_contexts. Return an empty array when writing_contexts is empty.
+          items:
+            type: object
+            properties:
+              packet_digest:
+                type: string
+                description: The packet_digest of the admitted writing_contexts entry this binds.
+              applied_rules:
+                type: array
+                items:
+                  type: string
+              scope_review:
+                type: object
+                properties:
+                  decision:
+                    type: string
+                    enum: [applies, out_of_scope, uncertain]
+                  reason:
+                    type: string
+                required:
+                  - decision
+                  - reason
+            required:
+              - packet_digest
+              - applied_rules
+              - scope_review
+    description: The schema for writing-profile reviews. Admission restricts the allowed digests to the profiles it receives. The original packet supplies the verification contract.
   objective:
     type: string
     description: What the content must accomplish.
@@ -135,6 +170,7 @@ methods:
           evidence_context: $steps.admit.evidence_context
           voice_guide: $input.voice_guide
           memory_recall: $steps.recall-plan.memory_recall
+          profile_schema: $steps.admit.profile_schema
         outputs:
           content_draft: {type: object}
       - id: finalize
@@ -162,6 +198,7 @@ methods:
           evidence_context: $steps.admit.evidence_context
           voice_guide: $input.voice_guide
           memory_recall: $steps.recall-plan.memory_recall
+          profile_schema: $steps.admit.profile_schema
           revision:
             candidate: $steps.author.content_draft
             findings: $steps.review-draft.findings
@@ -189,6 +226,7 @@ methods:
       voice_guide: {type: string, optional: true}
       memory_recall: {type: object}
       revision: {type: object, optional: true}
+      profile_schema: {}
     result_from: [author]
     steps:
       - id: recall
@@ -243,39 +281,7 @@ methods:
                   - title
                   - body
                   - claims
-              context_binding:
-                type: object
-                properties:
-                  applied:
-                    type: array
-                    description: Bind only evidence_context.writing_contexts. Return an empty array when writing_contexts is empty.
-                    items:
-                      type: object
-                      properties:
-                        packet_digest:
-                          type: string
-                          description: The packet_digest of the admitted writing_contexts entry this binds.
-                        applied_rules:
-                          type: array
-                          items:
-                            type: string
-                        scope_review:
-                          type: object
-                          properties:
-                            decision:
-                              type: string
-                              enum: [applies, out_of_scope, uncertain]
-                            reason:
-                              type: string
-                          required:
-                            - decision
-                            - reason
-                      required:
-                        - packet_digest
-                        - applied_rules
-                        - scope_review
-                required:
-                  - applied
+              context_binding: $input.profile_schema
               review_checklist:
                 type: array
                 items:
@@ -298,6 +304,7 @@ methods:
       replying_to: {}
       brand_context: {}
       taste_context: {}
+      profile_schema: {}
     result_from:
       - prepare
     steps:
@@ -342,6 +349,7 @@ methods:
           replying_to: $input.replying_to
           brand_context: $input.brand_context
           taste_context: $input.taste_context
+          profile_schema: $input.profile_schema
           their_message_digest: $steps.digest-their-message.digest_result.digest
           evidence_packet_digest: $steps.digest-evidence.digest_result.digest
           brand_context_digest: $steps.digest-brand-context.digest_result.digest
@@ -351,6 +359,7 @@ methods:
           export: prepareEvidence
         outputs:
           evidence_context: {type: object}
+          profile_schema: {type: object}
   verify:
     description: Check a draft's claim and writing-context bindings against the admitted evidence and withhold unsupported quantities.
     inputs:

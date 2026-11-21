@@ -39,7 +39,7 @@ Return `content_draft` with `decision` and `draft`. A ready draft has `title`,
 `body` and `claims`. Each material claim cites its exact admitted source digest.
 Apply the relevant standing rules and supplied writing profiles. For each
 supplied profile, record its exact packet digest, applied rules, and scope
-judgment in `context_binding`. Omit that field if no profiles were supplied.
+judgment in `context_binding`. When no profiles were supplied, the binding has an empty `applied` list.
 
 If the evidence supports no worthwhile angle, return `needs_more_evidence`,
 `draft: null`, and a short reason in `review_checklist`.
