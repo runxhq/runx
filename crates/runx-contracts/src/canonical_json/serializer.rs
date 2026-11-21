@@ -2,8 +2,8 @@
 //! `Serialize` value: object keys sorted bytewise, JavaScript-compatible number
 //! encoding, and serde_json string escaping.
 //!
-//! No intermediate value tree is built. Each object buffers only its own
-//! encoded entries so they can be sorted; everything else streams.
+//! Fields stream into the output. Only objects received out of key order
+//! move their encoded fields into canonical order.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -100,26 +100,35 @@ struct Canonical<'a> {
     output: &'a mut Vec<u8>,
 }
 
-/// One object's entries: each key with the range of its encoded value in a
-/// shared scratch buffer, sorted bytewise by key on close.
+/// Retain each encoded field's range until the object closes. A map already
+/// in canonical order leaves its bytes in place, including all nested values.
 struct Object<'a> {
     output: &'a mut Vec<u8>,
-    scratch: Vec<u8>,
+    start: usize,
     entries: Vec<(Cow<'static, str>, Range<usize>)>,
     pending_key: Option<String>,
-    /// For enum variants encoded as `{"variant": ...}`.
-    variant: Option<&'static str>,
+    variant: bool,
 }
 
 impl<'a> Object<'a> {
-    fn new(output: &'a mut Vec<u8>, variant: Option<&'static str>) -> Self {
-        Self {
-            output,
-            scratch: Vec::new(),
-            entries: Vec::new(),
-            pending_key: None,
-            variant,
+    fn open(
+        output: &'a mut Vec<u8>,
+        variant: Option<&'static str>,
+        len: usize,
+    ) -> Result<Self, CanonicalJsonError> {
+        if let Some(name) = variant {
+            output.push(b'{');
+            write_str(output, name)?;
+            output.push(b':');
         }
+        output.push(b'{');
+        Ok(Self {
+            start: output.len(),
+            output,
+            entries: Vec::with_capacity(len.min(32)),
+            pending_key: None,
+            variant: variant.is_some(),
+        })
     }
 
     fn entry<T: Serialize + ?Sized>(
@@ -127,36 +136,35 @@ impl<'a> Object<'a> {
         key: Cow<'static, str>,
         value: &T,
     ) -> Result<(), CanonicalJsonError> {
-        let start = self.scratch.len();
+        let start = self.output.len();
+        write_str(self.output, &key)?;
+        self.output.push(b':');
         value.serialize(Canonical {
-            output: &mut self.scratch,
+            output: self.output,
         })?;
-        self.entries.push((key, start..self.scratch.len()));
+        self.output.push(b',');
+        self.entries.push((key, start..self.output.len()));
         Ok(())
     }
 
     fn finish(mut self) -> Result<(), CanonicalJsonError> {
-        self.entries
-            .sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        if self.entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(error("duplicate object key"));
-        }
-        if let Some(variant) = self.variant {
-            self.output.push(b'{');
-            write_str(self.output, variant)?;
-            self.output.push(b':');
-        }
-        self.output.push(b'{');
-        for (index, (key, range)) in self.entries.iter().enumerate() {
-            if index > 0 {
-                self.output.push(b',');
+        if !self.entries.is_sorted_by(|left, right| left.0 < right.0) {
+            self.entries
+                .sort_unstable_by(|left, right| left.0.cmp(&right.0));
+            if self.entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(error("duplicate object key"));
             }
-            write_str(self.output, key)?;
-            self.output.push(b':');
-            self.output.extend_from_slice(&self.scratch[range.clone()]);
+            let fields = self.output.split_off(self.start);
+            for (_, range) in &self.entries {
+                self.output
+                    .extend_from_slice(&fields[range.start - self.start..range.end - self.start]);
+            }
+        }
+        if !self.entries.is_empty() {
+            self.output.pop();
         }
         self.output.push(b'}');
-        if self.variant.is_some() {
+        if self.variant {
             self.output.push(b'}');
         }
         Ok(())
@@ -339,12 +347,16 @@ impl<'a> ser::Serializer for Canonical<'a> {
         Array::open(self.output, Some(variant))
     }
 
-    fn serialize_map(self, _: Option<usize>) -> Result<Object<'a>, CanonicalJsonError> {
-        Ok(Object::new(self.output, None))
+    fn serialize_map(self, len: Option<usize>) -> Result<Object<'a>, CanonicalJsonError> {
+        Object::open(self.output, None, len.unwrap_or(0))
     }
 
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Object<'a>, CanonicalJsonError> {
-        Ok(Object::new(self.output, None))
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        len: usize,
+    ) -> Result<Object<'a>, CanonicalJsonError> {
+        Object::open(self.output, None, len)
     }
 
     fn serialize_struct_variant(
@@ -352,9 +364,9 @@ impl<'a> ser::Serializer for Canonical<'a> {
         _: &'static str,
         _: u32,
         variant: &'static str,
-        _: usize,
+        len: usize,
     ) -> Result<Object<'a>, CanonicalJsonError> {
-        Ok(Object::new(self.output, Some(variant)))
+        Object::open(self.output, Some(variant), len)
     }
 }
 

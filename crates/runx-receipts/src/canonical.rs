@@ -59,18 +59,18 @@ enum Commitment {
 /// into canonical bytes; nothing is copied or converted.
 #[derive(Serialize)]
 struct ReceiptView<'a> {
-    schema: &'a ReceiptSchema,
+    acts: &'a [ReceiptAct],
+    authority: &'a ReceiptAuthority,
+    canonicalization: &'a ReceiptCanonicalization,
+    created_at: &'a IsoDateTime,
+    decisions: &'a [Decision],
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<&'a NonEmptyString>,
-    created_at: &'a IsoDateTime,
-    canonicalization: &'a ReceiptCanonicalization,
     issuer: &'a ReceiptIssuer,
-    subject: &'a Subject,
-    authority: &'a ReceiptAuthority,
-    decisions: &'a [Decision],
-    acts: &'a [ReceiptAct],
-    seal: &'a Seal,
     lineage: &'a Lineage,
+    schema: &'a ReceiptSchema,
+    seal: &'a Seal,
+    subject: &'a Subject,
 }
 
 impl<'a> ReceiptView<'a> {
