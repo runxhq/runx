@@ -6171,6 +6171,15 @@
         "outcome": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCallOutcome"
         },
+        "read_from_text": {
+          "description": "The arguments the reply sent as text where its tool takes a list or an object and never text, which runx read as the JSON that text holds, each as `<tool>.<argument>`: a provider's tool-call format can carry an argument as its text. What it read is checked as any argument is.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "reasoning": {
           "description": "The reasoning the provider returned with the reply, when it returns any.",
           "type": "string"

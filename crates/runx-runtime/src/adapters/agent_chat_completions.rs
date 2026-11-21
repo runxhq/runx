@@ -176,6 +176,7 @@ impl<T> ChatCompletionsCaller<T> {
             .as_array()
             .ok_or_else(|| provider_failed("openai-compatible tool calls must be an array"))?;
         let mut uses = Vec::with_capacity(calls.len());
+        let mut read_from_text = Vec::new();
         for call in calls {
             let id = call
                 .get("id")
@@ -195,25 +196,117 @@ impl<T> ChatCompletionsCaller<T> {
                 .get("name")
                 .and_then(WireValue::as_str)
                 .ok_or_else(|| provider_failed("openai-compatible tool call has no name"))?;
-            let input = function
+            let mut arguments = function
                 .get("arguments")
                 .and_then(WireValue::as_str)
-                .and_then(|value| serde_json::from_str::<JsonValue>(value).ok())
-                .unwrap_or(JsonValue::Null);
+                .and_then(|value| serde_json::from_str::<WireValue>(value).ok())
+                .unwrap_or(WireValue::Null);
+            let name = tools
+                .real_name(wire_name)
+                .unwrap_or(UNRECOGNIZED_MODEL_TOOL)
+                .to_owned();
+            if let Some(schema) = tools
+                .definitions()
+                .iter()
+                .find(|definition| definition.name == name)
+                .and_then(|definition| serde_json::to_value(&definition.input_schema).ok())
+            {
+                read_from_text.extend(
+                    read_typed_arguments(&schema, &mut arguments)
+                        .into_iter()
+                        .map(|argument| format!("{name}.{argument}")),
+                );
+            }
+            let input = serde_json::from_value::<JsonValue>(arguments).unwrap_or(JsonValue::Null);
             uses.push(AgentToolUse {
                 id: id.to_owned(),
-                name: tools
-                    .real_name(wire_name)
-                    .unwrap_or(UNRECOGNIZED_MODEL_TOOL)
-                    .to_owned(),
+                name,
                 input,
             });
         }
         Ok(ModelReply {
             tool_uses: uses,
+            read_from_text,
             ..said
         })
     }
+}
+
+/// Read each top-level argument of `input` that came as text where
+/// `schema` takes a list or an object, and never text, as the JSON that text
+/// holds, when it holds exactly that: a chat-completions server can carry an
+/// argument as its text, as some models' tool-call formats state each one,
+/// and a server that doesn't convert it by the tool's schema passes the text
+/// on. Text where the schema could take text, or that holds anything else,
+/// stays as it came. Returns the arguments read, by name.
+fn read_typed_arguments(schema: &WireValue, input: &mut WireValue) -> Vec<String> {
+    let (Some(properties), Some(arguments)) = (
+        schema.get("properties").and_then(WireValue::as_object),
+        input.as_object_mut(),
+    ) else {
+        return Vec::new();
+    };
+    let mut read = Vec::new();
+    for (name, value) in arguments.iter_mut() {
+        let WireValue::String(text) = value else {
+            continue;
+        };
+        let Some(kinds) = properties.get(name).and_then(json_kinds) else {
+            continue;
+        };
+        if kinds.contains("string") {
+            continue;
+        }
+        let parsed = match serde_json::from_str::<WireValue>(text) {
+            Ok(parsed @ WireValue::Array(_)) if kinds.contains("array") => parsed,
+            Ok(parsed @ WireValue::Object(_)) if kinds.contains("object") => parsed,
+            _ => continue,
+        };
+        *value = parsed;
+        read.push(name.clone());
+    }
+    read
+}
+
+/// The JSON types `schema` can take, when it says: its `type`, every
+/// `allOf` member's together, or any `anyOf` or `oneOf` member's. None when
+/// it doesn't say, as a schema with no type can take anything.
+fn json_kinds(schema: &WireValue) -> Option<std::collections::BTreeSet<String>> {
+    let schema = schema.as_object()?;
+    let mut kinds: Option<std::collections::BTreeSet<String>> = match schema.get("type") {
+        Some(WireValue::String(kind)) => Some([kind.clone()].into()),
+        Some(WireValue::Array(listed)) => Some(
+            listed
+                .iter()
+                .filter_map(WireValue::as_str)
+                .map(str::to_owned)
+                .collect(),
+        ),
+        _ => None,
+    };
+    if let Some(WireValue::Array(members)) = schema.get("allOf") {
+        for member in members {
+            if let Some(member) = json_kinds(member) {
+                kinds = Some(match kinds {
+                    Some(kinds) => kinds.intersection(&member).cloned().collect(),
+                    None => member,
+                });
+            }
+        }
+    }
+    for keyword in ["anyOf", "oneOf"] {
+        if let Some(WireValue::Array(members)) = schema.get(keyword) {
+            let mut any = std::collections::BTreeSet::new();
+            for member in members {
+                any.extend(json_kinds(member)?);
+            }
+            kinds = Some(match kinds {
+                Some(kinds) => kinds.intersection(&any).cloned().collect(),
+                None => any,
+            });
+        }
+    }
+    kinds
 }
 
 impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
@@ -307,6 +400,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::agent_tool_definitions::AgentToolDefinition;
     use super::*;
 
     #[test]
@@ -363,6 +457,76 @@ mod tests {
             &ask,
         )?;
         assert_eq!(reply.usage, None);
+        Ok(())
+    }
+
+    /// A server that passes an argument on as its text, where the tool takes
+    /// a list or an object, has it read as the JSON the text holds, and the
+    /// reply says which it read. Text where the tool could take text, text
+    /// that holds something else, and a value inside an argument stay as
+    /// they came.
+    #[test]
+    fn an_argument_sent_as_text_is_read_by_its_schema_and_said()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "test_matrix": {"allOf": [
+                    {"type": "array", "items": {"type": "object"}},
+                    {"type": "array"},
+                ]},
+                "profile": {"type": "object", "properties": {"caller_work": {"type": "array"}}},
+                "note": {"type": ["string", "array"]},
+                "rows": {"type": "array"},
+                "when": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+            },
+        });
+        let tools = AgentToolNameMap::new(vec![AgentToolDefinition {
+            name: "turn_complete".to_owned(),
+            description: "answer".to_owned(),
+            input_schema: serde_json::from_value(schema)?,
+        }])?;
+        let arguments = json!({
+            "test_matrix": "[{\"check\": \"inspection\", \"status\": \"passed\"}]",
+            "profile": {"caller_work": "a sentence, not a list"},
+            "note": "[\"text it may be\"]",
+            "rows": "{\"an\": \"object, not a list\"}",
+            "when": "{\"at\": \"noon\"}",
+        });
+        let body = json!({
+            "choices": [{"finish_reason": "tool_calls", "message": {
+                "role": "assistant",
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                    "name": "turn_complete",
+                    "arguments": arguments.to_string(),
+                }}],
+            }}],
+        })
+        .to_string();
+        let reply = ChatCompletionsCaller::<()>::parse_reply(
+            &tools,
+            &body,
+            &ModelAsk {
+                output_tokens: 1024,
+                required_tool: None,
+            },
+        )?;
+        let input = serde_json::to_value(&reply.tool_uses[0].input)?;
+        assert_eq!(
+            input["test_matrix"],
+            json!([{"check": "inspection", "status": "passed"}])
+        );
+        assert_eq!(input["when"], json!({"at": "noon"}));
+        assert_eq!(
+            input["profile"]["caller_work"],
+            json!("a sentence, not a list")
+        );
+        assert_eq!(input["note"], json!("[\"text it may be\"]"));
+        assert_eq!(input["rows"], json!("{\"an\": \"object, not a list\"}"));
+        assert_eq!(
+            reply.read_from_text,
+            ["turn_complete.test_matrix", "turn_complete.when"]
+        );
         Ok(())
     }
 }

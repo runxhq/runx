@@ -434,6 +434,13 @@ pub struct ModelCall {
     /// under; a name that wasn't offered is `unrecognized`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<NonEmptyString>,
+    /// The arguments the reply sent as text where its tool takes a list or
+    /// an object and never text, which runx read as the JSON that text
+    /// holds, each as `<tool>.<argument>`: a provider's tool-call format can
+    /// carry an argument as its text. What it read is checked as any
+    /// argument is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_from_text: Vec<NonEmptyString>,
     /// The tokens the provider reported, both or neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ModelCallUsage>,

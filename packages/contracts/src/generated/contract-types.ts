@@ -2280,6 +2280,8 @@ export type ModelCallContract = {
   /** The model the operator configured. */
   readonly model: string;
   readonly outcome: ModelCallOutcomeContract;
+  /** The arguments the reply sent as text where its tool takes a list or an object and never text, which runx read as the JSON that text holds, each as `<tool>.<argument>`: a provider's tool-call format can carry an argument as its text. What it read is checked as any argument is. */
+  readonly read_from_text?: readonly string[];
   /** The reasoning the provider returned with the reply, when it returns any. */
   readonly reasoning?: string;
   /** The exact request it sent, an artifact labelled `local_only`. The operator's history reads it; a skill's `run.read` leaves it out. */

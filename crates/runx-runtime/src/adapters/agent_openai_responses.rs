@@ -140,6 +140,7 @@ impl<T> OpenAiResponsesCaller<T> {
                 .get("model")
                 .and_then(WireValue::as_str)
                 .map(str::to_owned),
+            read_from_text: Vec::new(),
         })
     }
 }

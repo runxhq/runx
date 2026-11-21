@@ -180,6 +180,10 @@ pub struct ModelReply {
     pub reasoning: Option<String>,
     /// The model the provider says answered.
     pub served_by: Option<String>,
+    /// The arguments it sent as text where their tool takes a list or an
+    /// object, which its adapter read as the JSON the text holds, each as
+    /// `<tool>.<argument>`.
+    pub read_from_text: Vec<String>,
 }
 
 /// The limits of one request to the model.
@@ -532,6 +536,15 @@ impl Meter<'_> {
                         .tool_uses
                         .iter()
                         .filter_map(|tool_use| NonEmptyString::new(tool_use.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            read_from_text: reply
+                .map(|reply| {
+                    reply
+                        .read_from_text
+                        .iter()
+                        .filter_map(|read| NonEmptyString::new(read.clone()))
                         .collect()
                 })
                 .unwrap_or_default(),
