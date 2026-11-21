@@ -950,10 +950,11 @@ fn a_call_into_a_skill_whose_agent_shares_the_task_opens_a_turn_of_its_own() -> 
         [TURN, child_turn]
     );
 
-    // The same session works the child's turn, by its address.
+    // The same session works the child's turn, by its address, the turn
+    // naming the skill it admitted, the child.
     assert_eq!(
         turn.status(child_turn)?.invocation.envelope.skill.as_str(),
-        "answer"
+        "answer-child"
     );
     turn.complete(
         child_turn,
