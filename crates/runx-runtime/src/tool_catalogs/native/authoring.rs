@@ -15,6 +15,7 @@ use outputs::{ApplyOutput, AuthoringInspectOutput, BindOutput, ProveOutput, Vali
 
 const VALIDATE_TOOL: &str = "runx.skill.validate";
 const BIND_TOOL: &str = "runx.skill.bind";
+const CHECK_TOOL: &str = "runx.skill.check";
 const APPLY_TOOL: &str = "runx.skill.apply";
 const PROVE_TOOL: &str = "runx.skill.prove";
 
@@ -100,5 +101,21 @@ static APPLY: TypedNativeCapability<ApplyInput, ApplyOutput> = TypedNativeCapabi
 )
 .describing(handlers::apply_skill_effect);
 
+static CHECK: TypedNativeCapability<ApplyInput, ApplyOutput> = TypedNativeCapability::new(
+    CapabilityDefinition {
+        id: CHECK_TOOL,
+        source: "runx-runtime/authoring",
+        summary: "Validate a bound change in its own authoring mode without writing the package.",
+        effect: CapabilityEffect::Read,
+        approval: CapabilityApproval::None,
+        artifacts: CapabilityArtifacts::Named {
+            output: "apply_result",
+            packet: "runx.skill.apply_result.v1",
+        },
+        fields: APPLY_FIELDS,
+    },
+    handlers::check_skill,
+);
+
 pub(super) const CAPABILITIES: &[&dyn NativeCapability] =
-    &[&INSPECT, &BIND, &VALIDATE, &PROVE, &APPLY];
+    &[&INSPECT, &BIND, &VALIDATE, &PROVE, &APPLY, &CHECK];

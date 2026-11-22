@@ -105,6 +105,7 @@ fn apply(
         "skills/demo",
         mode,
         bundle,
+        false,
         &BTreeMap::new(),
         &RuntimeEffectRegistry::default(),
     )
@@ -512,6 +513,7 @@ fn skill_authoring_apply_is_idempotent_and_reports_deletion_delta()
         "skills/demo",
         SkillAuthoringMode::Improve,
         &bundle,
+        false,
         &BTreeMap::new(),
         &RuntimeEffectRegistry::default(),
     )?;
@@ -527,6 +529,7 @@ fn skill_authoring_apply_is_idempotent_and_reports_deletion_delta()
         "skills/demo",
         SkillAuthoringMode::Improve,
         &bundle,
+        false,
         &BTreeMap::new(),
         &RuntimeEffectRegistry::default(),
     )?;
@@ -562,6 +565,7 @@ fn skill_authoring_apply_states_the_package_and_distribution_digests_of_what_it_
             "skills/demo",
             SkillAuthoringMode::Improve,
             &bundle,
+            false,
             &env,
             &RuntimeEffectRegistry::default(),
         )

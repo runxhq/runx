@@ -56,7 +56,7 @@ methods:
           mode: design
           change_draft: $steps.author.change_draft
       - id: check
-        tool: runx.skill.apply
+        tool: runx.skill.check
         inputs:
           target_dir: $input.target_dir
           mode: design
@@ -85,6 +85,9 @@ methods:
         target_dir: skills/customer-update
         project_context: Reuse the native git and file reads; the person approves the draft before anything is sent.
     result_from: [author, apply]
+    outputs:
+      change_draft: {packet: runx.skill.change_draft.v1}
+      apply_result: {packet: runx.skill.apply_result.v1}
     steps:
       - id: inspect
         tool: runx.skill.inspect
@@ -95,30 +98,29 @@ methods:
           authoring_context: {packet: runx.skill_lab.authoring_context.v1}
           authoring_brief: {type: object}
       - id: author
-        agent: skill-lab-author
-        calls:
-          tools: [fs.read_bundle, git.status, artifact.open, artifact.read]
+        script: {module: repair.mjs, export: checkedCandidate}
+        calls: {tools: [runx.skill.bind, runx.skill.check], skills: [.#author-candidate]}
+        max_calls: 6
+        effects: none
         outputs:
-          change_draft: {type: object, packet: runx.skill.change_draft.v1}
+          change_draft: {packet: runx.skill.change_draft.v1}
+          change_bundle: {packet: runx.skill.change_bundle.v1}
         inputs:
-          objective: $input.objective
-          package_name: $input.package_name
-          project_context: $input.project_context
-          authoring_mode: build
-          authoring_brief: $steps.inspect.authoring_brief
-          target_dir: $input.target_dir
-      - id: bind
-        tool: runx.skill.bind
-        inputs:
-          authoring_context: $steps.inspect.authoring_context
           mode: build
-          change_draft: $steps.author.change_draft
+          authoring_context: $steps.inspect.authoring_context
+          brief:
+            objective: $input.objective
+            package_name: $input.package_name
+            project_context: $input.project_context
+            authoring_mode: build
+            authoring_brief: $steps.inspect.authoring_brief
+            target_dir: $input.target_dir
       - id: apply
         tool: runx.skill.apply
         inputs:
           target_dir: $input.target_dir
           mode: build
-          change_bundle: $steps.bind.change_bundle
+          change_bundle: $steps.author.change_bundle
         outputs:
           apply_result: {type: object, packet: runx.skill.apply_result.v1}
 
@@ -148,6 +150,9 @@ methods:
         package_name: weekly-digest
         target_dir: skills/weekly-digest
     result_from: [author, apply]
+    outputs:
+      change_draft: {packet: runx.skill.change_draft.v1}
+      apply_result: {packet: runx.skill.apply_result.v1}
     steps:
       - id: inspect
         tool: runx.skill.inspect
@@ -163,32 +168,30 @@ methods:
           run_id: $input.run_id
           call: $input.call
       - id: author
-        agent: skill-lab-author
-        calls:
-          tools: [fs.read_bundle, git.status, artifact.open, artifact.read, call.read]
+        script: {module: repair.mjs, export: checkedCandidate}
+        calls: {tools: [runx.skill.bind, runx.skill.check], skills: [.#author-candidate]}
+        max_calls: 6
+        effects: none
         outputs:
-          change_draft: {type: object, packet: runx.skill.change_draft.v1}
+          change_draft: {packet: runx.skill.change_draft.v1}
+          change_bundle: {packet: runx.skill.change_bundle.v1}
         inputs:
-          script_call: $steps.read.call
-          package_name: $input.package_name
-          project_context: $input.project_context
-          authoring_mode: save
-          authoring_brief: $steps.inspect.authoring_brief
-          target_dir: $input.target_dir
-      - id: bind
-        tool: runx.skill.bind
-        inputs:
-          authoring_context: $steps.inspect.authoring_context
           mode: build
-          change_draft: $steps.author.change_draft
-          script_call: $steps.read.call
+          authoring_context: $steps.inspect.authoring_context
+          brief:
+            script_call: $steps.read.call
+            package_name: $input.package_name
+            project_context: $input.project_context
+            authoring_mode: save
+            authoring_brief: $steps.inspect.authoring_brief
+            target_dir: $input.target_dir
       - id: apply
         tool: runx.skill.apply
         effects: ask
         inputs:
           target_dir: $input.target_dir
           mode: build
-          change_bundle: $steps.bind.change_bundle
+          change_bundle: $steps.author.change_bundle
         outputs:
           apply_result: {type: object, packet: runx.skill.apply_result.v1}
 
@@ -232,31 +235,39 @@ methods:
     result_from:
       - draft
       - apply
+    outputs:
+      change_draft: {packet: runx.skill.change_draft.v1}
+      authoring_context: {packet: runx.skill_lab.authoring_context.v1}
+      reproduction: {type: [object, "null"]}
+      apply_result: {packet: runx.skill.apply_result.v1}
     steps:
       - id: draft
-        skill: .#draft
+        script: {module: repair.mjs, export: checkedCandidate}
+        calls: {tools: [runx.skill.bind, runx.skill.check], skills: [.#draft]}
+        max_calls: 6
+        effects: none
+        outputs:
+          change_draft: {packet: runx.skill.change_draft.v1}
+          change_bundle: {packet: runx.skill.change_bundle.v1}
+          authoring_context: {packet: runx.skill_lab.authoring_context.v1}
+          reproduction: {type: [object, "null"]}
         inputs:
-          objective: $input.objective
-          target_dir: $input.target_dir
-          project_context: $input.project_context
-          receipt_id: $input.receipt_id
-          receipt_summary: $input.receipt_summary
-          evidence: $input.evidence
-          test_output: $input.test_output
-          failure_packet: $input.failure_packet
-      - id: bind
-        tool: runx.skill.bind
-        inputs:
-          authoring_context: $steps.draft.authoring_context
           mode: improve
-          change_draft: $steps.draft.change_draft
-          reproduction: $steps.draft.reproduction
+          brief:
+            objective: $input.objective
+            target_dir: $input.target_dir
+            project_context: $input.project_context
+            receipt_id: $input.receipt_id
+            receipt_summary: $input.receipt_summary
+            evidence: $input.evidence
+            test_output: $input.test_output
+            failure_packet: $input.failure_packet
       - id: apply
         tool: runx.skill.apply
         inputs:
           target_dir: $input.target_dir
           mode: improve
-          change_bundle: $steps.bind.change_bundle
+          change_bundle: $steps.draft.change_bundle
         outputs:
           apply_result: {type: object, packet: runx.skill.apply_result.v1}
 
@@ -465,6 +476,9 @@ methods:
         target_dir: skills/research
         project_context: Exercise the real native file and evidence capabilities.
     result_from: [author, apply]
+    outputs:
+      change_draft: {packet: runx.skill.change_draft.v1}
+      apply_result: {packet: runx.skill.apply_result.v1}
     steps:
       - id: inspect
         tool: runx.skill.inspect
@@ -475,29 +489,42 @@ methods:
           authoring_context: {packet: runx.skill_lab.authoring_context.v1}
           authoring_brief: {type: object}
       - id: author
-        agent: skill-lab-author
-        calls:
-          tools: [fs.read_bundle, git.status, artifact.open, artifact.read, runx.skill.validate]
+        script: {module: repair.mjs, export: checkedCandidate}
+        calls: {tools: [runx.skill.bind, runx.skill.check], skills: [.#author-candidate]}
+        max_calls: 6
+        effects: none
         outputs:
-          change_draft: {type: object, packet: runx.skill.change_draft.v1}
+          change_draft: {packet: runx.skill.change_draft.v1}
+          change_bundle: {packet: runx.skill.change_bundle.v1}
         inputs:
-          objective: $input.objective
-          project_context: $input.project_context
-          test_output: $input.test_output
-          authoring_mode: test
-          authoring_brief: $steps.inspect.authoring_brief
-          target_dir: $input.target_dir
-      - id: bind
-        tool: runx.skill.bind
-        inputs:
-          authoring_context: $steps.inspect.authoring_context
           mode: test
-          change_draft: $steps.author.change_draft
+          authoring_context: $steps.inspect.authoring_context
+          brief:
+            objective: $input.objective
+            project_context: $input.project_context
+            test_output: $input.test_output
+            authoring_mode: test
+            authoring_brief: $steps.inspect.authoring_brief
+            target_dir: $input.target_dir
       - id: apply
         tool: runx.skill.apply
         inputs:
           target_dir: $input.target_dir
           mode: test
-          change_bundle: $steps.bind.change_bundle
+          change_bundle: $steps.author.change_bundle
         outputs:
           apply_result: {type: object, packet: runx.skill.apply_result.v1}
+
+  author-candidate:
+    part: true
+    description: Author one proposed package change from the inspected brief and any native check failure.
+    inputs:
+      brief: {type: object, additionalProperties: true}
+    steps:
+      - id: author
+        agent: skill-lab-author
+        calls:
+          tools: [fs.read_bundle, git.status, artifact.open, artifact.read]
+        inputs: $input.brief
+        outputs:
+          change_draft: {type: object, packet: runx.skill.change_draft.v1}

@@ -188,3 +188,36 @@ export function finalizeRecordedRepair({ answer, source, reproduction, evidence 
     },
   });
 }
+
+/** Bind and check the exact bundle before the parent step can offer it for approval. */
+export async function checkedCandidate(ctx, { mode, authoring_context, brief }) {
+  const improve = mode === "improve";
+  const { target_dir, script_call } = brief;
+  let correction;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const candidate = improve
+      ? await ctx.skill(".#draft", {
+        ...brief,
+        ...(correction && { evidence: { ...await ctx.read(brief.evidence), correction } }),
+      })
+      : await ctx.skill(".#author-candidate", { brief: { ...brief, correction } });
+    const change_draft = await ctx.read(candidate.change_draft);
+    try {
+      const { change_bundle } = await ctx.tool("runx.skill.bind", {
+        mode,
+        authoring_context: await ctx.read(improve ? candidate.authoring_context : authoring_context),
+        change_draft,
+        ...(script_call && { script_call: await ctx.read(script_call) }),
+        ...(improve && { reproduction: await ctx.read(candidate.reproduction) }),
+      });
+      const bundle = await ctx.read(change_bundle);
+      await ctx.tool("runx.skill.check", {
+        target_dir, mode, change_bundle: bundle,
+      });
+      return { ...candidate, change_draft, change_bundle: bundle };
+    } catch (rejection) {
+      if (rejection?.code !== "failed" || attempt === 1) throw rejection;
+      correction = { candidate: change_draft, rejection: rejection.message };
+    }
+  }
+}

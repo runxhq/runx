@@ -102,7 +102,6 @@ expect:
   steps:
     - inspect
     - author
-    - bind
     - apply
   step_outputs:
     apply:

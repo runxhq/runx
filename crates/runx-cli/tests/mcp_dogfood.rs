@@ -918,9 +918,16 @@ fn a_turns_script_saved_as_a_skill_gives_its_result_in_a_later_run()
             .output()?;
         Ok(serde_json::from_slice(&resumed.stdout)?)
     };
+    let author = history["waiting"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|request| request["request"]["kind"] == "turn")
+        .and_then(|request| request["address"].as_str())
+        .ok_or("the save's author turn")?;
     let held = resume(
         &history,
-        json!({"answers": {"author": {"change_draft": saved_package()}}}),
+        json!({"answers": {(author): {"change_draft": saved_package()}}}),
     )?;
     // Apply holds the exact files for the person: nothing is written yet.
     assert_eq!(held["status"], "needs_approval", "{held}");

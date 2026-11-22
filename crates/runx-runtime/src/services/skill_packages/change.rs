@@ -85,6 +85,7 @@ pub(crate) fn apply_skill_change(
     target_dir: &str,
     mode: SkillAuthoringMode,
     change: &SkillChangeBundle,
+    validate_only: bool,
     env: &BTreeMap<String, String>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<SkillApplyResult, RuntimeError> {
@@ -106,8 +107,7 @@ pub(crate) fn apply_skill_change(
         validate_mode_target(mode, change.decision, target.path.is_dir())?;
     }
     let candidate = validate_candidate_stage(&target, &admitted, &authored, env, effects)?;
-    if mode == SkillAuthoringMode::Design {
-        // A design shows the package and its checks, and writes nothing.
+    if validate_only || mode == SkillAuthoringMode::Design {
         return Ok(validated_result(&target, change, candidate.validation));
     }
     let journal = crate::filesystem::Journal::of_run(env, workspace)?;

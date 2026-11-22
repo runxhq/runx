@@ -503,8 +503,22 @@ pub(super) fn apply_skill_effect(
 pub(super) fn apply_skill(
     invocation: &NativeInvocation<'_, ApplyInput>,
 ) -> Result<ApplyOutput, RuntimeError> {
+    apply_or_check(invocation, APPLY_TOOL, false)
+}
+
+pub(super) fn check_skill(
+    invocation: &NativeInvocation<'_, ApplyInput>,
+) -> Result<ApplyOutput, RuntimeError> {
+    apply_or_check(invocation, super::CHECK_TOOL, true)
+}
+
+fn apply_or_check(
+    invocation: &NativeInvocation<'_, ApplyInput>,
+    tool: &str,
+    validate_only: bool,
+) -> Result<ApplyOutput, RuntimeError> {
     let workspace = resolve_root_for(
-        APPLY_TOOL,
+        tool,
         ".",
         invocation.env,
         invocation.skill_directory,
@@ -515,6 +529,7 @@ pub(super) fn apply_skill(
         &invocation.inputs.target_dir,
         invocation.inputs.mode,
         &invocation.inputs.change_bundle,
+        validate_only,
         invocation.env,
         invocation.effects,
     )?;

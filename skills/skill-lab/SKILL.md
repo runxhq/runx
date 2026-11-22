@@ -15,7 +15,8 @@ inspect the target package, the catalog and the native tools
 → one author turn: decide, and write the change with its summary
 → bind the change to the inspected package, its decision checked against the mode
 → stage the package it makes, then parse, inspect and safely replay its tests
-→ write that validated package in one native transaction, or, for a design, nothing
+→ if the check fails, return its findings to the author for one revision
+→ offer the checked files for approval where required, then write them in one native transaction
 ```
 
 Use the generic host `skill-creator` for platform-wide authoring guidance when
@@ -43,8 +44,7 @@ author so exact source references can survive the candidate write.
   the exact staged package passes native parsing, inspection, and safe replay
   of its tests.
 - `improve`: turn one receipt or test failure into a bounded change to a
-  package that stands, then validate and commit the exact staged bytes. It is
-  `draft`, then apply.
+  package that stands, then validate and commit the exact staged bytes.
 - `draft`: the proposed change and its inspected package base. The caller
   binds and proves it before any write.
 - `test`: add tests and the fixtures they read to a package that stands, and
@@ -193,6 +193,10 @@ and a short reason when one line cannot implement the requirement safely.
 ## Agent task: skill-lab-author
 
 ### Authoring rules
+
+If a correction includes a staged check failure, repair that failure using the
+original brief and package base. Keep the candidate's intended result and tests
+unless the failure shows that they need to change.
 
 - Start from the operator's recurring job, not the requested package name,
   bounty wording, provider, or implementation sketch. Establish what becomes
