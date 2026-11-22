@@ -488,6 +488,7 @@ pub(crate) struct ClosureInspector<'a> {
     /// Each package root's connectors, read once per walk: building a scope
     /// parses every connector manifest the project holds.
     connector_scopes: BTreeMap<PathBuf, Arc<crate::kernel::connectors::ConnectorScope>>,
+    plugin_indexes: Option<&'a mut crate::kernel::connectors::PluginIndexes>,
     /// The resolved child edges for one catalog read, shared by its methods.
     /// Admission still resolves and verifies its own package closure.
     resolved_skills: Option<BTreeMap<SkillEdge, ResolvedStepSkill>>,
@@ -510,9 +511,11 @@ impl<'a> ClosureInspector<'a> {
         loaded: Arc<LoadedSkillPackage>,
         env: &'a BTreeMap<String, String>,
         bundled_apart: bool,
+        plugin_indexes: &'a mut crate::kernel::connectors::PluginIndexes,
     ) -> Result<Self, SkillInspectionError> {
         let mut inspector = Self::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
         inspector.bundled_apart = bundled_apart;
+        inspector.plugin_indexes = Some(plugin_indexes);
         inspector.resolved_skills = Some(BTreeMap::new());
         Ok(inspector)
     }
@@ -529,9 +532,10 @@ impl<'a> ClosureInspector<'a> {
             return Ok(Arc::clone(scope));
         }
         let scope = match self.env {
-            Some(env) => crate::kernel::connectors::ConnectorScope::in_project(
+            Some(env) => crate::kernel::connectors::ConnectorScope::in_project_with_indexes(
                 package_root,
                 &crate::paths::RunxPaths::resolve(env, package_root),
+                self.plugin_indexes.as_deref_mut(),
             ),
             None => crate::kernel::connectors::ConnectorScope::at(package_root),
         }
@@ -556,6 +560,7 @@ impl<'a> ClosureInspector<'a> {
             env,
             unheld_registry_refs,
             connector_scopes: BTreeMap::new(),
+            plugin_indexes: None,
             resolved_skills: None,
             identify: false,
             kept: None,

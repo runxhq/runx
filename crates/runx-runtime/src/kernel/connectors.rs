@@ -381,6 +381,22 @@ struct PluginConnectors {
     connectors: BTreeMap<ConnectorName, PluginConnector>,
 }
 
+/// Source connector indexes shared by the skill walks of one catalog read.
+#[derive(Default)]
+pub(crate) struct PluginIndexes(BTreeMap<PathBuf, Arc<PluginConnectors>>);
+
+impl PluginIndexes {
+    fn read(&mut self, root: PathBuf) -> Result<Arc<PluginConnectors>, ConnectorRegistryError> {
+        match self.0.entry(root) {
+            std::collections::btree_map::Entry::Occupied(held) => Ok(Arc::clone(held.get())),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let index = Arc::new(plugin_index(slot.key())?);
+                Ok(Arc::clone(slot.insert(index)))
+            }
+        }
+    }
+}
+
 /// One connector of a plugin: the directory it lives in, and what it loaded
 /// as once reached.
 struct PluginConnector {
@@ -446,7 +462,7 @@ impl ConnectorScope {
     /// The connectors usable from `dir`, a skill's directory or an operator's
     /// workspace: the runtime capabilities, plus those of the plugin `dir` is in.
     pub fn at(dir: &Path) -> Result<Self, ConnectorRegistryError> {
-        Self::scoped(dir, None)
+        Self::scoped(dir, None, None)
     }
 
     /// The connectors usable from `dir` in the project `paths` resolves
@@ -456,7 +472,15 @@ impl ConnectorScope {
     /// its own: its plugin is the project's, the user's connectors. A bundled
     /// package stays isolated: it carries every external connector it binds.
     pub fn in_project(dir: &Path, paths: &RunxPaths) -> Result<Self, ConnectorRegistryError> {
-        let mut scope = Self::scoped(dir, Some(paths))?;
+        Self::in_project_with_indexes(dir, paths, None)
+    }
+
+    pub(crate) fn in_project_with_indexes(
+        dir: &Path,
+        paths: &RunxPaths,
+        indexes: Option<&mut PluginIndexes>,
+    ) -> Result<Self, ConnectorRegistryError> {
+        let mut scope = Self::scoped(dir, Some(paths), indexes)?;
         if scope.isolated() {
             return Ok(scope);
         }
@@ -484,7 +508,11 @@ impl ConnectorScope {
     /// `dir`'s runtime capabilities, and a bundle's own snapshots or the
     /// plugin `dir` is in: for a skill under `project`'s directory, the
     /// workspace's.
-    fn scoped(dir: &Path, project: Option<&RunxPaths>) -> Result<Self, ConnectorRegistryError> {
+    fn scoped(
+        dir: &Path,
+        project: Option<&RunxPaths>,
+        indexes: Option<&mut PluginIndexes>,
+    ) -> Result<Self, ConnectorRegistryError> {
         runtime_capabilities()?;
         let dir = inspected(dir)?;
         if let Some(bindings) =
@@ -548,9 +576,10 @@ impl ConnectorScope {
             }
             _ => dir.clone(),
         };
-        let plugin = match plugin_root(&from)? {
-            Some(root) => Some(Arc::new(plugin_index(&root)?)),
-            None => None,
+        let plugin = match (plugin_root(&from)?, indexes) {
+            (Some(root), Some(indexes)) => Some(indexes.read(root)?),
+            (Some(root), None) => Some(Arc::new(plugin_index(&root)?)),
+            (None, _) => None,
         };
         Ok(Self {
             plugin,

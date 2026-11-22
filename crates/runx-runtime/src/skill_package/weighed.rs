@@ -19,6 +19,7 @@ use runx_contracts::views::{BrokenSkill, LoopTemplate, MethodInput, Skill, Skill
 use super::LoadedSkillPackage;
 use super::inspection::ClosureInspector;
 use crate::identity::PackageIdentity;
+use crate::kernel::connectors::PluginIndexes;
 use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RunxPaths};
 
 /// A skill a workspace can call, and whether it's offered to a person:
@@ -68,10 +69,19 @@ pub fn workspace_skills(
     );
     let mut skills = Vec::new();
     let mut broken = Vec::new();
+    let mut plugin_indexes = PluginIndexes::default();
     for directory in directories {
         let weighed = super::load_validated_skill_package(&directory)
             .map_err(|error| error.to_string())
-            .and_then(|loaded| weighed_skill(Arc::new(loaded), env, &paths, workspace));
+            .and_then(|loaded| {
+                weighed_skill(
+                    Arc::new(loaded),
+                    env,
+                    &paths,
+                    workspace,
+                    &mut plugin_indexes,
+                )
+            });
         match weighed {
             Ok(Some(skill)) => skills.push(skill),
             Ok(None) => {}
@@ -150,6 +160,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
     ]);
     let paths = RunxPaths::resolve(&env, &workspace);
     let mut weighed = Vec::new();
+    let mut plugin_indexes = PluginIndexes::default();
     for bundled in crate::registry::bundled_skills()? {
         let package = bundled
             .validated_package()
@@ -165,7 +176,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
             super::load_validated_skill_package(&installed.destination)
                 .map_err(|error| format!("{}: {error}", bundled.skill_id))?,
         );
-        let (methods, connectors) = methods(&loaded, &env, false)?;
+        let (methods, connectors) = methods(&loaded, &env, false, &mut plugin_indexes)?;
         weighed.push(WeighedBundled {
             skill: Skill {
                 name: manifest.skill.as_str().into(),
@@ -200,6 +211,7 @@ fn weighed_skill(
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,
     workspace: &NonEmptyString,
+    plugin_indexes: &mut PluginIndexes,
 ) -> Result<Option<WeighedSkill>, String> {
     let Some(manifest) = loaded.manifest() else {
         return Ok(None);
@@ -240,7 +252,7 @@ fn weighed_skill(
         default_method: manifest
             .default_method()
             .map(|method| method.name.as_str().into()),
-        methods: methods(&loaded, env, true)?.0,
+        methods: methods(&loaded, env, true, plugin_indexes)?.0,
         loops: Vec::new(),
     };
     Ok(Some(WeighedSkill {
@@ -290,12 +302,14 @@ fn methods(
     loaded: &Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
     bundled_apart: bool,
+    plugin_indexes: &mut PluginIndexes,
 ) -> Result<(Vec<SkillMethod>, MethodConnectors), String> {
     let Some(manifest) = loaded.manifest() else {
         return Ok((Vec::new(), BTreeMap::new()));
     };
-    let mut inspector = ClosureInspector::for_weighing(Arc::clone(loaded), env, bundled_apart)
-        .map_err(|error| error.to_string())?;
+    let mut inspector =
+        ClosureInspector::for_weighing(Arc::clone(loaded), env, bundled_apart, plugin_indexes)
+            .map_err(|error| error.to_string())?;
     let mut connectors = BTreeMap::new();
     let methods = manifest
         .methods
@@ -397,8 +411,9 @@ pub fn skill_connectors(
     {
         return Ok(BTreeSet::new());
     }
-    let mut inspector =
-        ClosureInspector::for_weighing(loaded, env, true).map_err(|error| error.to_string())?;
+    let mut plugin_indexes = PluginIndexes::default();
+    let mut inspector = ClosureInspector::for_weighing(loaded, env, true, &mut plugin_indexes)
+        .map_err(|error| error.to_string())?;
     Ok(weigh(&mut inspector, method)?.connectors)
 }
 
