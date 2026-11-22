@@ -5682,6 +5682,8 @@ export type WokenByContract = {
   readonly kind: WakeKindContract;
   /** The feed, `<connector>/<feed>`, or the webhook's name; a proposed wake's reason. */
   readonly name?: string;
+  /** Who retried the failed batch this wake runs again, for a wake a retry started: the run or the person that gave it, as `by` names a giver. A retry the loop's ladder makes on its own has none. */
+  readonly retried_by?: ActorContract;
 };
 
 export type WorkOutcomeContract = {

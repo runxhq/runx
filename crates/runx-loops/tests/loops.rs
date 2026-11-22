@@ -1309,12 +1309,10 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
             .woke
             .is_some()
     );
-    assert!(
-        loops
-            .pass(&acme, start + Duration::minutes(8))?
-            .woke
-            .is_some()
-    );
+    let ladder = loops
+        .pass(&acme, start + Duration::minutes(8))?
+        .woke
+        .ok_or("the ladder tried it again")?;
     let state = loops.state(&acme)?;
     assert!(
         matches!(&state.status, Status::Paused { why } if why.starts_with("3 failures in a row")),
@@ -1363,6 +1361,16 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         matches!(again.settled.as_slice(), [(_, Ending::Answered { .. })]),
         "{again:?}"
     );
+    // The wake the retry started names who retried; the ladder's own names
+    // no one.
+    let retried_by = |run: &str| -> TestResult<Option<runx_contracts::Actor>> {
+        Ok(runx_loops::wake_of(&loops, "work", run)?
+            .ok_or("no wake")?
+            .woken_by
+            .retried_by)
+    };
+    assert_eq!(retried_by(&again.settled[0].0)?, Some(kam()));
+    assert_eq!(retried_by(&ladder)?, None);
     // Both of the person's wakes are answered.
     assert_eq!(loops.state(&acme)?.position, 2);
     assert!(failing(start + Duration::hours(2))?.is_empty());

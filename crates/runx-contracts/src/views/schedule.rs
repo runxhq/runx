@@ -151,6 +151,11 @@ pub struct WokenBy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Actor>,
     pub events: u32,
+    /// Who retried the failed batch this wake runs again, for a wake a
+    /// retry started: the run or the person that gave it, as `by` names a
+    /// giver. A retry the loop's ladder makes on its own has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_by: Option<Actor>,
 }
 
 /// The kinds of what wakes a loop.

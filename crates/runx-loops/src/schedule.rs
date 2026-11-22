@@ -44,6 +44,31 @@ struct Woke {
     batch: Option<(u64, u64)>,
     person: Option<(String, Actor)>,
     ended: Option<(String, Ending)>,
+    /// Who retried the failed batch it runs again.
+    retried_by: Option<Actor>,
+}
+
+/// Who asked for the loop's next wake by retrying its failed batch, as its
+/// record says it in order: a retry is a `Resumed` alone, and the next
+/// `Woke` is the run it asked for. A skip's `Resumed` follows its `Skipped`
+/// and retries nothing.
+#[derive(Default)]
+struct Retried {
+    by: Option<Actor>,
+    skipped: bool,
+}
+
+impl Retried {
+    fn see(&mut self, event: &RecordEvent) {
+        match event {
+            RecordEvent::Skipped { .. } => self.skipped = true,
+            RecordEvent::Resumed { by, .. } => {
+                self.by = (!self.skipped).then(|| by.clone());
+                self.skipped = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Every loop of the workspace `loops` keeps as a lane over `range`, under
@@ -81,76 +106,84 @@ pub(crate) fn lane(
     let mut answers = Vec::new();
     // What each run told the person, its own line.
     let mut told: BTreeMap<String, String> = BTreeMap::new();
-    loops.each_fact(name, |_, event| match event {
-        RecordEvent::Proposed {
-            run,
-            proposal: Proposal::Notice { text, .. } | Proposal::Reply { text },
-            ..
-        } => {
-            told.insert(run, text);
-        }
-        RecordEvent::Woke {
-            run,
-            from,
-            through,
-            at,
-            ..
-        } => {
-            order.push(run.clone());
-            woke.insert(
-                run.clone(),
-                Woke {
-                    run,
-                    started: at,
-                    batch: Some((from, through)),
-                    person: None,
-                    ended: None,
-                },
-            );
-        }
-        RecordEvent::Ran {
-            run,
-            method,
-            by,
-            at,
-            ..
-        } => {
-            order.push(run.clone());
-            woke.insert(
-                run.clone(),
-                Woke {
-                    run,
-                    started: at,
-                    batch: None,
-                    person: Some((method, by)),
-                    ended: None,
-                },
-            );
-        }
-        RecordEvent::Settled {
-            run, ending, at, ..
-        } => {
-            if let Some(woke) = woke.get_mut(&run) {
-                woke.ended = Some((at, ending));
+    let mut retried = Retried::default();
+    loops.each_fact(name, |_, event| {
+        retried.see(&event);
+        match event {
+            RecordEvent::Proposed {
+                run,
+                proposal: Proposal::Notice { text, .. } | Proposal::Reply { text },
+                ..
+            } => {
+                told.insert(run, text);
             }
-        }
-        RecordEvent::Couldnt { why, at, .. } if instant(&at).is_some_and(|at| range.holds(at)) => {
-            couldnt.push(CouldntRun {
-                at: at.into(),
-                why: why.into(),
-            });
-        }
-        RecordEvent::Answered {
-            accepted, by, at, ..
-        } if instant(&at).is_some_and(|at| range.holds(at)) => {
-            answers.push(AnswerMark {
-                at: at.into(),
+            RecordEvent::Woke {
+                run,
+                from,
+                through,
+                at,
+                ..
+            } => {
+                order.push(run.clone());
+                woke.insert(
+                    run.clone(),
+                    Woke {
+                        run,
+                        started: at,
+                        batch: Some((from, through)),
+                        person: None,
+                        ended: None,
+                        retried_by: retried.by.take(),
+                    },
+                );
+            }
+            RecordEvent::Ran {
+                run,
+                method,
                 by,
-                run: None,
-                said: if accepted { "accepted" } else { "declined" }.into(),
-            });
+                at,
+                ..
+            } => {
+                order.push(run.clone());
+                woke.insert(
+                    run.clone(),
+                    Woke {
+                        run,
+                        started: at,
+                        batch: None,
+                        person: Some((method, by)),
+                        ended: None,
+                        retried_by: None,
+                    },
+                );
+            }
+            RecordEvent::Settled {
+                run, ending, at, ..
+            } => {
+                if let Some(woke) = woke.get_mut(&run) {
+                    woke.ended = Some((at, ending));
+                }
+            }
+            RecordEvent::Couldnt { why, at, .. }
+                if instant(&at).is_some_and(|at| range.holds(at)) =>
+            {
+                couldnt.push(CouldntRun {
+                    at: at.into(),
+                    why: why.into(),
+                });
+            }
+            RecordEvent::Answered {
+                accepted, by, at, ..
+            } if instant(&at).is_some_and(|at| range.holds(at)) => {
+                answers.push(AnswerMark {
+                    at: at.into(),
+                    by,
+                    run: None,
+                    said: if accepted { "accepted" } else { "declined" }.into(),
+                });
+            }
+            _ => {}
         }
-        _ => {}
     })?;
     let mut wakes = Vec::new();
     for run in &order {
@@ -323,38 +356,47 @@ pub fn told(loops: &Loops, run: &str) -> Result<Option<String>, LoopError> {
 pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWake>, LoopError> {
     for name in loops.names()? {
         let mut found = None;
-        loops.each_fact(&name, |_, event| match event {
-            RecordEvent::Woke {
-                run: woke,
-                from,
-                through,
-                at,
-                ..
-            } if woke == run => {
-                found = Some(Woke {
+        let mut retried = Retried::default();
+        loops.each_fact(&name, |_, event| {
+            retried.see(&event);
+            match event {
+                RecordEvent::Woke {
                     run: woke,
-                    started: at,
-                    batch: Some((from, through)),
-                    person: None,
-                    ended: None,
-                });
-            }
-            RecordEvent::Ran {
-                run: ran,
-                method,
-                by,
-                at,
-                ..
-            } if ran == run => {
-                found = Some(Woke {
+                    from,
+                    through,
+                    at,
+                    ..
+                } => {
+                    let retried_by = retried.by.take();
+                    if woke == run {
+                        found = Some(Woke {
+                            run: woke,
+                            started: at,
+                            batch: Some((from, through)),
+                            person: None,
+                            ended: None,
+                            retried_by,
+                        });
+                    }
+                }
+                RecordEvent::Ran {
                     run: ran,
-                    started: at,
-                    batch: None,
-                    person: Some((method, by)),
-                    ended: None,
-                });
+                    method,
+                    by,
+                    at,
+                    ..
+                } if ran == run => {
+                    found = Some(Woke {
+                        run: ran,
+                        started: at,
+                        batch: None,
+                        person: Some((method, by)),
+                        ended: None,
+                        retried_by: None,
+                    });
+                }
+                _ => {}
             }
-            _ => {}
         })?;
         if let Some(woke) = found {
             let (woken_by, late) = woken_by(loops, &name, &woke)?;
@@ -408,6 +450,7 @@ fn woken_by(
                 name: Some(method.clone()),
                 by: Some(by.clone()),
                 events: 0,
+                retried_by: None,
             },
             None,
         ));
@@ -453,6 +496,7 @@ fn woken_by(
             name,
             by,
             events: u32::try_from(events.len()).unwrap_or(u32::MAX),
+            retried_by: woke.retried_by.clone(),
         },
         late,
     ))
@@ -462,4 +506,34 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|at| at.with_timezone(&Utc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Retried;
+    use crate::records::RecordEvent;
+    use runx_contracts::Actor;
+
+    /// A retry names who gave it for the next wake alone; a skip's resume
+    /// retries nothing.
+    #[test]
+    fn a_retry_names_its_giver_for_the_next_wake_and_a_skip_names_none() {
+        let kam = Actor::run("run_runx-agent_turn");
+        let at = "2026-11-22T10:00:00Z".to_owned();
+        let resumed = RecordEvent::Resumed {
+            by: kam.clone(),
+            at: at.clone(),
+        };
+        let mut retried = Retried::default();
+        retried.see(&resumed);
+        assert_eq!(retried.by.take(), Some(kam.clone()));
+        assert_eq!(retried.by.take(), None, "the wake after it isn't the retry");
+        retried.see(&RecordEvent::Skipped {
+            through: 3,
+            by: kam,
+            at,
+        });
+        retried.see(&resumed);
+        assert_eq!(retried.by, None);
+    }
 }
