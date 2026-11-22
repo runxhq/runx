@@ -654,6 +654,13 @@ fn sim_said(root: &Path) -> TestResult<Option<Value>> {
 
 /// Watch the always-on's day until `done` holds of what sim mode says.
 pub(super) fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResult<Value> {
+    watch_sim_until(root, |said| Ok(done(said).then(|| said.clone())))
+}
+
+fn watch_sim_until<T>(
+    root: &Path,
+    mut observed: impl FnMut(&Value) -> TestResult<Option<T>>,
+) -> TestResult<T> {
     use std::time::{Duration, Instant};
 
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -665,9 +672,9 @@ pub(super) fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResul
     client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
     loop {
         if let Some(said) = sim_said(root)?
-            && done(&said)
+            && let Some(result) = observed(&said)?
         {
-            return Ok(said);
+            return Ok(result);
         }
         changed
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -871,29 +878,32 @@ fn advisory_action_stays_visible_while_sim_time_continues() -> TestResult {
         String::from_utf8_lossy(&on.stderr)
     );
     let checked = (|| -> TestResult {
-        let first = watch_sim(&root, |said| said["millis"].is_i64())?;
-        let millis = first["millis"].as_i64().ok_or("an instant")?;
+        let notice_view = || -> TestResult<Value> {
+            let output = runx(&root, &["loop", "show", "noting", "--json"]).output()?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+            }
+            Ok(serde_json::from_slice(&output.stdout)?)
+        };
+        let has_advisory = |view: &Value| {
+            view["notices"].as_array().is_some_and(|notices| {
+                notices.iter().any(|notice| {
+                    notice["action"]["method"] == "review" && notice["action"]["advisory"] == true
+                })
+            })
+        };
+        let millis = watch_sim_until(&root, |said| {
+            let view = notice_view()?;
+            Ok(said["millis"].as_i64().filter(|_| has_advisory(&view)))
+        })?;
         let moved = watch_sim(&root, |said| {
             said["millis"]
                 .as_i64()
                 .is_some_and(|at| at >= millis + 3_600_000)
         })?;
         assert_eq!(moved["holding"], false, "{moved}");
-        let output = runx(&root, &["loop", "show", "noting", "--json"]).output()?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let view: Value = serde_json::from_slice(&output.stdout)?;
-        assert!(
-            view["notices"]
-                .as_array()
-                .is_some_and(|notices| notices.iter().any(|notice| {
-                    notice["action"]["method"] == "review" && notice["action"]["advisory"] == true
-                })),
-            "{view}"
-        );
+        let view = notice_view()?;
+        assert!(has_advisory(&view), "{view}");
         Ok(())
     })();
     let _off = runx(&root, &["off"]).output()?;

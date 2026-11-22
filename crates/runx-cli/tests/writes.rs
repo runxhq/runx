@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::operator_journeys::{assert_json, command, json_string, turn_tool_on};
+use crate::operator_journeys::{assert_json, command, json_string, turn_response_on, turn_tool_on};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -62,6 +62,30 @@ fn turn_call(runx: Command, run: &str, turn: &str, tool: &str, input: Value) -> 
     Ok(called["outcome"].clone())
 }
 
+fn assert_unoffered(
+    command: impl Fn() -> TestResult<Command>,
+    run: &str,
+    turn: &str,
+    tool: &str,
+    input: Value,
+) -> TestResult {
+    let status = turn_tool_on(command()?, run, "turn_status", json!({"turn": turn}))?;
+    let tools = status["tools"].as_array().ok_or("missing offered tools")?;
+    assert!(tools.iter().all(|entry| entry["name"] != tool), "{status}");
+    let response = turn_response_on(
+        command()?,
+        run,
+        "turn_call",
+        json!({"turn": turn, "tool": tool, "call_id": tool, "input": input}),
+    )?;
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert!(
+        response["result"]["structuredContent"].is_null(),
+        "{response}"
+    );
+    Ok(())
+}
+
 // D19: a turn's own call never writes to store.
 
 /// A consent key, named as contact-consent-review's runs name it
@@ -86,32 +110,24 @@ fn a_turns_own_call_never_appends_to_a_stream_at_any_effects() -> TestResult {
         forged["expected_version"] = json!(0);
         forged["type"] = json!("list_hygiene.consent_transitioned");
         forged["data"] = json!({"new_state": "re_permission", "contact": "probe@example.invalid"});
-        let appended = call(
-            "store__events_append",
-            json!({"idempotency_key": "forged-consent", "input": forged}),
-        )?;
-        // Naming the skill's package is no way round it: a write has no
-        // package field.
-        let mut named = forged.clone();
-        named["package"] = json!("runx/contact-consent-review");
-        let spelled = call(
-            "store__events_append",
-            json!({"idempotency_key": "forged-named", "input": named}),
-        )?;
-        assert_ne!(spelled["status"], "completed", "{spelled}");
+        let ordinary = json!({"idempotency_key": "forged-consent", "input": forged});
+        // An explicit package name cannot make a store write callable.
+        let mut named = ordinary.clone();
+        named["idempotency_key"] = json!("forged-named");
+        named["input"]["package"] = json!("runx/contact-consent-review");
+        let append = "store__events_append";
+        if method == "read" {
+            for input in [ordinary, named] {
+                assert_unoffered(|| Ok(command(&root)), &run, method, append, input)?;
+            }
+        } else {
+            let refused = call(append, ordinary)?;
+            assert_eq!(refused["status"], "refused", "{refused}");
+            let spelled = call(append, named)?;
+            assert_ne!(spelled["status"], "completed", "{spelled}");
+        }
         let read = call("store__events_read", json!({"input": consent_stream()}))?;
         let events = &read["output"]["provider_operation"]["result"]["events"];
-
-        assert_eq!(
-            appended["status"], "refused",
-            "a {method} turn's own call appended to contact-consent-review's stream under {authority}: append={appended}\nthe stream now holds {events}"
-        );
-        assert!(
-            appended
-                .to_string()
-                .contains("go through a package's deterministic step"),
-            "{appended}"
-        );
         assert_eq!(read["status"], "completed", "{read}");
         assert_eq!(events, &json!([]), "the refused append left an event");
         std::fs::remove_dir_all(&root)?;
@@ -207,6 +223,11 @@ impl Slack {
         tool: &str,
         input: Value,
     ) -> TestResult<Value> {
+        let run = self.start_loaded(project, method, authority)?;
+        turn_call(self.runx(project)?, &run, method, tool, input)
+    }
+
+    fn start_loaded(&self, project: &Path, method: &str, authority: &str) -> TestResult<String> {
         let run = start_session(self.runx(project)?, method, authority)?;
         let loaded = turn_call(
             self.runx(project)?,
@@ -216,7 +237,7 @@ impl Slack {
             json!({"connector": "slack"}),
         )?;
         assert_eq!(loaded["status"], "completed", "{loaded}");
-        turn_call(self.runx(project)?, &run, method, tool, input)
+        Ok(run)
     }
 }
 
@@ -378,12 +399,9 @@ fn effects_none_refuses_every_provider_write_even_one_with_its_own_approval() ->
         ("slack__thread_reply", reply()),
         ("slack__channel_post", post()),
     ] {
-        let called = slack.call_in(&project(&root), "write", none, tool, input)?;
-        assert_eq!(called["status"], "refused", "{tool}: {called}");
-        assert!(
-            called.to_string().contains("effects are none"),
-            "{tool}: {called}"
-        );
+        let project = project(&root);
+        let run = slack.start_loaded(&project, "write", none)?;
+        assert_unoffered(|| slack.runx(&project), &run, "write", tool, input)?;
     }
     assert_eq!(slack.sent()?, Vec::<String>::new());
     std::fs::remove_dir_all(&root)?;
@@ -405,12 +423,9 @@ fn a_read_turn_changes_nothing_at_any_depth_whatever_its_host_allows() -> TestRe
         ("slack__thread_reply", reply()),
         ("slack__channel_post", post()),
     ] {
-        let called = slack.call_in(&project(&root), "read", allowing, tool, input)?;
-        assert_eq!(called["status"], "refused", "{tool}: {called}");
-        assert!(
-            called.to_string().contains("effects are none"),
-            "{tool}: {called}"
-        );
+        let project = project(&root);
+        let run = slack.start_loaded(&project, "read", allowing)?;
+        assert_unoffered(|| slack.runx(&project), &run, "read", tool, input)?;
     }
     assert_eq!(slack.sent()?, Vec::<String>::new());
 

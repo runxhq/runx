@@ -1129,6 +1129,16 @@ fn turn_tool(root: &Path, run: &str, tool: &str, arguments: Value) -> TestResult
 /// [`turn_tool`] on `server`, a `runx` command a test has set up, such as one
 /// pointed at a loopback Connect.
 pub(crate) fn turn_tool_on(
+    server: Command,
+    run: &str,
+    tool: &str,
+    arguments: Value,
+) -> TestResult<Value> {
+    Ok(turn_response_on(server, run, tool, arguments)?["result"]["structuredContent"].clone())
+}
+
+/// Keep the MCP envelope when the protocol itself is under test.
+pub(crate) fn turn_response_on(
     mut server: Command,
     run: &str,
     tool: &str,
@@ -1180,7 +1190,7 @@ pub(crate) fn turn_tool_on(
     let response = respond(2)?;
     drop(stdin);
     server.wait()?;
-    Ok(response["result"]["structuredContent"].clone())
+    Ok(response)
 }
 
 /// `<package>#<method>`, as `runx skill` names a method.

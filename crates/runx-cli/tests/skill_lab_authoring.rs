@@ -49,11 +49,23 @@ fn skill_lab_waits_for_agent_then_applies_one_validated_package() -> TestResult 
     let read = command(&repo, &root)
         .args(["history", run_id, "--json"])
         .output()?;
-    let answer =
-        serde_json::json!({ "answers": { "author": authoring_answers()["author"].clone() } });
+    let history = assert_json(&read, 0)?;
+    let address = history["waiting"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|waited| {
+            waited["request"]["kind"] == "turn"
+                && waited["request"]["invocation"]["task"] == "skill-lab-author"
+        })
+        .and_then(|waited| waited["address"].as_str())
+        .ok_or("the native run holds no author turn")?;
+    let answer = serde_json::json!({
+        "answers": { (address): authoring_answers()["author"].clone() }
+    });
     fs::write(
         &answers,
-        crate::support::bind_resume(&assert_json(&read, 0)?, answer)?.to_string(),
+        crate::support::bind_resume(&history, answer)?.to_string(),
     )?;
     let resumed = command(&repo, &root)
         .arg("resume")
