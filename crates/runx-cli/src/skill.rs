@@ -14,6 +14,7 @@ mod method_ref;
 mod operator_context;
 pub(crate) mod output;
 mod parser;
+pub(crate) use parser::set_run_limit;
 
 use environment_readiness::append_text as append_environment_readiness_text;
 pub use inputs::CliInputs;

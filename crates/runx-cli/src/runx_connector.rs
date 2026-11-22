@@ -130,18 +130,21 @@ mod tests {
     /// command a run may give is an operation taking its tool's arguments.
     #[test]
     fn runx_connector_is_the_commands_a_run_may_give() -> Result<(), Box<dyn std::error::Error>> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../connectors/runx/connector.yaml");
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let rendered = manifest();
-        if std::env::var_os("RUNX_WRITE_RUNX_CONNECTOR").is_some() {
-            std::fs::create_dir_all(path.parent().ok_or("a directory")?)?;
-            std::fs::write(&path, &rendered)?;
+        for path in [
+            crate_dir.join("../../connectors/runx/connector.yaml"),
+            crate_dir.join("../runx-runtime/src/kernel/connectors/runx.yaml"),
+        ] {
+            if std::env::var_os("RUNX_WRITE_RUNX_CONNECTOR").is_some() {
+                std::fs::write(&path, &rendered)?;
+            }
+            assert!(
+                std::fs::read_to_string(&path)? == rendered,
+                "{} is stale: RUNX_WRITE_RUNX_CONNECTOR=1 cargo test -p runx-cli runx_connector",
+                path.display()
+            );
         }
-        let held = std::fs::read_to_string(&path)?;
-        assert!(
-            held == rendered,
-            "connectors/runx/connector.yaml is stale: RUNX_WRITE_RUNX_CONNECTOR=1 cargo test -p runx-cli runx_connector"
-        );
         Ok(())
     }
 }

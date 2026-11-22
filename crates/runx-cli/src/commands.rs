@@ -52,6 +52,9 @@ pub(crate) struct SkillRunArgs {
     submission: NonEmptyString,
     #[serde(default)]
     inputs: JsonObject,
+    /// Most the submitted run and its children may spend, in integer micro-USD.
+    #[serde(default)]
+    max_spend_micro_usd: Option<u64>,
 }
 
 /// A loop, by its name in its workspace.
@@ -779,7 +782,9 @@ pub(crate) fn execute(
         )?,
         Command::SkillRemove(SkillArgs { skill }) => remove(workspace, &loops, skill.as_str())?,
     };
-    crate::always_on::ring(workspace);
+    if drive.is_none() {
+        crate::always_on::ring(workspace);
+    }
     Ok(Executed {
         said,
         at: position(&loops)?,
@@ -904,8 +909,11 @@ fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String,
             field: Some("/inputs".to_owned()),
         },
     )?;
-    let authority = runx_runtime::saved_authorities::standing(workspace.paths())
+    let mut authority = runx_runtime::saved_authorities::standing(workspace.paths())
         .map_err(|error| error.to_string())?;
+    if let Some(limit) = args.max_spend_micro_usd {
+        crate::skill::set_run_limit(authority.get_or_insert_with(Default::default), limit)?;
+    }
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
     orchestrator

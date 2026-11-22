@@ -143,8 +143,9 @@ impl ControlHost for RunHost {
         let command = commands::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
         let mut answer = serde_json::json!({ "said": executed.said, "at": executed.at });
-        if let Some(run) = &executed.run {
+        if let Some(run) = executed.run {
             answer["run"] = Value::String(run.clone());
+            crate::always_on::ring_submission(&workspace, run);
         }
         Ok(answer)
     }

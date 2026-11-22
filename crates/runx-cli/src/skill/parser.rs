@@ -117,24 +117,30 @@ fn parse_skill_plan_inner(args: &[OsString]) -> Result<SkillPlan, String> {
 /// It sets the money limit of the authority the run is given, or gives a run
 /// given none an authority that only bounds it.
 pub(super) fn limit_run(
-    authority: Option<Box<runx_runtime::RunAuthority>>,
+    mut authority: Option<Box<runx_runtime::RunAuthority>>,
     max_spend_micro_usd: Option<u64>,
 ) -> Result<Option<Box<runx_runtime::RunAuthority>>, String> {
-    let Some(limit) = max_spend_micro_usd else {
-        return Ok(authority);
-    };
-    let mut authority = authority.unwrap_or_default();
+    if let Some(limit) = max_spend_micro_usd {
+        set_run_limit(authority.get_or_insert_with(Default::default), limit)?;
+    }
+    Ok(authority)
+}
+
+pub(crate) fn set_run_limit(
+    authority: &mut runx_runtime::RunAuthority,
+    limit: u64,
+) -> Result<(), String> {
     if authority
         .max_spend_micro_usd
         .is_some_and(|stated| stated != limit)
     {
         return Err(
-            "runx skill --max-spend and the authority's money limit differ; state the limit once"
+            "the run and its authority have different money limits; state the limit once"
                 .to_owned(),
         );
     }
     authority.max_spend_micro_usd = Some(limit);
-    Ok(Some(authority))
+    Ok(())
 }
 
 /// Dollars as integer micro-USD: `2`, `0.5`, `0.005`. A limit is never a

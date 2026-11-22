@@ -246,8 +246,24 @@ pub(crate) fn ring(workspace: &WorkspaceEnv) {
     send(&dir(workspace), "ring");
 }
 
-/// Ask the always-on runx to `word`, `ring` or `off`, on its port.
+/// Wake the host for an admitted standalone submission from a run's own
+/// connector. The run record owns the work even if the host is offline.
+pub(crate) fn ring_submission(workspace: &WorkspaceEnv, run: String) {
+    let dir = dir(workspace);
+    let Ok(token) = std::fs::read_to_string(dir.join("token")) else {
+        return;
+    };
+    let Ok(body) = serde_json::to_vec(&(workspace.location(), run)) else {
+        return;
+    };
+    send_request(&dir, "ring/submission", Some(token.trim()), &body);
+}
+
 fn send(dir: &Path, word: &str) -> bool {
+    send_request(dir, word, None, &[])
+}
+
+fn send_request(dir: &Path, word: &str, token: Option<&str>, body: &[u8]) -> bool {
     let Some(serving) = read_serving(dir) else {
         return false;
     };
@@ -255,12 +271,19 @@ fn send(dir: &Path, word: &str) -> bool {
     // before then is never taken.
     TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
-            stream.write_all(
-                format!(
-                    "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .as_bytes(),
-            )?;
+            let mut header = format!(
+                "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len(),
+            );
+            if let Some(token) = token {
+                header.push_str("Authorization: Bearer ");
+                header.push_str(token);
+                header.push_str("\r\n");
+            }
+            header.push_str("\r\n");
+            let mut request = header.into_bytes();
+            request.extend_from_slice(body);
+            stream.write_all(&request)?;
             let mut answer = Vec::new();
             std::io::Read::read_to_end(&mut stream, &mut answer)?;
             Ok(answer)
@@ -1522,7 +1545,11 @@ fn active(bell: &Ringer) -> bool {
 }
 
 fn enqueue_run(bell: &Ringer, workspace: &WorkspaceEnv, run: String) {
-    let key = Arc::new((workspace.location(), run));
+    enqueue_key(bell, (workspace.location(), run));
+}
+
+fn enqueue_key(bell: &Ringer, key: RunKey) {
+    let key = Arc::new(key);
     if let Ok(mut state) = bell.0.lock()
         && !state.draining
         && !state.off
@@ -1731,6 +1758,7 @@ fn serve_port(
         Arc::new(crate::control::Host::new(workspace.clone(), drive)),
     );
     let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
+    let token_digest = runx_loops::digest(token.as_bytes());
     let routes: runx_runtime::adapters::mcp::PlainRoutes = Arc::new(move |request| {
         let (status, body) = route(
             &request.method,
@@ -1739,6 +1767,7 @@ fn serve_port(
             &request.body,
             &ringer,
             &home_dir,
+            &token_digest,
         );
         runx_runtime::adapters::mcp::PlainResponse { status, body }
     });
@@ -1782,6 +1811,7 @@ fn route(
     body: &[u8],
     bell: &Ringer,
     dir: &Path,
+    control_token_digest: &str,
 ) -> (u16, String) {
     if method != "POST" {
         return (405, "only POST is taken here\n".to_owned());
@@ -1793,6 +1823,35 @@ fn route(
             state.off |= path == "/off";
         }
         signal.notify_all();
+        return (204, String::new());
+    }
+    if path == "/ring/submission" {
+        let authorized = headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("authorization")
+                && value.strip_prefix("Bearer ").is_some_and(|token| {
+                    runx_loops::digest(token.as_bytes()) == control_token_digest
+                })
+        });
+        if !authorized {
+            return (401, "control authorization required\n".to_owned());
+        }
+        let Ok(key) = serde_json::from_slice::<RunKey>(body) else {
+            return (
+                400,
+                "a submission wake names a workspace and run\n".to_owned(),
+            );
+        };
+        if !crate::commands::is_skill_submission(&key.1) {
+            return (
+                400,
+                "a submission wake names a submitted skill run\n".to_owned(),
+            );
+        }
+        match workspaces(dir) {
+            Ok(locations) if locations.contains(&key.0) => enqueue_key(bell, key),
+            Ok(_) => return (404, "workspace is not served by this host\n".to_owned()),
+            Err(why) => return (503, format!("{why}\n")),
+        }
         return (204, String::new());
     }
     let Some(token) = path

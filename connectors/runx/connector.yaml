@@ -129,7 +129,7 @@ operations:
       template: {"$argument": "/skill"}
     guarantees: {readback: unavailable}
     approval: required
-    input_schema: {"additionalProperties":false,"description":"A one-off run of the exact package and method a person selected.","properties":{"inputs":{"additionalProperties":{},"type":"object"},"method":{"minLength":1,"type":"string"},"package_digest":{"maxLength":71,"pattern":"^sha256:[0-9a-f]{64}$","type":"string"},"skill":{"minLength":1,"type":"string"},"submission":{"description":"One client-generated UUID per submission, kept across retries.","minLength":1,"type":"string"}},"required":["skill","method","package_digest","submission"],"type":"object"}
+    input_schema: {"additionalProperties":false,"description":"A one-off run of the exact package and method a person selected.","properties":{"inputs":{"additionalProperties":{},"type":"object"},"max_spend_micro_usd":{"description":"Most the submitted run and its children may spend, in integer micro-USD.","minimum":0,"type":"integer"},"method":{"minLength":1,"type":"string"},"package_digest":{"maxLength":71,"pattern":"^sha256:[0-9a-f]{64}$","type":"string"},"skill":{"minLength":1,"type":"string"},"submission":{"description":"One client-generated UUID per submission, kept across retries.","minLength":1,"type":"string"}},"required":["skill","method","package_digest","submission"],"type":"object"}
     implementation:
       control: {command: skill_run}
   skill.install:
