@@ -389,9 +389,10 @@ impl JavaScriptAdapter {
         request: SkillInvocation,
         package: &crate::LoadedSkillPackage,
         local_artifacts: &crate::services::LocalArtifactService,
+        input_paths: &crate::services::InputPaths,
     ) -> Result<InvocationOutput, RuntimeError> {
         if worker(&request)?.paged_input.is_some() {
-            return paged::invoke(self, request, package, local_artifacts);
+            return paged::invoke(self, request, package, local_artifacts, input_paths);
         }
         let prepared = self.prepare_invocation(&request, package)?;
         self.invoke_prepared(&prepared, &request.inputs)
@@ -423,6 +424,7 @@ impl SkillAdapter for JavaScriptAdapter {
             request,
             &package,
             &crate::services::LocalArtifactService::default(),
+            &crate::services::InputPaths::default(),
         )
     }
 }

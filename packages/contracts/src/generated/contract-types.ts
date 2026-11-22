@@ -1428,6 +1428,8 @@ export type FileInverseBundleContract = {
 export type FileListContract = {
   readonly entries: readonly FileListEntryContract[];
   readonly path: string;
+  /** Paths skipped because the filesystem denied access. */
+  readonly skipped?: readonly string[];
   readonly truncated: boolean;
 };
 
@@ -1467,6 +1469,8 @@ export type FileReadBundleContract = {
 export type FileSearchContract = {
   readonly files_searched: number;
   readonly matches: readonly FileSearchMatchContract[];
+  /** Paths skipped because the filesystem denied access. */
+  readonly skipped?: readonly string[];
   readonly truncated: boolean;
 };
 

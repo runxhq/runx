@@ -164,6 +164,7 @@ pub(crate) fn decide(
 /// would run under, with the provenance its steps would inherit from the
 /// call and whether its host's model runs on this machine.
 pub(crate) struct Today<'a> {
+    pub input_paths: crate::services::InputPaths,
     pub options: &'a crate::execution::engine::RuntimeOptions,
     pub local_artifacts: &'a crate::services::LocalArtifactService,
     pub skill: &'a LoadedStepSkill,
@@ -230,11 +231,15 @@ pub(crate) fn allowed(
     let Ok(reads) = reads(store, run_id, workflow, today.options.workspace.as_ref()) else {
         return false;
     };
-    reads.files_allowed(today.authority.as_ref(), &today.env, &today.skill.directory)
-        && reads
-            .operations
-            .iter()
-            .all(|step| today.options.effects.authorize(today.request(step)).is_ok())
+    reads.files_allowed(
+        today.authority.as_ref(),
+        &today.env,
+        &today.skill.directory,
+        &today.input_paths,
+    ) && reads
+        .operations
+        .iter()
+        .all(|step| today.options.effects.authorize(today.request(step)).is_ok())
 }
 
 /// Why the source `run_id` of `workflow` recomputes for the call `asked`,
@@ -577,6 +582,7 @@ fn native_read_unchanged(
         &today.skill.directory,
         step,
         reach_now,
+        &today.input_paths,
     )?;
     let digest = |output: &JsonObject| {
         runx_contracts::input_digest::output_digest(output).map_err(|error| {
@@ -643,11 +649,18 @@ impl Reads {
         authority: Option<&crate::RunAuthority>,
         env: &BTreeMap<String, String>,
         skill_directory: &std::path::Path,
+        input_paths: &crate::services::InputPaths,
     ) -> bool {
         let reach =
             authority.map_or_else(runx_contracts::Reach::default, |authority| authority.reach);
         self.files.iter().all(|read| {
-            file_read_allowed(read, reach.narrowed(read.narrowing), env, skill_directory)
+            file_read_allowed(
+                read,
+                reach.narrowed(read.narrowing),
+                env,
+                skill_directory,
+                input_paths,
+            )
         })
     }
 }
@@ -657,16 +670,16 @@ impl Reads {
 /// admitted within reach and the path below that root admitted under it. A
 /// git read's root is its `repository`, and `git.show`'s path is below it. A
 /// tool that reads beyond the paths it's given checks only the directory it
-/// names. A root that no longer exists isn't refused: what it read changed,
-/// which the current check answers, and authority didn't refuse it.
+/// names. A path whose current scope cannot be established is refused.
 fn file_read_allowed(
     read: &FileRead,
     reach: runx_contracts::Reach,
     env: &BTreeMap<String, String>,
     skill_directory: &std::path::Path,
+    input_paths: &crate::services::InputPaths,
 ) -> bool {
     use crate::services::{
-        ReadArgument, WorkspaceFileError, admit_read, resolve_scoped_root, rooted,
+        admit_non_secret, admit_relative, resolve_read_root, resolve_scoped_root, rooted,
     };
     use std::path::Path;
     let text = |name: &str| {
@@ -674,14 +687,21 @@ fn file_read_allowed(
             .get(name)
             .and_then(runx_contracts::JsonValue::as_str)
     };
-    let root_admitted = |base: &str| match resolve_scoped_root(base, env, skill_directory, reach) {
-        Ok(_) | Err(WorkspaceFileError::RootUnavailable(_)) => true,
-        Err(_) => false,
-    };
+    let root_admitted =
+        |base: &str| resolve_scoped_root(base, env, skill_directory, reach, input_paths).is_ok();
     let admitted = |path: &str| {
-        let rooted = rooted(".", path, env, skill_directory);
-        root_admitted(&rooted.base)
-            && admit_read(reach, ReadArgument::Named(Path::new(&rooted.below))).is_ok()
+        let rooted = rooted(path);
+        let Ok(root) = resolve_read_root(&rooted, env, skill_directory, reach, input_paths) else {
+            return false;
+        };
+        match root.directory.join(&rooted.below).canonicalize() {
+            Ok(path) => path
+                .strip_prefix(root.directory)
+                .is_ok_and(|relative| admit_non_secret(relative).is_ok()),
+            // An absent file below an admitted root is a freshness miss.
+            // The comparison reopens it through the same file tool.
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
     };
     match read.tool.as_str() {
         "fs.read" => text("path").is_some_and(admitted),
@@ -694,9 +714,7 @@ fn file_read_allowed(
         // A git tool's root is its repository, as the tool resolves it.
         tool if tool.starts_with("git.") => {
             root_admitted(text("repository").unwrap_or("."))
-                && text("path").is_none_or(|path| {
-                    admit_read(reach, ReadArgument::Named(Path::new(path))).is_ok()
-                })
+                && text("path").is_none_or(|path| admit_relative(Path::new(path)).is_ok())
         }
         _ => true,
     }
@@ -1118,8 +1136,13 @@ mod tests {
                 JsonValue::String(value.to_string_lossy().into_owned()),
             )]),
         };
-        let allowed =
-            |read: &FileRead, reach| file_read_allowed(read, reach, &env, workspace.path());
+        let input_paths = crate::services::InputPaths::from_inputs(&JsonObject::from([(
+            "repository".to_owned(),
+            JsonValue::String(elsewhere.path().to_string_lossy().into_owned()),
+        )]));
+        let allowed = |read: &FileRead, reach| {
+            file_read_allowed(read, reach, &env, workspace.path(), &input_paths)
+        };
         let inside = read("fs.read", "path", &workspace.path().join("notes.md"));
         let outside = read("fs.read", "path", &elsewhere.path().join("other.md"));
         let repository = read("git.log", "repository", elsewhere.path());

@@ -1,6 +1,6 @@
 {
   "schema": "runx.native_capability_snapshot.v1",
-  "capability_count": 54,
+  "capability_count": 55,
   "capabilities": [
     {
       "id": "artifact.admit",
@@ -65,7 +65,7 @@
     {
       "id": "cli.capture_help",
       "source": "runx-runtime/cli",
-      "effect": "read",
+      "effect": "mutate",
       "approval": "none",
       "artifacts": {
         "kind": "wrapped",
@@ -571,6 +571,18 @@
         "kind": "named",
         "output": "change_bundle",
         "packet": "runx.skill.change_bundle.v1"
+      },
+      "execution_boundary": "native_capability"
+    },
+    {
+      "id": "runx.skill.check",
+      "source": "runx-runtime/authoring",
+      "effect": "read",
+      "approval": "none",
+      "artifacts": {
+        "kind": "named",
+        "output": "apply_result",
+        "packet": "runx.skill.apply_result.v1"
       },
       "execution_boundary": "native_capability"
     },

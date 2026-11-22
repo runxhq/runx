@@ -4,7 +4,7 @@
   "version": "1.2.3",
   "last_tag": "v1.2.2",
   "operator_context": "Fixture release proves exact-command publication and separate readback.",
-  "project_root": ".runx/cache/test/release-fixture-project",
+  "project_root": "release-fixture-project",
   "profile_path": "release-profile.json",
   "profile": {
     "schema": "runx/release.profile.v1",

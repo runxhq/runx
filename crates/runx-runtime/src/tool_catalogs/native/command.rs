@@ -258,6 +258,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })?)?;
         let execution = output
@@ -324,6 +325,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })?)?;
         let env_names = output
@@ -361,6 +363,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })?;
 
@@ -374,6 +377,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })
         .expect_err("timeouts above one hour must remain bounded");
@@ -410,6 +414,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })
         .expect_err("generic command execution must reject delivered credentials");
@@ -441,6 +446,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })?)?;
         let digest = planned
@@ -462,6 +468,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })
         .expect_err("drifted execution must be rejected before spawning");

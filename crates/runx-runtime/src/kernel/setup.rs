@@ -86,6 +86,7 @@ impl Tools for SetupTools<'_> {
                 allow_explicit_manifest_path: false,
                 effect_admission: None,
                 reach: runx_contracts::Reach::Inputs,
+                input_paths: &crate::services::InputPaths::default(),
                 call: None,
             },
             Instant::now(),

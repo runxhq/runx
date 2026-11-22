@@ -218,7 +218,12 @@ impl BoundRun {
             Some(started) => started.stream_scope.clone(),
             None => self.overrides.stream_scope.clone(),
         };
+        let input_paths = match &started {
+            Some(started) => started.input_paths.clone(),
+            None => crate::services::InputPaths::from_inputs(&workflow_inputs),
+        };
         let runtime = self.runtime(
+            input_paths,
             &log,
             run_context,
             (run_authority, stream_scope),
@@ -276,6 +281,7 @@ impl BoundRun {
                     closure_digest,
                     bundled: bundled.as_deref(),
                     inputs: &workflow_inputs,
+                    input_paths: &runtime.options().input_paths,
                     context: &request_context,
                     run_authority: request.run_authority.as_ref(),
                     act: request.act.as_ref(),
@@ -470,6 +476,7 @@ impl BoundRun {
     /// brings, and the JavaScript session it started.
     fn runtime(
         &self,
+        input_paths: crate::services::InputPaths,
         log: &RunLog,
         context: CallerContext,
         (run_authority, stream_scope): (Option<RunAuthority>, Option<crate::identity::StreamScope>),
@@ -494,6 +501,7 @@ impl BoundRun {
             run_authority,
             clock: crate::execution::engine::RunClock::System,
             env,
+            input_paths,
             receipt_signature: self.receipts.signature_config().clone(),
             effects: self.effects.clone(),
             run: log.clone(),
@@ -1485,6 +1493,7 @@ methods:
                 closure_digest: "sha256:closure",
                 bundled: None,
                 inputs: &JsonObject::new(),
+                input_paths: &crate::services::InputPaths::default(),
                 context: &CallerContext::default(),
                 run_authority: None,
                 act: None,

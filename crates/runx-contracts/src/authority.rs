@@ -44,8 +44,8 @@ impl Effects {
 pub enum Reach {
     /// Inside the workspace, and off secret files and runx's own state.
     Workspace,
-    /// The roots a run's inputs name, another repository by its absolute path
-    /// included. The default with no host.
+    /// The workspace and absolute paths named by the run's inputs.
+    /// Secret files and runx's own state are off limits. The default with no host.
     #[default]
     Inputs,
 }

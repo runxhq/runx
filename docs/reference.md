@@ -863,10 +863,12 @@ the default page is 1 MiB. The 4 MiB limit is a page ceiling, not a total-file
 ceiling. `fs.read` and `fs.read_bundle` share the same containment and hashing
 owner for bounded text; they are not alternate large-file transports.
 
-`fs.list` and `fs.search` list and search beneath a root with the project's
-ignore files honoured as Git honours them; both skip `.git`, `.runx` and any
-nested Git worktree unless the request names a path inside it. `fs.search`
-also searches the one file its path names. `git.log`,
+`fs.list` and `fs.search` honour ignore files beneath their starting
+directory and skip secret paths and nested Git worktrees. To inspect a
+worktree, name a path inside it. When the filesystem denies access to a
+file or directory, the result includes its path in `skipped` alongside the
+entries or matches the tool could read. `fs.search` also searches the one
+file its path names. `git.log`,
 `git.show` and `git.diff` read commits with their changed files, one commit or
 one file at a revision, and patches between revisions or against the working
 tree, all bounded.
@@ -910,15 +912,22 @@ that started it holds. A value wider than the host's narrows nothing. With no
 host, a run takes `effects: allow` and `reach: inputs`; that means only that no
 host set them, never that a person ran the command.
 
-`reach: workspace` keeps every native file, git, command and authoring tool
-inside the workspace. A root outside it, or inside `.git` or `.runx`, is
-refused, and no tool reads, writes, lists, searches or shows a secret: an
-environment file other than a template (`.env.example`), a private key or
-certificate bundle, `.npmrc`, `.netrc`, `.pgpass`, or anything under `.git` or
-`.runx`. A patch or commit leaves such files out and names them.
-`reach: inputs` reaches the roots the run's inputs name, another repository
-included. A process the run starts is not confined by either; it runs with its
-user's rights.
+`reach: workspace` confines native file access to the workspace.
+`reach: inputs` also admits existing absolute paths supplied as run inputs.
+Runx records their canonical paths when the run starts and retains them on
+resume. An input directory grants access beneath it. A file input grants
+access to that file alone. A child run can only narrow access through its
+own inputs. Both reaches allow a skill to read its own bundled files through
+`$package`.
+
+Both reaches refuse registered file-based secrets and known secret paths,
+including environment files other than templates, private keys, credential
+files, and files inside `.priv`, `.git` or `.runx`. Git patches omit secret
+paths from their contents. Runx checks the process's workspace and working
+directory against the run's reach.
+A process runs with its operating system user's permissions. Under
+`effects: ask`, process execution, including `cli.capture_help`, uses the
+normal command approval floor.
 
 **The approval floor.** `effects` is decided on the floor, at any depth, before
 a step or call is claimed, so nothing waiting on the person is ever "may have

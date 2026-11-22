@@ -261,6 +261,9 @@ pub(crate) struct Started {
     pub bundled: Option<String>,
     /// Blob: the run's inputs.
     pub inputs: String,
+    /// Canonical paths admitted from the original inputs.
+    #[serde(default, skip_serializing_if = "crate::services::InputPaths::is_empty")]
+    pub input_paths: crate::services::InputPaths,
     /// Blob: the caller's current and historical context, when supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
@@ -297,6 +300,9 @@ pub(crate) struct ChildStarted {
     pub skill: String,
     /// Blob: the child's materialized inputs.
     pub inputs: String,
+    /// Canonical inputs within the parent run's admitted reach.
+    #[serde(default, skip_serializing_if = "crate::services::InputPaths::is_empty")]
+    pub input_paths: crate::services::InputPaths,
     /// The act the parent's step gave the child, read as its `$run.act`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<CallAct>,
@@ -1833,6 +1839,7 @@ impl RunLog {
             closure_digest: started.closure_digest.to_owned(),
             bundled: started.bundled.map(str::to_owned),
             inputs: inputs.digest().to_owned(),
+            input_paths: started.input_paths.clone(),
             context: context.as_ref().map(|blob| blob.digest().to_owned()),
             run_authority: started.run_authority.cloned(),
             act: started.act.cloned(),
@@ -1899,6 +1906,7 @@ impl RunLog {
             step_id,
             skill,
             inputs,
+            input_paths,
             act,
             implementation,
             must_match,
@@ -1937,6 +1945,7 @@ impl RunLog {
             step_id: step_id.to_owned(),
             skill: skill.to_owned(),
             inputs: inputs.digest().to_owned(),
+            input_paths: input_paths.clone(),
             act: act.cloned(),
             implementation: implementation.clone(),
             reach,
@@ -2809,6 +2818,7 @@ pub(crate) struct StartRequest<'a> {
     /// The `runx/<name>` its package binds as, when it's a bundled skill.
     pub bundled: Option<&'a str>,
     pub inputs: &'a JsonObject,
+    pub input_paths: &'a crate::services::InputPaths,
     pub context: &'a CallerContext,
     pub run_authority: Option<&'a RunAuthority>,
     pub act: Option<&'a CallAct>,
@@ -2832,6 +2842,7 @@ pub(crate) struct ChildStart<'a> {
     pub step_id: &'a str,
     pub skill: &'a str,
     pub inputs: &'a JsonObject,
+    pub input_paths: &'a crate::services::InputPaths,
     pub act: Option<&'a CallAct>,
     /// The implementation it runs on, decided from its own method, which a
     /// new child records.

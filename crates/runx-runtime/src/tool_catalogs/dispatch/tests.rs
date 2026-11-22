@@ -202,6 +202,7 @@ fn invoke_with_resolved_in_directory(
             allow_explicit_manifest_path: true,
             effect_admission: None,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         },
         &effects,

@@ -1,5 +1,5 @@
 //! Native bounded Git history: commits, a commit or a file at a revision, and
-//! patches. Within `reach: workspace` no patch or file shows a secret: changed
+//! patches. No patch or file shows a secret: changed
 //! paths are listed first, filtered by the one secret-path rule, and only the
 //! paths it allows are shown, the rest named as omitted.
 
@@ -107,14 +107,13 @@ pub(super) fn show(
 ) -> Result<GitShow, RuntimeError> {
     let inputs = invocation.inputs;
     let root = repository(SHOW, &inputs.repository, invocation)?;
+    let secrets = super::super::files::file_secrets(SHOW, invocation)?;
     validate_revision(SHOW, "revision", &inputs.revision)?;
     if let Some(path) = &inputs.path {
         validate_paths(SHOW, std::slice::from_ref(path))?;
-        crate::services::admit_read(
-            invocation.reach,
-            crate::services::ReadArgument::Named(Path::new(path)),
-        )
-        .map_err(|error| invalid_input(SHOW, error.to_string()))?;
+        crate::services::admit_relative(Path::new(path))
+            .and_then(|()| secrets.admit(&root.join(path)))
+            .map_err(|error| invalid_input(SHOW, error.to_string()))?;
         let object = format!("{}:{path}", inputs.revision);
         let (text, truncated) = run(SHOW, &root, &["show", "--no-color", &object], invocation)?;
         let path = non_empty(SHOW, "path", path.clone())?;
@@ -128,7 +127,7 @@ pub(super) fn show(
             truncated,
         });
     }
-    let (names, _) = run(
+    let (names, names_truncated) = run(
         SHOW,
         &root,
         &[
@@ -136,11 +135,13 @@ pub(super) fn show(
             "--no-color",
             "--format=",
             "--name-only",
+            "--no-renames",
+            "-z",
             &inputs.revision,
         ],
         invocation,
     )?;
-    let (files, omitted) = split_allowed(invocation, &names);
+    let (files, omitted) = split_allowed(&names, &root, &secrets);
     let (header, _) = run(
         SHOW,
         &root,
@@ -163,6 +164,7 @@ pub(super) fn show(
             "--no-textconv",
             "--format=",
             "--patch",
+            "--no-renames",
             &inputs.revision,
             "--",
         ];
@@ -176,7 +178,7 @@ pub(super) fn show(
         text: format!("{header}{patch}"),
         files,
         omitted,
-        truncated: truncated || names.lines().count() > MAX_PATHS,
+        truncated: truncated || names_truncated || names.matches('\0').count() > MAX_PATHS,
     })
 }
 
@@ -185,6 +187,7 @@ pub(super) fn diff(
 ) -> Result<GitPatch, RuntimeError> {
     let inputs = invocation.inputs;
     let root = repository(PATCH, &inputs.repository, invocation)?;
+    let secrets = super::super::files::file_secrets(PATCH, invocation)?;
     validate_revision(PATCH, "base", &inputs.base)?;
     if let Some(head) = &inputs.head {
         validate_revision(PATCH, "head", head)?;
@@ -201,12 +204,14 @@ pub(super) fn diff(
         "--no-textconv",
         "--relative",
         "--name-only",
+        "--no-renames",
+        "-z",
     ];
     names_args.extend(&range);
     names_args.push("--");
     names_args.extend(inputs.paths.iter().map(String::as_str));
-    let (names, _) = run(PATCH, &root, &names_args, invocation)?;
-    let (files, omitted) = split_allowed(invocation, &names);
+    let (names, names_truncated) = run(PATCH, &root, &names_args, invocation)?;
+    let (files, omitted) = split_allowed(&names, &root, &secrets);
     let (patch, truncated) = if files.is_empty() {
         (String::new(), false)
     } else {
@@ -216,6 +221,7 @@ pub(super) fn diff(
             "--no-ext-diff",
             "--no-textconv",
             "--relative",
+            "--no-renames",
             if inputs.stat { "--stat" } else { "--patch" },
         ];
         args.extend(&range);
@@ -234,7 +240,7 @@ pub(super) fn diff(
         patch,
         files,
         omitted,
-        truncated: truncated || names.lines().count() > MAX_PATHS,
+        truncated: truncated || names_truncated || names.matches('\0').count() > MAX_PATHS,
     })
 }
 
@@ -243,13 +249,7 @@ fn repository<I>(
     requested: &str,
     invocation: &NativeInvocation<'_, I>,
 ) -> Result<std::path::PathBuf, RuntimeError> {
-    resolve_root_for(
-        tool,
-        requested,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )
+    resolve_root_for(tool, requested, invocation)
 }
 
 fn run<I>(
@@ -270,13 +270,17 @@ fn run<I>(
 }
 
 /// The changed paths a patch may show, and those the run's bounds keep out.
-fn split_allowed<I>(
-    invocation: &NativeInvocation<'_, I>,
+fn split_allowed(
     names: &str,
+    root: &Path,
+    secrets: &crate::services::FileSecrets,
 ) -> (Vec<NonEmptyString>, Vec<NonEmptyString>) {
     let (mut files, mut omitted) = (Vec::new(), Vec::new());
-    for name in names.lines().map(str::trim).filter_map(NonEmptyString::new) {
-        if crate::services::admit_within(invocation.reach, Path::new(name.as_str())).is_ok() {
+    let names = names.rsplit_once('\0').map_or("", |(complete, _)| complete);
+    for name in names.split_terminator('\0').filter_map(NonEmptyString::new) {
+        if crate::services::admit_relative(Path::new(name.as_str())).is_ok()
+            && secrets.admit(&root.join(name.as_str())).is_ok()
+        {
             files.push(name);
         } else {
             omitted.push(name);

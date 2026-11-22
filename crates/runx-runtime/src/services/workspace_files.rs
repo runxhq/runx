@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read as _, Write};
 use std::path::{Component, Path, PathBuf};
 
-use runx_contracts::{Digest, Reach};
+use runx_contracts::{Digest, JsonObject, JsonValue, Reach};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -19,94 +20,173 @@ pub(crate) use artifacts::{
     MAX_ARTIFACT_BYTES,
 };
 
-/// A path a file tool is given, as its check before reading takes it.
-pub(crate) enum ReadArgument<'a> {
-    /// A path named relative to the tool's root: a file, or where a walk
-    /// starts.
-    Named(&'a Path),
-    /// The root the tool reads under, as `named` and resolved, and the
-    /// workspace, resolved.
-    Root {
-        named: &'a Path,
-        root: &'a Path,
-        workspace: &'a Path,
-    },
+/// Canonical paths named by the caller's run inputs, captured at admission.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InputPaths {
+    directories: BTreeSet<PathBuf>,
+    files: BTreeSet<PathBuf>,
 }
 
-/// The check a file tool makes of each path it's given before it reads
-/// under it: a named path stays relative and never climbs past its root,
-/// and within `reach: workspace` it's no secret file or runx's own state;
-/// a root within `reach: workspace` is the workspace or a directory in it
-/// that isn't protected. Reuse makes the same check of each path a source's
-/// record shows a tool was given (reuse.md, check 2).
-pub(crate) fn admit_read(
-    reach: Reach,
-    argument: ReadArgument<'_>,
-) -> Result<(), WorkspaceFileError> {
-    match argument {
-        ReadArgument::Named(requested) => {
-            if requested.is_absolute()
-                || requested
-                    .components()
-                    .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
-            {
-                return Err(WorkspaceFileError::InvalidPath);
+impl InputPaths {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.directories.is_empty() && self.files.is_empty()
+    }
+
+    pub(crate) fn from_inputs(inputs: &JsonObject) -> Self {
+        let mut paths = Self::default();
+        let mut pending = inputs.values().collect::<Vec<_>>();
+        while let Some(value) = pending.pop() {
+            match value {
+                JsonValue::Object(values) => pending.extend(values.values()),
+                JsonValue::Array(values) => pending.extend(values.iter()),
+                JsonValue::String(value) => {
+                    let named = Path::new(value);
+                    if !named.is_absolute() || is_secret_path(named) {
+                        continue;
+                    }
+                    let Ok(path) = named.canonicalize() else {
+                        continue;
+                    };
+                    if is_secret_path(&path) {
+                        continue;
+                    }
+                    if path.is_dir() {
+                        paths.directories.insert(path);
+                    } else if path.is_file() {
+                        paths.files.insert(path);
+                    }
+                }
+                _ => {}
             }
-            admit_within(reach, requested)
         }
-        ReadArgument::Root {
-            named,
-            root,
-            workspace,
-        } => {
-            if reach != Reach::Workspace {
-                return Ok(());
-            }
-            let inside = root
-                .strip_prefix(workspace)
-                .map_err(|_| WorkspaceFileError::OutsideWorkspace(named.to_path_buf()))?;
-            admit_within(reach, inside)
-        }
+        paths
+    }
+
+    pub(crate) fn for_child(&self, inputs: &JsonObject) -> Self {
+        let mut child = Self::from_inputs(inputs);
+        child.directories.retain(|path| self.covers_directory(path));
+        child.files.retain(|path| self.permits_file(path));
+        child
+    }
+
+    fn covers_directory(&self, path: &Path) -> bool {
+        self.directories.iter().any(|root| path.starts_with(root))
+    }
+
+    fn permits_file(&self, path: &Path) -> bool {
+        self.files.contains(path) || self.covers_directory(path)
     }
 }
 
-/// Refuse `relative`, a path inside the workspace, when the run's `reach`
-/// keeps it from the run: within `reach: workspace` a secret file or runx's
-/// own state is never read or written. `reach: inputs` reaches the roots the
-/// run's inputs name, another repository by its absolute path included.
-pub(crate) fn admit_within(reach: Reach, relative: &Path) -> Result<(), WorkspaceFileError> {
-    if reach == Reach::Workspace && is_secret_path(relative) {
-        return Err(WorkspaceFileError::Secret(relative.to_path_buf()));
+/// Paths the operator registered as mounted secrets. Loading these reads
+/// their locators from the home config without opening the secret files.
+#[derive(Default)]
+pub(crate) struct FileSecrets(BTreeSet<PathBuf>);
+
+impl FileSecrets {
+    pub(crate) fn load(
+        env: &std::collections::BTreeMap<String, String>,
+        skill_directory: &Path,
+    ) -> Result<Self, WorkspaceFileError> {
+        use crate::secrets::{SecretSource, list};
+        let paths = crate::RunxPaths::resolve(env, skill_directory);
+        let mut files = BTreeSet::new();
+        for secret in list(&paths).map_err(WorkspaceFileError::SecretConfig)? {
+            if let SecretSource::Reference { reference, .. } = secret.source
+                && reference.scheme() == "file"
+            {
+                let path = Path::new(reference.locator());
+                files.insert(path.to_path_buf());
+                if let Ok(resolved) = path.canonicalize() {
+                    files.insert(resolved);
+                }
+            }
+        }
+        Ok(Self(files))
+    }
+
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        mounted_secret_path(path) || self.0.contains(path)
+    }
+
+    pub(crate) fn admit(&self, path: &Path) -> Result<(), WorkspaceFileError> {
+        if self.contains(path) || path.canonicalize().is_ok_and(|path| self.contains(&path)) {
+            return Err(WorkspaceFileError::Secret(path.to_path_buf()));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct ScopedRead {
+    pub(crate) directory: PathBuf,
+    pub(crate) secrets: FileSecrets,
+}
+
+impl ScopedRead {
+    fn admitted(
+        directory: PathBuf,
+        below: &Path,
+        env: &std::collections::BTreeMap<String, String>,
+        skill_directory: &Path,
+    ) -> Result<Self, WorkspaceFileError> {
+        let secrets = FileSecrets::load(env, skill_directory)?;
+        secrets.admit(&directory.join(below))?;
+        Ok(Self { directory, secrets })
+    }
+}
+
+pub(crate) fn admit_relative(path: &Path) -> Result<(), WorkspaceFileError> {
+    validate_relative_file_path(path)?;
+    admit_non_secret(path)
+}
+
+pub(crate) fn admit_non_secret(path: &Path) -> Result<(), WorkspaceFileError> {
+    if is_secret_path(path) {
+        return Err(WorkspaceFileError::Secret(path.to_path_buf()));
     }
     Ok(())
 }
 
-/// Whether `relative` is a secret or runx's own state: anything under `.runx`
-/// or `.git`, an environment file other than a template, a private key or
-/// certificate bundle, or a credential file.
-pub(crate) fn is_secret_path(relative: &Path) -> bool {
-    let through_protected_directory = relative.components().any(|component| {
-        matches!(component, Component::Normal(segment) if segment == ".runx" || segment == ".git")
-    });
-    if through_protected_directory {
-        return true;
-    }
-    let Some(name) = relative.file_name() else {
-        return false;
-    };
-    let name = name.to_string_lossy().to_ascii_lowercase();
-    let environment_file = (name == ".env" || name.starts_with(".env."))
-        && !matches!(
-            name.as_str(),
-            ".env.example" | ".env.sample" | ".env.template"
-        );
-    environment_file
-        || [".pem", ".key", ".p12"]
-            .iter()
-            .any(|extension| name.ends_with(extension))
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || matches!(name.as_str(), ".npmrc" | ".netrc" | ".pgpass")
+/// Protected state and conventional credential files, under every reach.
+pub(crate) fn is_secret_path(path: &Path) -> bool {
+    mounted_secret_path(path)
+        || path.components().any(|component| {
+            let Component::Normal(segment) = component else {
+                return false;
+            };
+            let name = segment.to_string_lossy().to_ascii_lowercase();
+            let environment_file = (name == ".env" || name.starts_with(".env."))
+                && !matches!(
+                    name.as_str(),
+                    ".env.example" | ".env.sample" | ".env.template"
+                );
+            environment_file
+                || [".pem", ".key", ".p12"]
+                    .iter()
+                    .any(|extension| name.ends_with(extension))
+                || name.starts_with("id_rsa")
+                || name.starts_with("id_ed25519")
+                || matches!(
+                    name.as_str(),
+                    ".runx"
+                        | ".git"
+                        | ".priv"
+                        | ".ssh"
+                        | ".aws"
+                        | ".gnupg"
+                        | ".kube"
+                        | ".envrc"
+                        | ".npmrc"
+                        | ".netrc"
+                        | ".pgpass"
+                )
+        })
+}
+
+fn mounted_secret_path(path: &Path) -> bool {
+    ["/run/secrets", "/var/run/secrets", "/run/credentials"]
+        .iter()
+        .any(|root| path.starts_with(root))
 }
 
 pub(crate) struct WorkspaceFile {
@@ -142,10 +222,14 @@ pub enum WorkspaceFileError {
     },
     #[error("workspace file {0} escapes the workspace root")]
     EscapesRoot(PathBuf),
-    #[error("root {0} is outside the run's workspace")]
+    #[error("path {0} is outside the run's workspace and the paths named by its inputs")]
+    OutsideInputs(PathBuf),
+    #[error("path {0} is outside the run's workspace")]
     OutsideWorkspace(PathBuf),
     #[error("{0} is a secret or runx's own state, which this run cannot read or write")]
     Secret(PathBuf),
+    #[error("cannot check protected file paths: {0}")]
+    SecretConfig(crate::secrets::SecretError),
     #[error("workspace file {0} is not a regular file")]
     NotAFile(PathBuf),
     #[error("workspace file {path} exceeds the {max_bytes}-byte structured-input limit")]
@@ -187,6 +271,12 @@ pub fn read_workspace_text(
     requested: &Path,
     max_bytes: u64,
 ) -> Result<String, WorkspaceFileError> {
+    admit_non_secret(root)?;
+    admit_non_secret(
+        &root
+            .canonicalize()
+            .map_err(WorkspaceFileError::RootUnavailable)?,
+    )?;
     let source = WorkspaceFile::resolve(root, requested, Reach::Inputs)?;
     if source.bytes > max_bytes {
         return Err(WorkspaceFileError::TooLarge {
@@ -203,10 +293,9 @@ impl WorkspaceFile {
     pub(crate) fn resolve(
         root: &Path,
         requested: &Path,
-        reach: Reach,
+        _reach: Reach,
     ) -> Result<Self, WorkspaceFileError> {
-        validate_relative_file_path(requested)?;
-        admit_read(reach, ReadArgument::Named(requested))?;
+        admit_relative(requested)?;
         let root = std::fs::canonicalize(root).map_err(WorkspaceFileError::RootUnavailable)?;
         let path = std::fs::canonicalize(root.join(requested)).map_err(|source| {
             WorkspaceFileError::Unavailable {
@@ -218,7 +307,7 @@ impl WorkspaceFile {
             return Err(WorkspaceFileError::EscapesRoot(requested.to_path_buf()));
         }
         if let Ok(resolved) = path.strip_prefix(&root) {
-            admit_within(reach, resolved)?;
+            admit_non_secret(resolved)?;
         }
         if !path.is_file() {
             return Err(WorkspaceFileError::NotAFile(requested.to_path_buf()));
@@ -363,19 +452,9 @@ pub(crate) struct Rooted {
     pub(crate) prefix: Option<String>,
 }
 
-/// The root a path is read under. A path is from the workspace root, `root`;
-/// one beginning [`PACKAGE_BASE`] names its package's file; and an absolute
-/// one is read under the directory it names, another repository's among
-/// them, which the run's reach admits or refuses as it would that directory.
-/// A file's directory is its named parent, so a result names what it read as
-/// its caller did, through any link in that name. The workspace named by its
-/// absolute path, however it's written, is the workspace.
-pub(crate) fn rooted(
-    root: &str,
-    path: &str,
-    env: &std::collections::BTreeMap<String, String>,
-    skill_directory: &Path,
-) -> Rooted {
+/// Split a workspace, package or absolute path into its directory and
+/// the path beneath it, preserving how the caller named it.
+pub(crate) fn rooted(path: &str) -> Rooted {
     if let Some(rest) = package_path(path) {
         return Rooted {
             base: PACKAGE_BASE.to_owned(),
@@ -386,21 +465,14 @@ pub(crate) fn rooted(
     let named = Path::new(path);
     if !named.is_absolute() {
         return Rooted {
-            base: root.to_owned(),
+            base: ".".to_owned(),
             below: path.to_owned(),
             prefix: None,
         };
     }
-    let workspace = crate::RunxPaths::resolve(env, skill_directory)
-        .workspace()
-        .to_path_buf();
-    let is_workspace = std::fs::canonicalize(named)
-        .ok()
-        .zip(std::fs::canonicalize(workspace).ok())
-        .is_some_and(|(named, workspace)| named == workspace);
-    if is_workspace {
+    if named.is_dir() {
         return Rooted {
-            base: root.to_owned(),
+            base: path.to_owned(),
             below: ".".to_owned(),
             prefix: Some(path.to_owned()),
         };
@@ -422,71 +494,111 @@ pub(crate) fn rooted(
     }
 }
 
-/// The directory a native tool works in: the root `requested_root` names in
-/// the workspace, or, named by [`PACKAGE_BASE`], a directory of the skill's
-/// own package. Within `reach: inputs` a run may name any directory, another
-/// repository by its absolute path included; within `reach: workspace` the
-/// root is the workspace or a directory inside it that is not itself
-/// protected. A package's own files are its to read, whatever its reach.
+/// The directory a native tool works in, within the workspace, an explicit
+/// input directory, or the skill's own package when named as `$package`.
 pub(crate) fn resolve_scoped_root(
     requested_root: &str,
     env: &std::collections::BTreeMap<String, String>,
     skill_directory: &Path,
     reach: Reach,
+    input_paths: &InputPaths,
 ) -> Result<PathBuf, WorkspaceFileError> {
-    if let Some(below) = package_path(requested_root) {
-        let package =
-            std::fs::canonicalize(skill_directory).map_err(WorkspaceFileError::RootUnavailable)?;
-        let root = std::fs::canonicalize(package.join(below))
-            .map_err(WorkspaceFileError::RootUnavailable)?;
-        if !root.starts_with(&package) {
-            return Err(WorkspaceFileError::OutsidePackage(
-                requested_root.to_owned(),
-            ));
-        }
-        if !root.is_dir() {
-            return Err(WorkspaceFileError::RootNotDirectory);
-        }
-        // A directory of the package is admitted as one of the workspace is,
-        // the package its bound: no secret and no runx state, whatever the
-        // run's reach.
-        admit_read(
-            Reach::Workspace,
-            ReadArgument::Root {
-                named: Path::new(below),
-                root: &root,
-                workspace: &package,
-            },
-        )?;
+    let (named, root, bound, package) = resolve_root(requested_root, env, skill_directory)?;
+    if root.starts_with(&bound)
+        || (!package && reach == Reach::Inputs && input_paths.covers_directory(&root))
+    {
         return Ok(root);
     }
-    let workspace = crate::RunxPaths::resolve(env, skill_directory)
-        .workspace()
-        .to_path_buf();
-    let workspace =
-        std::fs::canonicalize(workspace).map_err(WorkspaceFileError::RootUnavailable)?;
-    if !workspace.is_dir() {
-        return Err(WorkspaceFileError::RootNotDirectory);
-    }
-    let requested = Path::new(requested_root);
-    let unresolved = if requested.is_absolute() {
-        requested.to_path_buf()
+    Err(if package {
+        WorkspaceFileError::OutsidePackage(requested_root.to_owned())
     } else {
-        workspace.join(requested)
+        outside(reach, named)
+    })
+}
+
+/// Admit the parent of one read. A single-file input grants no directory
+/// access: only the exact canonical file named by this request can use it.
+pub(crate) fn resolve_read_root(
+    requested: &Rooted,
+    env: &std::collections::BTreeMap<String, String>,
+    skill_directory: &Path,
+    reach: Reach,
+    input_paths: &InputPaths,
+) -> Result<ScopedRead, WorkspaceFileError> {
+    let below = Path::new(&requested.below);
+    admit_relative(below)?;
+    let (named, root, bound, package) = resolve_root(&requested.base, env, skill_directory)?;
+    if root.starts_with(&bound)
+        || (!package && reach == Reach::Inputs && input_paths.covers_directory(&root))
+    {
+        return ScopedRead::admitted(root, below, env, skill_directory);
+    }
+    if package {
+        return Err(WorkspaceFileError::OutsidePackage(requested.base.clone()));
+    }
+    if reach == Reach::Inputs && Path::new(&requested.base).is_absolute() && below != Path::new(".")
+    {
+        let candidate = root.join(below);
+        if let Ok(resolved) = candidate.canonicalize() {
+            admit_non_secret(&resolved)?;
+            // Keep the subsequent read under this parent. A sibling cannot
+            // use a grant for this file, and a file grant cannot start a walk.
+            if resolved == candidate && input_paths.files.contains(&resolved) && resolved.is_file()
+            {
+                return ScopedRead::admitted(root, below, env, skill_directory);
+            }
+        }
+    }
+    Err(outside(reach, named.join(below)))
+}
+
+fn outside(reach: Reach, path: PathBuf) -> WorkspaceFileError {
+    match reach {
+        Reach::Workspace => WorkspaceFileError::OutsideWorkspace(path),
+        Reach::Inputs => WorkspaceFileError::OutsideInputs(path),
+    }
+}
+
+fn resolve_root(
+    requested: &str,
+    env: &std::collections::BTreeMap<String, String>,
+    skill_directory: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf, bool), WorkspaceFileError> {
+    let package = package_path(requested);
+    let (base, path) = match package {
+        Some(path) => (skill_directory.to_path_buf(), Path::new(path)),
+        None => (
+            crate::RunxPaths::resolve(env, skill_directory)
+                .workspace()
+                .to_path_buf(),
+            Path::new(requested),
+        ),
     };
-    let root = std::fs::canonicalize(unresolved).map_err(WorkspaceFileError::RootUnavailable)?;
+    let bound = base
+        .canonicalize()
+        .map_err(WorkspaceFileError::RootUnavailable)?;
+    if package.is_some() {
+        admit_non_secret(path)?;
+    } else {
+        admit_non_secret(&base)?;
+        admit_non_secret(&bound)?;
+    }
+    let named = bound.join(path);
+    if package.is_none() {
+        admit_non_secret(&named)?;
+    }
+    let root = named
+        .canonicalize()
+        .map_err(WorkspaceFileError::RootUnavailable)?;
+    if let Some(relative) = package.and_then(|_| root.strip_prefix(&bound).ok()) {
+        admit_non_secret(relative)?;
+    } else if package.is_none() {
+        admit_non_secret(&root)?;
+    }
     if !root.is_dir() {
         return Err(WorkspaceFileError::RootNotDirectory);
     }
-    admit_read(
-        reach,
-        ReadArgument::Root {
-            named: requested,
-            root: &root,
-            workspace: &workspace,
-        },
-    )?;
-    Ok(root)
+    Ok((named, root, bound, package.is_some()))
 }
 
 #[cfg(test)]
@@ -494,8 +606,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Reach, Rooted, WorkspaceFile, WorkspaceFileError, is_secret_path, read_workspace_text,
-        resolve_scoped_root, rooted,
+        InputPaths, JsonObject, JsonValue, Reach, Rooted, WorkspaceFile, WorkspaceFileError,
+        is_secret_path, read_workspace_text, resolve_read_root, resolve_scoped_root, rooted,
     };
 
     fn env(workspace: &Path) -> std::collections::BTreeMap<String, String> {
@@ -513,7 +625,6 @@ mod tests {
         std::fs::create_dir_all(workspace.path().join("src"))?;
         std::fs::write(workspace.path().join("src/a.rs"), "")?;
         let env = env(workspace.path());
-        let read = |path: &str| rooted(".", path, &env, workspace.path());
         // The workspace by its absolute path, however it's written, is the
         // workspace, so a run whose reach is the workspace reads it, and a
         // result names it as its caller did.
@@ -525,9 +636,9 @@ mod tests {
         let around = workspace.path().join("..").join(name);
         for written in [named.clone(), around.to_string_lossy().into_owned()] {
             assert_eq!(
-                read(&written),
+                rooted(&written),
                 Rooted {
-                    base: ".".to_owned(),
+                    base: written.clone(),
                     below: ".".to_owned(),
                     prefix: Some(written.clone()),
                 }
@@ -535,19 +646,106 @@ mod tests {
         }
         // A file inside it is read under its named directory, which a
         // workspace reach admits, and is named as its caller named it.
-        let inside = read(&workspace.path().join("src/a.rs").to_string_lossy());
+        let inside = rooted(&workspace.path().join("src/a.rs").to_string_lossy());
         assert_eq!(inside.base, workspace.path().join("src").to_string_lossy());
         assert_eq!(inside.below, "a.rs");
         assert_eq!(inside.prefix.as_deref(), Some(inside.base.as_str()));
-        resolve_scoped_root(&inside.base, &env, workspace.path(), Reach::Workspace)?;
+        resolve_scoped_root(
+            &inside.base,
+            &env,
+            workspace.path(),
+            Reach::Workspace,
+            &InputPaths::default(),
+        )?;
         // A file elsewhere is read under its own directory, which only a
-        // reach of inputs admits.
-        let outside = read(&elsewhere.path().join("b.txt").to_string_lossy());
+        // reach of inputs with a matching run input admits.
+        let outside = rooted(&elsewhere.path().join("b.txt").to_string_lossy());
         assert_eq!(outside.base, elsewhere.path().to_string_lossy());
         assert!(
-            resolve_scoped_root(&outside.base, &env, workspace.path(), Reach::Workspace).is_err()
+            resolve_scoped_root(
+                &outside.base,
+                &env,
+                workspace.path(),
+                Reach::Workspace,
+                &InputPaths::default()
+            )
+            .is_err()
         );
-        resolve_scoped_root(&outside.base, &env, workspace.path(), Reach::Inputs)?;
+        assert!(matches!(
+            resolve_scoped_root(
+                &outside.base,
+                &env,
+                workspace.path(),
+                Reach::Inputs,
+                &InputPaths::default()
+            ),
+            Err(WorkspaceFileError::OutsideInputs(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_file_does_not_grant_its_directory_or_siblings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workspace = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let file = outside.path().join("named.txt");
+        let sibling = outside.path().join("sibling.txt");
+        std::fs::write(&file, "fixture")?;
+        std::fs::write(&sibling, "fixture")?;
+        let inputs = serde_json::from_value(serde_json::json!({"files": [file]}))?;
+        let scope = InputPaths::from_inputs(&inputs);
+        let env = env(workspace.path());
+        let admit = |path: &Path| {
+            let rooted = rooted(&path.to_string_lossy());
+            resolve_read_root(&rooted, &env, workspace.path(), Reach::Inputs, &scope)
+        };
+        assert_eq!(admit(&file)?.directory, outside.path().canonicalize()?);
+        assert!(matches!(
+            admit(&sibling),
+            Err(WorkspaceFileError::OutsideInputs(_))
+        ));
+        assert!(matches!(
+            admit(outside.path()),
+            Err(WorkspaceFileError::OutsideInputs(_))
+        ));
+        let broadened = serde_json::from_value(serde_json::json!({"root": outside.path()}))?;
+        assert!(scope.for_child(&broadened).is_empty());
+        assert_eq!(scope.for_child(&inputs), scope);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn admission_keeps_the_canonical_input_root_when_an_alias_moves()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workspace = tempfile::tempdir()?;
+        let external = tempfile::tempdir()?;
+        let approved = external.path().join("approved");
+        let other = external.path().join("other");
+        let alias = external.path().join("alias");
+        std::fs::create_dir(&approved)?;
+        std::fs::create_dir(&other)?;
+        std::os::unix::fs::symlink(&approved, &alias)?;
+        let inputs = serde_json::from_value(serde_json::json!({"root": alias}))?;
+        let scope = InputPaths::from_inputs(&inputs);
+        std::fs::remove_file(&alias)?;
+        std::os::unix::fs::symlink(&other, &alias)?;
+        let env = env(workspace.path());
+        let admit = |path: &Path| {
+            resolve_scoped_root(
+                &path.to_string_lossy(),
+                &env,
+                workspace.path(),
+                Reach::Inputs,
+                &scope,
+            )
+        };
+        assert!(matches!(
+            admit(&alias),
+            Err(WorkspaceFileError::OutsideInputs(_))
+        ));
+        assert_eq!(admit(&approved)?, approved.canonicalize()?);
         Ok(())
     }
 
@@ -567,6 +765,10 @@ mod tests {
             ".pgpass",
             ".runx/kernel-v2.sqlite",
             ".git/config",
+            ".PRIV/Details.md",
+            ".ssh/config",
+            "/run/secrets/token",
+            "/run/credentials/job/token",
             "vendor/lib/.git/HEAD",
         ] {
             assert!(is_secret_path(Path::new(secret)), "{secret} is a secret");
@@ -598,7 +800,13 @@ mod tests {
         let within = Reach::Workspace;
 
         assert_eq!(
-            resolve_scoped_root("packages/app", &env, workspace.path(), within)?,
+            resolve_scoped_root(
+                "packages/app",
+                &env,
+                workspace.path(),
+                within,
+                &InputPaths::default()
+            )?,
             workspace.path().join("packages/app").canonicalize()?
         );
         assert!(matches!(
@@ -607,24 +815,35 @@ mod tests {
                 &env,
                 workspace.path(),
                 within,
+                &InputPaths::default(),
             ),
             Err(WorkspaceFileError::OutsideWorkspace(_))
         ));
         assert!(matches!(
-            resolve_scoped_root("..", &env, workspace.path(), within),
+            resolve_scoped_root("..", &env, workspace.path(), within, &InputPaths::default()),
             Err(WorkspaceFileError::OutsideWorkspace(_))
         ));
         assert!(matches!(
-            resolve_scoped_root(".git", &env, workspace.path(), within),
+            resolve_scoped_root(
+                ".git",
+                &env,
+                workspace.path(),
+                within,
+                &InputPaths::default()
+            ),
             Err(WorkspaceFileError::Secret(_))
         ));
-        // A run with reach: inputs still names another repository by its absolute path.
+        let paths = InputPaths::from_inputs(&JsonObject::from([(
+            "repository".to_owned(),
+            JsonValue::String(elsewhere.path().to_string_lossy().into_owned()),
+        )]));
         assert_eq!(
             resolve_scoped_root(
                 &elsewhere.path().to_string_lossy(),
                 &env,
                 workspace.path(),
                 Reach::Inputs,
+                &paths,
             )?,
             elsewhere.path().canonicalize()?
         );
@@ -643,15 +862,33 @@ mod tests {
         std::fs::create_dir_all(package.join("fixtures"))?;
         let env = env(workspace.path());
         assert_eq!(
-            resolve_scoped_root("$package/fixtures", &env, &package, Reach::Inputs)?,
+            resolve_scoped_root(
+                "$package/fixtures",
+                &env,
+                &package,
+                Reach::Inputs,
+                &InputPaths::default()
+            )?,
             package.join("fixtures").canonicalize()?
         );
         assert!(matches!(
-            resolve_scoped_root("$package/.git", &env, &package, Reach::Inputs),
+            resolve_scoped_root(
+                "$package/.git",
+                &env,
+                &package,
+                Reach::Inputs,
+                &InputPaths::default()
+            ),
             Err(WorkspaceFileError::Secret(_))
         ));
         assert!(matches!(
-            resolve_scoped_root("$package/..", &env, &package, Reach::Inputs),
+            resolve_scoped_root(
+                "$package/..",
+                &env,
+                &package,
+                Reach::Inputs,
+                &InputPaths::default()
+            ),
             Err(WorkspaceFileError::OutsidePackage(_))
         ));
         Ok(())
@@ -677,7 +914,7 @@ mod tests {
             Err(WorkspaceFileError::Secret(_))
         ));
         assert!(WorkspaceFile::resolve(root.path(), Path::new("notes.md"), within).is_ok());
-        assert!(WorkspaceFile::resolve(root.path(), Path::new(".env"), Reach::Inputs).is_ok());
+        assert!(WorkspaceFile::resolve(root.path(), Path::new(".env"), Reach::Inputs).is_err());
         Ok(())
     }
 

@@ -65,6 +65,7 @@ where
         local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
         effects: &effects,
         reach,
+        input_paths: &crate::services::InputPaths::default(),
         call: None,
     })?;
     let value: JsonValue = serde_json::from_value(serde_json::to_value(output)?)?;
@@ -118,8 +119,7 @@ fn a_listing_honours_ignore_files_and_skips_protected_directories_and_worktrees(
             "{absent} is not listed"
         );
     }
-    // An operator's run still lists `.env`; an agent's never does.
-    assert!(listed.contains(&".env".to_owned()));
+    assert!(!listed.contains(&".env".to_owned()));
     let bounded = invoke::<FileListInput, _>(
         workspace.path(),
         JsonObject::from([("depth".to_owned(), number(16))]),
@@ -183,7 +183,7 @@ fn a_search_finds_text_with_context_and_digests_and_skips_what_a_listing_skips()
     let output = invoke::<FileSearchInput, _>(
         workspace.path(),
         JsonObject::from([("pattern".to_owned(), JsonValue::String("run".to_owned()))]),
-        Reach::Workspace,
+        Reach::Inputs,
         search,
     )?;
     let found = paths(&output, "matches", "path");
@@ -332,6 +332,40 @@ fn reach_workspace_refuses_a_start_outside_or_protected() -> TestResult {
             list,
         );
         assert!(refused.is_err(), "{path} is refused");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_walk_reports_an_unreadable_directory_and_keeps_readable_matches() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = project()?;
+    let blocked = workspace.path().join("unreadable");
+    fs::create_dir(&blocked)?;
+    fs::write(blocked.join("hidden.txt"), "run private fixture")?;
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000))?;
+    let denied = fs::read_dir(&blocked)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+    let result = invoke::<FileSearchInput, _>(
+        workspace.path(),
+        JsonObject::from([("pattern".to_owned(), JsonValue::String("run".to_owned()))]),
+        Reach::Inputs,
+        search,
+    );
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700))?;
+    let output = result?;
+    let matched = paths(&output, "matches", "path");
+    assert!(matched.contains(&"src/main.rs".to_owned()));
+    if denied {
+        assert!(!matched.contains(&"unreadable/hidden.txt".to_owned()));
+        assert_eq!(
+            output.get("skipped"),
+            Some(&JsonValue::Array(vec![JsonValue::String(
+                "unreadable".to_owned()
+            )]))
+        );
     }
     Ok(())
 }

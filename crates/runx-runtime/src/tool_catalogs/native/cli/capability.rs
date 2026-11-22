@@ -49,14 +49,14 @@ const FIELDS: &[CapabilityField] = &[
     },
 ];
 
-// It runs the CLI it's given, so it's a read a host process makes.
+// An arbitrary executable runs under the same floor as command execution.
 static CAPTURE_HELP: TypedNativeCapability<CaptureHelpInput, CliHelp> =
     TypedNativeCapability::new_with_execution_boundary(
         CapabilityDefinition {
             id: "cli.capture_help",
             source: "runx-runtime/cli",
             summary: "Capture bounded CLI help through exact argv in a contained directory.",
-            effect: CapabilityEffect::Read,
+            effect: CapabilityEffect::Mutate,
             approval: CapabilityApproval::None,
             artifacts: CapabilityArtifacts::Wrapped {
                 output: "cli_help",
@@ -66,7 +66,8 @@ static CAPTURE_HELP: TypedNativeCapability<CaptureHelpInput, CliHelp> =
         },
         super::capture_help,
         crate::process_invocation::NATIVE_COMMAND_EXECUTION_BOUNDARY,
-    );
+    )
+    .describing(super::capture_effect);
 
 pub(in crate::tool_catalogs::native) const CAPABILITIES: &[&dyn NativeCapability] =
     &[&CAPTURE_HELP];

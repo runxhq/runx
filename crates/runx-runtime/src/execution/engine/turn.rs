@@ -2122,6 +2122,7 @@ where
         let current_context =
             super::step_handlers::child_context(options, inherits_context, &call.context);
         Ok(crate::execution::reuse::Today {
+            input_paths: options.input_paths.for_child(&call.step.inputs),
             options,
             local_artifacts: &self.scope.runtime.local_artifacts,
             skill,

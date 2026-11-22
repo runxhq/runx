@@ -16991,6 +16991,16 @@ export const runxSchemaArtifacts = {
         "minLength": 1,
         "type": "string"
       },
+      "skipped": {
+        "description": "Paths skipped because the filesystem denied access.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 100,
+        "minItems": 1,
+        "type": "array"
+      },
       "truncated": {
         "type": "boolean"
       }
@@ -17119,6 +17129,16 @@ export const runxSchemaArtifacts = {
         },
         "maxItems": 1000,
         "minItems": 0,
+        "type": "array"
+      },
+      "skipped": {
+        "description": "Paths skipped because the filesystem denied access.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 100,
+        "minItems": 1,
         "type": "array"
       },
       "truncated": {

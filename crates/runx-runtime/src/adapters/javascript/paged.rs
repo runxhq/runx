@@ -7,7 +7,7 @@ use runx_parser::ArtifactPageInput;
 use super::JavaScriptAdapter;
 use crate::RuntimeError;
 use crate::adapter::{InvocationOutput, InvocationStatus, SkillInvocation};
-use crate::services::{LocalArtifactService, resolve_scoped_root};
+use crate::services::{LocalArtifactService, resolve_read_root};
 
 const PAGE_CONTROL: &str = "runx_page";
 const MAX_PAGES: usize = 4_096;
@@ -18,6 +18,7 @@ pub(super) fn invoke(
     mut request: SkillInvocation,
     package: &crate::LoadedSkillPackage,
     artifacts: &LocalArtifactService,
+    input_paths: &crate::services::InputPaths,
 ) -> Result<InvocationOutput, RuntimeError> {
     let page_source = super::worker(&request)?
         .paged_input
@@ -27,26 +28,21 @@ pub(super) fn invoke(
     let artifact = match &page_source.source {
         ArtifactPageInput::Path { path, media_type } => {
             let requested_path = take_string_input(&mut request, path)?;
-            let rooted = crate::services::rooted(
-                ".",
-                &requested_path,
-                &request.env,
-                &request.skill_directory,
-            );
-            let requested_path = rooted.below;
-            let root = resolve_scoped_root(
-                &rooted.base,
+            let rooted = crate::services::rooted(&requested_path);
+            let root = resolve_read_root(
+                &rooted,
                 &request.env,
                 &request.skill_directory,
                 request.reach,
+                input_paths,
             )
             .map_err(|error| page_error(error.to_string()))?;
             // A worker isn't a model, so where the source may be shared
             // doesn't bound it.
             artifacts
                 .admit(
-                    &root,
-                    Path::new(&requested_path),
+                    &root.directory,
+                    Path::new(&rooted.below),
                     media_type,
                     request.reach,
                     ArtifactLabels::CONFIGURED_MODEL,

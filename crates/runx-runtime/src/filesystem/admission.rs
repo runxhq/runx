@@ -132,7 +132,7 @@ fn admit_writes(
     let mut total_bytes = 0usize;
     let mut writes = Vec::with_capacity(bundle.writes.len());
     for write in &bundle.writes {
-        let (relative, absolute) = admit_file_target(operation, root, &write.path, reach)?;
+        let (relative, absolute) = admit_file_target(operation, root, &write.path)?;
         admit_unique_path(operation, seen, &relative)?;
         total_bytes = total_bytes
             .checked_add(write.contents.len())
@@ -170,7 +170,7 @@ fn admit_deletes(
 ) -> Result<Vec<(String, PathBuf)>, RuntimeError> {
     let mut deletes = Vec::with_capacity(bundle.deletes.len());
     for delete in &bundle.deletes {
-        let (relative, absolute) = admit_file_target(operation, root, delete, reach)?;
+        let (relative, absolute) = admit_file_target(operation, root, delete)?;
         admit_unique_path(operation, seen, &relative)?;
         reject_directory_target(operation, &absolute, &relative)?;
         admit_expected(
@@ -205,7 +205,6 @@ pub(super) fn admit_file_target(
     operation: &str,
     root: &Path,
     value: &str,
-    reach: Reach,
 ) -> Result<(String, PathBuf), RuntimeError> {
     if value.trim() != value || value.is_empty() || value.contains('\\') {
         return Err(invalid_bundle(
@@ -232,7 +231,7 @@ pub(super) fn admit_file_target(
     if normalized.as_os_str().is_empty() {
         return Err(invalid_bundle(operation, "bundle path must name a file"));
     }
-    crate::services::admit_within(reach, &normalized)
+    crate::services::admit_non_secret(&normalized)
         .map_err(|error| invalid_bundle(operation, error.to_string()))?;
     if normalized.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_ascii_lowercase();

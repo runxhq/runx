@@ -48,13 +48,7 @@ pub(super) fn admit<I: ?Sized>(
     invocation: &NativeInvocation<'_, I>,
     request: ArgvRequest<'_>,
 ) -> Result<Argv, RuntimeError> {
-    let workspace = resolve_root_for(
-        tool,
-        request.workspace,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for(tool, request.workspace, invocation)?;
     if request.command.is_empty() {
         return Err(invalid_input(tool, "command must not be empty"));
     }
@@ -118,7 +112,11 @@ fn explicit_env(
         .collect()
 }
 
-fn working_directory(tool: &str, requested: &str, root: &Path) -> Result<PathBuf, RuntimeError> {
+pub(super) fn working_directory(
+    tool: &str,
+    requested: &str,
+    root: &Path,
+) -> Result<PathBuf, RuntimeError> {
     let requested_path = Path::new(requested);
     if requested_path.is_absolute() {
         return Err(invalid_input(
@@ -126,11 +124,15 @@ fn working_directory(tool: &str, requested: &str, root: &Path) -> Result<PathBuf
             "cwd is a path from the workspace root, never absolute",
         ));
     }
+    crate::services::admit_non_secret(requested_path)
+        .map_err(|error| invalid_input(tool, error.to_string()))?;
     let candidate = std::fs::canonicalize(root.join(requested_path))
         .map_err(|source| RuntimeError::io("resolving command cwd", source))?;
     if candidate != root && !candidate.starts_with(root) {
         return Err(invalid_input(tool, "cwd leaves the workspace"));
     }
+    crate::services::admit_non_secret(candidate.strip_prefix(root).unwrap_or(&candidate))
+        .map_err(|error| invalid_input(tool, error.to_string()))?;
     if !candidate.is_dir() {
         return Err(invalid_input(tool, "cwd must resolve to a directory"));
     }
@@ -155,7 +157,7 @@ fn bounded_string(
     Ok(value.to_owned())
 }
 
-fn relative_path(tool: &str, root: &Path, path: &Path) -> Result<String, RuntimeError> {
+pub(super) fn relative_path(tool: &str, root: &Path, path: &Path) -> Result<String, RuntimeError> {
     path.strip_prefix(root)
         .map(|value| {
             let value = value
@@ -198,6 +200,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         };
         let args = vec![String::new(), "  exact  ".to_owned()];

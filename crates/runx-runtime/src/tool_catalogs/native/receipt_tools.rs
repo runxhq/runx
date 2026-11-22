@@ -279,6 +279,7 @@ mod tests {
                 local_artifacts: &artifacts,
                 effects: &effects,
                 reach: Reach::Workspace,
+                input_paths: &crate::services::InputPaths::default(),
                 call: None,
                 effect_admission: None,
             },

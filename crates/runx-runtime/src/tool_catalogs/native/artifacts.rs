@@ -18,17 +18,12 @@ const ADMIT_TOOL: &str = "artifact.admit";
 const READ_TOOL: &str = "artifact.read";
 
 fn admit(invocation: &NativeInvocation<'_, ArtifactAdmitInput>) -> Result<Artifact, RuntimeError> {
-    let rooted = crate::services::rooted(
-        ".",
-        &invocation.inputs.path,
-        invocation.env,
-        invocation.skill_directory,
-    );
-    let root = super::files::root(ADMIT_TOOL, &rooted.base, invocation)?;
+    let rooted = crate::services::rooted(&invocation.inputs.path);
+    let root = super::files::read_root(ADMIT_TOOL, &rooted, invocation)?;
     invocation
         .local_artifacts
         .admit(
-            &root,
+            &root.directory,
             Path::new(&rooted.below),
             &invocation.inputs.media_type,
             invocation.reach,

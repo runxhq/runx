@@ -13,13 +13,7 @@ use crate::RuntimeError;
 pub(super) fn prove_skill(
     invocation: &NativeInvocation<'_, ProveInput>,
 ) -> Result<ProveOutput, RuntimeError> {
-    let workspace = resolve_root_for(
-        PROVE_TOOL,
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for(PROVE_TOOL, ".", invocation)?;
     let proof = crate::services::prove_skill_change(
         &workspace,
         &invocation.inputs.target_dir,
@@ -36,13 +30,7 @@ pub(super) fn prove_skill(
 pub(super) fn inspect_skill(
     invocation: &NativeInvocation<'_, InspectInput>,
 ) -> Result<AuthoringInspectOutput, RuntimeError> {
-    let workspace = resolve_root_for(
-        "runx.skill.inspect",
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for("runx.skill.inspect", ".", invocation)?;
     let authoring_context = crate::services::inspect_skill_workspace(
         &workspace,
         invocation.inputs.target_dir.as_deref(),
@@ -156,13 +144,7 @@ fn complete_authoring_brief(
 pub(super) fn validate_skill(
     invocation: &NativeInvocation<'_, ValidateInput>,
 ) -> Result<ValidateOutput, RuntimeError> {
-    let workspace = resolve_root_for(
-        VALIDATE_TOOL,
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for(VALIDATE_TOOL, ".", invocation)?;
     let candidate_files = invocation.inputs.candidate_files.as_deref();
     let requested_path = requested_skill_path(invocation, candidate_files)?;
     if let Some(draft) = &invocation.inputs.change_draft {
@@ -293,13 +275,7 @@ pub(super) fn bind_skill(
             &mut draft,
         )?;
     }
-    let workspace = resolve_root_for(
-        BIND_TOOL,
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for(BIND_TOOL, ".", invocation)?;
     let reproduction = if draft.regression.is_some()
         || matches!(
             invocation.inputs.reproduction,
@@ -484,13 +460,7 @@ fn resolve_catalog_skill_target(
 pub(super) fn apply_skill_effect(
     invocation: &NativeInvocation<'_, ApplyInput>,
 ) -> Result<Option<crate::capability::LocalEffect>, RuntimeError> {
-    let workspace = resolve_root_for(
-        APPLY_TOOL,
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for(APPLY_TOOL, ".", invocation)?;
     crate::services::skill_change_effect(
         &workspace,
         &invocation.inputs.target_dir,
@@ -517,13 +487,7 @@ fn apply_or_check(
     tool: &str,
     validate_only: bool,
 ) -> Result<ApplyOutput, RuntimeError> {
-    let workspace = resolve_root_for(
-        tool,
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let workspace = resolve_root_for(tool, ".", invocation)?;
     let report = crate::services::apply_skill_change(
         &workspace,
         &invocation.inputs.target_dir,

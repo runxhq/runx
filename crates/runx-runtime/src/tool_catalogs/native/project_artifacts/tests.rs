@@ -26,6 +26,7 @@ fn call(
         local_artifacts: artifacts,
         effects: &RuntimeEffectRegistry::default(),
         reach,
+        input_paths: &crate::services::InputPaths::default(),
         call: identity,
         effect_admission: None,
     })

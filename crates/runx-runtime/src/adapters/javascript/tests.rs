@@ -101,8 +101,18 @@ fn admitted_artifact_pages_match_path_results_at_two_scales_and_reuse_one_worker
                 "source_uri".to_owned(),
                 JsonValue::String(snapshot.reference.as_str().to_owned()),
             );
-            let from_path = adapter.invoke_with_artifacts(by_path, &package, &artifacts)?;
-            let from_artifact = adapter.invoke_with_artifacts(by_artifact, &package, &artifacts)?;
+            let from_path = adapter.invoke_with_artifacts(
+                by_path,
+                &package,
+                &artifacts,
+                &crate::services::InputPaths::default(),
+            )?;
+            let from_artifact = adapter.invoke_with_artifacts(
+                by_artifact,
+                &package,
+                &artifacts,
+                &crate::services::InputPaths::default(),
+            )?;
             assert_eq!(from_path.status, InvocationStatus::Success, "{from_path:?}");
             assert_eq!(
                 from_artifact.status,
@@ -157,7 +167,12 @@ fn admitted_artifact_pages_use_the_snapshot_and_its_lifetime()
             JsonValue::String(invalid.to_owned()),
         );
         let error = adapter
-            .invoke_with_artifacts(malformed, &package, &artifacts)
+            .invoke_with_artifacts(
+                malformed,
+                &package,
+                &artifacts,
+                &crate::services::InputPaths::default(),
+            )
             .err()
             .ok_or("a path-shaped or malformed artifact reference was admitted")?;
         assert!(
@@ -168,7 +183,12 @@ fn admitted_artifact_pages_use_the_snapshot_and_its_lifetime()
         );
         assert_eq!(adapter.session_stats().spawned_process_count, 0);
     }
-    let output = adapter.invoke_with_artifacts(request.clone(), &package, &artifacts)?;
+    let output = adapter.invoke_with_artifacts(
+        request.clone(),
+        &package,
+        &artifacts,
+        &crate::services::InputPaths::default(),
+    )?;
     assert_eq!(output.status, InvocationStatus::Success, "{output:?}");
     assert_eq!(serde_json::to_value(output.value)?["sum"], 7);
     let error = adapter
@@ -176,6 +196,7 @@ fn admitted_artifact_pages_use_the_snapshot_and_its_lifetime()
             request.clone(),
             &package,
             &crate::services::LocalArtifactService::default(),
+            &crate::services::InputPaths::default(),
         )
         .err()
         .ok_or("cross-runtime artifact was admitted")?;

@@ -15,6 +15,7 @@ fn invoke(
     inputs: JsonObject,
     workspace: &Path,
     credential_delivery: CredentialDelivery,
+    input_paths: &crate::services::InputPaths,
 ) -> Result<InvocationOutput, RuntimeError> {
     let env = BTreeMap::from([(
         "RUNX_CWD".to_owned(),
@@ -34,6 +35,7 @@ fn invoke(
             allow_explicit_manifest_path: false,
             effect_admission: None,
             reach: runx_contracts::Reach::Inputs,
+            input_paths,
             call: None,
         },
         &RuntimeEffectRegistry::default(),
@@ -54,6 +56,7 @@ fn scoped_native_command_does_not_invent_human_approval() -> Result<(), Box<dyn 
         )]),
         workspace.path(),
         CredentialDelivery::none(),
+        &crate::services::InputPaths::default(),
     )?;
 
     assert_eq!(output.status, InvocationStatus::Success);
@@ -69,22 +72,35 @@ fn native_filesystem_reads_from_explicit_absolute_roots() -> Result<(), Box<dyn 
         external.path().join("operator-context.txt"),
         "bounded context",
     )?;
-    let output = invoke(
+    let inputs = JsonObject::from([(
+        "path".to_owned(),
+        JsonValue::String(
+            external
+                .path()
+                .join("operator-context.txt")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    )]);
+    let refused = invoke(
         "fs.read",
-        JsonObject::from([(
-            "path".to_owned(),
-            JsonValue::String(
-                external
-                    .path()
-                    .join("operator-context.txt")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        )]),
+        inputs.clone(),
         workspace.path(),
         CredentialDelivery::none(),
+        &crate::services::InputPaths::default(),
     )?;
+    assert_eq!(refused.status, InvocationStatus::Failure);
 
+    let paths = crate::services::InputPaths::from_inputs(&serde_json::from_value(
+        serde_json::json!({"root": external.path()}),
+    )?);
+    let output = invoke(
+        "fs.read",
+        inputs,
+        workspace.path(),
+        CredentialDelivery::none(),
+        &paths,
+    )?;
     assert_eq!(output.status, InvocationStatus::Success);
     assert_eq!(
         output
@@ -116,6 +132,7 @@ fn native_command_boundary_keeps_generic_commands_credential_free()
         )]),
         workspace.path(),
         delivery,
+        &crate::services::InputPaths::default(),
     )?;
 
     assert_eq!(output.status, InvocationStatus::Failure);
@@ -139,6 +156,7 @@ fn native_command_executes_exact_argv_under_process_supervision()
         )]),
         workspace.path(),
         CredentialDelivery::none(),
+        &crate::services::InputPaths::default(),
     )?;
 
     assert_eq!(output.status, InvocationStatus::Success);

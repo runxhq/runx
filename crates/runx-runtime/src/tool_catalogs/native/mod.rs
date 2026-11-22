@@ -38,7 +38,7 @@ mod catalog;
 use capability::NativeCapability;
 use capability::RawNativeInvocation;
 pub(super) use input::{invalid_input, non_empty, root_name};
-pub(super) use workspace::resolve_root_for;
+use workspace::resolve_root_for;
 
 pub(crate) use catalog::inventory;
 pub(crate) use catalog::{artifacts, plain_outputs};
@@ -110,6 +110,7 @@ pub(super) struct NativeInvocation<'a, I: ?Sized = JsonObject> {
     pub effects: &'a RuntimeEffectRegistry,
     /// How far the run's file, git, command and authoring tools reach.
     pub reach: runx_contracts::Reach,
+    pub input_paths: &'a crate::services::InputPaths,
     /// The call the tool is invoked for, when a run makes it.
     pub call: Option<&'a crate::tool_catalogs::ToolCall>,
 }
@@ -125,6 +126,7 @@ pub(crate) struct NativeToolInvocation<'a> {
     pub effect_admission: Option<&'a crate::effects::EffectAdmission>,
     pub effects: &'a RuntimeEffectRegistry,
     pub reach: runx_contracts::Reach,
+    pub input_paths: &'a crate::services::InputPaths,
     pub call: Option<&'a crate::tool_catalogs::ToolCall>,
 }
 
@@ -145,6 +147,7 @@ pub(crate) fn invoke(request: NativeToolInvocation<'_>) -> Option<NativeToolInvo
             local_artifacts: request.local_artifacts,
             effects: request.effects,
             reach: request.reach,
+            input_paths: request.input_paths,
             call: request.call,
         };
         return Some(NativeToolInvocationResult {
@@ -202,6 +205,7 @@ pub(crate) fn local_effect(
     skill_directory: &Path,
     effects: &RuntimeEffectRegistry,
     reach: runx_contracts::Reach,
+    input_paths: &crate::services::InputPaths,
 ) -> Result<Option<crate::capability::LocalEffect>, RuntimeError> {
     let Some(tool) = definition(tool) else {
         return Ok(None);
@@ -215,6 +219,7 @@ pub(crate) fn local_effect(
         local_artifacts: &crate::services::LocalArtifactService::default(),
         effects,
         reach,
+        input_paths,
         call: None,
     })
 }

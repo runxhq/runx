@@ -321,6 +321,7 @@ fn local_effect<A>(
                 workflow_dir,
                 &options.effects,
                 reach,
+                &options.input_paths,
             )
         }
         StepKind::Tool(ToolTarget::Catalog(tool)) => {

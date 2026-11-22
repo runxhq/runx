@@ -91,7 +91,7 @@ pub(crate) fn resolve_contained_file_target(
             "file target root must be a directory",
         ));
     }
-    admit_file_target(operation, &root, requested, Reach::Inputs).map(|(_, absolute)| absolute)
+    admit_file_target(operation, &root, requested).map(|(_, absolute)| absolute)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

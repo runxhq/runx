@@ -69,6 +69,7 @@ where
         local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
         effects: &effects,
         reach,
+        input_paths: &crate::services::InputPaths::default(),
         call: None,
     })?;
     let value: JsonValue = serde_json::from_value(serde_json::to_value(output)?)?;
@@ -133,11 +134,11 @@ fn a_log_lists_commits_newest_first_with_their_files() -> TestResult {
 }
 
 #[test]
-fn a_commit_shown_within_reach_workspace_leaves_its_secret_out() -> TestResult {
+fn a_commit_shown_under_either_reach_leaves_its_secret_out() -> TestResult {
     let workspace = repository()?;
     let inputs =
         invoke::<GitShowInput, _>(workspace.path(), JsonObject::new(), Reach::Inputs, show)?;
-    assert!(text(&inputs, "text").contains("hunter2"));
+    assert!(!text(&inputs, "text").contains("hunter2"));
 
     let workspace =
         invoke::<GitShowInput, _>(workspace.path(), JsonObject::new(), Reach::Workspace, show)?;
@@ -174,6 +175,16 @@ fn a_file_at_a_revision_is_shown_unless_it_is_a_secret() -> TestResult {
         show,
     );
     assert!(secret.is_err());
+    let secret_in_revision = invoke::<GitShowInput, _>(
+        workspace.path(),
+        JsonObject::from([(
+            "revision".to_owned(),
+            JsonValue::String("HEAD:.env".to_owned()),
+        )]),
+        Reach::Inputs,
+        show,
+    );
+    assert!(secret_in_revision.is_err());
     Ok(())
 }
 

@@ -28,10 +28,20 @@ const ASKING: &str = r#"{"effects":"ask","reach":"workspace"}"#;
 
 /// Start the bundled `agent` at `method` under the `authority` its host
 /// states, and stop at its turn, which is named for the method.
-fn start_session(mut runx: Command, method: &str, authority: &str) -> TestResult<String> {
+fn start_session(runx: Command, method: &str, authority: &str) -> TestResult<String> {
+    start_session_with(runx, method, authority, &[])
+}
+
+fn start_session_with(
+    mut runx: Command,
+    method: &str,
+    authority: &str,
+    inputs: &[&str],
+) -> TestResult<String> {
     let started = assert_json(
         &runx
             .args(["skill", &format!("agent#{method}")])
+            .args(inputs)
             .args(["--run-authority", authority, "--json"])
             .output()?,
         2,
@@ -746,7 +756,9 @@ fn an_operator_inspects_two_repositories_and_nothing_is_written() -> TestResult 
         .collect::<TestResult<Vec<_>>>()?;
 
     let inspecting = r#"{"effects":"none","reach":"inputs"}"#;
-    let run = start_session(command(&workspace), "read", inspecting)?;
+    let roots = repos.iter().map(|(root, _)| root).collect::<Vec<_>>();
+    let paths = format!("paths={}", serde_json::to_string(&roots)?);
+    let run = start_session_with(command(&workspace), "read", inspecting, &["-i", &paths])?;
     for (index, (repo, line)) in repos.iter().enumerate() {
         let called = turn_tool_on(
             command(&workspace),

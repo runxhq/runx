@@ -93,6 +93,7 @@ impl TestOptions {
             &self.clock.now(),
         )?;
         Ok(RuntimeOptions {
+            input_paths: crate::services::InputPaths::from_inputs(&fixture.inputs),
             current_context: Vec::new(),
             historical_context: Vec::new(),
             run_authority: None,

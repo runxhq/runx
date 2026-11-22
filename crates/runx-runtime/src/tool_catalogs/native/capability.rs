@@ -56,6 +56,7 @@ pub(super) struct RawNativeInvocation<'a> {
     pub(super) local_artifacts: &'a crate::services::LocalArtifactService,
     pub(super) effects: &'a crate::RuntimeEffectRegistry,
     pub(super) reach: runx_contracts::Reach,
+    pub(super) input_paths: &'a crate::services::InputPaths,
     pub(super) call: Option<&'a crate::tool_catalogs::ToolCall>,
 }
 
@@ -214,6 +215,7 @@ where
             local_artifacts: invocation.local_artifacts,
             effects: invocation.effects,
             reach: invocation.reach,
+            input_paths: invocation.input_paths,
             call: invocation.call,
         })
     }
@@ -229,6 +231,7 @@ where
             local_artifacts: invocation.local_artifacts,
             effects: invocation.effects,
             reach: invocation.reach,
+            input_paths: invocation.input_paths,
             call: invocation.call,
         };
         let output = (self.handler)(&invocation)?;

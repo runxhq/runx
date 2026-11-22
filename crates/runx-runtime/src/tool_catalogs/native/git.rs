@@ -38,13 +38,7 @@ fn blob_digest(
 }
 
 fn current_branch(invocation: &NativeInvocation<'_, GitInput>) -> Result<GitBranch, RuntimeError> {
-    let root = resolve_root_for(
-        CURRENT_BRANCH,
-        &invocation.inputs.repository,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let root = resolve_root_for(CURRENT_BRANCH, &invocation.inputs.repository, invocation)?;
     let env = git_env(invocation)?;
     let symbolic = run_git(&root, &env, &["symbolic-ref", "--short", "HEAD"])?;
     let (branch, detached) = if symbolic.status.success() {
@@ -74,13 +68,7 @@ fn current_branch(invocation: &NativeInvocation<'_, GitInput>) -> Result<GitBran
 }
 
 fn status(invocation: &NativeInvocation<'_, GitInput>) -> Result<GitStatus, RuntimeError> {
-    let root = resolve_root_for(
-        STATUS,
-        &invocation.inputs.repository,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let root = resolve_root_for(STATUS, &invocation.inputs.repository, invocation)?;
     let env = git_env(invocation)?;
     let outcome = run_git(&root, &env, &["status", "--short", "--branch"])?;
     if !outcome.status.success() {
@@ -116,13 +104,7 @@ fn status(invocation: &NativeInvocation<'_, GitInput>) -> Result<GitStatus, Runt
 fn diff_name_only(
     invocation: &NativeInvocation<'_, GitDiffInput>,
 ) -> Result<GitDiff, RuntimeError> {
-    let root = resolve_root_for(
-        DIFF_NAME_ONLY,
-        &invocation.inputs.repository,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let root = resolve_root_for(DIFF_NAME_ONLY, &invocation.inputs.repository, invocation)?;
     let base = &invocation.inputs.base;
     validate_base(base)?;
     let env = git_env(invocation)?;
@@ -173,7 +155,7 @@ fn validate_revision(tool: &str, field: &str, value: &str) -> Result<(), Runtime
     if value.is_empty()
         || value.starts_with('-')
         || value.len() > 1024
-        || value.contains('\0')
+        || value.contains(['\0', ':'])
         || value.chars().any(char::is_whitespace)
     {
         return Err(invalid_input(
@@ -216,11 +198,20 @@ fn run_git_limited(
         "core.fsmonitor=false".to_owned(),
     ];
     bounded_args.extend(args.iter().map(|value| (*value).to_owned()));
+    let mut env = env.clone();
+    if let Some(parent) = root.parent() {
+        let ceiling = std::env::join_paths([parent])
+            .map_err(|error| invalid_input("git.observe", error.to_string()))?;
+        env.insert(
+            "GIT_CEILING_DIRECTORIES".to_owned(),
+            ceiling.to_string_lossy().into_owned(),
+        );
+    }
     run_process(
         ProcessSpec::new("native Git observation", "git", limit)
             .args(bounded_args)
             .cwd(root)
-            .env(env.clone())
+            .env(env)
             .timeout(Some(TIMEOUT)),
     )
     .map_err(|error| invalid_input("git.observe", error.to_string()))

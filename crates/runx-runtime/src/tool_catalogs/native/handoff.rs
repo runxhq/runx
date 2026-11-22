@@ -451,6 +451,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         };
         prepare(&invocation).expect("business token field remains valid");
@@ -466,6 +467,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         };
         let error = prepare(&invocation).expect_err("delivered credential value refused");

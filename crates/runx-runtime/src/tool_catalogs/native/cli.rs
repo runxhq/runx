@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use runx_contracts::schema::{BoundedVec, NonEmptyString};
-use runx_contracts::{CLI_HELP_MAX_ARGS, CliHelp, CliHelpFlag};
+use runx_contracts::{CLI_HELP_MAX_ARGS, CliHelp, CliHelpFlag, JsonObject, JsonValue};
 
 use super::{NativeInvocation, invalid_input, resolve_root_for};
 use crate::{CapabilityOutput, RuntimeError};
@@ -23,28 +23,87 @@ const MAX_CLI_RUN_ARG_BYTES: usize = 4 * 1024;
 
 impl CapabilityOutput for CliHelp {}
 
+struct HelpCommand {
+    command: NonEmptyString,
+    args: BoundedVec<NonEmptyString, 0, CLI_HELP_MAX_ARGS>,
+    help_flag: CliHelpFlag,
+    cwd: std::path::PathBuf,
+    cwd_relative: String,
+}
+
+impl HelpCommand {
+    fn argv(&self) -> impl Iterator<Item = String> + '_ {
+        self.args
+            .iter()
+            .map(|arg| arg.as_str().to_owned())
+            .chain([self.help_flag.as_str().to_owned()])
+    }
+}
+
+fn prepare(
+    invocation: &NativeInvocation<'_, CaptureHelpInput>,
+) -> Result<HelpCommand, RuntimeError> {
+    let root = resolve_root_for(TOOL, ".", invocation)?;
+    let inputs = invocation.inputs;
+    let cwd = super::argv::working_directory(TOOL, &inputs.cwd, &root)?;
+    let cwd_relative = super::argv::relative_path(TOOL, &root, &cwd)?;
+    Ok(HelpCommand {
+        command: bounded_text(&inputs.command, "command")?,
+        args: arguments(&inputs.args)?,
+        help_flag: inputs.help_flag,
+        cwd,
+        cwd_relative,
+    })
+}
+
+/// Help capture runs the given executable, so the normal command approval
+/// floor must see the exact argv, including the help flag.
+fn capture_effect(
+    invocation: &NativeInvocation<'_, CaptureHelpInput>,
+) -> Result<Option<crate::capability::LocalEffect>, RuntimeError> {
+    let command = prepare(invocation)?;
+    let argv = std::iter::once(command.command.as_str().to_owned())
+        .chain(command.argv())
+        .collect::<Vec<_>>();
+    Ok(Some(crate::capability::LocalEffect {
+        payload: JsonValue::Object(JsonObject::from([
+            ("kind".to_owned(), JsonValue::String("command".to_owned())),
+            (
+                "argv".to_owned(),
+                JsonValue::Array(argv.iter().cloned().map(JsonValue::String).collect()),
+            ),
+            ("cwd".to_owned(), JsonValue::String(command.cwd_relative)),
+            (
+                "timeout_ms".to_owned(),
+                JsonValue::Number(runx_contracts::JsonNumber::U64(TIMEOUT.as_secs() * 1_000)),
+            ),
+        ])),
+        paths: Vec::new(),
+        argv: Some(argv),
+    }))
+}
+
 fn capture_help(
     invocation: &NativeInvocation<'_, CaptureHelpInput>,
 ) -> Result<CliHelp, RuntimeError> {
-    let root = resolve_root_for(
-        TOOL,
-        ".",
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
+    let command = prepare(invocation)?;
+    invocation
+        .credential_delivery
+        .reject_process_env_boundary("native CLI help capture")
+        .map_err(|error| invalid_input(TOOL, error.to_string()))?;
+    let outcome = run_help(
+        invocation,
+        &command.cwd,
+        &command.command,
+        command.argv().collect(),
     )?;
-    let cwd = working_directory(&invocation.inputs.cwd, &root)?;
-    let command = bounded_text(&invocation.inputs.command, "command")?;
-    let args = arguments(&invocation.inputs.args)?;
-    let help_flag = invocation.inputs.help_flag;
-    let argv = args
-        .iter()
-        .map(|arg| arg.as_str().to_owned())
-        .chain([help_flag.as_str().to_owned()])
-        .collect();
-    let outcome = run_help(invocation, &cwd, &command, argv)?;
     Ok(help_output(
-        invocation, command, args, help_flag, cwd, outcome,
+        invocation,
+        command.command,
+        command.args,
+        command.help_flag,
+        command.cwd,
+        outcome,
     ))
 }
 
@@ -124,25 +183,6 @@ fn arguments(
     })
 }
 
-fn working_directory(requested: &str, root: &Path) -> Result<std::path::PathBuf, RuntimeError> {
-    let requested = Path::new(requested);
-    if requested.is_absolute() {
-        return Err(invalid_input(
-            TOOL,
-            "cwd is a path from the workspace root, never absolute",
-        ));
-    }
-    let cwd = std::fs::canonicalize(root.join(requested))
-        .map_err(|source| RuntimeError::io("resolving CLI help cwd", source))?;
-    if !cwd.is_dir() || (cwd != root && !cwd.starts_with(root)) {
-        return Err(invalid_input(
-            TOOL,
-            "cwd must be a directory inside the workspace",
-        ));
-    }
-    Ok(cwd)
-}
-
 fn bounded_text(value: &str, field: &str) -> Result<NonEmptyString, RuntimeError> {
     if value.len() > MAX_CLI_RUN_ARG_BYTES || value.contains('\0') {
         return Err(bounded_text_error(field));
@@ -192,6 +232,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })?;
         assert_eq!(output.exit_code, Some(0));
@@ -224,6 +265,7 @@ mod tests {
             local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
             effects: &effects,
             reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
             call: None,
         })
         .expect_err("flags before the help flag must be rejected");

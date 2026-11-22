@@ -2135,8 +2135,11 @@ fn paged_file_reads_keep_the_real_workflow_callers_reach() -> TestResult {
         )?
         .succeeded()
     );
-    for path in [".env.page-proof", ".runx/page-proof.json"] {
-        let denied = run_paged_read(temp.path(), skill.clone(), path, Reach::Workspace)?;
+    for (path, reach) in [".env.page-proof", ".runx/page-proof.json"]
+        .into_iter()
+        .flat_map(|path| [Reach::Inputs, Reach::Workspace].map(|reach| (path, reach)))
+    {
+        let denied = run_paged_read(temp.path(), skill.clone(), path, reach)?;
         assert!(
             !denied.succeeded(),
             "protected page source was admitted: {denied:?}"
@@ -2145,7 +2148,6 @@ fn paged_file_reads_keep_the_real_workflow_callers_reach() -> TestResult {
             format!("{:?}", denied.output).contains("secret"),
             "{denied:?}"
         );
-        assert!(run_paged_read(temp.path(), skill.clone(), path, Reach::Inputs)?.succeeded());
     }
     #[cfg(unix)]
     {
@@ -2286,7 +2288,7 @@ fn reach_workspace_keeps_a_turns_file_calls_inside_the_workspace_and_off_secrets
         "TOKEN=1\n"
     );
 
-    // A run of the same skill that reaches its inputs reads what they name.
+    // Input reach still refuses secrets and paths absent from the run inputs.
     let inputs = start_bounded(temp.path(), skill_dir, bounded(None, None))?;
     let inputs = opened(temp.path(), &inputs)?;
     let read = inputs.call(
@@ -2295,7 +2297,14 @@ fn reach_workspace_keeps_a_turns_file_calls_inside_the_workspace_and_off_secrets
         None,
         input(serde_json::json!({ "path": ".env" }))?,
     )?;
-    assert!(completed(&read), "{read:?}");
+    assert!(!completed(&read), "{read:?}");
+    let outside = inputs.call(
+        TURN,
+        "fs_read",
+        None,
+        input(serde_json::json!({ "path": elsewhere.path().join("notes.md") }))?,
+    )?;
+    assert!(!completed(&outside), "{outside:?}");
     Ok(())
 }
 

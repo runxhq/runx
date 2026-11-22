@@ -5,17 +5,16 @@
 //! Git does, never descend into `.git` or `.runx`, and skip a nested Git
 //! worktree (a directory whose `.git` is a file) unless the request names a
 //! path inside it, so agents that keep worktrees under the project do not see
-//! every file twice. Within `reach: workspace` a secret file is never listed
-//! or searched.
+//! every file twice. Secret paths are never listed or searched.
 
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
 use regex::{Regex, RegexBuilder};
 
-use runx_contracts::schema::BoundedVec;
+use runx_contracts::schema::{BoundedVec, NonEmptyString};
 use runx_contracts::{
     Digest, FS_LIST_MAX_ENTRIES, FS_SEARCH_MAX_CONTEXT_LINES, FS_SEARCH_MAX_MATCHES, FileEntryKind,
     FileList, FileListEntry, FileSearch, FileSearchMatch,
@@ -25,7 +24,6 @@ use super::super::{NativeInvocation, invalid_input, non_empty};
 use super::capability::{FileListInput, FileSearchInput};
 use crate::RuntimeError;
 use crate::services::is_secret_path;
-use runx_contracts::Reach;
 
 pub(super) const LIST_TOOL: &str = "fs.list";
 pub(super) const SEARCH_TOOL: &str = "fs.search";
@@ -41,17 +39,12 @@ pub(super) fn list(
     invocation: &NativeInvocation<'_, FileListInput>,
 ) -> Result<FileList, RuntimeError> {
     let inputs = invocation.inputs;
-    let rooted = crate::services::rooted(
-        super::WORKSPACE,
-        &inputs.path,
-        invocation.env,
-        invocation.skill_directory,
-    );
+    let rooted = crate::services::rooted(&inputs.path);
     let named = super::Named {
         prefix: rooted.prefix.as_deref(),
     };
     let path = rooted.below.as_str();
-    let root = super::root(LIST_TOOL, &rooted.base, invocation)?;
+    let root = super::read_root(LIST_TOOL, &rooted, invocation)?;
     let depth = bounded(LIST_TOOL, "depth", inputs.depth, MAX_DEPTH)?;
     let limit = bounded(
         LIST_TOOL,
@@ -59,15 +52,20 @@ pub(super) fn list(
         inputs.max_entries,
         MAX_LIST_ENTRIES,
     )?;
-    let start = walk_start(LIST_TOOL, &root, path, invocation.reach)?;
+    let start = walk_start(LIST_TOOL, &root.directory, path)?;
     if !start.is_dir() {
         return Err(invalid_input(LIST_TOOL, "path must be a directory"));
     }
     let mut entries = Vec::new();
     let mut truncated = false;
+    let mut skipped = Skipped::default();
     let depth = usize::try_from(depth).unwrap_or(usize::MAX);
-    for entry in walker(&root, &start, Some(depth), invocation.reach) {
-        let entry = entry.map_err(|error| invalid_input(LIST_TOOL, error.to_string()))?;
+    for entry in walker(&start, Some(depth), root.secrets) {
+        let Some(entry) =
+            skipped.entry(entry, LIST_TOOL, &root.directory, &named, &mut truncated)?
+        else {
+            continue;
+        };
         if entry.depth() == 0 {
             continue;
         }
@@ -92,17 +90,22 @@ pub(super) fn list(
             path: non_empty(
                 LIST_TOOL,
                 "path",
-                named.path(&relative(&root, entry.path())),
+                named.path(&relative(&root.directory, entry.path())),
             )?,
             kind,
             bytes,
         });
     }
     Ok(FileList {
-        path: non_empty(LIST_TOOL, "path", named.path(&relative(&root, &start)))?,
+        path: non_empty(
+            LIST_TOOL,
+            "path",
+            named.path(&relative(&root.directory, &start)),
+        )?,
         entries: BoundedVec::new(entries)
             .ok_or_else(|| invalid_input(LIST_TOOL, "listing exceeded its entry bound"))?,
         truncated,
+        skipped: BoundedVec::new(skipped.paths),
     })
 }
 
@@ -110,17 +113,12 @@ pub(super) fn search(
     invocation: &NativeInvocation<'_, FileSearchInput>,
 ) -> Result<FileSearch, RuntimeError> {
     let inputs = invocation.inputs;
-    let rooted = crate::services::rooted(
-        super::WORKSPACE,
-        &inputs.path,
-        invocation.env,
-        invocation.skill_directory,
-    );
+    let rooted = crate::services::rooted(&inputs.path);
     let named = super::Named {
         prefix: rooted.prefix.as_deref(),
     };
     let path = rooted.below.as_str();
-    let root = super::root(SEARCH_TOOL, &rooted.base, invocation)?;
+    let root = super::read_root(SEARCH_TOOL, &rooted, invocation)?;
     let limit = bounded(
         SEARCH_TOOL,
         "max_results",
@@ -146,18 +144,23 @@ pub(super) fn search(
                 .map_err(|error| invalid_input(SEARCH_TOOL, format!("glob is invalid: {error}")))
         })
         .transpose()?;
-    let start = walk_start(SEARCH_TOOL, &root, path, invocation.reach)?;
+    let start = walk_start(SEARCH_TOOL, &root.directory, path)?;
     let mut matches = Vec::new();
     let mut files_searched = 0_u64;
     let mut truncated = false;
-    'files: for entry in walker(&root, &start, None, invocation.reach) {
-        let entry = entry.map_err(|error| invalid_input(SEARCH_TOOL, error.to_string()))?;
+    let mut skipped = Skipped::default();
+    'files: for entry in walker(&start, None, root.secrets) {
+        let Some(entry) =
+            skipped.entry(entry, SEARCH_TOOL, &root.directory, &named, &mut truncated)?
+        else {
+            continue;
+        };
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
         // A glob is matched under the root it searches, and a match is
         // named as its caller names the root.
-        let under_root = relative(&root, entry.path());
+        let under_root = relative(&root.directory, entry.path());
         if glob
             .as_ref()
             .is_some_and(|glob| !glob.is_match(&under_root))
@@ -165,8 +168,14 @@ pub(super) fn search(
             continue;
         }
         let path = named.path(&under_root);
-        let Some((text, digest)) = searchable_text(entry.path())? else {
-            continue;
+        let (text, digest) = match searchable_text(entry.path()) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                skipped.record(path, &mut truncated);
+                continue;
+            }
+            Err(error) => return Err(RuntimeError::io(format!("reading {path}"), error)),
         };
         files_searched += 1;
         let lines = text.lines().collect::<Vec<_>>();
@@ -197,6 +206,7 @@ pub(super) fn search(
             .ok_or_else(|| invalid_input(SEARCH_TOOL, "search exceeded its match bound"))?,
         files_searched,
         truncated,
+        skipped: BoundedVec::new(skipped.paths),
     })
 }
 
@@ -216,46 +226,79 @@ fn pattern(inputs: &FileSearchInput) -> Result<Regex, RuntimeError> {
         .map_err(|error| invalid_input(SEARCH_TOOL, format!("pattern is invalid: {error}")))
 }
 
-/// What `requested` names under `root`, through any symlink, which must stay
-/// inside it and within `bounds` both as named and as resolved.
-fn walk_start(
-    tool: &str,
-    root: &Path,
-    requested: &str,
-    reach: Reach,
-) -> Result<PathBuf, RuntimeError> {
+/// What `requested` names under `root`, through any symlink.
+fn walk_start(tool: &str, root: &Path, requested: &str) -> Result<PathBuf, RuntimeError> {
     let requested = Path::new(requested);
-    if requested.is_absolute()
-        || requested
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return Err(invalid_input(
-            tool,
-            "path must be a relative path inside the root",
-        ));
-    }
-    crate::services::admit_read(reach, crate::services::ReadArgument::Named(requested))
+    crate::services::admit_relative(requested)
         .map_err(|error| invalid_input(tool, error.to_string()))?;
-    let admit = |path: &Path| {
-        crate::services::admit_within(reach, path)
-            .map_err(|error| invalid_input(tool, error.to_string()))
-    };
-    let start = std::fs::canonicalize(root.join(requested))
+    let start = root
+        .join(requested)
+        .canonicalize()
         .map_err(|error| invalid_input(tool, format!("path is unavailable: {error}")))?;
-    admit(
-        start
-            .strip_prefix(root)
-            .map_err(|_| invalid_input(tool, "path escapes the root"))?,
-    )?;
+    let relative = start
+        .strip_prefix(root)
+        .map_err(|_| invalid_input(tool, "path escapes the root"))?;
+    crate::services::admit_non_secret(relative)
+        .map_err(|error| invalid_input(tool, error.to_string()))?;
     Ok(start)
 }
 
-/// One walk under `start`: ignore files honoured, hidden entries included, and
-/// `.git`, `.runx`, nested worktrees and (within `reach: workspace`) secrets
-/// left out.
-fn walker(root: &Path, start: &Path, depth: Option<usize>, reach: Reach) -> ignore::Walk {
-    let root = root.to_path_buf();
+/// The bounded list of entries the filesystem refused to open.
+#[derive(Default)]
+struct Skipped {
+    paths: Vec<NonEmptyString>,
+}
+
+impl Skipped {
+    fn record(&mut self, path: String, truncated: &mut bool) {
+        if self.paths.len() == 100 {
+            *truncated = true;
+        } else if let Some(path) = NonEmptyString::new(path) {
+            self.paths.push(path);
+        }
+    }
+
+    fn entry(
+        &mut self,
+        entry: Result<ignore::DirEntry, ignore::Error>,
+        tool: &str,
+        root: &Path,
+        named: &super::Named<'_>,
+        truncated: &mut bool,
+    ) -> Result<Option<ignore::DirEntry>, RuntimeError> {
+        match entry {
+            Ok(entry) => Ok(Some(entry)),
+            Err(error) => {
+                if error
+                    .io_error()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+                    && let Some(path) = walker_error_path(&error)
+                {
+                    self.record(named.path(&relative(root, path)), truncated);
+                    return Ok(None);
+                }
+                Err(invalid_input(tool, error.to_string()))
+            }
+        }
+    }
+}
+
+fn walker_error_path(error: &ignore::Error) -> Option<&Path> {
+    match error {
+        ignore::Error::WithPath { path, .. } => Some(path),
+        ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
+            walker_error_path(err)
+        }
+        _ => None,
+    }
+}
+
+/// A walk under `start` that honours ignore rules there and skips protected paths.
+fn walker(
+    start: &Path,
+    depth: Option<usize>,
+    secrets: crate::services::FileSecrets,
+) -> ignore::Walk {
     let start_owned = start.to_path_buf();
     let mut builder = WalkBuilder::new(start);
     builder
@@ -264,7 +307,7 @@ fn walker(root: &Path, start: &Path, depth: Option<usize>, reach: Reach) -> igno
         .git_global(false)
         .git_exclude(true)
         .ignore(true)
-        .parents(true)
+        .parents(false)
         .require_git(false)
         .follow_links(false)
         .sort_by_file_name(|left, right| left.cmp(right))
@@ -274,31 +317,29 @@ fn walker(root: &Path, start: &Path, depth: Option<usize>, reach: Reach) -> igno
         if path == start_owned {
             return true;
         }
-        if entry.file_name() == ".git" || entry.file_name() == ".runx" {
+        let inside = path.strip_prefix(&start_owned).unwrap_or(path);
+        if is_secret_path(inside) || secrets.contains(path) {
             return false;
         }
-        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-        if is_dir && path.join(".git").is_file() {
-            return false;
-        }
-        let inside = path.strip_prefix(&root).unwrap_or(path);
-        !(reach == Reach::Workspace && is_secret_path(inside))
+        !(entry.file_type().is_some_and(|kind| kind.is_dir()) && path.join(".git").is_file())
     });
     builder.build()
 }
 
 /// A file's text and digest, or nothing for a file too large or binary to
 /// search.
-fn searchable_text(path: &Path) -> Result<Option<(String, Digest)>, RuntimeError> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|source| RuntimeError::io(format!("reading {}", path.display()), source))?;
+fn searchable_text(path: &Path) -> io::Result<Option<(String, Digest)>> {
+    let metadata = std::fs::metadata(path)?;
     if metadata.len() > MAX_SEARCHED_FILE_BYTES {
         return Ok(None);
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .map_err(|source| RuntimeError::io(format!("reading {}", path.display()), source))?;
+    std::fs::File::open(path)?
+        .take(MAX_SEARCHED_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SEARCHED_FILE_BYTES {
+        return Ok(None);
+    }
     if bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0) {
         return Ok(None);
     }

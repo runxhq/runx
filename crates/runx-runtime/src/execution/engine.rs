@@ -330,6 +330,7 @@ pub struct RuntimeOptions {
     /// When the run observes each act it seals and records.
     pub clock: RunClock,
     pub env: BTreeMap<String, String>,
+    pub(crate) input_paths: crate::services::InputPaths,
     pub receipt_signature: RuntimeReceiptSignatureConfig,
     pub effects: RuntimeEffectRegistry,
     /// The run this runtime executes, and the stream it records into.
@@ -608,6 +609,7 @@ impl RuntimeOptions {
             run_authority: None,
             clock: RunClock::System,
             env,
+            input_paths: crate::services::InputPaths::default(),
             receipt_signature,
             effects: RuntimeEffectRegistry::default(),
             run,

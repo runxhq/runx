@@ -48,17 +48,12 @@ const MAX_FILE_BUNDLE_BYTES: u64 = FS_BUNDLE_MAX_BYTES;
 
 fn read(invocation: &NativeInvocation<'_, FileReadInput>) -> Result<FileRead, RuntimeError> {
     let inputs = invocation.inputs;
-    let rooted = crate::services::rooted(
-        WORKSPACE,
-        &inputs.path,
-        invocation.env,
-        invocation.skill_directory,
-    );
+    let rooted = crate::services::rooted(&inputs.path);
     let named = Named {
         prefix: rooted.prefix.as_deref(),
     };
     let path = rooted.below.as_str();
-    let root = root(READ_TOOL, &rooted.base, invocation)?;
+    let root = read_root(READ_TOOL, &rooted, invocation)?;
     if inputs.start_line == 0 {
         return Err(invalid_input(READ_TOOL, "start_line counts from 1"));
     }
@@ -67,7 +62,7 @@ fn read(invocation: &NativeInvocation<'_, FileReadInput>) -> Result<FileRead, Ru
     }
     read_one(
         READ_TOOL,
-        &root,
+        &root.directory,
         &named,
         path,
         LineRange {
@@ -181,16 +176,15 @@ fn read_bundle_files(
                 format!("paths contains a duplicate: {path}"),
             ));
         }
-        let rooted =
-            crate::services::rooted(WORKSPACE, path, invocation.env, invocation.skill_directory);
+        let rooted = crate::services::rooted(path);
         let named = Named {
             prefix: rooted.prefix.as_deref(),
         };
         let below = rooted.below.as_str();
-        let file = match root(READ_BUNDLE_TOOL, &rooted.base, invocation).and_then(|root| {
+        let file = match read_root(READ_BUNDLE_TOOL, &rooted, invocation).and_then(|root| {
             read_one(
                 READ_BUNDLE_TOOL,
-                &root,
+                &root.directory,
                 &named,
                 below,
                 LineRange::WHOLE,
@@ -269,17 +263,11 @@ fn read_one(
 }
 
 fn write(invocation: &NativeInvocation<'_, FileWriteInput>) -> Result<FileWrite, RuntimeError> {
-    let root = resolve_root_for(
-        WRITE_TOOL,
-        WORKSPACE,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let root = resolve_root_for(WRITE_TOOL, WORKSPACE, invocation)?;
     let report = apply_text_bundle(
         WRITE_TOOL,
         &root,
-        &write_bundle(&root, invocation.inputs)?,
+        &write_bundle(&root, invocation)?,
         invocation.reach,
         Journal::of_run(invocation.env, invocation.skill_directory)?.as_ref(),
     )?;
@@ -337,8 +325,16 @@ fn expectation(
 }
 
 /// The one-file bundle `fs.write` applies.
-fn write_bundle(workspace: &Path, inputs: &FileWriteInput) -> Result<TextBundle, RuntimeError> {
+fn write_bundle(
+    workspace: &Path,
+    invocation: &NativeInvocation<'_, FileWriteInput>,
+) -> Result<TextBundle, RuntimeError> {
+    let inputs = invocation.inputs;
     let path = in_workspace(WRITE_TOOL, workspace, &inputs.path)?;
+    let secrets = file_secrets(WRITE_TOOL, invocation)?;
+    secrets
+        .admit(&workspace.join(&path))
+        .map_err(|error| invalid_input(WRITE_TOOL, error.to_string()))?;
     Ok(TextBundle {
         writes: vec![TextFileWrite {
             path: path.clone(),
@@ -417,17 +413,11 @@ fn in_workspace(tool: &str, workspace: &Path, path: &str) -> Result<String, Runt
 fn write_effect(
     invocation: &NativeInvocation<'_, FileWriteInput>,
 ) -> Result<Option<LocalEffect>, RuntimeError> {
-    let root = resolve_root_for(
-        WRITE_TOOL,
-        WORKSPACE,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let root = resolve_root_for(WRITE_TOOL, WORKSPACE, invocation)?;
     text_bundle_effect(
         WRITE_TOOL,
         &root,
-        &write_bundle(&root, invocation.inputs)?,
+        &write_bundle(&root, invocation)?,
         invocation.reach,
     )
 }
@@ -445,14 +435,11 @@ struct Edited {
 
 fn edited(invocation: &NativeInvocation<'_, FileEditInput>) -> Result<Edited, RuntimeError> {
     let inputs = invocation.inputs;
-    let root = resolve_root_for(
-        EDIT_TOOL,
-        WORKSPACE,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let root = resolve_root_for(EDIT_TOOL, WORKSPACE, invocation)?;
     let path = in_workspace(EDIT_TOOL, &root, &inputs.path)?;
+    file_secrets(EDIT_TOOL, invocation)?
+        .admit(&root.join(&path))
+        .map_err(|error| invalid_input(EDIT_TOOL, error.to_string()))?;
     let file = read_one(
         EDIT_TOOL,
         &root,
@@ -544,12 +531,21 @@ fn edit_effect(
 /// The bundle `fs.apply_bundle` applies, each path from the workspace root.
 fn files_bundle(
     workspace: &Path,
-    inputs: &FileApplyBundleInput,
+    invocation: &NativeInvocation<'_, FileApplyBundleInput>,
 ) -> Result<TextBundle, RuntimeError> {
+    let inputs = invocation.inputs;
+    let secrets = file_secrets(APPLY_BUNDLE_TOOL, invocation)?;
+    let admit = |path: &str| {
+        let path = in_workspace(APPLY_BUNDLE_TOOL, workspace, path)?;
+        secrets
+            .admit(&workspace.join(&path))
+            .map_err(|error| invalid_input(APPLY_BUNDLE_TOOL, error.to_string()))?;
+        Ok::<_, RuntimeError>(path)
+    };
     let mut expected = std::collections::BTreeMap::new();
     let mut writes = Vec::with_capacity(inputs.writes.len());
     for write in &inputs.writes {
-        let path = in_workspace(APPLY_BUNDLE_TOOL, workspace, write.path.as_str())?;
+        let path = admit(write.path.as_str())?;
         writes.push(TextFileWrite {
             path: path.clone(),
             contents: write.contents.clone(),
@@ -566,7 +562,7 @@ fn files_bundle(
     }
     let mut deletes = Vec::with_capacity(inputs.deletes.len());
     for delete in &inputs.deletes {
-        let path = in_workspace(APPLY_BUNDLE_TOOL, workspace, delete.path.as_str())?;
+        let path = admit(delete.path.as_str())?;
         expected.insert(
             path.clone(),
             Expected::Digest(delete.expected_digest.as_str().to_owned()),
@@ -583,17 +579,11 @@ fn files_bundle(
 fn apply_files(
     invocation: &NativeInvocation<'_, FileApplyBundleInput>,
 ) -> Result<FileApplyBundle, RuntimeError> {
-    let base = resolve_root_for(
-        APPLY_BUNDLE_TOOL,
-        WORKSPACE,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let base = resolve_root_for(APPLY_BUNDLE_TOOL, WORKSPACE, invocation)?;
     let report = apply_text_bundle(
         APPLY_BUNDLE_TOOL,
         &base,
-        &files_bundle(&base, invocation.inputs)?,
+        &files_bundle(&base, invocation)?,
         invocation.reach,
         Journal::of_run(invocation.env, invocation.skill_directory)?.as_ref(),
     )?;
@@ -604,17 +594,11 @@ fn apply_files(
 fn files_effect(
     invocation: &NativeInvocation<'_, FileApplyBundleInput>,
 ) -> Result<Option<LocalEffect>, RuntimeError> {
-    let base = resolve_root_for(
-        APPLY_BUNDLE_TOOL,
-        WORKSPACE,
-        invocation.env,
-        invocation.skill_directory,
-        invocation.reach,
-    )?;
+    let base = resolve_root_for(APPLY_BUNDLE_TOOL, WORKSPACE, invocation)?;
     text_bundle_effect(
         APPLY_BUNDLE_TOOL,
         &base,
-        &files_bundle(&base, invocation.inputs)?,
+        &files_bundle(&base, invocation)?,
         invocation.reach,
     )
 }
@@ -636,16 +620,25 @@ impl Named<'_> {
     }
 }
 
-pub(super) fn root<I: ?Sized>(
+pub(super) fn file_secrets<I: ?Sized>(
     tool: &str,
-    base: &str,
     invocation: &NativeInvocation<'_, I>,
-) -> Result<std::path::PathBuf, RuntimeError> {
-    crate::services::resolve_scoped_root(
-        base,
+) -> Result<crate::services::FileSecrets, RuntimeError> {
+    crate::services::FileSecrets::load(invocation.env, invocation.skill_directory)
+        .map_err(|error| invalid_input(tool, error.to_string()))
+}
+
+pub(super) fn read_root<I: ?Sized>(
+    tool: &str,
+    path: &crate::services::Rooted,
+    invocation: &NativeInvocation<'_, I>,
+) -> Result<crate::services::ScopedRead, RuntimeError> {
+    crate::services::resolve_read_root(
+        path,
         invocation.env,
         invocation.skill_directory,
         invocation.reach,
+        invocation.input_paths,
     )
     .map_err(|error| invalid_input(tool, error.to_string()))
 }

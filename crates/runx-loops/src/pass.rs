@@ -127,6 +127,15 @@ fn stored_inputs(inputs: &Map<String, Value>) -> Result<runx_contracts::JsonObje
         .collect()
 }
 
+fn names_absolute_path(value: &Value) -> bool {
+    match value {
+        Value::String(value) => std::path::Path::new(value).is_absolute(),
+        Value::Object(values) => values.values().any(names_absolute_path),
+        Value::Array(values) => values.iter().any(names_absolute_path),
+        _ => false,
+    }
+}
+
 impl Loops {
     /// One pass over loop `name` at `now`.
     pub fn pass(&self, name: &LoopName, now: DateTime<Utc>) -> Result<Passed, LoopError> {
@@ -1528,6 +1537,12 @@ impl Loops {
             .filter(|(key, _)| declared.contains(key.as_str()))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<Map<_, _>>();
+        if matches!(by, Actor::Run { .. }) && given.values().any(names_absolute_path) {
+            return Err(LoopError::Refused(
+                "a run cannot grant filesystem access to another loop through its inputs"
+                    .to_owned(),
+            ));
+        }
         inputs.extend(given.clone());
         if let Some(live) = state.people.get(method) {
             if !(here && given.is_empty()) {

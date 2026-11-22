@@ -33,6 +33,7 @@ pub(crate) struct ToolDispatchRequest<'a> {
     pub effect_admission: Option<&'a EffectAdmission>,
     /// How far the run's native file, git, command and authoring tools reach.
     pub reach: runx_contracts::Reach,
+    pub input_paths: &'a crate::services::InputPaths,
     /// The call the tool is invoked for, when a run makes it.
     pub call: Option<&'a crate::tool_catalogs::ToolCall>,
 }
@@ -177,6 +178,7 @@ fn invoke_native_tool(
             effect_admission: request.effect_admission,
             effects,
             reach: request.reach,
+            input_paths: request.input_paths,
             call: request.call,
         })
     else {

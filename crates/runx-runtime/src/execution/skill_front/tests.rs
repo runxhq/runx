@@ -466,6 +466,7 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
             closure_digest: &closure.digest,
             bundled,
             inputs: &runx_contracts::JsonObject::new(),
+            input_paths: &crate::services::InputPaths::default(),
             context: &crate::execution::run_record::CallerContext::default(),
             run_authority: None,
             act: None,

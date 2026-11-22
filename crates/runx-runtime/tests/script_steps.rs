@@ -3071,6 +3071,16 @@ fn run_managed_in(
     run_authority: Option<serde_json::Value>,
     env: BTreeMap<String, String>,
 ) -> TestResult<RunResult> {
+    run_managed_for_value(root, skill_dir, run_authority, env, "hello".to_owned())
+}
+
+fn run_managed_for_value(
+    root: &Path,
+    skill_dir: PathBuf,
+    run_authority: Option<serde_json::Value>,
+    env: BTreeMap<String, String>,
+    value: String,
+) -> TestResult<RunResult> {
     let orchestrator = LocalOrchestrator::with_effects_and_environment(
         runx_runtime::RuntimeEffectRegistry::local()?,
         env.clone(),
@@ -3085,7 +3095,7 @@ fn run_managed_in(
             receipt_dir: Some(root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([("value".to_owned(), JsonValue::String("hello".to_owned()))]),
+            inputs: BTreeMap::from([("value".to_owned(), JsonValue::String(value))]),
             env,
             cwd: root.to_path_buf(),
             drive: DrivePolicy::inline(Some(2))?,
@@ -3218,26 +3228,36 @@ fn write_file_reader(root: &Path, child: &str, path: &str) -> TestResult {
     Ok(())
 }
 
-/// A source's file read is checked as its tool checks a path before it
-/// reads: under `reach: workspace` a secret file the source read under
-/// `inputs` isn't allowed, and a plain file it read still is, though the
-/// reach narrowed, and is reused, since `fs.read` reads the path it names
-/// whatever the reach (reuse.md, checks 2 and 3).
+/// A source read from an explicit input outside the workspace can't be
+/// reused when the host narrows the run to its workspace. Ordinary workspace
+/// reads remain eligible under either reach.
 #[test]
 fn a_file_read_this_runs_reach_refuses_is_not_allowed() -> TestResult {
     use runx_contracts::RecomputeReason::{NoCandidate, NotAllowed};
     let temp = tempdir()?;
+    let external = tempdir()?;
+    let path = external.path().join("outside.txt");
+    std::fs::write(&path, "external notes")?;
     std::fs::write(temp.path().join("notes.txt"), "kept\n")?;
-    std::fs::write(temp.path().join(".env"), "TOKEN=kept\n")?;
     let narrowed = || Some(serde_json::json!({"reach": "workspace"}));
-    write_file_reader(temp.path(), "secret-child", ".env")?;
-    let skill_dir = write_reusing_parent(temp.path(), "secret-child")?;
-    let source = run_managed_under(temp.path(), skill_dir.clone(), None)?;
+    write_file_reader(temp.path(), "external-child", "$input.value")?;
+    let skill_dir = write_reusing_parent(temp.path(), "external-child")?;
+    let run = |authority| {
+        run_managed_for_value(
+            temp.path(),
+            skill_dir.clone(),
+            authority,
+            env(temp.path()),
+            path.to_string_lossy().into_owned(),
+        )
+    };
+    let source = run(None)?;
     assert_eq!(
         first_decision(temp.path(), &source)?,
         recomputed(NoCandidate)
     );
-    let ran = run_managed_under(temp.path(), skill_dir, narrowed())?;
+    assert_reused_from(temp.path(), &run(None)?, &source)?;
+    let ran = run(narrowed())?;
     assert_eq!(first_decision(temp.path(), &ran)?, recomputed(NotAllowed));
     write_file_reader(temp.path(), "notes-child", "notes.txt")?;
     let skill_dir = write_reusing_parent(temp.path(), "notes-child")?;
@@ -3423,30 +3443,39 @@ fn an_evidence_steps_result_is_kept_on_reuse() -> TestResult {
     Ok(())
 }
 
-/// A source's reads are checked under the authority its child would hold:
-/// this run's, narrowed by the step that calls it. A script step narrowed to
-/// `reach: workspace` can't reuse a secret file a source read when its step
-/// wasn't narrowed (reuse.md, check 2).
+/// A step narrowed to the workspace can't reuse an external file read by
+/// another step whose run inputs explicitly named it.
 #[test]
 fn a_read_the_calling_steps_reach_refuses_is_not_allowed() -> TestResult {
     use runx_contracts::RecomputeReason::{NoCandidate, NotAllowed};
     let temp = tempdir()?;
-    std::fs::write(temp.path().join(".env"), "TOKEN=kept\n")?;
-    crate::support::write_test_skill_package(
-        &temp.path().join("secret-child"),
-        "---\nname: secret-child\ndescription: Reads a file.\n---\n# Child\n\nRead it.\n",
-        "minimum_runx: 0.12.0\nmethods:\n  read:\n    inputs:\n      value: {type: string}\n    steps:\n      - id: read\n        tool: fs.read\n        inputs: {path: .env}\n",
-    )?;
-    let skill_dir = write_reusing_parent(temp.path(), "secret-child")?;
-    let ran = run_managed(temp.path(), skill_dir.clone())?;
-    assert_eq!(first_decision(temp.path(), &ran)?, recomputed(NoCandidate));
+    let external = tempdir()?;
+    let path = external.path().join("outside.txt");
+    std::fs::write(&path, "external notes")?;
+    write_file_reader(temp.path(), "external-child", "$input.value")?;
+    let skill_dir = write_reusing_parent(temp.path(), "external-child")?;
+    let run = || {
+        run_managed_for_value(
+            temp.path(),
+            skill_dir.clone(),
+            None,
+            env(temp.path()),
+            path.to_string_lossy().into_owned(),
+        )
+    };
+    let source = run()?;
+    assert_eq!(
+        first_decision(temp.path(), &source)?,
+        recomputed(NoCandidate)
+    );
+    assert_reused_from(temp.path(), &run()?, &source)?;
     let run_yaml = skill_dir.join("run.yaml");
     let narrowed = std::fs::read_to_string(&run_yaml)?.replace(
         "        script: {module: prepare.mjs}\n",
         "        script: {module: prepare.mjs}\n        reach: workspace\n",
     );
     std::fs::write(&run_yaml, narrowed)?;
-    let ran = run_managed(temp.path(), skill_dir)?;
+    let ran = run()?;
     assert_eq!(first_decision(temp.path(), &ran)?, recomputed(NotAllowed));
     Ok(())
 }

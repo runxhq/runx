@@ -186,6 +186,9 @@ pub enum FileDeleteStatus {
 pub struct FileList {
     pub path: NonEmptyString,
     pub entries: BoundedVec<FileListEntry, 0, FS_LIST_MAX_ENTRIES>,
+    /// Paths skipped because the filesystem denied access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<BoundedVec<NonEmptyString, 1, 100>>,
     pub truncated: bool,
 }
 
@@ -215,6 +218,9 @@ pub enum FileEntryKind {
 pub struct FileSearch {
     pub matches: BoundedVec<FileSearchMatch, 0, FS_SEARCH_MAX_MATCHES>,
     pub files_searched: u64,
+    /// Paths skipped because the filesystem denied access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<BoundedVec<NonEmptyString, 1, 100>>,
     pub truncated: bool,
 }
 

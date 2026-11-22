@@ -40,6 +40,7 @@ where
         local_artifacts: crate::tool_catalogs::native::fixture_local_artifacts(),
         effects: &effects,
         reach,
+        input_paths: &crate::services::InputPaths::default(),
         call: None,
     })
     .map_err(|error| error.to_string())

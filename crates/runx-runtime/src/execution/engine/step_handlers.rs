@@ -835,7 +835,12 @@ where
     let reach = run_authority
         .as_ref()
         .map_or_else(runx_contracts::Reach::default, |authority| authority.reach);
+    let input_paths = match recorded.as_ref().map(|record| &record.origin) {
+        Some(crate::execution::run_record::Origin::Child(started)) => started.input_paths.clone(),
+        _ => parent.input_paths.for_child(nested.inputs),
+    };
     let child_options = super::RuntimeOptions {
+        input_paths,
         current_context: nested.current_context,
         historical_context: nested.historical_context,
         chain: nested.chain,
@@ -901,6 +906,7 @@ where
         step_id: &nested.step.id,
         skill: nested.skill,
         inputs: nested.inputs,
+        input_paths: &child_runtime.options().input_paths,
         act: nested.act,
         implementation: start
             .as_ref()
@@ -1001,9 +1007,12 @@ where
     let mut output = if matches!(invocation.executable, Executable::Worker(_)) {
         // A worker runs the modules its run admitted.
         let package = runtime.options.package(&invocation.skill_directory)?;
-        runtime
-            .javascript
-            .invoke_with_artifacts(invocation, &package, &runtime.local_artifacts)?
+        runtime.javascript.invoke_with_artifacts(
+            invocation,
+            &package,
+            &runtime.local_artifacts,
+            &runtime.options.input_paths,
+        )?
     } else {
         if matches!(invocation.executable, Executable::Process(_)) {
             runtime
@@ -1761,6 +1770,7 @@ where
         |lock| lock.environment(&runtime.options.env),
     );
     let tool_request = crate::tool_catalogs::dispatch::ToolDispatchRequest {
+        input_paths: &runtime.options.input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Owned(inputs),
         resolved_inputs: Cow::Owned(JsonObject::new()),
@@ -1820,6 +1830,7 @@ pub(crate) fn read_now(
     workflow_dir: &Path,
     step: &WorkflowStep,
     reach: runx_contracts::Reach,
+    input_paths: &crate::services::InputPaths,
 ) -> Result<JsonObject, RuntimeError> {
     let tool = step.catalog_tool().ok_or_else(|| {
         RuntimeError::step_failed(
@@ -1834,6 +1845,7 @@ pub(crate) fn read_now(
         .as_ref()
         .map_or_else(|| env.clone(), |lock| lock.environment(env));
     let tool_request = crate::tool_catalogs::dispatch::ToolDispatchRequest {
+        input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Borrowed(&step.inputs),
         resolved_inputs: Cow::Owned(JsonObject::new()),
@@ -2052,6 +2064,7 @@ where
         let output = crate::tool_catalogs::dispatch::dispatch_connector_tool(
             manifest,
             &crate::tool_catalogs::dispatch::ToolDispatchRequest {
+                input_paths: &crate::services::InputPaths::default(),
                 tool: Cow::Borrowed(tool),
                 inputs: Cow::Owned(inputs),
                 resolved_inputs: Cow::Owned(JsonObject::new()),

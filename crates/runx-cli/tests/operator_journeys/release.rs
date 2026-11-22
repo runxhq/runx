@@ -48,7 +48,7 @@ fn a_release_resumes_its_prepared_run_without_repeating_commands() -> TestResult
         .ok_or("publish approval address")?;
     assert!(approval.ends_with("#release.publish.approval"), "{read}");
     let approval = crate::support::bind_resume(&read, json!({"approvals": {approval: true}}))?;
-    let calls = root.join(".runx/cache/test/release-fixture-project/phase-calls");
+    let calls = root.join("release-fixture-project/phase-calls");
     assert_eq!(fs::read_to_string(&calls)?, "prepare\n");
     resume(&json!({}), 2)?;
     assert_eq!(fs::read_to_string(&calls)?, "prepare\n");

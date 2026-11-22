@@ -163,6 +163,7 @@ fn capability_registry_dispatch_refuses_an_input_it_does_not_take() {
         effect_admission: None,
         effects: &RuntimeEffectRegistry::default(),
         reach: runx_contracts::Reach::Inputs,
+        input_paths: &crate::services::InputPaths::default(),
         call: None,
     })
     .expect("capability should resolve");
