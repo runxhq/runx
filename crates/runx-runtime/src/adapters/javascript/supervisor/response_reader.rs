@@ -2,53 +2,80 @@ use std::io::{BufReader, Read};
 use std::sync::mpsc;
 
 use runx_contracts::javascript_worker::{
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerResponse, read_frame,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerResponse, read_frame_payload,
 };
-use serde_json::Value;
+use serde::Deserialize;
 
 pub(super) type WorkerFrameResult = Result<WorkerResponse, String>;
 
 pub(super) fn read_responses(stdout: impl Read, responses: mpsc::Sender<WorkerFrameResult>) {
     let mut reader = BufReader::new(stdout);
+    let mut payload = Vec::new();
     loop {
-        match read_frame::<Value>(&mut reader, MAX_FRAME_BYTES) {
-            Ok(Some(frame)) => {
-                let actual_protocol = frame.get("protocol_version").and_then(Value::as_u64);
-                if actual_protocol != Some(u64::from(PROTOCOL_VERSION)) {
-                    let actual = actual_protocol
-                        .map_or_else(|| "missing".to_owned(), |value| value.to_string());
-                    let _ignored = responses.send(Err(format!(
-                        "deterministic JavaScript worker protocol version mismatch: expected {PROTOCOL_VERSION}, got {actual}"
-                    )));
-                    return;
+        let result = match read_frame_payload(&mut reader, MAX_FRAME_BYTES, &mut payload) {
+            Ok(true) => decode(&payload),
+            Ok(false) => Err(
+                "deterministic JavaScript worker exited without completing its invocation"
+                    .to_owned(),
+            ),
+            Err(error) => Err(format!(
+                "deterministic JavaScript worker protocol failed: {error}"
+            )),
+        };
+        if payload.capacity() > 64 * 1024 {
+            payload = Vec::new();
+        }
+        let terminal = result.is_err();
+        if responses.send(result).is_err() || terminal {
+            return;
+        }
+    }
+}
+
+fn decode(payload: &[u8]) -> WorkerFrameResult {
+    #[derive(Deserialize)]
+    struct Header {
+        protocol_version: Option<u64>,
+    }
+    fn mismatch(actual: Option<u64>) -> String {
+        let actual = actual.map_or_else(|| "missing".to_owned(), |value| value.to_string());
+        format!(
+            "deterministic JavaScript worker protocol version mismatch: expected {PROTOCOL_VERSION}, got {actual}"
+        )
+    }
+    match serde_json::from_slice::<WorkerResponse>(payload) {
+        Ok(response) => {
+            let version = match &response {
+                WorkerResponse::Ready {
+                    protocol_version, ..
                 }
-                let response = match serde_json::from_value::<WorkerResponse>(frame) {
-                    Ok(response) => response,
-                    Err(error) => {
-                        let _ignored = responses.send(Err(format!(
-                            "deterministic JavaScript worker protocol failed: {error}"
-                        )));
-                        return;
-                    }
-                };
-                if responses.send(Ok(response)).is_err() {
-                    return;
+                | WorkerResponse::Result {
+                    protocol_version, ..
                 }
-            }
-            Ok(None) => {
-                let _ignored = responses.send(Err(
-                    "deterministic JavaScript worker exited without completing its invocation"
-                        .to_owned(),
-                ));
-                return;
-            }
-            Err(error) => {
-                let _ignored = responses.send(Err(format!(
-                    "deterministic JavaScript worker protocol failed: {error}"
-                )));
-                return;
+                | WorkerResponse::Passed {
+                    protocol_version, ..
+                }
+                | WorkerResponse::OutputPart {
+                    protocol_version, ..
+                }
+                | WorkerResponse::Failure {
+                    protocol_version, ..
+                } => *protocol_version,
+            };
+            if version == PROTOCOL_VERSION {
+                Ok(response)
+            } else {
+                Err(mismatch(Some(u64::from(version))))
             }
         }
+        Err(error) => match serde_json::from_slice::<Header>(payload) {
+            Ok(header) if header.protocol_version != Some(u64::from(PROTOCOL_VERSION)) => {
+                Err(mismatch(header.protocol_version))
+            }
+            _ => Err(format!(
+                "deterministic JavaScript worker protocol failed: {error}"
+            )),
+        },
     }
 }
 

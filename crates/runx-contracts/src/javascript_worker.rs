@@ -460,19 +460,22 @@ pub fn write_frame<T: Serialize>(
     value: &T,
     maximum: usize,
 ) -> Result<(), ProtocolError> {
-    let payload = serde_json::to_vec(value)?;
-    if payload.len() > maximum {
+    let mut frame = Vec::with_capacity(128);
+    frame.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut frame, value)?;
+    let payload_len = frame.len() - 4;
+    if payload_len > maximum {
         return Err(ProtocolError::FrameTooLarge {
-            actual: payload.len(),
+            actual: payload_len,
             maximum,
         });
     }
-    let length = u32::try_from(payload.len()).map_err(|_| ProtocolError::FrameTooLarge {
-        actual: payload.len(),
+    let length = u32::try_from(payload_len).map_err(|_| ProtocolError::FrameTooLarge {
+        actual: payload_len,
         maximum,
     })?;
-    writer.write_all(&length.to_be_bytes())?;
-    writer.write_all(&payload)?;
+    frame[..4].copy_from_slice(&length.to_be_bytes());
+    writer.write_all(&frame)?;
     writer.flush()?;
     Ok(())
 }
@@ -481,11 +484,24 @@ pub fn read_frame<T: DeserializeOwned>(
     reader: &mut impl Read,
     maximum: usize,
 ) -> Result<Option<T>, ProtocolError> {
+    let mut payload = Vec::new();
+    if !read_frame_payload(reader, maximum, &mut payload)? {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&payload)?))
+}
+
+/// Read the body of a complete frame into the receiver's reusable buffer.
+pub fn read_frame_payload(
+    reader: &mut impl Read,
+    maximum: usize,
+    payload: &mut Vec<u8>,
+) -> Result<bool, ProtocolError> {
     let mut length = [0_u8; 4];
     let mut read = 0usize;
     while read < length.len() {
         match reader.read(&mut length[read..])? {
-            0 if read == 0 => return Ok(None),
+            0 if read == 0 => return Ok(false),
             0 => {
                 return Err(ProtocolError::Io(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -504,9 +520,9 @@ pub fn read_frame<T: DeserializeOwned>(
             maximum,
         });
     }
-    let mut payload = vec![0_u8; length];
-    reader.read_exact(&mut payload)?;
-    Ok(Some(serde_json::from_slice(&payload)?))
+    payload.resize(length, 0);
+    reader.read_exact(payload)?;
+    Ok(true)
 }
 
 #[cfg(test)]
