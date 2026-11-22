@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { browserSession, sitePolicy } from "../src/session.mjs";
@@ -11,10 +17,15 @@ let records;
 let lost;
 let outside;
 let forged;
+let accepted;
 before(async () => {
   site = createServer(async (request, response) => {
     response.setHeader("content-type", "text/html");
     const { url, method } = request;
+    if (url === "/state?set") response.setHeader("set-cookie", "workflow=first; Path=/; HttpOnly");
+    if (url.startsWith("/state")) {
+      return response.end(request.headers.cookie?.includes("workflow=first") ? "First workflow" : "Empty workflow");
+    }
     if (url === "/redirect") return response.writeHead(302, { location: "/outside" }).end();
     if (url === "/outside") {
       outside++;
@@ -42,6 +53,7 @@ before(async () => {
       for await (const part of request) data += part;
       const id = 'R-' + (records.size + 1);
       records.set(id, Object.fromEntries(new URLSearchParams(data)));
+      accepted?.();
       if (lost) return response.destroy();
       response.writeHead(201, { location: '/records/' + id });
       return response.end(`<a href="/records/${id}">View reservation</a>`);
@@ -79,6 +91,10 @@ async function visit(t) {
   t.after(() => context.close());
   const session = await browserSession(context, sitePolicy({ origin, submitOrigins: [origin] }));
   const call = (op, args = {}) => session.call({ ...args, connector_operation: op });
+  return { ...await prepare(call), context };
+}
+
+async function prepare(call) {
   const begin = await call("page.open", { url: origin + "/" });
   const action = (view, name, action, value) => call("page.act", {
     url: view.url, snapshot: view.snapshot, ref: reference(view, name), action, value,
@@ -90,7 +106,7 @@ async function visit(t) {
     url: selected.url, snapshot: selected.snapshot, ref: reference(selected, '"Book"'),
   });
   const identity = await call("session");
-  return { call, action, context, selected, proposal,
+  return { call, action, selected, proposal,
     approved: { ...proposal, phase: "perform", session_account: identity.login } };
 }
 
@@ -153,4 +169,75 @@ test("a new browser context cannot submit an earlier context's approval", async 
   assert.notEqual(earlier.approved.snapshot, replacement.approved.snapshot);
   await assert.rejects(replacement.call("page.release", earlier.approved));
   assert.equal(records.size, 0);
+});
+
+test("isolates workflows on one host and recovers after a host disappears during a submit", { timeout: 60_000 }, async t => {
+  records = new Map();
+  lost = true;
+  const binding = "test-" + randomUUID();
+  const tmp = await mkdtemp(join(await realpath("/tmp"), "runx-browser-test-"));
+  const config = join(tmp, "browser.json");
+  const socketPath = join(await realpath("/tmp"), "runx-browser-" + process.getuid(), binding + ".sock");
+  await writeFile(config, JSON.stringify({
+    binding, backend: "local", headless: process.env.BROWSER_TEST_HEADED !== "1",
+    site: { origin, submitOrigins: [origin] },
+  }));
+  const children = [];
+  t.after(async () => {
+    accepted = undefined;
+    for (const { child, exited } of children) {
+      child.kill("SIGTERM");
+      await exited;
+    }
+    await rm(socketPath, { force: true });
+    await rm(tmp, { recursive: true });
+  });
+  async function start() {
+    const child = spawn(process.execPath, [new URL("../src/host.mjs", import.meta.url).pathname, config]);
+    const exited = once(child, "exit");
+    children.push({ child, exited });
+    const lines = createInterface({ input: child.stdout });
+    try {
+      assert.equal(await Promise.race([once(lines, "line").then(([line]) => line), exited]), "ready");
+    } finally { lines.close(); }
+    return { child, exited };
+  }
+  const client = scope => (operation, input = {}) => new Promise((resolve, reject) => {
+    const job = request({ socketPath, path: "/" + operation, method: "POST" }, response => {
+      void (async () => {
+        let data = "";
+        for await (const part of response) data += part;
+        const value = JSON.parse(data);
+        if (response.statusCode !== 200) throw Error(value.refused ?? value.error);
+        resolve(value);
+      })().catch(reject);
+    });
+    job.on("error", reject);
+    job.setTimeout(25_000, () => job.destroy(Error("Browser fixture timed out.")));
+    job.end(JSON.stringify({ ...input, session_workflow: scope }));
+  });
+  const first = client("a".repeat(64)), second = client("b".repeat(64));
+  const { child, exited } = await start();
+  const identity = await client()("session");
+  assert.deepEqual(await first("session"), identity);
+  await first("page.open", { url: origin + "/state?set" });
+  assert.match((await second("page.open", { url: origin + "/state" })).page, /Empty workflow/);
+  assert.match((await first("page.open", { url: origin + "/state" })).page, /First workflow/);
+
+  const { approved } = await prepare(first);
+  await assert.rejects(second("page.release", approved));
+  assert.equal(records.size, 0);
+  accepted = () => child.kill("SIGKILL");
+  await assert.rejects(first("page.release", approved), /socket hang up|ECONNRESET|could not|did not complete/);
+  assert.equal((await exited)[1], "SIGKILL");
+  assert.equal((await lstat(socketPath)).isSocket(), true);
+  assert.equal(records.size, 1);
+
+  await start();
+  assert.deepEqual(await first("session"), identity);
+  const readback = await first("page.open", { url: origin + "/records/R-1" });
+  assert.match(readback.page, /R-1/);
+  assert.match(readback.page, /19:00/);
+  await assert.rejects(first("page.release", approved), /changed|Prepare|prepared/i);
+  assert.equal(records.size, 1);
 });

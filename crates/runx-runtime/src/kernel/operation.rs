@@ -608,6 +608,14 @@ impl std::fmt::Debug for OperationAdmission {
 }
 
 impl OperationAdmission {
+    fn browser_workflow(&self) -> String {
+        let root = crate::execution::run_record::root_run_id(&self.lanes.run_id);
+        let mut scope = self.lanes.artifacts.as_os_str().as_encoded_bytes().to_vec();
+        scope.push(0);
+        scope.extend_from_slice(root.as_bytes());
+        runx_contracts::sha256_hex(&scope)
+    }
+
     /// The step's skill label in its run record.
     pub(crate) fn skill_label(&self) -> String {
         format!(
@@ -1947,7 +1955,14 @@ fn prepare(
                 session: runx_contracts::connector::SessionKind::HostBrowser,
                 ..
             } => {
-                super::session::browser::verify(&admitted.connector, instance, env, cwd, tools)?;
+                super::session::browser::verify(
+                    &admitted.connector,
+                    instance,
+                    env,
+                    cwd,
+                    tools,
+                    Some(&context.browser_workflow()),
+                )?;
                 Ok(Session::Local(None))
             }
             _ => match admitted.operation().implementation {
@@ -2267,19 +2282,23 @@ fn dispatch(
                     "the connector's tool was not installed".to_owned(),
                 )
             })?;
+            let host_browser = matches!(
+                &admitted.instance.authority,
+                InstanceAuthority::Session {
+                    session: runx_contracts::connector::SessionKind::HostBrowser,
+                    ..
+                }
+            );
+            let workflow = host_browser.then(|| context.browser_workflow());
             let driver = crate::drivers::process::Process {
                 result_from: spec.result_from,
-                session_account: match &admitted.instance.authority {
-                    InstanceAuthority::Session {
-                        session: runx_contracts::connector::SessionKind::HostBrowser,
-                        ..
-                    } => admitted
-                        .instance
-                        .account_id
-                        .as_ref()
-                        .map(|value| value.as_str()),
-                    _ => None,
-                },
+                session_account: admitted
+                    .instance
+                    .account_id
+                    .as_ref()
+                    .filter(|_| host_browser)
+                    .map(|value| value.as_str()),
+                session_workflow: workflow.as_deref(),
                 tools: local.tools,
                 tool: spec.tool.as_str(),
                 manifest: tool,

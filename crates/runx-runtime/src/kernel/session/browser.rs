@@ -22,6 +22,17 @@ pub(crate) fn principal(
     cwd: &Path,
     tools: &dyn Tools,
 ) -> Result<Principal, String> {
+    principal_for(connector, parameters, env, cwd, tools, None)
+}
+
+fn principal_for(
+    connector: &LoadedConnector,
+    parameters: &JsonObject,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    tools: &dyn Tools,
+    workflow: Option<&str>,
+) -> Result<Principal, String> {
     let Some(SessionAuth::HostBrowser { process }) = connector.manifest.auth.session.as_ref()
     else {
         return Err("the connector declares no browser session".to_owned());
@@ -32,7 +43,7 @@ pub(crate) fn principal(
         .get(tool)
         .ok_or_else(|| format!("the connector ships no session tool {tool}"))?
         .installed(&crate::RunxPaths::resolve(env, cwd), tool)?;
-    let input = JsonObject::from([
+    let mut input = JsonObject::from([
         (
             "operation".to_owned(),
             JsonValue::String("session".to_owned()),
@@ -42,6 +53,15 @@ pub(crate) fn principal(
             JsonValue::Object(parameters.clone()),
         ),
     ]);
+    use crate::drivers::process::{SESSION_WORKFLOW, declares_input};
+    if let Some(workflow) = workflow
+        && declares_input(&manifest, SESSION_WORKFLOW)
+    {
+        input.insert(
+            SESSION_WORKFLOW.to_owned(),
+            JsonValue::String(workflow.to_owned()),
+        );
+    }
     let answer = tools
         .run(
             tool,
@@ -66,8 +86,9 @@ pub(crate) fn verify(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     tools: &dyn Tools,
+    workflow: Option<&str>,
 ) -> Result<(), String> {
-    let principal = principal(connector, &instance.parameters, env, cwd, tools)?;
+    let principal = principal_for(connector, &instance.parameters, env, cwd, tools, workflow)?;
     if principal.principal_uri(connector.manifest.name.as_str()) != instance.principal_uri.as_str()
         || instance.account_id.as_ref().map(|value| value.as_str())
             != Some(principal.login.as_str())
@@ -177,16 +198,16 @@ mod tests {
             instance.account_id.as_ref().map(|value| value.as_str()),
             Some("alpha")
         );
-        verify(&connector, &instance, &env, root.path(), &alpha)?;
+        verify(&connector, &instance, &env, root.path(), &alpha, None)?;
 
         let beta = Proof(r#"{"id":"stable-beta","login":"beta"}"#);
-        let switched = verify(&connector, &instance, &env, root.path(), &beta)
+        let switched = verify(&connector, &instance, &env, root.path(), &beta, None)
             .err()
             .ok_or("a sibling account passed")?;
         assert!(switched.contains("another account"), "{switched}");
 
         let unnamed = Proof(r#"{"login":"alpha"}"#);
-        let refused = verify(&connector, &instance, &env, root.path(), &unnamed)
+        let refused = verify(&connector, &instance, &env, root.path(), &unnamed, None)
             .err()
             .ok_or("an answer naming no id passed")?;
         assert!(refused.contains("has no id"), "{refused}");

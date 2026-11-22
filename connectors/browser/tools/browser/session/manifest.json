@@ -54,6 +54,10 @@
       "type": "string",
       "optional": true
     },
+    "session_workflow": {
+      "type": "string",
+      "optional": true
+    },
     "parameters": {
       "type": "object"
     },

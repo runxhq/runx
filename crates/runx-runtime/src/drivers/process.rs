@@ -66,6 +66,7 @@ impl Tools for StandIn<'_> {
 pub(crate) struct Process<'a> {
     pub result_from: runx_contracts::connector::ProcessResultSource,
     pub session_account: Option<&'a str>,
+    pub session_workflow: Option<&'a str>,
     pub tools: &'a dyn Tools,
     pub tool: &'a str,
     /// The installed manifest of the connector's tool.
@@ -173,6 +174,20 @@ impl Process<'_> {
                 JsonValue::Object(self.call.parameters.clone()),
             );
         }
+        if let Some(workflow) = self.session_workflow
+            && declares_input(self.manifest, SESSION_WORKFLOW)
+        {
+            if inputs.contains_key(SESSION_WORKFLOW) {
+                return Err(Unperformed::NotSent {
+                    code: "invalid_context",
+                    reason: format!("{SESSION_WORKFLOW} is kernel-supplied process context"),
+                });
+            }
+            inputs.insert(
+                SESSION_WORKFLOW.to_owned(),
+                JsonValue::String(workflow.to_owned()),
+            );
+        }
         if inputs.contains_key(CONNECTOR_OPERATION) {
             return Err(Unperformed::NotSent {
                 code: "invalid_context",
@@ -207,9 +222,10 @@ impl Process<'_> {
 /// The input a tool declares to be told which of its connector's operations
 /// it performs.
 const CONNECTOR_OPERATION: &str = "connector_operation";
+pub(crate) const SESSION_WORKFLOW: &str = "session_workflow";
 
 /// Whether the tool whose manifest is at `manifest` declares `input`.
-fn declares_input(manifest: &Path, input: &str) -> bool {
+pub(crate) fn declares_input(manifest: &Path, input: &str) -> bool {
     std::fs::read(manifest)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -312,6 +328,7 @@ mod tests {
             let driver = Process {
                 result_from: Default::default(),
                 session_account: None,
+                session_workflow: None,
                 tools: &tool,
                 tool: "git.push",
                 manifest,
@@ -340,6 +357,7 @@ mod tests {
         let driver = Process {
             result_from: Default::default(),
             session_account: None,
+            session_workflow: None,
             tools: &tool,
             tool: "git.push",
             manifest,
@@ -352,6 +370,7 @@ mod tests {
         let confirmed = JsonValue::String("confirmed-public-result".to_owned());
         let from_readback = Process {
             session_account: None,
+            session_workflow: None,
             result_from: runx_contracts::connector::ProcessResultSource::Readback,
             ..driver
         };
@@ -390,6 +409,7 @@ mod tests {
         let read = Process {
             result_from: Default::default(),
             session_account: None,
+            session_workflow: None,
             tools: &tool,
             tool: "git.push",
             manifest,
@@ -426,6 +446,7 @@ mod tests {
         Process {
             result_from: Default::default(),
             session_account: Some("pinned"),
+            session_workflow: None,
             tools: &tool,
             tool: "browser.probe",
             manifest: Path::new("manifest.json"),
@@ -440,6 +461,58 @@ mod tests {
                 .and_then(JsonValue::as_str),
             Some("pinned")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn browser_session_workflow_is_native_context() -> Result<(), String> {
+        let tool = Tool {
+            runs: RefCell::new(Vec::new()),
+        };
+        let manifest = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+        std::fs::write(
+            manifest.path(),
+            serde_json::to_vec(&serde_json::json!({
+                "inputs": { (SESSION_WORKFLOW): { "type": "string" } }
+            }))
+            .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let parameters = JsonObject::new();
+        let env = BTreeMap::new();
+        let drive = |arguments: &JsonValue| {
+            let call = AdmittedCall::for_tests(arguments, &parameters, &env, OperationAccess::Read);
+            Process {
+                result_from: Default::default(),
+                session_account: Some("pinned"),
+                session_workflow: Some("native"),
+                tools: &tool,
+                tool: "browser.probe",
+                manifest: manifest.path(),
+                call: &call,
+                delivery: &CredentialDelivery::none(),
+            }
+            .perform(None)
+        };
+        drive(&arguments("feature")).map_err(Unperformed::reason)?;
+        assert_eq!(
+            tool.runs.borrow()[0]
+                .get(SESSION_WORKFLOW)
+                .and_then(JsonValue::as_str),
+            Some("native")
+        );
+        let forged = JsonValue::Object(JsonObject::from([(
+            SESSION_WORKFLOW.to_owned(),
+            JsonValue::String("another-workflow".to_owned()),
+        )]));
+        assert!(matches!(
+            drive(&forged),
+            Err(Unperformed::NotSent {
+                code: "invalid_context",
+                ..
+            })
+        ));
+        assert_eq!(tool.runs.borrow().len(), 1);
         Ok(())
     }
 }

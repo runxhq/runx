@@ -32,7 +32,7 @@ export function sitePolicy(raw) {
   return { origins: new Set(origins), submitOrigins: new Set(submitOrigins), account };
 }
 
-export async function browserSession(context, policy, existingTab) {
+export async function browserSession(context, policy, existingTab, guestId) {
   const id = randomUUID();
   const page = existingTab ?? await context.newPage();
   page.setDefaultTimeout(TIMEOUT);
@@ -124,7 +124,7 @@ export async function browserSession(context, policy, existingTab) {
   }
 
   async function principal() {
-    if (!policy.account) return { id, login: "guest" };
+    if (!policy.account) return { id: guestId ?? id, login: "guest" };
     const probe = await context.newPage();
     try {
       const url = httpUrl(policy.account.path, [...policy.origins][0]);

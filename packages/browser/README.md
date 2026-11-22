@@ -45,13 +45,22 @@ calls:
 
 Set `headless` to `false` for a window. Set `channel` to `chrome` to use
 installed Chrome, or set `executablePath` to an installed Chromium-compatible
-browser such as Brave. Each task uses its own executor and binding name.
-Supply a distinct runx project and process identity per hosted tenant.
+browser such as Brave. Run one supervised executor per binding. Runx gives
+each root run an isolated browser context, shared by its child skills.
+Separate runs have separate pages, cookies, and web storage. A binding holds
+up to eight contexts, expiring after 30 minutes without a browser operation.
+Supply a distinct Runx project and process identity per hosted tenant. A
+guest binding made before workflow isolation needs to be bound again to
+record its stable guest identity.
 
 The same executor can run alongside runx in a dedicated Linux worker or
 attach to an exclusive remote Chromium using `"backend": "cdp"` and a
-`RUNX_BROWSER_CDP` endpoint supplied to the executor by its host. Each CDP attachment creates a fresh anonymous context. Use a dedicated local
-profile for authenticated tasks today. The CDP endpoint is privileged. Keep it private and arrange for the host to stop
+`RUNX_BROWSER_CDP` endpoint supplied to the executor by its host. Each
+workflow on CDP receives a fresh anonymous context. For authenticated tasks,
+a dedicated local profile supplies cookies and web storage for the permitted
+sites. Each workflow gets its own copy. To refresh the seed after signing in
+on the dedicated profile, restart the executor. The CDP endpoint is privileged.
+Keep it private and arrange for the host to stop
 both the executor and the browser when the task ends. Local and pre-provisioned CDP calls charge no per-operation fee through
 this connector. The host or browser provider bills any infrastructure separately. Remote provisioning,
 provider lease expiry, and attachment to runx Cloud's hosted connector
@@ -79,6 +88,13 @@ corroborate it with other evidence when available. If acknowledgement is
 lost, inspect current site state before deciding whether any further action
 is appropriate. Keep the executor running until confirmation or
 reconciliation is complete.
+
+If the executor crashes, restart the same binding and reopen the site. The
+new context can look for a confirmation or existing record. A prepared form
+and its snapshot belong to the old context, so authorization for that
+proposal cannot release a form after restart. If reconciliation establishes
+that another submission is needed, prepare the current form and obtain
+approval for its new proposal.
 
 For a human challenge, suspend the agent step with the native human handoff.
 The operator works in the open browser. Observe the current page afresh when
