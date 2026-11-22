@@ -18,10 +18,15 @@ let lost;
 let outside;
 let forged;
 let accepted;
+let slow;
 before(async () => {
   site = createServer(async (request, response) => {
     response.setHeader("content-type", "text/html");
     const { url, method } = request;
+    if (url === "/slow") {
+      await slow?.();
+      return response.end("Slow workflow");
+    }
     if (url === "/state?set") response.setHeader("set-cookie", "workflow=first; Path=/; HttpOnly");
     if (url.startsWith("/state")) {
       return response.end(request.headers.cookie?.includes("workflow=first") ? "First workflow" : "Empty workflow");
@@ -171,7 +176,7 @@ test("a new browser context cannot submit an earlier context's approval", async 
   assert.equal(records.size, 0);
 });
 
-test("isolates workflows on one host and recovers after a host disappears during a submit", { timeout: 60_000 }, async t => {
+test("isolates workflows, allows independent concurrency and recovers after the host dies during a submit", { timeout: 60_000 }, async t => {
   records = new Map();
   lost = true;
   const binding = "test-" + randomUUID();
@@ -185,6 +190,7 @@ test("isolates workflows on one host and recovers after a host disappears during
   const children = [];
   t.after(async () => {
     accepted = undefined;
+    slow = undefined;
     for (const { child, exited } of children) {
       child.kill("SIGTERM");
       await exited;
@@ -227,6 +233,20 @@ test("isolates workflows on one host and recovers after a host disappears during
   const { approved } = await prepare(first);
   await assert.rejects(second("page.release", approved));
   assert.equal(records.size, 0);
+  for (let index = 0; index < 10; index++) {
+    const task = client(index.toString(16).padStart(64, "0"));
+    assert.match((await task("page.open", { url: origin + "/state" })).page, /Empty workflow/);
+  }
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  slow = () => { entered.resolve(); return resume.promise; };
+  const reading = second("page.open", { url: origin + "/slow" });
+  try {
+    await Promise.race([entered.promise, reading]);
+    await assert.rejects(second("page.read"), /still running in this workflow/);
+    await assert.doesNotReject(first("page.read"));
+  } finally { resume.resolve(); }
+  assert.match((await reading).page, /Slow workflow/);
+
   accepted = () => child.kill("SIGKILL");
   await assert.rejects(first("page.release", approved), /socket hang up|ECONNRESET|could not|did not complete/);
   assert.equal((await exited)[1], "SIGKILL");

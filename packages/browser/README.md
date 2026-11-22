@@ -47,8 +47,9 @@ Set `headless` to `false` for a window. Set `channel` to `chrome` to use
 installed Chrome, or set `executablePath` to an installed Chromium-compatible
 browser such as Brave. Run one supervised executor per binding. Runx gives
 each root run an isolated browser context, shared by its child skills.
-Separate runs have separate pages, cookies, and web storage. A binding holds
-up to eight contexts, expiring after 30 minutes without a browser operation.
+Separate runs have separate pages, cookies, and web storage, and can operate
+concurrently. An idle context is reaped after 30 minutes without a browser
+operation.
 Supply a distinct Runx project and process identity per hosted tenant. A
 guest binding made before workflow isolation needs to be bound again to
 record its stable guest identity.

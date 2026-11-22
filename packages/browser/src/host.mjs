@@ -24,13 +24,12 @@ if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077)
   throw Error("The socket directory must be private.");
 
 const sessions = new Map();
+const inFlight = new Set();
 const contextOptions = { serviceWorkers: "block", acceptDownloads: false };
 const idleMs = 30 * 60_000;
-const maxSessions = 8;
 let browser;
 let launch;
 let seed;
-let busy = false;
 const options = {
   headless: config.headless !== false,
   ...(config.executablePath
@@ -53,7 +52,12 @@ async function chromiumForBinding() {
 
 async function storageState() {
   if (!config.profile) return undefined;
-  if (seed) return seed;
+  seed ??= readProfile();
+  try { return await seed; }
+  catch (error) { seed = undefined; throw error; }
+}
+
+async function readProfile() {
   const source = await chromium.launchPersistentContext(join(root, "profiles", config.profile), {
     ...options,
     ...contextOptions,
@@ -61,14 +65,13 @@ async function storageState() {
   try {
     const state = await source.storageState({ indexedDB: true });
     const hosts = [...policy.origins].map(origin => new URL(origin).hostname);
-    seed = {
+    return {
       cookies: state.cookies.filter(({ domain }) => {
         const host = domain.replace(/^\./, "");
         return hosts.some(name => name === host || name.endsWith("." + host));
       }),
       origins: state.origins.filter(({ origin }) => policy.origins.has(origin)),
     };
-    return seed;
   } finally { await source.close(); }
 }
 
@@ -85,27 +88,27 @@ async function open() {
 }
 
 async function sessionFor(scope, operation) {
-  const now = Date.now();
-  for (const [id, session] of sessions) {
-    if (now - session.touched < idleMs) continue;
-    sessions.delete(id);
-    await session.context.close().catch(() => {});
-  }
   let session = sessions.get(scope);
   if (!session) {
     if (operation !== "page.open" && operation !== "session")
       throw new Refused("The workflow's browser session is unavailable. Reopen the site to inspect it. Do not retry an unconfirmed submission.");
-    if (sessions.size >= maxSessions)
-      throw new Refused("This binding has eight recent browser sessions. Use a separate binding or wait for one to expire.");
     session = await open();
     sessions.set(scope, session);
     session.context.once("close", () => {
       if (sessions.get(scope) === session) sessions.delete(scope);
     });
   }
-  session.touched = now;
   return session.driver;
 }
+
+const sweep = setInterval(() => {
+  const now = Date.now();
+  for (const [scope, session] of sessions) {
+    if (inFlight.has(scope) || now - session.touched < idleMs) continue;
+    sessions.delete(scope);
+    void session.context.close().catch(() => {});
+  }
+}, 60_000).unref();
 
 async function principal() {
   if (!policy.account) return { id: profile, login: "guest" };
@@ -133,9 +136,7 @@ const server = createServer(async (req, res) => {
   const operation = req.url?.slice(1);
   if (req.method !== "POST" || !operations.has(operation))
     return response(404, { refused: "Unknown operation." });
-  if (busy)
-    return response(503, { error: "Another operation is still running." });
-  busy = true;
+  let held;
   try {
     let length = 0;
     const chunks = [];
@@ -150,6 +151,12 @@ const server = createServer(async (req, res) => {
       return response(200, await principal());
     if (typeof scope !== "string" || !/^[a-f0-9]{64}$/.test(scope))
       return response(409, { refused: "Runx must bind this browser operation to its workflow." });
+    if (inFlight.has(scope))
+      return response(409, { refused: "Another operation is still running in this workflow." });
+    inFlight.add(scope);
+    held = scope;
+    if (operation === "session" && !policy.account)
+      return response(200, await principal());
     const driver = await sessionFor(scope, operation);
     response(200, await driver.call({ ...input, connector_operation: operation }));
   } catch (error) {
@@ -161,7 +168,11 @@ const server = createServer(async (req, res) => {
         "Browser operation did not complete. Inspect current site state before retrying.",
     });
   } finally {
-    busy = false;
+    if (held !== undefined) {
+      const session = sessions.get(held);
+      if (session) session.touched = Date.now();
+      inFlight.delete(held);
+    }
   }
 });
 server.requestTimeout = 30000;
@@ -202,6 +213,7 @@ try {
 process.stdout.write("ready\n");
 
 async function close() {
+  clearInterval(sweep);
   server.close();
   for (const { context } of sessions.values()) await context.close().catch(() => {});
   if (browser) await browser.close();
