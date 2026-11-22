@@ -334,6 +334,7 @@ pub(crate) fn drive_limits(
         .unwrap_or(defaults.max_output_tokens.max(output_tokens));
     let request_timeout_seconds = setting(DriveSetting::RequestTimeoutSeconds)?;
     let rounds = setting(DriveSetting::Rounds)?.unwrap_or(defaults.rounds);
+    let context_tokens = setting(DriveSetting::ContextTokens)?;
     let refuse = |key, message| Err(ConfigError::InvalidAgentSetting { key, message });
     if retries > 20 {
         return refuse("agent.retries", "must be at most 20");
@@ -356,6 +357,9 @@ pub(crate) fn drive_limits(
     if rounds == 0 {
         return refuse("agent.rounds", "must be at least 1");
     }
+    if context_tokens.is_some_and(|tokens| tokens < 1024) {
+        return refuse("agent.context_tokens", "must be at least 1024");
+    }
     Ok(DriveLimits {
         retries,
         output_tokens,
@@ -364,6 +368,7 @@ pub(crate) fn drive_limits(
             std::time::Duration::from_secs(u64::from(seconds))
         }),
         rounds,
+        context_tokens,
     })
 }
 

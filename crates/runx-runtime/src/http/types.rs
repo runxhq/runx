@@ -248,6 +248,14 @@ pub struct ExactLoopbackHttpTransport {
     pub(super) endpoint: String,
 }
 
+/// A transport that reads what a local model's server says of how it serves
+/// it: only the exact requests it was built for, each on the loopback origin
+/// of the model's own endpoint, never anything else.
+pub struct LoopbackProbeTransport {
+    pub(super) inner: ReqwestHttpTransport,
+    pub(super) allowed: Vec<(HttpMethod, String)>,
+}
+
 pub(crate) fn sensitive_header_name(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase();
     normalized == "authorization"

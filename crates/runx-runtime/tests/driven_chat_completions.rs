@@ -134,6 +134,7 @@ fn a_schema_response_repairs_an_invalid_answer_without_recording_a_tool_call()
         final_result_tool: "turn_complete".into(),
         final_result_output: None,
         final_result_schema: Some(schema.clone()),
+        window: None,
     };
     let mut executor = ReadExecutor(Cell::new(0), tools);
     let result = run_agent_loop(
@@ -230,6 +231,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
         final_result_schema: Some(serde_json::from_value(
             json!({"type":"object","properties":{"status":{"type":"string","enum":["done"]}},"required":["status"],"additionalProperties":false}),
         )?),
+        window: None,
     };
     let result = run_agent_loop(
         &config,
@@ -336,6 +338,7 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
             final_result_tool: "runx_final_result".to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         },
         &model,
         &mut executor,

@@ -179,6 +179,7 @@ impl Drive {
             final_result_output: envelope.output.clone(),
             final_result_schema: envelope.output_schema.clone(),
             prompt: parts,
+            window: super::window::served_window(&config),
         };
         let mut calls = TurnCalls {
             turn,
@@ -199,11 +200,15 @@ impl Drive {
         drop(recorded_calls);
         let end =
             run_agent_loop(&loop_config, model.as_ref(), &mut calls, prompt).map_err(|error| {
-                fail(DriveError::bounded_failure(
+                let failure = DriveError::bounded_failure(
                     error.reason().seal_reason(),
                     error.sanitized_message(),
                     error.telemetry().clone(),
-                ))
+                );
+                fail(match error.next_step() {
+                    Some(next) => failure.next(next),
+                    None => failure,
+                })
             })?;
         end.answer
             .map(|answer| {

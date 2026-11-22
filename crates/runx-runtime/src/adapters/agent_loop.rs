@@ -53,6 +53,9 @@ pub enum AgentLoopFailureReason {
     ProviderFailed,
     /// The model stayed unavailable on every attempt.
     ProviderUnavailable,
+    /// The turn's next request wouldn't fit the window its model is served
+    /// with, so it wasn't sent.
+    ModelWindow,
     EmptyTurnBudgetExhausted,
     ToolExecutionFailed,
     RoundBudgetExhausted,
@@ -70,6 +73,7 @@ impl AgentLoopFailureReason {
         match self {
             Self::ProviderFailed => SealReason::DriveProviderFailed,
             Self::ProviderUnavailable => SealReason::DriveProviderUnavailable,
+            Self::ModelWindow => SealReason::DriveResolutionFailed,
             Self::EmptyTurnBudgetExhausted => SealReason::DriveEmptyTurnBudgetExhausted,
             Self::ToolExecutionFailed => SealReason::DriveToolExecutionFailed,
             Self::RoundBudgetExhausted => SealReason::DriveRoundBudgetExhausted,
@@ -83,6 +87,8 @@ impl AgentLoopFailureReason {
 pub struct AgentLoopFailure {
     reason: AgentLoopFailureReason,
     sanitized_message: String,
+    /// What to do about it, when there's something.
+    next: Option<String>,
     telemetry: Box<AgentExecutionTelemetry>,
 }
 
@@ -95,8 +101,22 @@ impl AgentLoopFailure {
         Self {
             reason,
             sanitized_message: sanitized_message.into(),
+            next: None,
             telemetry: Box::new(telemetry),
         }
+    }
+
+    /// The failure, saying what to do about it.
+    #[must_use]
+    fn next(mut self, next: impl Into<String>) -> Self {
+        self.next = Some(next.into());
+        self
+    }
+
+    /// What to do about it, when it says.
+    #[must_use]
+    pub fn next_step(&self) -> Option<&str> {
+        self.next.as_deref()
     }
 
     #[must_use]
@@ -618,6 +638,9 @@ pub struct AgentLoopConfig {
     /// exhausts these attempts and fails, so the fail-closed guarantee holds. Kept
     /// separate from `max_rounds` so a blip never costs a legitimate tool round.
     pub max_empty_turn_resamples: u32,
+    /// The window its model is served with, when that's known: a request
+    /// past it is never sent.
+    pub window: Option<super::window::ModelWindow>,
     pub final_result_tool: String,
     /// The exact semantic output contract presented to the model and enforced
     /// before the loop accepts a final-result tool call. `None` is the canonical
@@ -940,6 +963,8 @@ where
     let mut seen_tool_call_ids = BTreeSet::new();
     // Whether the model has been told its reply called nothing.
     let mut corrected = false;
+    // The server's count of the last request it answered, and its bytes.
+    let mut counted: Option<(u64, u64)> = None;
 
     for round in 1..=config.max_rounds {
         let current_tools = executor.tools().clone();
@@ -972,6 +997,29 @@ where
             .forward_tool()
             .is_none()
             .then(|| config.final_result_tool.clone());
+        // A request its model's window can't hold is never sent: a server
+        // that cuts it says nothing, and its model answers what's left. It's
+        // counted high, from the server's count of the last one it answered.
+        let sent = meter.sent(&offered, &transcript).total();
+        let needs = super::window::needs(sent, counted);
+        if let Some(window) = config.window
+            && !window.fits(needs)
+        {
+            let (reason, next) = window.refusal(needs);
+            return Err(AgentLoopFailure::new(
+                AgentLoopFailureReason::ModelWindow,
+                reason,
+                telemetry(
+                    round,
+                    model_calls,
+                    usage,
+                    tool_calls,
+                    tools,
+                    tool_executions,
+                ),
+            )
+            .next(next));
+        }
         let reply = match next_reply_resilient(
             (model, executor),
             (&offered, completion.as_deref()),
@@ -1065,6 +1113,30 @@ where
                 ));
             }
         };
+        // A reply its server made from a cut request answers what was left
+        // of it, so it's never used; the server's count of a whole one is
+        // where the next round is counted from.
+        if let Some(reported) = reply.usage.as_ref().map(|usage| usage.input_tokens) {
+            if let Some(window) = config.window
+                && window.cut(sent, reported)
+            {
+                let (reason, next) = window.kept(needs, reported);
+                return Err(AgentLoopFailure::new(
+                    AgentLoopFailureReason::ModelWindow,
+                    reason,
+                    telemetry(
+                        round,
+                        model_calls,
+                        usage,
+                        tool_calls,
+                        tools,
+                        tool_executions,
+                    ),
+                )
+                .next(next));
+            }
+            counted = Some((reported, sent));
+        }
         if reply.schema_response {
             let mixed = !reply.tool_uses.is_empty();
             let submitted = reply
@@ -1473,6 +1545,7 @@ mod tests {
                 }))
                 .map_err(|error| error.to_string())?,
             ),
+            window: None,
         };
         let error = validate_final_result(
             &config,
@@ -1634,6 +1707,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let cases = [
             vec![valid.clone(), valid.clone()],
@@ -1758,6 +1832,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let mut executor = Replaying {
             replies: [unmetered(vec![AgentToolUse {
@@ -1847,6 +1922,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         for batch in [
             vec![
@@ -1954,6 +2030,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2019,6 +2096,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let mut executor = Waits(0);
         let end = run_agent_loop(
@@ -2101,6 +2179,7 @@ mod tests {
                 },
             )])),
             final_result_schema: None,
+            window: None,
         };
         let resolution = run_agent_loop(
             &config,
@@ -2216,6 +2295,7 @@ mod tests {
                 final_result_schema: exact
                     .then(|| runx_contracts::output_value_schema(Some(&output))),
                 final_result_output: Some(output.clone()),
+                window: None,
             };
             let end = run_agent_loop(
                 &config,
@@ -2314,6 +2394,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2413,6 +2494,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2473,6 +2555,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2563,6 +2646,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2575,6 +2659,95 @@ mod tests {
             "words to runx became the reply: {result:?}"
         );
         Ok(())
+    }
+
+    /// A request past the window its model is served with is never sent:
+    /// Ollama served qwen3:8b with 4,096 tokens and kept about 2,000 of the
+    /// conversation's 20,000, saying nothing. The turn ends saying how big
+    /// each is and what makes room; within the window, it goes on as before.
+    #[test]
+    fn a_request_past_its_models_window_is_never_sent() {
+        struct Counted(std::cell::Cell<u32>);
+        impl ModelCaller for Counted {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                _transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                self.0.set(self.0.get() + 1);
+                Ok(unmetered(vec![AgentToolUse {
+                    id: "f".to_owned(),
+                    name: FINAL.to_owned(),
+                    input: done_payload(),
+                }]))
+            }
+        }
+        let config = |tokens: u64| AgentLoopConfig {
+            model: "qwen3:8b".to_owned(),
+            pricing: None,
+            max_rounds: 2,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: None,
+            final_result_schema: None,
+            window: Some(super::super::window::ModelWindow {
+                tokens,
+                from: super::super::window::WindowFrom::Ollama,
+            }),
+        };
+        let conversation = || vec![AgentTurn::User("x".repeat(87_000))];
+        let model = Counted(std::cell::Cell::new(0));
+        let refused = run_agent_loop(&config(4096), &model, &mut OkExecutor, conversation());
+        assert_eq!(model.0.get(), 0, "nothing was sent");
+        assert!(
+            matches!(&refused, Err(error)
+                if error.reason() == AgentLoopFailureReason::ModelWindow
+                    && error.sanitized_message().starts_with("your model is served with a 4,096-token context, and this turn needs about 3")
+                    && error.next_step() == Some("set Ollama's context length to at least 65536, in its settings or as OLLAMA_CONTEXT_LENGTH=65536, or pick a model with more room")),
+            "{refused:?}"
+        );
+        let served = run_agent_loop(&config(65_536), &model, &mut OkExecutor, conversation());
+        assert!(
+            matches!(&served, Ok(end) if end.answer == Some(done_payload())),
+            "{served:?}"
+        );
+        assert_eq!(model.0.get(), 1);
+        // Within its window by runx's count, but its server kept 2,050 tokens
+        // of it, as Ollama does when another client loaded the model with
+        // less room: its reply is never used.
+        struct Cut;
+        impl ModelCaller for Cut {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                _transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                Ok(ModelReply {
+                    usage: Some(CallUsage {
+                        input_tokens: 2_050,
+                        output_tokens: 1,
+                        cached_input_tokens: 0,
+                    }),
+                    ..unmetered(vec![AgentToolUse {
+                        id: "f".to_owned(),
+                        name: FINAL.to_owned(),
+                        input: done_payload(),
+                    }])
+                })
+            }
+        }
+        let cut = run_agent_loop(&config(65_536), &Cut, &mut OkExecutor, conversation());
+        assert!(
+            matches!(&cut, Err(error)
+                if error.reason() == AgentLoopFailureReason::ModelWindow
+                    && error.sanitized_message().contains("its server kept 2,050 tokens of this turn's request")),
+            "{cut:?}"
+        );
     }
 
     #[test]
@@ -2625,6 +2798,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2714,6 +2888,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let model = Replies::new([
             metered(Vec::new(), 100, 5),
@@ -2776,6 +2951,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let model = Replies::new([
             metered(vec![pay("t1")], 120, 8),
@@ -2857,6 +3033,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2912,6 +3089,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
 
         let result = run_agent_loop(
@@ -2965,6 +3143,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
 
         let result = run_agent_loop(
@@ -3062,6 +3241,7 @@ mod tests {
                 final_result_tool: FINAL.to_owned(),
                 final_result_output: None,
                 final_result_schema: None,
+                window: None,
             },
             &UnknownToolModel,
             &mut PayOnlyExecutor,
@@ -3130,6 +3310,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let resolution = run_agent_loop(
             &config,
@@ -3209,6 +3390,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let resolution = run_agent_loop(
             &config,
@@ -3307,6 +3489,7 @@ mod tests {
             final_result_tool: FINAL.to_owned(),
             final_result_output: None,
             final_result_schema: None,
+            window: None,
         };
         let result = run_agent_loop(
             &config,

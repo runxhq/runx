@@ -286,7 +286,7 @@ fn execute_config_plan(
 
 /// The settings whose absence means something: the provider's own profile,
 /// or a drive whose model names no key.
-const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds) or a price (agent.input_price, agent.output_price, agent.cached_input_price); set another value with runx config set";
+const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds, agent.context_tokens) or a price (agent.input_price, agent.output_price, agent.cached_input_price); set another value with runx config set";
 
 fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
     plan.key

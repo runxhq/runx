@@ -20,8 +20,9 @@ use url::Url;
 pub(crate) use self::types::RuntimeTestHttpExchange;
 pub(crate) use self::types::RuntimeTestHttpRequestBody;
 pub use self::types::{
-    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, RuntimeHttpBody,
-    RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
+    ExactLoopbackHttpTransport, HttpMethod, LoopbackProbeTransport, ReqwestHttpTransport,
+    RuntimeHttpBody, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse,
+    RuntimeHttpTransport,
 };
 
 const DEFAULT_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -207,6 +208,26 @@ impl ReqwestHttpTransport {
     pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = request_timeout;
         self
+    }
+
+    /// A transport for exactly `requests`, each a method and a path on the
+    /// loopback origin of the local model endpoint `endpoint`: what runx asks
+    /// a model's server of how it serves the model. Like the model's own, it
+    /// never inherits an HTTP proxy or follows redirects.
+    pub(crate) fn for_loopback_probes(
+        endpoint: &str,
+        requests: &[(HttpMethod, &str)],
+    ) -> Result<LoopbackProbeTransport, RuntimeHttpError> {
+        validate_exact_loopback_agent_endpoint(endpoint)?;
+        let origin = Url::parse(endpoint)?;
+        let allowed = requests
+            .iter()
+            .map(|(method, path)| Ok((*method, origin.join(path)?.to_string())))
+            .collect::<Result<Vec<_>, RuntimeHttpError>>()?;
+        Ok(LoopbackProbeTransport {
+            inner: Self::from_profile(TransportProfile::ExactLoopbackAgent)?,
+            allowed,
+        })
     }
 
     /// Construct a local model transport whose request URL is checked again at
@@ -480,6 +501,30 @@ impl RuntimeHttpTransport for ReqwestHttpTransport {
         request: RuntimeHttpRequest,
     ) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
         self.send_with_limit(request, RESPONSE_CEILING, true)
+    }
+}
+
+impl RuntimeHttpTransport for LoopbackProbeTransport {
+    fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
+        if !self
+            .allowed
+            .iter()
+            .any(|(method, url)| *method == request.method && *url == request.url)
+        {
+            return Err(RuntimeHttpError::Transport {
+                message: "a probe of the local model's server exceeded its binding".to_owned(),
+            });
+        }
+        self.inner.send(request)
+    }
+}
+
+impl LoopbackProbeTransport {
+    /// The same transport with each request given `request_timeout`.
+    #[must_use]
+    pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+        self.inner = self.inner.with_request_timeout(request_timeout);
+        self
     }
 }
 

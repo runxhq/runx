@@ -23,5 +23,8 @@ pub mod agent_tool_definitions;
 #[cfg(feature = "agent")]
 pub(crate) mod drive;
 
+#[cfg(feature = "agent")]
+pub mod window;
+
 #[cfg(feature = "mcp")]
 pub mod mcp;

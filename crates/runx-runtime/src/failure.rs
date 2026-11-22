@@ -96,7 +96,16 @@ impl Failure {
             .map(str::trim)
             .filter(|next| !next.is_empty())
         {
-            Some(next) => format!("{reason}. {}", next.trim_end_matches('.')),
+            Some(next) => {
+                let next = next.trim_end_matches('.');
+                let mut letters = next.chars();
+                let first = letters.next().map(char::to_uppercase);
+                format!(
+                    "{reason}. {}{}",
+                    first.map(String::from_iter).unwrap_or_default(),
+                    letters.as_str()
+                )
+            }
             None => reason.to_owned(),
         }
     }

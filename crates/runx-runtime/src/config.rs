@@ -77,6 +77,10 @@ pub struct RunxAgentConfig {
     /// The rounds a driven turn has, unless a run says otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,
+    /// How many tokens the model's server gives a request, where the server
+    /// doesn't say: a request that wouldn't fit is never sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
     /// The command that serves the model at its loopback endpoint, as the
     /// person would type it, which the always-on runx keeps up (the loop
     /// contract §15).
@@ -252,15 +256,17 @@ pub enum DriveSetting {
     MaxOutputTokens,
     RequestTimeoutSeconds,
     Rounds,
+    ContextTokens,
 }
 
 impl DriveSetting {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Retries,
         Self::OutputTokens,
         Self::MaxOutputTokens,
         Self::RequestTimeoutSeconds,
         Self::Rounds,
+        Self::ContextTokens,
     ];
 
     #[must_use]
@@ -271,6 +277,7 @@ impl DriveSetting {
             Self::MaxOutputTokens => "agent.max_output_tokens",
             Self::RequestTimeoutSeconds => "agent.request_timeout_seconds",
             Self::Rounds => "agent.rounds",
+            Self::ContextTokens => "agent.context_tokens",
         }
     }
 
@@ -282,6 +289,7 @@ impl DriveSetting {
             Self::MaxOutputTokens => "RUNX_AGENT_MAX_OUTPUT_TOKENS",
             Self::RequestTimeoutSeconds => "RUNX_AGENT_REQUEST_TIMEOUT_SECONDS",
             Self::Rounds => "RUNX_AGENT_ROUNDS",
+            Self::ContextTokens => "RUNX_AGENT_CONTEXT_TOKENS",
         }
     }
 
@@ -292,6 +300,7 @@ impl DriveSetting {
             Self::MaxOutputTokens => &mut agent.max_output_tokens,
             Self::RequestTimeoutSeconds => &mut agent.request_timeout_seconds,
             Self::Rounds => &mut agent.rounds,
+            Self::ContextTokens => &mut agent.context_tokens,
         }
     }
 
@@ -449,6 +458,9 @@ pub struct DriveLimits {
     pub max_output_tokens: u32,
     pub request_timeout: std::time::Duration,
     pub rounds: u32,
+    /// The tokens a request may take, as the operator set them for a server
+    /// that doesn't say; `None` until then.
+    pub context_tokens: Option<u32>,
 }
 
 impl Default for DriveLimits {
@@ -459,6 +471,7 @@ impl Default for DriveLimits {
             max_output_tokens: 32_768,
             request_timeout: crate::http::DRIVE_REQUEST_TIMEOUT,
             rounds: 4,
+            context_tokens: None,
         }
     }
 }
