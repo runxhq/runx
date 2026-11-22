@@ -10,7 +10,7 @@ use crate::pass::stamp;
 use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Waiting};
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{
-    EndedCount, Failing, FailingWhat, FeedRead, HostStatus, LastRun, LiveRun, LoopAction,
+    EndedCount, Failing, FailingWhat, FeedRead, Holding, HostStatus, LastRun, LiveRun, LoopAction,
     LoopFileView, LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema,
     LoopsView, LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook,
     WrittenLoopFile,
@@ -288,10 +288,22 @@ pub(crate) fn run_counts(state: &LoopState) -> Option<RunCounts> {
         count.count += 1;
         count.last.clone_from(&settled.at);
     }
+    let latest = state.settled.back()?;
+    let held = state
+        .settled
+        .iter()
+        .rev()
+        .take_while(|settled| settled.ending.outcome() == latest.ending.outcome())
+        .collect::<Vec<_>>();
     Some(RunCounts {
         of: u32::try_from(state.settled.len()).unwrap_or(u32::MAX),
         since: state.settled.front()?.at.clone(),
         ended,
+        holding: Holding {
+            outcome: latest.ending.outcome().to_owned(),
+            count: u32::try_from(held.len()).unwrap_or(u32::MAX),
+            since: held.last().map_or_else(|| latest.at.clone(), |first| first.at.clone()),
+        },
     })
 }
 

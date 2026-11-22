@@ -1587,6 +1587,15 @@ export type GitStatusContract = {
   readonly repository: string;
 };
 
+/** A loop's latest runs that all ended one way, up to the one before them that ended otherwise. */
+export type HoldingContract = {
+  readonly count: number;
+  /** The outcome its ending names. */
+  readonly outcome: string;
+  /** When the first of them settled. */
+  readonly since: string;
+};
+
 export type HostedAuthContract = "delegated" | "credential";
 
 export type HostedCallersContract = "public" | "runtime";
@@ -3777,6 +3786,8 @@ export type RunCountsContract = {
   readonly ended: {
     readonly [key: string]: EndedCountContract;
   };
+  /** How its latest runs have ended since the last that ended otherwise: whether what came before still happens. */
+  readonly holding: HoldingContract;
   /** How many runs these count: its latest, at most ten. */
   readonly of: number;
   /** When the earliest of them settled. */

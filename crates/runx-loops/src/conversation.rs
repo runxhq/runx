@@ -517,8 +517,26 @@ fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
         })
         .collect::<Vec<_>>()
         .join("; ");
+    // Whether what came before still happens: how its latest runs have
+    // ended since the last that ended otherwise.
+    let held = &counts.holding;
+    // Said when more than its last run, and less than all of them, hold.
+    let holding = if held.count > 1 && held.count < counts.of {
+        let how_many = if held.count == 2 {
+            "both".to_owned()
+        } else {
+            format!("all {}", held.count)
+        };
+        format!(
+            ". Since {}, {how_many} of its runs {}",
+            ago(&held.since, now),
+            held.outcome.replace('_', " ")
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{which} {} {runs}, since {}: {ended}",
+        "{which} {} {runs}, since {}: {ended}{holding}",
         counts.of,
         ago(&counts.since, now)
     )
@@ -656,6 +674,38 @@ mod tests {
         assert_eq!(
             counted(&few, now),
             "Its 3 runs, since 3d ago: 2 completed, the latest 1d ago; 1 timed out, the latest 2d ago"
+        );
+        // Reflect's: six failed, then every run since completed. The count
+        // says how often; how long the latest has held says it stopped.
+        let after = |failed: u64, runs: u64| {
+            let mut state = crate::LoopState::default();
+            for hour in 1..=runs {
+                state.apply(
+                    hour,
+                    &RecordEvent::Settled {
+                        run: format!("run_{hour}"),
+                        ending: Ending::Failed {
+                            outcome: if hour <= failed { "failed" } else { "completed" }.to_owned(),
+                            why: None,
+                        },
+                        through: None,
+                        changed: false,
+                        spent_micro_usd: 0,
+                        retry_at: None,
+                        at: format!("2026-11-12T{:02}:00:00Z", hour + 10),
+                    },
+                );
+            }
+            crate::view::run_counts(&state).ok_or("its runs, counted")
+        };
+        assert_eq!(
+            counted(&after(6, 9)?, now),
+            "Its 9 runs, since 13h ago: 6 failed, the latest 8h ago; 3 completed, the latest 5h ago. Since 7h ago, all 3 of its runs completed"
+        );
+        // Two that held are both, never "all 2".
+        assert_eq!(
+            counted(&after(6, 8)?, now),
+            "Its 8 runs, since 13h ago: 6 failed, the latest 8h ago; 2 completed, the latest 6h ago. Since 7h ago, both of its runs completed"
         );
         Ok(())
     }

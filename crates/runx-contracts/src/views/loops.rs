@@ -196,6 +196,21 @@ pub struct RunCounts {
     /// outcome each one's ending names, as its receipt does: `completed`,
     /// `failed`, `timed_out` and the rest.
     pub ended: BTreeMap<String, EndedCount>,
+    /// How its latest runs have ended since the last that ended otherwise:
+    /// whether what came before still happens.
+    pub holding: Holding,
+}
+
+/// A loop's latest runs that all ended one way, up to the one before them
+/// that ended otherwise.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Holding {
+    /// The outcome its ending names.
+    pub outcome: String,
+    pub count: u32,
+    /// When the first of them settled.
+    pub since: String,
 }
 
 /// How many of a loop's latest runs ended one way, and when the latest of

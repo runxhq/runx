@@ -5329,6 +5329,31 @@ export const runxSchemaArtifacts = {
         "title": "GitCommit",
         "type": "object"
       },
+      "Holding": {
+        "additionalProperties": false,
+        "description": "A loop's latest runs that all ended one way, up to the one before them that ended otherwise.",
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "description": "The outcome its ending names.",
+            "type": "string"
+          },
+          "since": {
+            "description": "When the first of them settled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "count",
+          "since"
+        ],
+        "title": "Holding",
+        "type": "object"
+      },
       "HostEvidence": {
         "additionalProperties": false,
         "description": "What one host's turns measured.",
@@ -11646,6 +11671,10 @@ export const runxSchemaArtifacts = {
             "description": "How many ended each way, and when the latest of them did, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest.",
             "type": "object"
           },
+          "holding": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Holding",
+            "description": "How its latest runs have ended since the last that ended otherwise: whether what came before still happens."
+          },
           "of": {
             "description": "How many runs these count: its latest, at most ten.",
             "minimum": 0,
@@ -11659,7 +11688,8 @@ export const runxSchemaArtifacts = {
         "required": [
           "of",
           "since",
-          "ended"
+          "ended",
+          "holding"
         ],
         "title": "RunCounts",
         "type": "object"
