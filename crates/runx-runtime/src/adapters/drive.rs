@@ -31,7 +31,7 @@ use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
 use crate::RuntimeError;
 use crate::config::{DriveAuthMode, DriveConfig, ModelDialect};
 use crate::execution::engine::turn::{
-    ModelRequestRecorder, TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, Turn,
+    ModelRequestRecorder, TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, Turn, script_name,
 };
 use crate::host::Host;
 use crate::http::{
@@ -311,6 +311,14 @@ impl TurnCalls<'_> {
             .iter()
             .map(|tool| (tool.name.as_str().to_owned(), tool.target.clone()))
             .collect();
+        // Each tool is also called by the name runx calls it by, which its
+        // manual writes.
+        let called = tools
+            .iter()
+            .filter_map(|tool| {
+                script_name(&tool.target).map(|also| (tool.name.as_str().to_owned(), also))
+            })
+            .collect::<Vec<_>>();
         self.offered = AgentToolNameMap::new(
             tools
                 .into_iter()
@@ -342,7 +350,8 @@ impl TurnCalls<'_> {
                 ].into_iter().flatten())
                 .collect(),
         )
-        .map_err(|error| RuntimeError::effect_state("offering a turn's tools", error.to_owned()))?;
+        .map_err(|error| RuntimeError::effect_state("offering a turn's tools", error.to_owned()))?
+        .called(called);
         Ok(())
     }
 }

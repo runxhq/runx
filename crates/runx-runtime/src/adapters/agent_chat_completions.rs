@@ -5,8 +5,8 @@ use runx_contracts::JsonValue;
 use serde_json::{Value as WireValue, json};
 
 use super::agent_loop::{
-    AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, UNRECOGNIZED_MODEL_TOOL,
-    model_transport_failed, provider_failed, provider_response_failed, reply_cut,
+    AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, model_transport_failed,
+    offered_name, provider_failed, provider_response_failed, reply_cut,
 };
 use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
@@ -201,10 +201,7 @@ impl<T> ChatCompletionsCaller<T> {
                 .and_then(WireValue::as_str)
                 .and_then(|value| serde_json::from_str::<WireValue>(value).ok())
                 .unwrap_or(WireValue::Null);
-            let name = tools
-                .real_name(wire_name)
-                .unwrap_or(UNRECOGNIZED_MODEL_TOOL)
-                .to_owned();
+            let (name, sent) = offered_name(tools, wire_name);
             if let Some(schema) = tools
                 .definitions()
                 .iter()
@@ -222,6 +219,7 @@ impl<T> ChatCompletionsCaller<T> {
                 id: id.to_owned(),
                 name,
                 input,
+                sent,
             });
         }
         Ok(ModelReply {

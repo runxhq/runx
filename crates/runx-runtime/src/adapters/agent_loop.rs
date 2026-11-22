@@ -147,8 +147,14 @@ impl std::error::Error for AgentLoopFailure {}
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AgentToolUse {
     pub id: String,
+    /// The tool it calls, as the turn offers it; the fixed sentinel for a
+    /// name the turn doesn't offer, which is all its record names it by.
     pub name: String,
     pub input: JsonValue,
+    /// The name its model sent, kept only where the turn doesn't offer it:
+    /// said back to that model alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
 }
 
 /// A tool result fed back to the model on the next round.
@@ -195,6 +201,16 @@ pub struct ModelReply {
     /// object, which its adapter read as the JSON the text holds, each as
     /// `<tool>.<argument>`.
     pub read_from_text: Vec<String>,
+}
+
+/// The tool a model's `sent` name calls among `tools`, as a call's `name`
+/// and `sent`: the tool, or, for a name the turn doesn't offer, the fixed
+/// sentinel with the name as it was sent.
+pub(crate) fn offered_name(tools: &AgentToolNameMap, sent: &str) -> (String, Option<String>) {
+    match tools.real_name(sent) {
+        Some(real) => (real.to_owned(), None),
+        None => (UNRECOGNIZED_MODEL_TOOL.to_owned(), Some(sent.to_owned())),
+    }
 }
 
 /// The limits of one request to the model.
@@ -808,6 +824,7 @@ fn completed_in_words(
             field.to_owned(),
             JsonValue::String(text.to_owned()),
         )])),
+        sent: None,
     })
 }
 
@@ -1392,6 +1409,9 @@ where
 }
 
 /// Why a batch can't be admitted whole, as each of its calls is answered.
+/// The most of a name the turn doesn't offer that's said back to its model.
+const SAID_BACK_NAME: usize = 64;
+
 struct BatchRefusal {
     reason: String,
     /// Whether it names a tool the turn doesn't offer.
@@ -1452,7 +1472,10 @@ fn admit_batch<T: ToolExecutor + ?Sized>(
         } else if let Some(name) = executor.admitted_tool_name(&use_.name) {
             admitted.push(name);
         } else {
-            unknown.push(use_.name.as_str());
+            // It's told the name it wrote, never the sentinel that stands
+            // for it.
+            let name = use_.sent.as_deref().unwrap_or(use_.name.as_str());
+            unknown.push(name.chars().take(SAID_BACK_NAME).collect::<String>());
         }
     }
     if unknown.is_empty() {
@@ -1693,6 +1716,7 @@ mod tests {
             id: "call-1".to_owned(),
             name: "noop".to_owned(),
             input: JsonValue::Object(Default::default()),
+            sent: None,
         };
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
@@ -1809,6 +1833,7 @@ mod tests {
                 id: "final-1".to_owned(),
                 name: FINAL.to_owned(),
                 input: done_payload(),
+                sent: None,
             }]))
         }
     }
@@ -1837,6 +1862,7 @@ mod tests {
                 id: "call-1".to_owned(),
                 name: "noop".to_owned(),
                 input: JsonValue::Object(Default::default()),
+                sent: None,
             }])]
             .into(),
             made: Vec::new(),
@@ -1895,6 +1921,7 @@ mod tests {
                 id: "final-alone".to_owned(),
                 name: FINAL.to_owned(),
                 input: done_payload(),
+                sent: None,
             }]))
         }
     }
@@ -1908,6 +1935,7 @@ mod tests {
             id: "call-1".to_owned(),
             name: "noop".to_owned(),
             input: JsonValue::Object(Default::default()),
+            sent: None,
         };
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
@@ -1929,6 +1957,7 @@ mod tests {
                     id: "final".to_owned(),
                     name: FINAL.to_owned(),
                     input: done_payload(),
+                    sent: None,
                 },
             ],
             vec![
@@ -1937,6 +1966,7 @@ mod tests {
                     id: "unknown".to_owned(),
                     name: "not_offered".to_owned(),
                     input: JsonValue::Object(Default::default()),
+                    sent: None,
                 },
             ],
         ] {
@@ -2004,12 +2034,14 @@ mod tests {
                     id: "f".to_owned(),
                     name: FINAL.to_owned(),
                     input: done_payload(),
+                    sent: None,
                 }]))
             } else {
                 Ok(unmetered(vec![AgentToolUse {
                     id: "t1".to_owned(),
                     name: "pay".to_owned(),
                     input: JsonValue::Object(Default::default()),
+                    sent: None,
                 }]))
             }
         }
@@ -2148,6 +2180,7 @@ mod tests {
                     id: format!("final-{call}"),
                     name: FINAL.to_owned(),
                     input,
+                    sent: None,
                 }]))
             }
         }
@@ -2256,6 +2289,7 @@ mod tests {
                     id: format!("final-{call}"),
                     name: FINAL.to_owned(),
                     input,
+                    sent: None,
                 }]))
             }
         }
@@ -2378,6 +2412,7 @@ mod tests {
                     id: format!("x{calls}"),
                     name: "noop".to_owned(),
                     input: JsonValue::Object(Default::default()),
+                    sent: None,
                 }]))
             }
         }
@@ -2536,6 +2571,7 @@ mod tests {
                         id: "f".to_owned(),
                         name: FINAL.to_owned(),
                         input: done_payload(),
+                        sent: None,
                     }]
                 } else {
                     Vec::new()
@@ -2678,6 +2714,7 @@ mod tests {
                     id: "f".to_owned(),
                     name: FINAL.to_owned(),
                     input: done_payload(),
+                    sent: None,
                 }]))
             }
         }
@@ -2735,6 +2772,7 @@ mod tests {
                         id: "f".to_owned(),
                         name: FINAL.to_owned(),
                         input: done_payload(),
+                        sent: None,
                     }])
                 })
             }
@@ -2775,6 +2813,7 @@ mod tests {
                     id: "finish".to_owned(),
                     name: FINAL.to_owned(),
                     input: done_payload(),
+                    sent: None,
                 }]))
             }
         }
@@ -2844,12 +2883,14 @@ mod tests {
                         id: "f".to_owned(),
                         name: FINAL.to_owned(),
                         input: done_payload(),
+                        sent: None,
                     }]))
                 } else {
                     Ok(unmetered(vec![AgentToolUse {
                         id: "t1".to_owned(),
                         name: "pay".to_owned(),
                         input: JsonValue::Object(Default::default()),
+                        sent: None,
                     }]))
                 }
             }
@@ -2915,6 +2956,7 @@ mod tests {
             id: id.to_owned(),
             name: "pay".to_owned(),
             input: JsonValue::Object(Default::default()),
+            sent: None,
         }
     }
 
@@ -2923,6 +2965,7 @@ mod tests {
             id: "f".to_owned(),
             name: FINAL.to_owned(),
             input: done_payload(),
+            sent: None,
         }
     }
 
@@ -3260,6 +3303,7 @@ mod tests {
                     id: "unknown".to_owned(),
                     name: SENSITIVE_MARKER.to_owned(),
                     input: JsonValue::Object(Default::default()),
+                    sent: None,
                 }]))
             }
         }
@@ -3437,6 +3481,7 @@ mod tests {
                 id: format!("c{executed}"),
                 name: name.to_owned(),
                 input,
+                sent: None,
             }]))
         }
     }
@@ -3515,6 +3560,7 @@ mod tests {
             id: "done".to_owned(),
             name: FINAL.to_owned(),
             input: JsonValue::Object(Default::default()),
+            sent: None,
         }]))
     }
 

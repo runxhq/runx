@@ -14,8 +14,8 @@ use runx_contracts::JsonValue;
 use serde_json::{Value as WireValue, json};
 
 use super::agent_loop::{
-    AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, UNRECOGNIZED_MODEL_TOOL,
-    model_transport_failed, provider_response_failed, reply_cut,
+    AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, model_transport_failed,
+    offered_name, provider_response_failed, reply_cut,
 };
 use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
@@ -55,16 +55,6 @@ fn tools_json(tools: &AgentToolNameMap) -> Vec<WireValue> {
             })
         })
         .collect()
-}
-
-/// Map a wire tool name from the model back to the runx tool name it was
-/// offered as. runx tool names are namespaced with a dot (`acme.post`), which
-/// the Anthropic tool-name schema forbids, so they are offered with dots
-/// flattened; recover the real ref before the governed executor sees it.
-fn real_tool_name(tools: &AgentToolNameMap, wire: &str) -> String {
-    tools
-        .real_name(wire)
-        .map_or_else(|| UNRECOGNIZED_MODEL_TOOL.to_owned(), str::to_owned)
 }
 
 /// Convert a runx `JsonValue` to a wire `serde_json::Value`. A plain value never
@@ -193,6 +183,7 @@ fn parse_reply(body: &str, ask: &ModelAsk) -> Result<ModelReply, RuntimeError> {
             id: id.to_owned(),
             name: name.to_owned(),
             input,
+            sent: None,
         });
     }
     Ok(ModelReply {
@@ -257,7 +248,7 @@ impl<T: RuntimeHttpTransport> ModelCaller for AnthropicMessagesCaller<T> {
         }
         let mut reply = parse_reply(&response.body, ask)?;
         for use_ in &mut reply.tool_uses {
-            use_.name = real_tool_name(tools, &use_.name);
+            (use_.name, use_.sent) = offered_name(tools, &use_.name);
         }
         Ok(reply)
     }
@@ -527,16 +518,20 @@ mod tests {
             status: 200,
             requests: RefCell::new(Vec::new()),
         };
-        let uses = caller(&stub)
-            .reply(
-                &tools("acme.post")?,
-                &[AgentTurn::User("go".to_owned())],
-                &ASK,
-            )?
-            .tool_uses;
+        let reply = caller(&stub).reply(
+            &tools("acme.post")?,
+            &[AgentTurn::User("go".to_owned())],
+            &ASK,
+        )?;
+        let uses = &reply.tool_uses;
 
-        assert_eq!(uses[0].name, UNRECOGNIZED_MODEL_TOOL);
+        assert_eq!(
+            uses[0].name,
+            crate::adapters::agent_loop::UNRECOGNIZED_MODEL_TOOL
+        );
         assert!(!uses[0].name.contains(SENSITIVE_MARKER));
+        // What it sent is kept on the call, only to say back to it.
+        assert_eq!(uses[0].sent.as_deref(), Some(SENSITIVE_MARKER));
         Ok(())
     }
 

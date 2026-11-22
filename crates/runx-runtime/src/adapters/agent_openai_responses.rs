@@ -5,8 +5,8 @@ use runx_contracts::JsonValue;
 use serde_json::{Value as WireValue, json};
 
 use super::agent_loop::{
-    AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, UNRECOGNIZED_MODEL_TOOL,
-    model_transport_failed, provider_failed, provider_response_failed, reply_cut,
+    AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, model_transport_failed,
+    offered_name, provider_failed, provider_response_failed, reply_cut,
 };
 use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
@@ -100,13 +100,12 @@ impl<T> OpenAiResponsesCaller<T> {
                 .and_then(WireValue::as_str)
                 .and_then(|value| serde_json::from_str::<JsonValue>(value).ok())
                 .unwrap_or(JsonValue::Null);
+            let (name, sent) = offered_name(tools, wire_name);
             uses.push(AgentToolUse {
                 id: id.to_owned(),
-                name: tools
-                    .real_name(wire_name)
-                    .unwrap_or(UNRECOGNIZED_MODEL_TOOL)
-                    .to_owned(),
+                name,
                 input,
+                sent,
             });
         }
         if output.iter().any(|item| {
@@ -349,6 +348,7 @@ mod tests {
                     id: "call_0".to_owned(),
                     name: "acme.post".to_owned(),
                     input: JsonValue::Null,
+                    sent: None,
                 }],
                 ..ModelReply::default()
             }),

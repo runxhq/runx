@@ -2034,7 +2034,7 @@ fn a_turn_completes_from_a_bound_script_result_after_checking_its_schema()
                 assert!(
                     request
                         .to_string()
-                        .contains("This turn offers no tool named"),
+                        .contains("This turn offers no tool named turn_forward."),
                     "{}",
                     request["messages"]
                         .as_array()
@@ -2090,6 +2090,103 @@ fn a_turn_completes_from_a_bound_script_result_after_checking_its_schema()
     assert_eq!(output["result"]["text"], original);
     let requests = model.finish()?;
     assert_eq!(requests.len(), 4);
+    Ok(())
+}
+
+/// A model that calls a tool by the name runx calls it by, as its manual
+/// writes it, calls the tool it meant, beside one called as it's offered, so
+/// the whole batch runs. A name the turn doesn't offer is refused naming
+/// what the model sent, never the sentinel that stands for it in the record.
+#[test]
+fn a_tool_called_by_its_runx_name_runs_and_one_not_offered_is_named_as_sent()
+-> Result<(), Box<dyn std::error::Error>> {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env, tool_call};
+
+    let temp = tempdir()?;
+    let root = temp.path();
+    crate::support::write_test_skill_package(
+        &root.join("proof"),
+        "---\nname: proof\ndescription: Digest two values.\n---\n# Proof\n\n## Agent task: proof\n\nDigest with `data.digest`.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  proof:\n    steps:\n      - id: proof\n        agent: proof\n        calls: {tools: [data.digest], script: false}\n        outputs: {text: {type: string}}\n",
+    )?;
+    let digest = |id: &str, name: &str, value: &str| {
+        json!({"id": id, "type": "function", "function": {"name": name,
+            "arguments": json!({"value": value, "encoding": "utf8_text"}).to_string()}})
+    };
+    let returned = |request: &serde_json::Value| {
+        request["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|message| message["role"] == "tool")
+            .map(|message| message["content"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut round = 0;
+    let model = ScriptedModel::serve(move |request| {
+        round += 1;
+        match round {
+            // Walk 1's first round: one call as the manual names its tool,
+            // one as the turn offers it.
+            1 => json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
+                digest("as-written", "data.digest", "one"),
+                digest("as-offered", "data_digest", "two"),
+            ]}}]}),
+            2 => {
+                // Both ran, as the one tool they name.
+                let returned = returned(request);
+                assert_eq!(returned.len(), 2, "{returned:?}");
+                for result in &returned {
+                    assert!(
+                        result.contains(r#""tool":"data.digest""#)
+                            && result.contains(r#""status":"completed""#),
+                        "{result}"
+                    );
+                }
+                tool_call("unknown", "data.digests", &json!({"value": "three"}))
+            }
+            3 => {
+                let returned = returned(request);
+                assert_eq!(
+                    returned.last().map(String::as_str),
+                    Some("This turn offers no tool named data.digests. Nothing in this batch ran."),
+                    "{returned:?}"
+                );
+                complete("done", &json!({"text": "digested"}))
+            }
+            _ => complete("again", &json!({"text": "digested"})),
+        }
+    })?;
+    let mut env: BTreeMap<_, _> = drive_env(model.endpoint(), "fixture-model")
+        .into_iter()
+        .collect();
+    env.insert(
+        "RUNX_HOME".to_owned(),
+        root.join("home").display().to_string(),
+    );
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: root.join("proof"),
+            receipt_dir: Some(root.join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::new(),
+            env,
+            cwd: root.to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(result.output)?;
+    assert_eq!(output["outcome"], "completed", "{output}");
+    assert_eq!(model.finish()?.len(), 3);
     Ok(())
 }
 

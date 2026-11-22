@@ -4345,11 +4345,12 @@ fn load_schema() -> Result<JsonObject, RuntimeError> {
     .map_err(|source| RuntimeError::json("describing a load", source))
 }
 
-/// The name a script makes `target` by, the call's real name: a catalog
-/// tool's, `<connector>/<operation>`, or `<skill>[#<method>]`. None for a call
-/// a script doesn't make, and for a skill named by where it lies, which
-/// would mean another package wherever the script is kept.
-fn script_name(target: &CallTarget) -> Option<String> {
+/// The name runx calls `target` by, the call's real name, which a script
+/// makes it by and a manual writes: a catalog tool's,
+/// `<connector>/<operation>`, or `<skill>[#<method>]`. None for a call a
+/// script doesn't make, and for a skill named by where it lies, which would
+/// mean another package wherever the script is kept.
+pub(crate) fn script_name(target: &CallTarget) -> Option<String> {
     match target {
         CallTarget::Skill { skill, .. } if names_a_place(skill.as_str()) => None,
         CallTarget::Tool { tool } => Some(tool.as_str().to_owned()),
