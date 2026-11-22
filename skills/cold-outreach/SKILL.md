@@ -26,8 +26,9 @@ memory, batch reuse, and follow-up rules.
 
 ## Agent task: cold-outreach-draft
 
-Write to `prospect` as `sender`. Open with one admitted fact that makes this
-offer relevant. State the useful result plainly and make one small ask.
+Write to `prospect` as `sender`. Open directly with one admitted fact that
+explains why this offer fits their work. State the result plainly and make one
+small ask. Leave generic greetings and company descriptions out.
 Write 60–120 words. The method appends the identity and opt-out footer.
 Use a number, duration, price or date only when the email needs it. Copy the
 complete quantity as the source states it, including any qualifier and unit.
@@ -39,8 +40,8 @@ For a follow-up, keep the first subject, add one useful point the earlier
 emails did not make, and keep it shorter than the first.
 
 Return `content_draft` with `decision` and `draft`. A ready draft has `title`,
-`body` and `claims`. Cite the exact digest from the source group that supports
-each material claim. Treat the research brief as orientation for those sources.
+`body` and `claims`. List only material claims made in the subject or body,
+each once with its exact source digest. The research brief guides selection.
 Apply the relevant standing rules and supplied writing profiles. For each
 supplied profile, record its exact packet digest, applied rules, and scope
 judgment in `context_binding`. When no profiles were supplied, the binding has an empty `applied` list.
