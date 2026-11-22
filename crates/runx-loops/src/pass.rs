@@ -1730,6 +1730,8 @@ pub(crate) fn declared_inputs(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     /// The person these tests act as, at this machine's terminal.
