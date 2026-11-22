@@ -61,7 +61,8 @@ pub enum WorkspaceIdError {
     )]
     HomeFellBack,
     #[error(
-        "runx has no workspace here: a workspace is a directory with .git, skills/ or connectors/, or one RUNX_CWD names"
+        "runx has no workspace here: a workspace is a directory with {markers}, or one RUNX_CWD names",
+        markers = crate::workspace_markers!()
     )]
     NoWorkspace,
     #[error(

@@ -108,9 +108,9 @@ impl RunxPaths {
         &self.workspace
     }
 
-    /// Whether runx runs in a workspace: a directory with `.git`,
-    /// `pnpm-workspace.yaml`, `skills/`, `loops/` or `connectors/`, or inside
-    /// one.
+    /// Whether runx runs in a workspace: a directory holding one of the
+    /// markers `find_workspace` tests ([`workspace_markers!`] in words), or
+    /// inside one.
     /// Elsewhere runx uses the directory it was invoked from, which has no
     /// workspace id.
     #[must_use]
@@ -398,13 +398,40 @@ fn find_workspace(start: &Path) -> Option<PathBuf> {
     let candidates = || start.ancestors().filter(|dir| !is_root(dir));
     candidates()
         .find(|dir| {
-            dir.join(".git").exists()
-                || dir.join("pnpm-workspace.yaml").exists()
-                || dir.join("skills").is_dir()
-                || dir.join("loops").is_dir()
+            WORKSPACE_MARKERS.iter().any(|(name, directory)| {
+                let marker = dir.join(name);
+                if *directory {
+                    marker.is_dir()
+                } else {
+                    marker.exists()
+                }
+            })
         })
-        .or_else(|| candidates().find(|dir| dir.join("connectors").is_dir()))
+        .or_else(|| candidates().find(|dir| dir.join(PROJECT_MARKER).is_dir()))
         .map(Path::to_path_buf)
+}
+
+/// What makes a directory a workspace, as `find_workspace` tests each: by
+/// name, and whether only a directory of that name counts.
+const WORKSPACE_MARKERS: [(&str, bool); 4] = [
+    (".git", false),
+    ("pnpm-workspace.yaml", false),
+    ("skills", true),
+    ("loops", true),
+];
+
+/// What makes the nearest directory holding it a workspace when no other
+/// marker does: a plugin's project.
+const PROJECT_MARKER: &str = "connectors";
+
+/// The workspace markers in words, as every message that names them says
+/// them: what `find_workspace` tests, in its order, each directory with its
+/// `/`. A test holds them to `WORKSPACE_MARKERS` and `PROJECT_MARKER`.
+#[macro_export]
+macro_rules! workspace_markers {
+    () => {
+        ".git, pnpm-workspace.yaml, skills/, loops/ or connectors/"
+    };
 }
 
 /// The filesystem root, which is no one's workspace.

@@ -2,8 +2,32 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::{
-    RUNX_CWD_ENV, RUNX_HOME_ENV, RUNX_PROJECT_DIR_ENV, RUNX_RECEIPT_DIR_ENV, RunxPaths, isolate,
+    PROJECT_MARKER, RUNX_CWD_ENV, RUNX_HOME_ENV, RUNX_PROJECT_DIR_ENV, RUNX_RECEIPT_DIR_ENV,
+    RunxPaths, WORKSPACE_MARKERS, isolate,
 };
+
+/// Every message naming the workspace markers says what finding a workspace
+/// tests, so the words can't drift from the test.
+#[test]
+fn the_workspace_markers_words_are_what_a_workspace_is_found_by() -> Result<(), &'static str> {
+    let named: Vec<String> = WORKSPACE_MARKERS
+        .iter()
+        .map(|(name, directory)| {
+            if *directory {
+                format!("{name}/")
+            } else {
+                (*name).to_owned()
+            }
+        })
+        .chain(std::iter::once(format!("{PROJECT_MARKER}/")))
+        .collect();
+    let (last, rest) = named.split_last().ok_or("no markers")?;
+    assert_eq!(
+        crate::workspace_markers!(),
+        format!("{} or {last}", rest.join(", "))
+    );
+    Ok(())
+}
 
 fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs

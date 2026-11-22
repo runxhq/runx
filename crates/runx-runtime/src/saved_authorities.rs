@@ -60,7 +60,8 @@ pub enum SavedAuthorityError {
     )]
     OtherWorkspace { name: String },
     #[error(
-        "{path} is no workspace, so no saved authority is for it: a workspace is a directory with .git, pnpm-workspace.yaml, skills/ or connectors/, or one inside it"
+        "{path} is no workspace, so no saved authority is for it: a workspace is a directory with {markers}, or one inside it",
+        markers = crate::workspace_markers!()
     )]
     NoWorkspace { path: String },
     #[error("the authority doesn't resolve in {workspace}: {reason}")]
