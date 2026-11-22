@@ -233,7 +233,7 @@ type ServedRead = Result<(String, WorkspaceEnv), (String, String)>;
 
 /// Each workspace `home` serves.
 fn read_served(home: &WorkspaceEnv) -> Result<Vec<ServedRead>, String> {
-    Ok(crate::always_on::listed(home)?
+    Ok(crate::always_on::operator_workspaces(home)?
         .into_iter()
         .map(|(location, loaded)| {
             loaded

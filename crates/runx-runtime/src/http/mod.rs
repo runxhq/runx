@@ -215,6 +215,18 @@ impl ReqwestHttpTransport {
         endpoint: &str,
     ) -> Result<ExactLoopbackHttpTransport, RuntimeHttpError> {
         validate_exact_loopback_agent_endpoint(endpoint)?;
+        Self::exact_loopback(endpoint)
+    }
+
+    /// Bind a local service client to one canonical loopback POST endpoint.
+    pub fn for_exact_loopback_post(
+        endpoint: &str,
+    ) -> Result<ExactLoopbackHttpTransport, RuntimeHttpError> {
+        validate_exact_loopback_endpoint(&Url::parse(endpoint)?, endpoint)?;
+        Self::exact_loopback(endpoint)
+    }
+
+    fn exact_loopback(endpoint: &str) -> Result<ExactLoopbackHttpTransport, RuntimeHttpError> {
         Ok(ExactLoopbackHttpTransport {
             inner: Self::from_profile(TransportProfile::ExactLoopbackAgent)?,
             endpoint: endpoint.to_owned(),
@@ -482,12 +494,9 @@ impl ExactLoopbackHttpTransport {
 
 impl RuntimeHttpTransport for ExactLoopbackHttpTransport {
     fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
-        if request.method != HttpMethod::Post
-            || request.url != self.endpoint
-            || validate_exact_loopback_agent_endpoint(&request.url).is_err()
-        {
+        if request.method != HttpMethod::Post || request.url != self.endpoint {
             return Err(RuntimeHttpError::Transport {
-                message: "local model request exceeded its exact endpoint binding".to_owned(),
+                message: "local request exceeded its exact endpoint binding".to_owned(),
             });
         }
         self.inner.send(request)
@@ -807,12 +816,21 @@ fn validate_http_url(value: &str, allow_private_networks: bool) -> Result<(), Ru
 /// alternate loopback address, path, credential, query or fragment is excluded.
 pub(crate) fn validate_exact_loopback_agent_endpoint(value: &str) -> Result<(), RuntimeHttpError> {
     let url = Url::parse(value)?;
+    validate_exact_loopback_endpoint(&url, value)?;
+    if url.path() != "/v1/chat/completions" {
+        return Err(RuntimeHttpError::Transport {
+            message: "invalid exact loopback model endpoint".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_exact_loopback_endpoint(url: &Url, value: &str) -> Result<(), RuntimeHttpError> {
     let loopback = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip == Ipv4Addr::LOCALHOST)
         || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip == Ipv6Addr::LOCALHOST);
     if url.scheme() != "http"
         || !loopback
         || url.port().is_none()
-        || url.path() != "/v1/chat/completions"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -820,7 +838,7 @@ pub(crate) fn validate_exact_loopback_agent_endpoint(value: &str) -> Result<(), 
         || url.as_str() != value
     {
         return Err(RuntimeHttpError::Transport {
-            message: "invalid exact loopback model endpoint".to_owned(),
+            message: "invalid exact loopback endpoint".to_owned(),
         });
     }
     Ok(())

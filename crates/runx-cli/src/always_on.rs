@@ -33,7 +33,10 @@ use runx_contracts::{Answerers, RunDriver, RunState};
 use runx_loops::{Feed, LoopName, Trouble};
 use runx_runtime::link::LinkStanding;
 use runx_runtime::orchestrator::DrivePolicy;
-use runx_runtime::{ResumeRequest, WorkspaceEnv, WorkspaceLocation};
+use runx_runtime::{
+    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, ResumeRequest, RuntimeHttpHeader,
+    RuntimeHttpRequest, RuntimeHttpTransport, WorkspaceEnv, WorkspaceLocation,
+};
 use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
@@ -119,6 +122,8 @@ struct Serving {
     pid: u32,
     port: u16,
     started_at: String,
+    #[serde(default)]
+    sim: bool,
 }
 
 fn read_serving(dir: &Path) -> Option<Serving> {
@@ -175,8 +180,27 @@ pub(crate) type Listed = (PathBuf, Result<WorkspaceEnv, String>);
 ///
 /// Returns why the list of them can't be read.
 pub(crate) fn listed(workspace: &WorkspaceEnv) -> Result<Vec<Listed>, String> {
+    list_matching(workspace, None)
+}
+
+/// The operator surface may be scoped to one registered workspace while
+/// the scheduler continues to serve all of them.
+pub(crate) fn operator_workspaces(workspace: &WorkspaceEnv) -> Result<Vec<Listed>, String> {
+    let scope = workspace.env().get("RUNX_CONTROL_WORKSPACE");
+    let path = scope
+        .map(|path| {
+            Path::new(path)
+                .canonicalize()
+                .map_err(|error| format!("reading RUNX_CONTROL_WORKSPACE {path}: {error}"))
+        })
+        .transpose()?;
+    list_matching(workspace, path.as_deref())
+}
+
+fn list_matching(workspace: &WorkspaceEnv, scope: Option<&Path>) -> Result<Vec<Listed>, String> {
     Ok(workspaces(&dir(workspace))?
         .into_iter()
+        .filter(|location| scope.is_none_or(|path| path == location.workspace))
         .map(|location| {
             let loaded = WorkspaceEnv::load_located(&location).map_err(|error| error.to_string());
             (location.workspace, loaded)
@@ -781,10 +805,13 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     ));
     // A host starting knows of no trouble until it meets one.
     let _ = std::fs::remove_file(dir.join(TROUBLES));
-    // In sim mode runx's clock starts at the wall clock's time and moves
-    // from one due time to the next; out of it, no instant is said.
-    let _ = std::fs::remove_file(dir.join(SIM));
-    let mut sim = sim.then(|| Sim::start(&dir));
+    let simulating = sim;
+    let mut sim = sim.then(|| Sim::start(&dir)).transpose()?;
+    let provider_clock = if simulating {
+        SimProvider::configured(workspace)?
+    } else {
+        None
+    };
     let bell = Arc::new((
         Mutex::new(Bell {
             home: dir.clone(),
@@ -798,6 +825,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         pid: std::process::id(),
         port: port_number,
         started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        sim: simulating,
     };
     write_atomic(
         &dir.join("state.json"),
@@ -828,7 +856,6 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
     let (found, ended) = std::sync::mpsc::channel::<(Key, PassEnd)>();
-    let simulating = sim.is_some();
     let take_ended = |served: &mut BTreeMap<Key, Served>| {
         let now = runx_loops::now();
         for (key, next) in ended.try_iter() {
@@ -847,6 +874,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let mut noted_at: Option<DateTime<Utc>> = None;
     // Why the link last couldn't hear what waits on the person.
     let mut unattended: Option<String> = None;
+    let mut clock_problem: Option<String> = None;
     loop {
         let now = Utc::now();
         if let Some(from) = ran_at.filter(|ran_at| away_between(*ran_at, now)) {
@@ -900,7 +928,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 log("off: a run still being driven is left for recovery");
             }
             if sim.take().is_some() {
-                Sim::end(&dir);
+                runx_runtime::stand_clock_at(None);
             }
             break;
         }
@@ -943,11 +971,13 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 }
                 keep
             });
-            for reading in feeding {
-                if !readers.contains_key(&reading) {
-                    let stop = Arc::new(AtomicBool::new(false));
-                    readers.insert(reading.clone(), Arc::clone(&stop));
-                    read_feed(reading, Arc::clone(&bell), stop);
+            if provider_clock.is_none() {
+                for reading in &feeding {
+                    if !readers.contains_key(reading) {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        readers.insert(reading.clone(), Arc::clone(&stop));
+                        read_feed(reading.clone(), Arc::clone(&bell), stop);
+                    }
                 }
             }
             for key in listed.into_keys() {
@@ -974,37 +1004,65 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                     pass(key.clone(), slot, found.clone());
                 }
             }
-            // In sim mode one due time runs at a time, in order, as now, once
-            // the last pass ended and the person has nothing to answer.
+            // Drain the simulated provider and its feed pages before jumping
+            // to a later instant. A wall-time feed reader may not have taken
+            // these events yet, even if the provider has delivered them.
             if let Some(sim) = sim.as_mut() {
                 let held = sim.holding();
-                let holding = !in_pass(&served) && sim.holds(workspace, now);
-                // Whoever watches hears when the clock starts or stops holding.
+                let idle = !in_pass(&served) && (!active(&bell) || provider_clock.is_none());
+                let holding = idle && sim.holds(workspace, now)?;
                 if holding != held {
                     port.changed();
                 }
-                sim.expect(
-                    served
-                        .values()
-                        .filter(|entry| !entry.in_pass && entry.next < DateTime::<Utc>::MAX_UTC)
-                        .map(|entry| entry.next)
-                        .min(),
-                );
-                if !in_pass(&served)
+                let mut provider_due = None;
+                if let Some(provider) = &provider_clock
+                    && idle
                     && !holding
-                    && let Some((key, due)) = served
-                        .iter()
-                        .filter(|(_, entry)| entry.next < DateTime::<Utc>::MAX_UTC)
-                        .min_by_key(|(_, entry)| entry.next)
-                        .map(|(key, entry)| (key.clone(), entry.next))
-                    && let Some(slot) = ActiveRun::start_pass(&bell)
                 {
-                    sim.advance(due);
-                    if let Some(entry) = served.get_mut(&key) {
-                        entry.started();
+                    let synced = provider.settle(sim.at).and_then(|due| {
+                        take_sim_feeds(&feeding, &mut served, sim.at)?;
+                        Ok(due)
+                    });
+                    match synced {
+                        Ok(due) => {
+                            provider_due = due;
+                            clock_problem.take();
+                        }
+                        Err(why) => {
+                            if clock_problem.as_ref() != Some(&why) {
+                                log(&format!("simulation clock held: {why}"));
+                            }
+                            clock_problem = Some(why);
+                        }
                     }
-                    prefer_run = true;
-                    pass(key, slot, found.clone());
+                }
+                let loop_due = served
+                    .iter()
+                    .filter(|(_, entry)| !entry.in_pass && entry.next < DateTime::<Utc>::MAX_UTC)
+                    .min_by_key(|(_, entry)| entry.next)
+                    .map(|(key, entry)| (key.clone(), entry.next));
+                let next = loop_due
+                    .as_ref()
+                    .map(|(_, due)| *due)
+                    .into_iter()
+                    .chain(provider_due)
+                    .min();
+                sim.expect(next)?;
+                if idle && !holding && clock_problem.is_none() {
+                    if let Some(provider_time) = provider_due
+                        && loop_due.as_ref().is_none_or(|(_, at)| *at >= provider_time)
+                    {
+                        sim.advance(provider_time)?;
+                    } else if let Some((key, due)) = loop_due
+                        && let Some(slot) = ActiveRun::start_pass(&bell)
+                    {
+                        sim.advance(due)?;
+                        if let Some(entry) = served.get_mut(&key) {
+                            entry.started();
+                        }
+                        prefer_run = true;
+                        pass(key, slot, found.clone());
+                    }
                 }
             }
         }
@@ -1023,10 +1081,12 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         let held = state.lock().map_err(|_| "its bell broke".to_owned())?;
         let wait = match &sim {
             _ if !held.can_start() => MOST_WAIT,
+            Some(_) if clock_problem.is_some() => StdDuration::from_secs(1),
             Some(sim)
                 if !in_pass(&served)
                     && !sim.holding()
-                    && earliest.is_some_and(|next| next < DateTime::<Utc>::MAX_UTC) =>
+                    && sim.next.is_some()
+                    && (provider_clock.is_none() || held.active == 0) =>
             {
                 StdDuration::ZERO
             }
@@ -1175,6 +1235,114 @@ impl Served {
     }
 }
 
+/// Optional clock participant for the providers in an isolated simulation.
+struct SimProvider {
+    transport: ExactLoopbackHttpTransport,
+    endpoint: String,
+    token: RuntimeHttpHeader,
+}
+
+impl SimProvider {
+    fn configured(workspace: &WorkspaceEnv) -> Result<Option<Self>, String> {
+        let Some(base) = workspace.env().get("RUNX_SIM_PROVIDER") else {
+            return Ok(None);
+        };
+        let url = url::Url::parse(base).map_err(|_| "invalid RUNX_SIM_PROVIDER".to_owned())?;
+        if url.scheme() != "http"
+            || url.host_str() != Some("127.0.0.1")
+            || url.path() != "/"
+            || url.port().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("RUNX_SIM_PROVIDER must be a local HTTP service origin".to_owned());
+        }
+        let token = workspace
+            .env()
+            .get(runx_runtime::HOSTED_API_TOKEN_ENV)
+            .filter(|token| !token.is_empty())
+            .ok_or("RUNX_SIM_PROVIDER needs RUNX_PUBLIC_API_TOKEN")?;
+        let endpoint = format!("{}/simulation/settle", base.trim_end_matches('/'));
+        let transport = ReqwestHttpTransport::for_exact_loopback_post(&endpoint)
+            .map_err(|error| error.to_string())?
+            .with_request_timeout(StdDuration::from_secs(2));
+        Ok(Some(Self {
+            transport,
+            endpoint,
+            token: RuntimeHttpHeader::new("authorization", format!("Bearer {token}")),
+        }))
+    }
+
+    fn settle(&self, at: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, String> {
+        #[derive(Deserialize)]
+        struct Deadlines {
+            next_due: Option<i64>,
+        }
+        let response = self
+            .transport
+            .send_limited(
+                RuntimeHttpRequest {
+                    method: HttpMethod::Post,
+                    url: self.endpoint.clone(),
+                    headers: vec![
+                        self.token.clone(),
+                        RuntimeHttpHeader::new("content-type", "application/json"),
+                    ],
+                    body: Some(
+                        serde_json::json!({"at": at.timestamp_millis()})
+                            .to_string()
+                            .into(),
+                    ),
+                },
+                1024,
+            )
+            .map_err(|error| format!("reaching simulation provider: {error}"))?;
+        if response.status != 200 {
+            return Err(format!(
+                "simulation provider refused time (HTTP {})",
+                response.status
+            ));
+        }
+        let result: Deadlines = serde_json::from_str(&response.body)
+            .map_err(|error| format!("invalid simulation deadlines: {error}"))?;
+        result
+            .next_due
+            .map(|millis| {
+                DateTime::from_timestamp_millis(millis)
+                    .filter(|due| *due > at)
+                    .ok_or_else(|| "simulation provider returned a non-future deadline".to_owned())
+            })
+            .transpose()
+    }
+}
+
+fn take_sim_feeds(
+    feeding: &BTreeSet<(Key, Feed)>,
+    served: &mut BTreeMap<Key, Served>,
+    at: DateTime<Utc>,
+) -> Result<(), String> {
+    for ((location, loop_name), feed) in feeding {
+        let workspace = WorkspaceEnv::load_located(location).map_err(|error| error.to_string())?;
+        let loops = crate::loops::open(&workspace)?;
+        loop {
+            let page = loops
+                .poll(loop_name, feed, StdDuration::ZERO)
+                .map_err(|error| error.to_string())?;
+            if page.taken != 0
+                && let Some(entry) = served.get_mut(&(location.clone(), loop_name.clone()))
+            {
+                entry.next = entry.next.min(at);
+            }
+            if !page.more {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Sim mode (contracts/sim-mode.md): runx's clock, which starts at the
 /// wall clock's time and moves only to the next due time, and whether it
 /// holds for the person. Said in its file whenever either changes.
@@ -1198,21 +1366,35 @@ struct SimSaid {
 }
 
 impl Sim {
-    fn start(dir: &Path) -> Self {
+    fn start(dir: &Path) -> Result<Self, String> {
+        let path = dir.join(SIM);
+        let at = match std::fs::read(&path) {
+            Ok(bytes) => {
+                let checkpoint: SimSaid = serde_json::from_slice(&bytes)
+                    .map_err(|error| format!("reading {}: {error}", path.display()))?;
+                DateTime::from_timestamp_millis(checkpoint.millis)
+                    .ok_or_else(|| format!("{} holds an invalid clock", path.display()))?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Utc::now(),
+            Err(error) => return Err(format!("reading {}: {error}", path.display())),
+        };
         let sim = Self {
             dir: dir.to_path_buf(),
-            at: Utc::now(),
+            at,
             holding: false,
             next: None,
         };
-        sim.say();
-        sim
+        sim.say()?;
+        Ok(sim)
     }
 
     /// Take `due` as now, never moving back.
-    fn advance(&mut self, due: DateTime<Utc>) {
-        self.at = self.at.max(due);
-        self.say();
+    fn advance(&mut self, due: DateTime<Utc>) -> Result<(), String> {
+        if due > self.at {
+            self.at = due;
+            self.say()?;
+        }
+        Ok(())
     }
 
     /// Whether the person has something to answer or act on, which holds
@@ -1221,7 +1403,7 @@ impl Sim {
     /// the person's run of the action does; nothing else can wake it while
     /// the clock holds. What can't be read holds it too, since what waits
     /// can't be known.
-    fn holds(&mut self, home: &WorkspaceEnv, now: DateTime<Utc>) -> bool {
+    fn holds(&mut self, home: &WorkspaceEnv, now: DateTime<Utc>) -> Result<bool, String> {
         use runx_runtime::link::NoticeKind;
         let answering = crate::control::attention(home, now).map_or(true, |waiting| {
             waiting
@@ -1231,9 +1413,9 @@ impl Sim {
         let holding = answering || acting(home).unwrap_or(true);
         if holding != self.holding {
             self.holding = holding;
-            self.say();
+            self.say()?;
         }
-        holding
+        Ok(holding)
     }
 
     fn holding(&self) -> bool {
@@ -1241,16 +1423,16 @@ impl Sim {
     }
 
     /// What's next due, said when it changes.
-    fn expect(&mut self, next: Option<DateTime<Utc>>) {
+    fn expect(&mut self, next: Option<DateTime<Utc>>) -> Result<(), String> {
         if next != self.next {
             self.next = next;
-            self.say();
+            self.say()?;
         }
+        Ok(())
     }
 
-    fn say(&self) {
+    fn say(&self) -> Result<(), String> {
         let millis = self.at.timestamp_millis();
-        runx_runtime::stand_clock_at(Some(millis));
         let said = SimSaid {
             at: self.at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             millis,
@@ -1259,15 +1441,10 @@ impl Sim {
                 .next
                 .map(|next| next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
         };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&said) {
-            let _ = write_atomic(&self.dir.join(SIM), &bytes);
-        }
-    }
-
-    /// Sim mode ends with the always-on runx: its clock reads the wall again.
-    fn end(dir: &Path) {
-        runx_runtime::stand_clock_at(None);
-        let _ = std::fs::remove_file(dir.join(SIM));
+        let bytes = serde_json::to_vec_pretty(&said).map_err(|error| error.to_string())?;
+        write_atomic(&self.dir.join(SIM), &bytes)?;
+        runx_runtime::stand_clock_at(Some(millis));
+        Ok(())
     }
 }
 
@@ -1296,7 +1473,7 @@ fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
 /// What sim mode says while the always-on runx serving `workspace` is in it.
 fn sim_said(workspace: &WorkspaceEnv) -> Option<SimSaid> {
     let dir = dir(workspace);
-    running(&dir)
+    (running(&dir) && read_serving(&dir).is_some_and(|serving| serving.sim))
         .then(|| std::fs::read(dir.join(SIM)).ok())
         .flatten()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
