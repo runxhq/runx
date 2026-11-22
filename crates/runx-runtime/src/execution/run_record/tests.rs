@@ -2075,11 +2075,16 @@ fn a_calls_packet_is_written_once_its_artifact_which_the_record_names_and_replay
         Some(&JsonValue::String("ok".to_owned()))
     );
 
-    // A replay reads the packet back from its artifact.
-    let replayed = RunLog::open(Arc::clone(&store), "run_held")
-        .unwrap()
-        .calls("script", 1)
-        .unwrap();
+    let replay = RunLog::open(Arc::clone(&store), "run_held").unwrap();
+    let (bounded, _) = replay.script_step_calls("script", 1).unwrap();
+    let CallOutcome::Completed(compact) = &bounded[0].outcome else {
+        panic!("the script call replays completed");
+    };
+    assert_eq!(compact.contract, held.contract);
+    assert_eq!(bounded[0].outputs, outputs);
+
+    // A reader requesting the complete value still gets the original packet.
+    let replayed = replay.calls("script", 1).unwrap();
     let CallOutcome::Completed(run) = &replayed[0].outcome else {
         panic!("the call replays completed");
     };

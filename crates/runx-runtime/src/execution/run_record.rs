@@ -1633,6 +1633,24 @@ impl RunLog {
         step_id: &str,
         attempt: u32,
     ) -> Result<(Vec<RecordedCall>, BTreeMap<u32, i64>), RunRecordError> {
+        let (mut calls, clock) = self.script_step_calls(step_id, attempt)?;
+        for call in &mut calls {
+            if call.inline_bound.is_some()
+                && let CallOutcome::Completed(run) = &mut call.outcome
+            {
+                read_held(&self.0.store, run, &call.outputs)?;
+            }
+        }
+        Ok((calls, clock))
+    }
+
+    /// The script consumes recorded references directly. Read their data only
+    /// when the script explicitly asks for it through the artifact boundary.
+    pub(crate) fn script_step_calls(
+        &self,
+        step_id: &str,
+        attempt: u32,
+    ) -> Result<(Vec<RecordedCall>, BTreeMap<u32, i64>), RunRecordError> {
         self.with_step_calls(step_id, attempt, KeptCalls::read)
     }
 
@@ -3294,7 +3312,9 @@ fn call_outcome(store: &KernelStore, call: &CallEvent) -> Result<CallOutcome, Ru
                 },
                 Nested::Read,
             )?;
-            read_held(store, &mut run, outputs)?;
+            if call.inline_bound.is_none() {
+                read_held(store, &mut run, outputs)?;
+            }
             CallOutcome::Completed(Box::new(run))
         }
         CallOutcomeEvent::Refused { reason } => CallOutcome::Refused(reason.clone()),
@@ -3373,23 +3393,40 @@ pub(crate) fn is_call_step(step_id: &str) -> bool {
 /// A call's output as its record holds it: a field a project artifact holds
 /// is that artifact's alone, so the record keeps its place and not its value,
 /// and a packet's envelope everything but its data.
-fn held_by_reference(
+pub(super) fn held_by_reference(
     contract: &JsonObject,
     artifact_outputs: &BTreeSet<String>,
     outputs: &[RunCallOutput],
 ) -> JsonObject {
-    let mut contract = contract.clone();
-    for part in outputs {
-        let name = part.output.as_str();
-        match contract.get_mut(name) {
-            Some(JsonValue::Object(envelope)) if artifact_outputs.contains(name) => {
-                envelope.insert("data".to_owned(), JsonValue::Null);
-            }
-            Some(value) => *value = JsonValue::Null,
-            None => {}
-        }
+    if outputs.is_empty() {
+        return contract.clone();
     }
+    let referenced = outputs
+        .iter()
+        .map(|part| part.output.as_str())
+        .collect::<BTreeSet<_>>();
     contract
+        .iter()
+        .map(|(name, value)| {
+            let held = if referenced.contains(name.as_str()) {
+                match value {
+                    JsonValue::Object(envelope) if artifact_outputs.contains(name) => {
+                        let mut envelope: JsonObject = envelope
+                            .iter()
+                            .filter(|(field, _)| field.as_str() != "data")
+                            .map(|(field, value)| (field.clone(), value.clone()))
+                            .collect();
+                        envelope.insert("data".to_owned(), JsonValue::Null);
+                        JsonValue::Object(envelope)
+                    }
+                    _ => JsonValue::Null,
+                }
+            } else {
+                value.clone()
+            };
+            (name.clone(), held)
+        })
+        .collect()
 }
 
 /// What a call came to, in a line, as the call says it: a core tool's own

@@ -1462,12 +1462,11 @@ where
         if let Some(record) = self.record.get() {
             return Ok(record);
         }
-        let (calls, clock) = self
-            .scope
-            .runtime
-            .options
-            .run
-            .step_calls(self.scope.step_id, self.scope.attempt)?;
+        let run = &self.scope.runtime.options.run;
+        let (calls, clock) = match self.maker {
+            Maker::Agent => run.step_calls(self.scope.step_id, self.scope.attempt)?,
+            Maker::Script => run.script_step_calls(self.scope.step_id, self.scope.attempt)?,
+        };
         // What the record holds is the run's tree's already: each completed
         // call's receipts, the one each open call seals later, and the tree
         // each child run an open call waits on recorded so far.
@@ -2615,7 +2614,7 @@ where
     fn record(
         &mut self,
         made: &Made,
-        outcome: CallOutcome,
+        mut outcome: CallOutcome,
         answers: &[Answer],
     ) -> Result<(), RuntimeError> {
         // A script's call holds a field of its result inline only up to the
@@ -2714,6 +2713,16 @@ where
             links,
             given,
         })?;
+        if inline_bound.is_some()
+            && !outputs.is_empty()
+            && let CallOutcome::Completed(run) = &mut outcome
+        {
+            run.contract = crate::execution::run_record::held_by_reference(
+                &run.contract,
+                &run.artifact_outputs,
+                &outputs,
+            );
+        }
         let (step_id, attempt) = (self.scope.step_id.to_owned(), self.scope.attempt);
         // Each event takes the next place among the step's call events.
         let order = self.next_order()?;
@@ -2847,7 +2856,12 @@ where
             // An agent that calls is a caller: it is given each packet's
             // data, never the envelope the record keeps it in.
             CallOutcome::Completed(run) if run.outcome.succeeded() => TurnCallOutcome::Completed {
-                output: run.values(),
+                output: if self.maker == Maker::Agent {
+                    run.values()
+                } else {
+                    // Scripts consume settlements from the recorded outcome.
+                    JsonObject::new()
+                },
                 receipt_id: run.receipt.id.to_string().into(),
                 artifacts: outputs
                     .iter()
