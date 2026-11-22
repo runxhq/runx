@@ -6639,6 +6639,10 @@ export const runxSchemaArtifacts = {
             "minItems": 1,
             "type": "array"
           },
+          "per_day_usd": {
+            "description": "The active daily spending limit in USD, including zero.",
+            "type": "number"
+          },
           "reads_memory": {
             "description": "The person's memory its runs read, each level by name: `personal`, `workspace`.",
             "items": {
@@ -12923,6 +12927,14 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "A workspace runx serves: its id, and the name of its directory, which a person knows it by.",
         "properties": {
+          "available_authorities": {
+            "description": "Saved authority names this workspace can use.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "id": {
             "minLength": 1,
             "type": "string"
@@ -16566,6 +16578,9 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "A loop's file as written now: what a person edits, in its own words.",
         "properties": {
+          "authority": {
+            "type": "string"
+          },
           "brief": {
             "type": "string"
           },
@@ -16704,6 +16719,9 @@ export const runxSchemaArtifacts = {
             },
             "minItems": 1,
             "type": "array"
+          },
+          "per_day_usd": {
+            "type": "number"
           },
           "revision": {
             "description": "The digest of its bytes: an edit names it, and is refused once the file has changed.",

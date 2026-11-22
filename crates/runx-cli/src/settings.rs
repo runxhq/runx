@@ -23,11 +23,17 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
     let mut workspaces = Vec::new();
     let mut connections = Vec::new();
     let mut newest_wake: Option<(String, String, WorkspaceEnv)> = None;
+    let saved = runx_runtime::saved_authorities::list(home.paths()).unwrap_or_default();
     for (_, loaded) in crate::always_on::operator_workspaces(home)? {
         let Ok(workspace) = loaded else { continue };
         let id = crate::workspace::id(&workspace)?;
         workspaces.push(ServedWorkspace {
             id: id.as_str().into(),
+            available_authorities: saved
+                .iter()
+                .filter(|(_, scope)| scope.workspaces.contains(&id))
+                .map(|(name, _)| name.clone())
+                .collect(),
             profile: config.workspace_profiles.get(&id).cloned(),
             name: workspace
                 .cwd()

@@ -21,6 +21,17 @@ pub struct WrittenFile {
     pub document: Value,
 }
 
+/// Fields a revision-bound edit changes when supplied.
+#[derive(Default)]
+pub struct Edit<'a> {
+    pub brief: Option<&'a str>,
+    pub inputs: Option<JsonObject>,
+    pub on: Option<Vec<JsonValue>>,
+    /// An empty name restores the workspace's standing authority.
+    pub authority: Option<&'a str>,
+    pub per_day_usd: Option<f64>,
+}
+
 impl Loops {
     /// Loop `name`'s file as written now, when it has one.
     ///
@@ -74,7 +85,7 @@ impl Loops {
     }
 
     /// A person edits loop `name`'s file as they read it at `revision`: its
-    /// brief, inputs or wakes, each when given. Whatever else the file says
+    /// brief, inputs, wakes, authority or daily spend, each when given. Whatever else the file says
     /// stands. A file changed since they read it is refused, so no edit
     /// undoes one they didn't see.
     ///
@@ -85,9 +96,7 @@ impl Loops {
         &self,
         name: &LoopName,
         revision: &str,
-        brief: Option<&str>,
-        inputs: Option<JsonObject>,
-        on: Option<Vec<JsonValue>>,
+        edit: Edit<'_>,
     ) -> Result<String, LoopError> {
         let Some(WrittenFile {
             revision: current,
@@ -110,14 +119,42 @@ impl Loops {
         let mut set = |field: &str, value: Value| {
             map.insert(field.to_owned(), value);
         };
-        if let Some(brief) = brief {
+        if let Some(brief) = edit.brief {
             set("brief", Value::String(brief.to_owned()));
         }
-        if let Some(inputs) = inputs {
+        if let Some(inputs) = edit.inputs {
             set("inputs", json(&inputs)?);
         }
-        if let Some(on) = on {
+        if let Some(on) = edit.on {
             set("on", json(&on)?);
+        }
+        if let Some(authority) = edit.authority {
+            if authority.is_empty() {
+                map.remove("authority");
+            } else {
+                map.insert("authority".to_owned(), Value::String(authority.to_owned()));
+            }
+        }
+        if let Some(amount) = edit.per_day_usd {
+            if !amount.is_finite() || amount < 0.0 || amount * 1_000_000.0 >= u64::MAX as f64 {
+                return Err(LoopError::at(
+                    "/per_day_usd",
+                    "give a non-negative daily limit in USD within the supported range",
+                ));
+            }
+            let policy = map
+                .entry("policy")
+                .or_insert_with(|| Value::Object(Default::default()));
+            let policy = policy.as_object_mut().ok_or_else(|| {
+                LoopError::at("/per_day_usd", "the file's policy is not an object")
+            })?;
+            let spend = policy
+                .entry("spend")
+                .or_insert_with(|| Value::Object(Default::default()));
+            let spend = spend.as_object_mut().ok_or_else(|| {
+                LoopError::at("/per_day_usd", "the file's spend policy is not an object")
+            })?;
+            spend.insert("per_day_usd".to_owned(), json(&amount)?);
         }
         let next = runx_parser::write_yaml_document(&document)
             .map_err(|error| LoopError::Invalid(error.to_string()))?;

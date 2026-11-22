@@ -138,8 +138,7 @@ pub(crate) struct NewArgs {
     pub why: Option<NonEmptyString>,
 }
 
-/// An edit of a loop's file as the person read it: its brief, inputs or
-/// wakes, each when given.
+/// An edit of a loop's file as the person read it.
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditArgs {
@@ -158,6 +157,12 @@ pub(crate) struct EditArgs {
     /// What wakes it, besides the person's messages and running it now.
     #[serde(default)]
     pub on: Option<Vec<WakeText>>,
+    /// The saved authority to use. An empty name uses the workspace's standing authority.
+    #[serde(default)]
+    pub authority: Option<String>,
+    /// The daily spending limit in USD. Zero forbids spending.
+    #[serde(default)]
+    pub per_day_usd: Option<f64>,
     /// Why, in the person's terms: a run's change waits for them with it.
     #[serde(default)]
     pub why: Option<NonEmptyString>,
@@ -324,7 +329,9 @@ impl Kind {
     pub(crate) const fn description(self) -> &'static str {
         match self {
             Self::LoopNew => "Make a loop: its file written, not started.",
-            Self::LoopEdit => "Edit a loop's brief, inputs or wakes, as its file was read.",
+            Self::LoopEdit => {
+                "Edit a loop as its file was read. Only the person sets authority and daily spend."
+            }
             Self::LoopRemove => "Remove a loop: stopped, and its file deleted. Its record stays.",
             Self::LoopStart => "Start a loop, on its file as written now.",
             Self::LoopStop => "Stop a loop.",
@@ -580,13 +587,38 @@ pub(crate) fn execute(
             brief,
             inputs,
             on,
+            authority,
+            per_day_usd,
             why,
         }) => {
             let name = loop_name(name)?;
+            let control_field = authority
+                .as_ref()
+                .map(|_| "/authority")
+                .or_else(|| per_day_usd.map(|_| "/per_day_usd"));
+            if let Some(field) = control_field
+                && !matches!(&giver, Giver::Person(_))
+            {
+                return Err(ControlRefusal {
+                    why: "Only the operator can change a loop's authority and daily spend."
+                        .to_owned(),
+                    field: Some(field.to_owned()),
+                });
+            }
+            if let Some(authority) = authority.as_deref().filter(|name| !name.is_empty()) {
+                runx_runtime::saved_authorities::named(
+                    workspace.paths(),
+                    authority,
+                    &now.to_rfc3339(),
+                )
+                .map_err(|error| ControlRefusal {
+                    why: error.to_string(),
+                    field: Some("/authority".to_owned()),
+                })?;
+            }
             // A person's edit writes the file, and so does a run's whose loop's
             // file lets it write this loop; any other run's waits for the
-            // person. An edit names no grants, so none widens what a loop
-            // may do.
+            // person. Authority and spend changes stay subject to Start.
             let proposing = match &giver {
                 Giver::Run(run) => {
                     let (from, revision) = ran_from(&loops, run)?;
@@ -618,10 +650,15 @@ pub(crate) fn execute(
                     .edit(
                         &name,
                         revision.as_str(),
-                        brief.as_ref().map(NonEmptyString::as_str),
-                        inputs.clone(),
-                        on.as_ref()
-                            .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
+                        runx_loops::Edit {
+                            brief: brief.as_ref().map(NonEmptyString::as_str),
+                            inputs: inputs.clone(),
+                            on: on
+                                .as_ref()
+                                .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
+                            authority: authority.as_deref(),
+                            per_day_usd: *per_day_usd,
+                        },
                     )
                     .map_err(fail)?;
                 format!("edited {name}")

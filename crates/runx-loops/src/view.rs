@@ -302,7 +302,9 @@ pub(crate) fn run_counts(state: &LoopState) -> Option<RunCounts> {
         holding: Holding {
             outcome: latest.ending.outcome().to_owned(),
             count: u32::try_from(held.len()).unwrap_or(u32::MAX),
-            since: held.last().map_or_else(|| latest.at.clone(), |first| first.at.clone()),
+            since: held
+                .last()
+                .map_or_else(|| latest.at.clone(), |first| first.at.clone()),
         },
     })
 }
@@ -431,6 +433,7 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
             .collect(),
         inputs,
         authority: file.authority.clone(),
+        per_day_usd: Some(file.policy.spend.per_day_usd),
         reads_memory: file
             .memory
             .read
@@ -498,6 +501,11 @@ fn written_view(written: crate::WrittenFile) -> WrittenLoopFile {
         revision: written.revision.as_str().into(),
         calls: text("calls").map(runx_contracts::loops::CallsText),
         brief: text("brief"),
+        authority: text("authority"),
+        per_day_usd: written
+            .document
+            .pointer("/policy/spend/per_day_usd")
+            .and_then(serde_json::Value::as_f64),
         inputs: field("inputs")
             .and_then(|inputs| serde_json::from_value(inputs.clone()).ok())
             .unwrap_or_default(),

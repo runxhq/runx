@@ -124,6 +124,9 @@ pub struct ModelServing {
 pub struct ServedWorkspace {
     pub id: NonEmptyString,
     pub name: NonEmptyString,
+    /// Saved authority names this workspace can use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_authorities: Vec<String>,
     /// Operator-confirmed facts setup may suggest for this workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<WorkspaceProfile>,

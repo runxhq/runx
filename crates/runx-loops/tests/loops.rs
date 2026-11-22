@@ -1858,13 +1858,27 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         "a name already taken is refused"
     );
     let read = loops.written_file(&acme)?.ok_or("acme's file")?;
-    let edited = loops.edit(&acme, &read.revision, Some("Count every tick."), None, None)?;
+    let edited = loops.edit(
+        &acme,
+        &read.revision,
+        runx_loops::Edit {
+            brief: Some("Count every tick."),
+            ..Default::default()
+        },
+    )?;
     let file = loops.written_file(&acme)?.ok_or("acme's file")?;
     assert_eq!(file.revision, edited);
     assert_eq!(file.document["brief"], "Count every tick.");
     assert_eq!(file.document["inputs"]["label"], "acme");
     // An edit of the file as it was before that one is refused.
-    let stale = loops.edit(&acme, &read.revision, Some("Count nothing."), None, None);
+    let stale = loops.edit(
+        &acme,
+        &read.revision,
+        runx_loops::Edit {
+            brief: Some("Count nothing."),
+            ..Default::default()
+        },
+    );
     assert_eq!(
         stale
             .err()
@@ -1873,6 +1887,27 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         Some("/revision")
     );
     loops.start(&acme, &kam(), at("2026-11-17T00:00:00Z")?)?;
+    let funded = loops.edit(
+        &acme,
+        &file.revision,
+        runx_loops::Edit {
+            authority: Some("fixture"),
+            per_day_usd: Some(2.50),
+            ..Default::default()
+        },
+    )?;
+    let now = at("2026-11-17T00:00:01Z")?;
+    loops.pass(&acme, now)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.pending.as_deref(), Some(funded.as_str()));
+    let active = loops.file(&acme, &state)?.ok_or("active file")?;
+    assert!(active.authority.is_none());
+    assert_eq!(active.policy.spend.per_day_micro_usd(), 0);
+    assert!(loops.start(&acme, &runx_contracts::Actor::run("test"), now).is_err());
+    let state = loops.start(&acme, &kam(), now)?;
+    let active = loops.file(&acme, &state)?.ok_or("funded file")?;
+    assert_eq!(active.authority.as_deref(), Some("fixture"));
+    assert_eq!(active.policy.spend.per_day_micro_usd(), 2_500_000);
     loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
     assert!(!root.join("loops/acme.yaml").exists());
     // Its record stays, stopped, and it leaves the listing; its name is free

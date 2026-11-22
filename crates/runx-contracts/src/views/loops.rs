@@ -310,6 +310,9 @@ pub struct LoopFileView {
     /// The saved authority its runs act under, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
+    /// The active daily spending limit in USD, including zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_day_usd: Option<f64>,
     /// The person's memory its runs read, each level by name: `personal`,
     /// `workspace`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -341,6 +344,10 @@ pub struct WrittenLoopFile {
     pub calls: Option<crate::loops::CallsText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_day_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: JsonObject,
     /// What wakes it, each as the file writes it.

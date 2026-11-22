@@ -1956,6 +1956,8 @@ export type LoopFileViewContract = {
   };
   /** What its runs keep in memory: `said`, the person's words, only as they confirm them; `observed`, what a run found, in the workspace's. */
   readonly keeps_memory?: readonly string[];
+  /** The active daily spending limit in USD, including zero. */
+  readonly per_day_usd?: number;
   /** The person's memory its runs read, each level by name: `personal`, `workspace`. */
   readonly reads_memory?: readonly string[];
   readonly wakes_on?: readonly TriggerContract[];
@@ -4259,6 +4261,8 @@ export type SealReasonContract = "preflight_refused" | "input_contract_invalid" 
 
 /** A workspace runx serves: its id, and the name of its directory, which a person knows it by. */
 export type ServedWorkspaceContract = {
+  /** Saved authority names this workspace can use. */
+  readonly available_authorities?: readonly string[];
   readonly id: string;
   readonly name: string;
   /** Operator-confirmed facts setup may suggest for this workspace. */
@@ -5701,6 +5705,7 @@ export type WorkStateContract = "satisfied" | "follow_up" | "held";
 
 /** A loop's file as written now: what a person edits, in its own words. */
 export type WrittenLoopFileContract = {
+  readonly authority?: string;
   readonly brief?: string;
   /** <skill>#<method>, such as runx/reflect#reflect or ./skills/tidy#count. */
   readonly calls?: string;
@@ -5732,6 +5737,7 @@ export type WrittenLoopFileContract = {
     /** The webhook's name: lowercase letters, digits and hyphens. */
     readonly webhook: string;
   })[];
+  readonly per_day_usd?: number;
   /** The digest of its bytes: an edit names it, and is refused once the file has changed. */
   readonly revision: string;
 };
