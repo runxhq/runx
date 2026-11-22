@@ -1199,9 +1199,11 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
         "minimum_runx: 0.12.0\nmethods:\n  read:\n    inputs:\n      question: {type: string}\n    steps:\n      - id: read\n        agent: read\n        context: {inherit: true}\n        inputs: $input\n        outputs:\n          status: {type: string}\n",
     )?;
     let invalid = [
+        // Text that holds no number: a number its server passed on as text
+        // is read as that number, by the tool's schema.
         (
             "turn_read",
-            json!({"locator": "current:0", "offset": "32000"}),
+            json!({"locator": "current:0", "offset": "the second page"}),
         ),
         ("turn_read", json!({"locator": "current:0", "offset": null})),
         ("turn_read", json!({"locator": "current:0", "offset": -1})),

@@ -231,12 +231,13 @@ impl<T> ChatCompletionsCaller<T> {
 }
 
 /// Read each top-level argument of `input` that came as text where
-/// `schema` takes a list or an object, and never text, as the JSON that text
-/// holds, when it holds exactly that: a chat-completions server can carry an
-/// argument as its text, as some models' tool-call formats state each one,
-/// and a server that doesn't convert it by the tool's schema passes the text
-/// on. Text where the schema could take text, or that holds anything else,
-/// stays as it came. Returns the arguments read, by name.
+/// `schema` takes a list, an object, a number or a boolean, and never text,
+/// as the JSON that text holds, when it holds exactly that: a
+/// chat-completions server can carry an argument as its text, as some
+/// models' tool-call formats state each one, and a server that doesn't
+/// convert it by the tool's schema passes the text on, `"20"` for 20 and
+/// `"false"` for false. Text where the schema could take text, or that holds
+/// anything else, stays as it came. Returns the arguments read, by name.
 fn read_typed_arguments(schema: &WireValue, input: &mut WireValue) -> Vec<String> {
     let (Some(properties), Some(arguments)) = (
         schema.get("properties").and_then(WireValue::as_object),
@@ -258,6 +259,12 @@ fn read_typed_arguments(schema: &WireValue, input: &mut WireValue) -> Vec<String
         let parsed = match serde_json::from_str::<WireValue>(text) {
             Ok(parsed @ WireValue::Array(_)) if kinds.contains("array") => parsed,
             Ok(parsed @ WireValue::Object(_)) if kinds.contains("object") => parsed,
+            Ok(parsed @ WireValue::Number(_))
+                if kinds.contains("integer") || kinds.contains("number") =>
+            {
+                parsed
+            }
+            Ok(parsed @ WireValue::Bool(_)) if kinds.contains("boolean") => parsed,
             _ => continue,
         };
         *value = parsed;
@@ -459,10 +466,10 @@ mod tests {
     }
 
     /// A server that passes an argument on as its text, where the tool takes
-    /// a list or an object, has it read as the JSON the text holds, and the
-    /// reply says which it read. Text where the tool could take text, text
-    /// that holds something else, and a value inside an argument stay as
-    /// they came.
+    /// a list, an object, a number or a boolean, has it read as the JSON the
+    /// text holds, and the reply says which it read. Text where the tool
+    /// could take text, text that holds something else, and a value inside
+    /// an argument stay as they came.
     #[test]
     fn an_argument_sent_as_text_is_read_by_its_schema_and_said()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -477,6 +484,10 @@ mod tests {
                 "note": {"type": ["string", "array"]},
                 "rows": {"type": "array"},
                 "when": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                "limit": {"type": "integer"},
+                "events": {"type": "boolean"},
+                "run_id": {"type": "string"},
+                "count": {"type": "integer"},
             },
         });
         let tools = AgentToolNameMap::new(vec![AgentToolDefinition {
@@ -490,6 +501,11 @@ mod tests {
             "note": "[\"text it may be\"]",
             "rows": "{\"an\": \"object, not a list\"}",
             "when": "{\"at\": \"noon\"}",
+            // As walk 1's model sent run.list and run.read theirs.
+            "limit": "20",
+            "events": "false",
+            "run_id": "20",
+            "count": "twenty",
         });
         let body = json!({
             "choices": [{"finish_reason": "tool_calls", "message": {
@@ -521,9 +537,22 @@ mod tests {
         );
         assert_eq!(input["note"], json!("[\"text it may be\"]"));
         assert_eq!(input["rows"], json!("{\"an\": \"object, not a list\"}"));
+        // A number and a boolean are read by their schema; text the tool
+        // takes as text, and text that holds no number, stay text.
+        assert_eq!(input["limit"], json!(20));
+        assert_eq!(input["events"], json!(false));
+        assert_eq!(input["run_id"], json!("20"));
+        assert_eq!(input["count"], json!("twenty"));
+        let mut read = reply.read_from_text.clone();
+        read.sort();
         assert_eq!(
-            reply.read_from_text,
-            ["turn_complete.test_matrix", "turn_complete.when"]
+            read,
+            [
+                "turn_complete.events",
+                "turn_complete.limit",
+                "turn_complete.test_matrix",
+                "turn_complete.when"
+            ]
         );
         Ok(())
     }
