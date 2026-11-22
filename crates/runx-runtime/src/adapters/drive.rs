@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use runx_contracts::{
-    AgentContextEnvelope, CallTarget, JsonObject, JsonValue, LoadedPackage, TURN_READ_PAGE_CHARS,
-    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnLoad,
-    TurnLocator, TurnOutput, validate_output_schema_value,
+    AgentContextEnvelope, CallTarget, JsonObject, JsonValue, LoadedPackage,
+    ProviderOperationPacket, TURN_READ_PAGE_CHARS, TurnCallOutcome, TurnCallResult, TurnCallView,
+    TurnCallViewOutcome, TurnContextLine, TurnLoad, TurnLocator, TurnOutput,
+    validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -532,6 +533,7 @@ impl ToolExecutor for TurnCalls<'_> {
         self.present(&view);
         self.refresh()?;
         let guidance = project_load(&result, &mut view, &mut self.given)?;
+        project_operation(&mut view);
         let mut content = json_text(&view)?;
         if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
             let preview = call_line(&view).map_err(|error| {
@@ -584,6 +586,27 @@ fn project_load(
     viewed.remove("manual");
     viewed.remove("tools");
     Ok(guidance)
+}
+
+/// A completed operation call in the driven transcript, as its model reads
+/// it: each packet its output holds, as the packet's own view gives it,
+/// without what's runx's own. The call's exact result, which a turn still
+/// forwards whole, isn't touched; an output that isn't the packet runx
+/// writes is left as it is.
+fn project_operation(view: &mut TurnCallView) {
+    let (CallTarget::Operation { .. }, TurnCallViewOutcome::Completed { output, .. }) =
+        (&view.target, &mut view.outcome)
+    else {
+        return;
+    };
+    for value in output.values_mut() {
+        let Ok(packet) = value.clone().deserialize_into::<ProviderOperationPacket>() else {
+            continue;
+        };
+        if let Ok(read) = JsonValue::from_serialize(&packet.viewed()) {
+            *value = read;
+        }
+    }
 }
 
 fn forward_schema(forwardable: &[String]) -> Result<JsonValue, RuntimeError> {
@@ -784,6 +807,7 @@ fn build_prompt(
         let mut view = TurnCallView::from(*call);
         let manual = project_load(call, &mut view, given)
             .map_err(|error| DriveError::sanitized(format!("a load could not be read: {error}")))?;
+        project_operation(&mut view);
         if let Some(manual) = manual {
             manuals.push_str("\n\n");
             manuals.push_str(&manual);
@@ -1252,6 +1276,105 @@ mod tests {
         assert!(!later.contains("Write each note"), "{later}");
         assert!(!later.contains("sha256:"), "{later}");
         assert!(!prompt.contains("sha256:"), "{prompt}");
+        Ok(())
+    }
+
+    /// An operation's result reaches its model without what's runx's own, no
+    /// digest and no readback address, and with everything the provider
+    /// returned. The call's exact result is untouched, so a turn still
+    /// forwards the whole packet as its answer. An output that isn't runx's
+    /// packet, and a tool's result, are left as they are.
+    #[test]
+    fn an_operations_result_is_read_without_runxs_envelope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let packet = serde_json::json!({
+            "schema": "runx.provider.operation.v1",
+            "status": "success",
+            "provider": "runx",
+            "operation": "view.read",
+            "target": "runx://loops/ws/reflect",
+            "result": {"said": "read runx://loops/ws/reflect", "views": [{"state": "running"}]},
+            "transport": "local_http",
+            "readback_uri": "runx:control-readback:sha256:ff09",
+            "access": "read",
+            "principal_uri": "runx:public",
+            "finality": "confirmed",
+            "plan_digest": "sha256:0a40",
+            "result_digest": "sha256:7f22",
+            "operation_digest": "sha256:c8bf",
+            "implementation_digest": "sha256:2ba4",
+            "cost": {"payer": "provider_account", "quoted_usd_micro": 0, "settled_usd_micro": 0},
+        });
+        let called = |target: CallTarget,
+                      output: serde_json::Value|
+         -> Result<_, Box<dyn std::error::Error>> {
+            let JsonValue::Object(output) = serde_json::from_value(output)? else {
+                return Err("an output is an object".into());
+            };
+            Ok(TurnCallResult {
+                index: 0,
+                target,
+                input_digest: non_empty("sha256:input"),
+                call_id: None,
+                outcome: TurnCallOutcome::Completed {
+                    output,
+                    receipt_id: non_empty("rx_call"),
+                    artifacts: BTreeMap::new(),
+                },
+            })
+        };
+        let operation = || CallTarget::Operation {
+            requirement: non_empty("runx"),
+            operation: non_empty("view.read"),
+        };
+        let result = called(
+            operation(),
+            serde_json::json!({"provider_operation": packet}),
+        )?;
+        let exact = TurnCallView::from(&result);
+        let mut read = exact.clone();
+        project_operation(&mut read);
+        assert_eq!(
+            serde_json::to_value(&read)?["outcome"]["output"]["provider_operation"],
+            serde_json::json!({
+                "status": "success",
+                "finality": "confirmed",
+                "target": "runx://loops/ws/reflect",
+                "result": {"said": "read runx://loops/ws/reflect", "views": [{"state": "running"}]},
+            })
+        );
+        // What a turn forwards is the call's exact result, the packet whole.
+        assert_eq!(
+            serde_json::to_value(&exact)?["outcome"]["output"]["provider_operation"],
+            packet
+        );
+        // A cost that charged is read; another's output and a tool's result
+        // are left alone.
+        let mut charged = packet.clone();
+        charged["cost"]["settled_usd_micro"] = serde_json::json!(5000);
+        let mut paid = TurnCallView::from(&called(
+            operation(),
+            serde_json::json!({"provider_operation": charged, "other": {"schema": "acme.v1"}}),
+        )?);
+        project_operation(&mut paid);
+        let paid = serde_json::to_value(&paid)?;
+        assert_eq!(
+            paid["outcome"]["output"]["provider_operation"]["cost"]["settled_usd_micro"],
+            5000
+        );
+        assert_eq!(
+            paid["outcome"]["output"]["other"],
+            serde_json::json!({"schema": "acme.v1"})
+        );
+        let tool = called(
+            CallTarget::Tool {
+                tool: non_empty("data.digest"),
+            },
+            serde_json::json!({"provider_operation": packet}),
+        )?;
+        let mut untouched = TurnCallView::from(&tool);
+        project_operation(&mut untouched);
+        assert_eq!(untouched, TurnCallView::from(&tool));
         Ok(())
     }
 
