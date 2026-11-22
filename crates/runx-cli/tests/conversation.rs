@@ -606,6 +606,164 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
 }
 
 #[test]
+fn a_conversation_gives_only_its_commands_with_their_own_arguments() -> TestResult {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, tool_call};
+    use serde_json::json;
+
+    let root = temp_root("runx-conversation-arguments");
+    fs::create_dir_all(&root)?;
+    write_workspace(&root)?;
+    ok(&runx(&root, &["start", "tidy"])?)?;
+    let person = runx_contracts::Actor::person_at_terminal("fixture".into());
+    let conversation = runx_loops::LoopName::new("runx")?;
+    let tidy = runx_loops::LoopName::new("tidy")?;
+    let mut round = 0;
+    let model = ScriptedModel::serve(move |request| {
+        let result = if round == 1 {
+            tool_call(
+                "confirm",
+                "ask_human",
+                &json!({"reason": "Continue the fixture run?"}),
+            )
+        } else if round < 3 {
+            let tool = request["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|tool| {
+                    tool["function"]["description"]
+                        .as_str()
+                        .is_some_and(|description| description.starts_with("runx/loop.run:"))
+                });
+            tool_call(
+                &format!("run-{round}"),
+                tool.and_then(|tool| tool["function"]["name"].as_str())
+                    .unwrap_or("absent"),
+                &json!({"loop": "tidy", "method": "count", "inputs": {}}),
+            )
+        } else {
+            complete("reply", &json!({"reply": "I ran tidy."}))
+        };
+        round += 1;
+        result
+    })?;
+    let mut settings = env(&root);
+    settings.insert("RUNX_AGENT_MODEL".to_owned(), "fixture".to_owned());
+    settings.insert(
+        "RUNX_AGENT_ENDPOINT_URL".to_owned(),
+        model.endpoint().to_owned(),
+    );
+    let driver = runx_cli::runtime::local_orchestrator(&settings)?;
+    let loops =
+        runx_loops::Loops::open(settings.clone(), &root, driver)?.conversing(conversation.clone());
+    loops.message(&tidy, &person, "Run tidy twice.")?;
+    fs::write(
+        root.join("loops/runx.yaml"),
+        "calls: runx/agent#converse\nbrief: Answer the person.\ncommands: {give: [view.read, loop.run]}\n",
+    )?;
+    let passed = loops.pass(&conversation, runx_loops::now())?;
+    let run = passed.woke.as_deref().ok_or("the conversation run")?;
+    let paths = runx_runtime::RunxPaths::resolve(&settings, &root);
+    let key = |index| -> TestResult<String> {
+        let (read, _) =
+            runx_runtime::run_record::read_call(&settings, &root, run, "converse", index, 0)?;
+        let runx_contracts::RunCallOutcome::Completed {
+            output, outputs, ..
+        } = read.call.outcome
+        else {
+            return Err("the recorded command did not complete".into());
+        };
+        let packet = if let Some(packet) = output.get("provider_operation") {
+            packet.clone()
+        } else {
+            let artifact = outputs
+                .iter()
+                .find(|field| field.output.as_str() == "provider_operation")
+                .ok_or("the provider result")?;
+            runx_runtime::read_json_artifact(&paths.artifacts(), &artifact.artifact)?
+        };
+        let packet: runx_contracts::ProviderOperationPacket = packet.deserialize_into()?;
+        Ok(packet.idempotency_key.ok_or("the native request key")?)
+    };
+    let first_key = key(0)?;
+    let read = runx_runtime::run_record::read_run(&settings, &root, run, None)?;
+    let read = serde_json::to_value(read)?;
+    let address = read["waiting"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["request"]["kind"] == "approval")
+                .and_then(|item| item["address"].as_str())
+        })
+        .ok_or("the unanswered fixture question")?;
+    let answers = crate::support::bind_resume(
+        &read,
+        json!({
+            "approvals": {(address): true}
+        }),
+    )?;
+    let answer_file = root.join("fixture-answer.json");
+    fs::write(&answer_file, serde_json::to_vec(&answers)?)?;
+    let mut resume = unsigned_runx_command_at(&root);
+    resume
+        .envs(&settings)
+        .args(["resume", run])
+        .arg(&answer_file)
+        .arg("--drive");
+    ok(&resume.output()?)?;
+    assert_eq!(key(0)?, first_key);
+    assert_ne!(key(2)?, first_key);
+    let requests = model.finish()?;
+    assert_eq!(requests.len(), 4);
+    let offered = requests[0]["tools"].as_array().ok_or("first tool menu")?;
+    assert!(offered.iter().all(|tool| {
+        !tool["function"]["description"]
+            .as_str()
+            .is_some_and(|description| description.starts_with("runx/loop.edit:"))
+    }));
+    let spec = offered
+        .iter()
+        .find(|tool| {
+            tool["function"]["description"]
+                .as_str()
+                .is_some_and(|description| description.starts_with("runx/loop.run:"))
+        })
+        .ok_or("a granted loop.run")?;
+    let properties = spec["function"]["parameters"]["properties"]
+        .as_object()
+        .ok_or("command arguments")?;
+    assert!(properties.contains_key("loop") && properties.contains_key("method"));
+    assert!(!properties.contains_key("input") && !properties.contains_key("act"));
+    assert!(!properties.contains_key("idempotency_key"));
+    let replies = requests[3]["messages"]
+        .as_array()
+        .ok_or("model transcript")?;
+    let command_results = replies
+        .iter()
+        .filter_map(|message| {
+            (message["role"] == "tool")
+                .then(|| message["content"].as_str())
+                .flatten()
+        })
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let command_results = command_results
+        .iter()
+        .filter(|result| result["target"]["operation"] == "loop.run")
+        .collect::<Vec<_>>();
+    assert_eq!(command_results.len(), 2, "{command_results:?}");
+    assert!(
+        command_results
+            .iter()
+            .all(|result| result["outcome"]["status"] == "completed"),
+        "{command_results:?}"
+    );
+    assert!(loops.state(&tidy)?.people.contains_key("count"));
+    Ok(())
+}
+
+#[test]
 fn running_out_of_rounds_gives_each_reader_its_next_step() -> TestResult {
     use runx_runtime::scripted_model::{ScriptedModel, complete};
     use serde_json::json;

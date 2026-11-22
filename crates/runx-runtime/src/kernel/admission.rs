@@ -2564,6 +2564,87 @@ fn tolerance(evaluation: &Evaluation<'_>, operation: &ConnectorOperation) -> Res
     Ok(())
 }
 
+/// Whether a fixed provider choice is within the run's stated authority.
+/// Call admission still resolves capability evidence and the concrete target.
+pub(crate) fn authority_offers_operation(
+    options: &crate::RuntimeOptions,
+    connector: &LoadedConnector,
+    operation: &str,
+    spec: &ConnectorOperation,
+    effects: Option<runx_contracts::Effects>,
+) -> bool {
+    let Some(authority) = options.run_authority.as_ref() else {
+        return true;
+    };
+    if (effects == Some(runx_contracts::Effects::None)
+        || authority.effects == runx_contracts::Effects::None)
+        && spec.access() == runx_contracts::connector::OperationAccess::Mutate
+    {
+        return false;
+    }
+    let requested = operation_bounds(
+        &format!("{}/{operation}", connector.name),
+        spec,
+        &options.chain,
+    );
+    if authority.packages.as_ref().is_some_and(|packages| {
+        let package_bounds = AuthorityBounds {
+            packages: packages.clone(),
+            ..requested.clone()
+        };
+        !ConnectorBoundsComparator::covers_operation(&requested, &package_bounds)
+    }) {
+        return false;
+    }
+    let stated = authority
+        .delegations
+        .iter()
+        .filter(|delegation| delegation.connector == connector.name);
+    let instance_ref = (!authority.grants.contains_key(&connector.name)
+        && stated.clone().next().is_some())
+    .then(|| Instances::new(options.run.store().clone()).resolve(connector, &options.env))
+    .and_then(Result::ok)
+    .as_ref()
+    .map(capability::instance_reference);
+    let applicable = stated.filter(|delegation| {
+        instance_ref.as_ref().is_none_or(|instance| {
+            delegation
+                .resource_ref
+                .as_ref()
+                .is_some_and(|bound| same_address(bound, instance))
+        })
+    });
+    let mut has_delegation = false;
+    for delegation in applicable {
+        has_delegation = true;
+        if delegation.terms.iter().any(|term| {
+            term.verbs.contains(&spec.verb.authority_verb())
+                && ConnectorBoundsComparator::covers_operation(&requested, &term.bounds)
+        }) {
+            return true;
+        }
+    }
+    !has_delegation && !is_private(connector)
+}
+
+fn operation_bounds(
+    operation: &str,
+    spec: &ConnectorOperation,
+    chain: &[crate::identity::ChainLink],
+) -> AuthorityBounds {
+    AuthorityBounds {
+        operations: vec![NonEmptyString::from(operation)],
+        scopes: spec.scopes.iter().cloned().collect(),
+        packages: chain
+            .iter()
+            .map(|link| link.package.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        ..AuthorityBounds::default()
+    }
+}
+
 /// The intent as the narrowest term: one verb, one operation, its scopes and
 /// the exact target. Use caps are admitted only after custody can reserve them.
 fn term_request(
@@ -2577,22 +2658,14 @@ fn term_request(
 ) -> AttenuationRequest {
     // The chain sits in the term's bounds and the receipt, never in the
     // intent, so the same act through two wrappers is one act (D31).
-    let packages = chain
-        .iter()
-        .map(|link| link.package.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
     AttenuationRequest {
         principal_ref: actor_ref,
         resource_ref: capability::instance_reference(instance),
         verbs: vec![spec.verb.authority_verb()],
         bounds: AuthorityBounds {
-            operations: vec![NonEmptyString::from(operation)],
-            scopes: spec.scopes.iter().cloned().collect(),
             targets: vec![NonEmptyString::from(target)],
             uses,
-            packages,
+            ..operation_bounds(operation, spec, chain)
         },
         expires_at: None,
     }

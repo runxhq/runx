@@ -128,6 +128,13 @@ pub struct ConnectorBoundsComparator;
 
 impl ConnectorBoundsComparator {
     pub const ALGORITHM: &'static str = "runx.connector-bounds-subset.v1";
+
+    /// Compare the bounds known before the caller has chosen a target.
+    pub fn covers_operation(child: &AuthorityBounds, parent: &AuthorityBounds) -> bool {
+        uncovered(child, parent)
+            .iter()
+            .all(|bound| matches!(bound.bound, "targets" | "uses"))
+    }
 }
 
 impl FamilySubsetComparator for ConnectorBoundsComparator {

@@ -451,6 +451,11 @@ fn unchanged(
                     },
                     CallOutcome::Completed(ran),
                 ) => {
+                    // The workspace's own control reads are live views:
+                    // no transport pin can prove they still read the same.
+                    if requirement.as_str() == runx_parser::CONTROL_CONNECTOR {
+                        return Ok(false);
+                    }
                     let declared = connectors
                         .and_then(|connectors| connectors.get(requirement.as_str()))
                         .cloned();
@@ -790,6 +795,12 @@ pub(crate) fn reads(
                     requirement,
                     operation,
                 } => {
+                    if requirement.as_str() == runx_parser::CONTROL_CONNECTOR {
+                        return Err(crate::RuntimeError::step_failed(
+                            call_step_id(&run.step_id, call.index),
+                            "a live workspace view cannot be reused".to_owned(),
+                        ));
+                    }
                     let declared = connectors
                         .and_then(|connectors| connectors.get(requirement.as_str()))
                         .cloned();

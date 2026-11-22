@@ -96,7 +96,9 @@ where
     };
     let bound = match &load.target {
         LoadTarget::Skill { skill, method } => bind_skill(skill, method.as_deref(), &paths, env),
-        LoadTarget::Connector { name } => bind_connector(name, &paths, env),
+        LoadTarget::Connector { name } => {
+            bind_connector(name, &paths, &runtime.options, step.effects)
+        }
     }
     .map_err(refused)?;
     if let Some(reason) = revision_refusal(&bound, &load.held) {
@@ -489,8 +491,10 @@ pub fn state_trust(
 fn bind_connector(
     name: &str,
     paths: &RunxPaths,
-    env: &BTreeMap<String, String>,
+    options: &crate::RuntimeOptions,
+    effects: Option<runx_contracts::Effects>,
 ) -> Result<Bound, String> {
+    let env = &options.env;
     let scope =
         || ConnectorScope::in_project(paths.workspace(), paths).map_err(|error| error.to_string());
     let connector = match scope()?.named(name) {
@@ -534,6 +538,15 @@ fn bind_connector(
         .manifest
         .operations
         .iter()
+        .filter(|(operation, declaration)| {
+            crate::kernel::admission::authority_offers_operation(
+                options,
+                &connector,
+                operation.as_str(),
+                declaration,
+                effects,
+            )
+        })
         .map(|(operation, declaration)| {
             super::super::turn::operation_descriptor(
                 &runx_contracts::AllowedOperation {

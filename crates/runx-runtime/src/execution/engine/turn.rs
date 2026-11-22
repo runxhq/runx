@@ -11,7 +11,9 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use runx_contracts::connector::{ConnectorBinding, OperationName};
+use runx_contracts::connector::{
+    ConnectorBinding, ConnectorOperation, Implementation, OperationName,
+};
 use runx_contracts::javascript_worker::{ScriptContext, ScriptInputReference};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
@@ -2936,21 +2938,45 @@ where
                 requirement,
                 operation,
             } => {
-                // A turn's call takes the fields its tool offered, and a field
-                // it gave in the wrong place is refused saying where it goes.
+                let declared = self
+                    .declared(requirement.as_str())
+                    .map_err(|error| error.to_string())?;
+                let control = if self.turn.is_some()
+                    && requirement.as_str() == runx_parser::CONTROL_CONNECTOR
+                    && let Some(fixed) = declared.as_ref().filter(|fixed| fixed.choose.is_none())
+                {
+                    self.connector_scope()
+                        .map_err(|error| error.to_string())?
+                        .requirement(requirement.as_str(), fixed)
+                        .ok()
+                        .and_then(|connector| {
+                            connector
+                                .operation(operation.as_str())
+                                .and_then(|(_, spec, _)| {
+                                    is_control(requirement.as_str(), spec)
+                                        .then(|| spec.requires_request_key())
+                                })
+                        })
+                } else {
+                    None
+                };
                 if self.turn.is_some()
+                    && (self.maker == Maker::Agent || control.is_none())
                     && let Some(tool) = self
                         .offered_operation(target)
                         .map_err(|error| error.to_string())?
                 {
                     offered_fields(&tool.input_schema, input)?;
                 }
+                let control_input = control
+                    .filter(|_| self.maker == Maker::Agent)
+                    .map(|keyed| self.control_input(operation.as_str(), index, input, keyed))
+                    .transpose()?;
                 let (mut target, arguments) = operation_call_step(
                     requirement.as_str(),
                     operation.as_str(),
-                    input,
-                    self.declared(requirement.as_str())
-                        .map_err(|error| error.to_string())?,
+                    control_input.as_ref().unwrap_or(input),
+                    declared,
                     self.loaded_binding(requirement.as_str())
                         .map_err(|error| error.to_string())?,
                 )?;
@@ -3326,6 +3352,65 @@ where
         }
     }
 
+    fn control_input(
+        &self,
+        operation: &str,
+        index: u32,
+        input: &JsonObject,
+        keyed: bool,
+    ) -> Result<JsonObject, String> {
+        let options = &self.scope.runtime.options;
+        let mut args = JsonObject::from([("input".to_owned(), JsonValue::Object(input.clone()))]);
+        if keyed {
+            let place = serde_json::to_vec(&(
+                options.run.run_id(),
+                self.scope.step_id,
+                self.scope.attempt,
+                index,
+            ))
+            .map_err(|error| error.to_string())?;
+            args.insert(
+                "idempotency_key".to_owned(),
+                JsonValue::String(runx_contracts::sha256_prefixed(&place)),
+            );
+        }
+        let message = options.current_context.iter().rev().find_map(|entry| {
+            if entry.r#type.as_str() != "runx.loop.message"
+                || entry.labels.purpose != runx_contracts::ContextPurpose::Mandate
+                || entry.labels.trust != runx_contracts::ContextTrust::PersonConfirmed
+            {
+                return None;
+            }
+            let JsonValue::Array(messages) = entry.data.get("messages")? else {
+                return None;
+            };
+            let text = messages.last()?.as_object()?.get("text")?.as_str()?;
+            let printable = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect::<String>();
+            let mut end = printable.len().min(runx_contracts::CALL_ACT_TEXT_MAX);
+            while !printable.is_char_boundary(end) {
+                end -= 1;
+            }
+            NonEmptyString::new(printable[..end].to_owned()).map(|purpose| CallAct {
+                purpose,
+                ..command_act(operation)
+            })
+        });
+        let act = message
+            .or(options.run.act().map_err(|error| error.to_string())?)
+            .unwrap_or_else(|| command_act(operation));
+        args.insert(
+            "act".to_owned(),
+            JsonValue::from_serialize(&act).map_err(|error| error.to_string())?,
+        );
+        Ok(args)
+    }
+
     /// The tool this turn offers for operation `target`: its step's, else
     /// one a load of the turn bound. None when it offers none, which
     /// admission refuses with its own reason.
@@ -3341,9 +3426,7 @@ where
             allowed.requirement.as_str() == requirement.as_str()
                 && allowed.operation.as_str() == operation.as_str()
         }) {
-            return self
-                .operation_tool(&self.connector_scope()?, allowed)
-                .map(Some);
+            return self.operation_tool(&self.connector_scope()?, allowed);
         }
         Ok(self
             .loads()?
@@ -3358,7 +3441,7 @@ where
         &self,
         scope: &crate::kernel::connectors::ConnectorScope,
         allowed: &AllowedOperation,
-    ) -> Result<TurnTool, RuntimeError> {
+    ) -> Result<Option<TurnTool>, RuntimeError> {
         let describing =
             |message: String| RuntimeError::effect_state("describing an operation", message);
         let declared = self
@@ -3397,9 +3480,24 @@ where
                 .ok_or_else(|| {
                     describing(format!("{id} has no operation {}", allowed.operation))
                 })?;
-            described.push((id.clone(), operation));
+            if crate::kernel::admission::authority_offers_operation(
+                &self.scope.runtime.options,
+                &connector,
+                allowed.operation.as_str(),
+                &operation,
+                self.scope.effects,
+            ) {
+                described.push((id.clone(), operation));
+            }
         }
-        operation_descriptor(allowed, declared, &connectors, &described)
+        if described.is_empty() {
+            return Ok(None);
+        }
+        let offered = described
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        operation_descriptor(allowed, declared, &offered, &described).map(Some)
     }
 
     /// A listed child skill's tool, named for the skill.
@@ -3848,7 +3946,9 @@ where
         if !allowance.operations.is_empty() {
             let connectors = self.ledger.connector_scope()?;
             for allowed in &allowance.operations {
-                tools.push(self.ledger.operation_tool(&connectors, allowed)?);
+                if let Some(tool) = self.ledger.operation_tool(&connectors, allowed)? {
+                    tools.push(tool);
+                }
             }
         }
         for skill in allowance.named_skills() {
@@ -4138,6 +4238,22 @@ fn offered_fields(schema: &JsonObject, input: &JsonObject) -> Result<(), String>
     })
 }
 
+fn is_control(connector: &str, spec: &ConnectorOperation) -> bool {
+    connector == runx_parser::CONTROL_CONNECTOR
+        && matches!(spec.implementation, Some(Implementation::Control(_)))
+}
+
+fn command_act(operation: &str) -> CallAct {
+    CallAct {
+        form: runx_contracts::ActForm::default(),
+        purpose: NonEmptyString::from(format!("Run the workspace command {operation}")),
+        reason: None,
+        target: None,
+        decision: None,
+        previous: None,
+    }
+}
+
 /// An operation's tool: the call fields the turn accepts, with the
 /// operation's own input schema when one connector serves it. `described`
 /// holds each connector the call may choose, with its declaration of the
@@ -4150,6 +4266,22 @@ pub(super) fn operation_descriptor(
 ) -> Result<TurnTool, RuntimeError> {
     let describing =
         |message: String| RuntimeError::effect_state("describing an operation", message);
+    if let [(id, spec)] = described
+        && declared.choose.is_none()
+        && is_control(id, spec)
+    {
+        return Ok(offered(
+            &format!("{}__{}", allowed.requirement, allowed.operation),
+            format!("{id}/{}: {}", allowed.operation, spec.description),
+            spec.input_schema
+                .clone()
+                .unwrap_or_else(|| object_schema([], &[])),
+            CallTarget::Operation {
+                requirement: allowed.requirement.clone(),
+                operation: allowed.operation.clone(),
+            },
+        ));
+    }
     let needs_key = described.iter().any(|(_, op)| op.requires_request_key());
     let amount = described
         .iter()
