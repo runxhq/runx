@@ -317,10 +317,13 @@ impl LoopState {
                 }
                 self.people.retain(|_, person| person.run != *run);
                 if let Some(live) = self.live.take_if(|live| live.run == *run) {
+                    // The loop moves past what its settlement says it moved
+                    // past: an ending that moves, or a failure the person's no
+                    // came before, which its retry would only ask again.
+                    if let Some(through) = through {
+                        self.position = self.position.max(*through);
+                    }
                     if ending.moves() {
-                        if let Some(through) = through {
-                            self.position = self.position.max(*through);
-                        }
                         self.failures = 0;
                         self.outages = 0;
                         self.retry_at = None;
@@ -385,9 +388,10 @@ impl LoopState {
                     Proposal::Notice { text, action } => {
                         self.notice(id, run, text, action.clone(), at);
                     }
-                    // A reply is something its run told the person, as a
-                    // notice is, in answer to what they said.
-                    Proposal::Reply { text } => self.notice(id, run, text, None, at),
+                    // A reply is the conversation's answer, in its thread
+                    // with what it answered: no notice, which would say it
+                    // twice.
+                    Proposal::Reply { .. } => {}
                     Proposal::Done { .. } => {}
                     Proposal::Change { .. } | Proposal::NewLoop { .. } => {
                         self.proposals.insert(

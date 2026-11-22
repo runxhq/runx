@@ -99,6 +99,16 @@ impl Host for AnsweringHost<'_> {
                 reason: format!("{request_id} is not the request the run waited on"),
             });
         }
+        // A request already answered in this pass has that answer, which is
+        // neither asked for again nor consumed twice.
+        if let Some(answer) = self.answers.iter().find(|answer| {
+            answer.request_id == request_id && answer.request_digest == request_digest
+        }) {
+            return Ok(Some(runx_contracts::ResolutionResponse {
+                by: answer.by.clone(),
+                payload: answer.value.clone(),
+            }));
+        }
         // The approval gate the answer decides, when it's an approval.
         let gate = match &request {
             runx_contracts::ResolutionRequest::Approval { gate, .. } => gate.gate_type.clone(),

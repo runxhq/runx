@@ -96,13 +96,44 @@ impl CapabilityInput for FileApplyBundleInput {
     }
 }
 
-impl CapabilityOutput for FileRead {}
+impl CapabilityOutput for FileRead {
+    fn line(&self) -> Option<String> {
+        let (path, start, total) = (&self.path, self.start_line.get(), self.total_lines);
+        let read = u64::try_from(self.contents.lines().count()).unwrap_or(u64::MAX);
+        Some(match (start, read) {
+            (_, 0) if total == 0 => format!("read {path}, empty"),
+            (1, read) if read >= total => format!("read {path}, {total} lines"),
+            (start, read) => format!(
+                "read {path}, lines {start}–{} of {total}",
+                start.saturating_add(read).saturating_sub(1).max(start)
+            ),
+        })
+    }
+}
 impl CapabilityOutput for FileReadBundle {}
 impl CapabilityOutput for FileWrite {}
 impl CapabilityOutput for FileEdit {}
 impl CapabilityOutput for FileApplyBundle {}
-impl CapabilityOutput for FileList {}
-impl CapabilityOutput for FileSearch {}
+impl CapabilityOutput for FileList {
+    fn line(&self) -> Option<String> {
+        let more = if self.truncated { ", and more" } else { "" };
+        Some(format!(
+            "{} entries in {}{more}",
+            self.entries.len(),
+            self.path
+        ))
+    }
+}
+impl CapabilityOutput for FileSearch {
+    fn line(&self) -> Option<String> {
+        let more = if self.truncated { ", and more" } else { "" };
+        Some(format!(
+            "{} matches in {} files{more}",
+            self.matches.len(),
+            self.files_searched
+        ))
+    }
+}
 
 use runx_contracts::TextEdit;
 

@@ -130,8 +130,10 @@ pub fn today_part(
                 queued: loops.inbox_version(&name)?.saturating_sub(state.position),
             });
         }
+        let unseen =
+            |at: &str| seen_through.is_none_or(|seen| instant(at).is_some_and(|at| at > seen));
         for notice in &state.notices {
-            if seen_through.is_none_or(|seen| instant(&notice.at).is_some_and(|at| at > seen)) {
+            if unseen(&notice.at) {
                 changed.push(Changed {
                     workspace: workspace.into(),
                     loop_name: loop_name.clone(),
@@ -139,6 +141,35 @@ pub fn today_part(
                     at: notice.at.clone().into(),
                     text: notice.text.clone(),
                 });
+            }
+        }
+        // A reply is read in the conversation's thread: Today says in a line
+        // what it answered, in the person's own words, never the reply again.
+        if loops.conversation() == Some(&name) {
+            let mut said = BTreeMap::new();
+            loops.each_inbox(&name, |version, _, event| {
+                if let crate::records::InboxEvent::Message { text, .. } = event {
+                    said.insert(version, text);
+                }
+            })?;
+            let mut replied = BTreeSet::new();
+            for (version, answer) in crate::conversation::message_answers(loops, &name)? {
+                if let runx_contracts::views::MessageAnswer::Replied { run, at, .. } = answer
+                    && unseen(at.as_str())
+                    && let Some(text) = said.get(&version)
+                    && replied.insert(run.clone())
+                {
+                    changed.push(Changed {
+                        workspace: workspace.into(),
+                        loop_name: loop_name.clone(),
+                        run,
+                        at,
+                        text: format!(
+                            "Replied to “{}”",
+                            runx_runtime::run_record::first_line(text).unwrap_or_default()
+                        ),
+                    });
+                }
             }
         }
     }

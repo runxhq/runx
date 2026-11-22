@@ -73,6 +73,9 @@ enum Judged {
         ending: Ending,
         result: Value,
         spent: u64,
+        /// It failed after the person declined something in it: its retry
+        /// would only ask them again for what they refused.
+        refused_by_person: bool,
     },
 }
 
@@ -619,6 +622,7 @@ impl Loops {
                 ending,
                 result,
                 spent,
+                refused_by_person,
             } => {
                 let told = self.took_message(name, live.from, live.through)?;
                 let proposals = crate::proposals::checked(
@@ -635,7 +639,7 @@ impl Loops {
                 let mut record = vec![RecordEvent::Settled {
                     run: live.run.clone(),
                     ending: ending.clone(),
-                    through: ending.moves().then_some(live.through),
+                    through: (ending.moves() || refused_by_person).then_some(live.through),
                     changed: proposals.changed,
                     spent_micro_usd: spent,
                     retry_at: match ending {
@@ -736,6 +740,7 @@ impl Loops {
                 ending,
                 result,
                 spent,
+                ..
             } = judged
             {
                 // A person's run of a method takes no message.
@@ -943,10 +948,23 @@ impl Loops {
                 };
                 let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
                     .map_err(LoopError::Runtime)?;
+                // A run the person said no in that then failed has had their
+                // answer: it moves past its batch, as one their no ended does.
+                let refused_by_person =
+                    matches!(ending, Ending::Failed { .. } | Ending::Unavailable { .. })
+                        && runx_runtime::run_record::glance(&self.env, &self.cwd, run)
+                            .map_err(|error| LoopError::Runtime(error.to_string()))?
+                            .answers
+                            .iter()
+                            .any(|answer| {
+                                answer.by.is_person()
+                                    && answer.said == runx_runtime::run_record::Said::Declined
+                            });
                 Ok(Judged::Ended {
                     ending,
                     result,
                     spent,
+                    refused_by_person,
                 })
             }
         }

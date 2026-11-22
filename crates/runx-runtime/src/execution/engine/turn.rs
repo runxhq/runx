@@ -1163,9 +1163,25 @@ where
         let call = self.recorded_call(index)?.clone();
         match call.outcome.clone() {
             CallOutcome::Child(_) => self.enter(host, call),
-            // The call asks again what it waits on, unchanged.
+            // The call asks again what it waits on, unchanged. A person's no
+            // to the approval it waited on settles it first, from the request
+            // they answered: a call that won't run is never admitted again,
+            // so nothing that has changed since can stand in for their no.
+            // An ask's no is its answer, which it returns.
             CallOutcome::Pending(waiting) => {
-                self.run(AnsweringHost::new(host, Some(&waiting)), Made::of(&call))
+                let mut answering = AnsweringHost::new(host, Some(&waiting));
+                let request = resolution_request(&waiting)?;
+                if matches!(request, ResolutionRequest::Approval { .. })
+                    && !matches!(call.target, CallTarget::Ask)
+                    && let Some(reason) = answering
+                        .resolve(request)?
+                        .as_ref()
+                        .and_then(crate::approval::declined)
+                {
+                    let answers = answering.answers;
+                    return self.settled(Made::of(&call), CallOutcome::Declined(reason), &answers);
+                }
+                self.run(answering, Made::of(&call))
             }
             // A safe read left executing reruns with nobody asked: running
             // it again changes nothing (D33).

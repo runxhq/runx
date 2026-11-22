@@ -164,6 +164,16 @@ pub fn request_approval(
     LocalApprovalGateResolver::new().request_approval(host, id, gate)
 }
 
+/// What a declined approval says when the person gave no reason.
+pub(crate) const DECLINED: &str = "the person declined it, so it didn't run";
+
+/// The person's no, in their words or [`DECLINED`], when `response` is one:
+/// read by the same rule every approval is.
+pub(crate) fn declined(response: &ResolutionResponse) -> Option<String> {
+    let decision = CachedApproval::from_response(response.clone()).ok()?;
+    (!decision.approved).then(|| decision.reason.unwrap_or_else(|| DECLINED.to_owned()))
+}
+
 pub fn approval_idempotency_key(gate: &ApprovalGate) -> Result<String, ApprovalError> {
     let canonical = serde_json::to_string(gate).map_err(|source| ApprovalError::Json {
         context: "serializing approval gate".to_owned(),

@@ -3204,8 +3204,7 @@ fn human(
         )))),
         ApprovalResolution::Declined { reason, .. } => Err(RuntimeEffectError::Declined {
             family: OPERATION_EFFECT_FAMILY.to_owned(),
-            message: reason
-                .unwrap_or_else(|| "the person declined it, so it didn't run".to_owned()),
+            message: reason.unwrap_or_else(|| crate::approval::DECLINED.to_owned()),
         }),
         ApprovalResolution::Pending { .. } => Ok(Lane::Pending {
             reason: format!("approval {gate_id:?} for step '{}' is pending", step.id),

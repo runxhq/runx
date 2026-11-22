@@ -526,9 +526,10 @@ fn a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output() -> Te
     let skill_dir = temp.path().join("history-turn");
     crate::support::write_test_skill_package(
         &skill_dir,
-        "---\nname: history-turn\ndescription: Lists the runs.\n---\n# History turn\n\n## Agent task: answer\n\nList the runs, then answer.\n",
-        "minimum_runx: 0.12.0\nmethods:\n  answer:\n    inputs:\n      question: {type: string}\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          tools: [run.list]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
+        "---\nname: history-turn\ndescription: Lists the runs.\n---\n# History turn\n\n## Agent task: answer\n\nList the runs and read the notes, then answer.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  answer:\n    inputs:\n      question: {type: string}\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          tools: [run.list, fs.read]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
     )?;
+    std::fs::write(temp.path().join("notes.txt"), "one\ntwo\n")?;
     let paused = Paused::start(temp.path(), skill_dir, TURN)?;
     let turn = paused.open()?;
     let listed = turn.call(TURN, "run_list", None, JsonObject::new())?;
@@ -536,6 +537,14 @@ fn a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output() -> Te
         matches!(&listed.outcome, TurnCallOutcome::Completed { artifacts, .. } if artifacts.contains_key("run_list")),
         "an artifact holds the listing: {listed:?}"
     );
+    // A packet it returns whole, and one it names a field of, both read out
+    // of their envelopes.
+    turn.call(
+        TURN,
+        "fs_read",
+        None,
+        input(serde_json::json!({"path": "notes.txt"}))?,
+    )?;
     drop(turn);
     let view = runx_runtime::run_record::run_view(&env(temp.path()), temp.path(), &paused.run_id)?;
     let results: Vec<_> = view
@@ -549,7 +558,7 @@ fn a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output() -> Te
         })
         .map(|call| call.result.as_deref())
         .collect();
-    assert_eq!(results, [Some("1 run")]);
+    assert_eq!(results, [Some("1 run"), Some("read notes.txt, 2 lines")]);
     Ok(())
 }
 

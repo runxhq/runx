@@ -2,7 +2,7 @@
 //! and its own proposals, its records kept apart per loop, its failures
 //! retried and then paused (the loop contract §5 to §8, §17).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::{DateTime, Duration, Utc};
@@ -681,6 +681,29 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     assert_eq!(tidy_lane[0]["answer"]["as"], "replied");
     assert_eq!(tidy_lane[0]["answer"]["loop"], "runx");
     assert_eq!(tidy_lane[0]["answer"]["text"], "you said: why so quiet?");
+    // A reply is read in the thread, so it's no notice; the person's day
+    // says in a line what each answered, in their own words.
+    assert!(loops.state(&runx)?.notices.is_empty());
+    let today = today_part(
+        &loops,
+        "work",
+        &off(),
+        range,
+        None,
+        start + Duration::seconds(3),
+    )?;
+    let changed: BTreeSet<_> = today
+        .changed
+        .iter()
+        .map(|changed| (changed.loop_name.as_str(), changed.text.as_str()))
+        .collect();
+    assert_eq!(
+        changed,
+        BTreeSet::from([
+            ("runx", "Replied to “hello”"),
+            ("runx", "Replied to “why so quiet?”")
+        ])
+    );
     Ok(())
 }
 

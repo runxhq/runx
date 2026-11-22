@@ -289,6 +289,112 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     Ok(())
 }
 
+/// A person's no to the skill a run would install is theirs: the call
+/// settles from the request they answered, in their words, and is never
+/// admitted again, so nothing that changed while it waited can stand in
+/// for their no. And the run that then fails has had their answer: the loop
+/// moves past the message it took, and never wakes on it again to ask them
+/// for what they refused.
+#[test]
+fn a_persons_no_to_a_runs_install_is_theirs_and_never_asked_again() -> TestResult {
+    let root = temp_root("runx-run-install-declined");
+    let giver = root.join("skills/giver");
+    fs::create_dir_all(&giver)?;
+    fs::write(
+        giver.join("SKILL.md"),
+        "---\nname: giver\ndescription: Installs a skill.\n---\n\nInstalls.\n",
+    )?;
+    fs::write(
+        giver.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  act:\n    answers: messages\n    steps:\n      - id: act\n        script: {module: giver.mjs, export: act}\n        calls:\n          operations: [runx/skill.install]\n        max_calls: 1\n        outputs:\n          installed: {type: boolean}\n",
+    )?;
+    // Its run fails once the install is declined.
+    fs::write(
+        giver.join("giver.mjs"),
+        "export async function act(ctx) {\n  await ctx.operation(\"runx/skill.install\", { skill: \"acme/thing\" }, { idempotency_key: \"giver:install\" });\n  return { installed: true };\n}\n",
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/giver.yaml"),
+        "calls: ./skills/giver#act\nbrief: Install a skill.\ncommands:\n  give: [skill.install]\n",
+    )?;
+    ok(&runx(&root, &["start", "giver"])?)?;
+    ok(&runx(
+        &root,
+        &["loop", "message", "giver", "install acme/thing"],
+    )?)?;
+    // The loop passes as the always-on passes it, lending its runs runx's
+    // commands.
+    let loops = runx_loops::Loops::open(
+        env(&root),
+        &root,
+        runx_cli::runtime::local_orchestrator(&env(&root))?,
+    )?;
+    let giver = runx_loops::LoopName::new("giver")?;
+    let woke = loops.pass(&giver, runx_loops::now())?;
+    let run = woke
+        .woke
+        .clone()
+        .ok_or_else(|| format!("giver didn't wake: {woke:?}"))?;
+    let read = |root: &std::path::Path| -> TestResult<serde_json::Value> {
+        Ok(serde_json::from_slice(
+            &runx(root, &["history", &run, "--json"])?.stdout,
+        )?)
+    };
+    let waiting = read(&root)?;
+    let address = waiting["waiting"][0]["address"]
+        .as_str()
+        .ok_or_else(|| format!("the install waits on no approval: {waiting}"))?
+        .to_owned();
+    let answers = root.join("declined.json");
+    fs::write(
+        &answers,
+        crate::support::bind_resume(
+            &waiting,
+            serde_json::json!({"approvals": {address.as_str(): false}}),
+        )?
+        .to_string(),
+    )?;
+    let _resumed = runx(
+        &root,
+        &["resume", &run, &answers.display().to_string(), "--json"],
+    )?;
+    // After their answer, the install's next and last event is their no:
+    // no claim, so it was never admitted again.
+    let ended = read(&root)?;
+    assert_eq!(ended["run"]["outcome"], "failed", "{ended}");
+    let events = ended["events"].as_array().ok_or("the run has events")?;
+    let answered = events
+        .iter()
+        .position(|entry| entry["event"]["kind"] == "answered")
+        .ok_or_else(|| format!("no answer was recorded: {ended}"))?;
+    let after: Vec<_> = events[answered..]
+        .iter()
+        .map(|entry| &entry["event"])
+        .filter(|event| event["kind"] == "call" && event["target"]["operation"] == "skill.install")
+        .map(|event| event["outcome"].clone())
+        .collect();
+    assert_eq!(
+        after,
+        [
+            serde_json::json!({"status": "declined", "reason": "the person declined it, so it didn't run"})
+        ],
+        "{ended}"
+    );
+    // The loop settles the failed run past the message it took, and a pass
+    // after wakes nothing.
+    let settled = loops.pass(&giver, runx_loops::now())?;
+    assert!(
+        settled.settled.iter().any(|(settled, _)| settled == &run),
+        "{settled:?}"
+    );
+    assert_eq!(settled.woke, None, "{settled:?}");
+    // Nor once its retry is due: there's nothing left to take.
+    let due = runx_loops::now() + chrono::Duration::days(1);
+    assert_eq!(loops.pass(&giver, due)?.woke, None);
+    Ok(())
+}
+
 /// What the person says to a loop whose method answers none goes to the
 /// workspace's conversation, about that loop, which runx makes from
 /// runx/agent's template and starts the first time.
