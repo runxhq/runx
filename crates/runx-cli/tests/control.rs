@@ -724,8 +724,11 @@ fn sim_mode_takes_each_due_time_as_now_without_waiting() -> TestResult {
         .ok_or_else(|| format!("the loop ran: {loops}"))?;
     let last = chrono::DateTime::parse_from_rfc3339(last)?.timestamp_millis();
     assert!(last >= from + 3 * 3_600_000, "{loops}");
-    // Off, sim mode says nothing, and the clock reads the wall again.
-    assert_eq!(sim_said(&root)?, None);
+    // Off, the saved instant remains available for a later simulated start.
+    let checkpoint = sim_said(&root)?.ok_or("a saved simulation instant")?;
+    assert!(checkpoint["millis"].as_i64() >= later["millis"].as_i64());
+    let status = runx(&root, &["status"]).output()?;
+    assert!(String::from_utf8_lossy(&status.stdout).starts_with("runx is off"));
     Ok(())
 }
 
