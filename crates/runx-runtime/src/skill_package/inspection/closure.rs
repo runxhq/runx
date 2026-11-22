@@ -333,19 +333,7 @@ pub(crate) struct Weighed {
     pub(crate) connectors: BTreeSet<String>,
 }
 
-/// Weighs `loaded`'s method `method_name` over its whole closure, its child
-/// skills' steps included. A registry child the project doesn't hold is left
-/// out, as nothing is fetched; with `bundled_apart`, a bundled child is named
-/// rather than walked, so nothing is materialized either.
-pub(crate) fn weigh_method(
-    loaded: Arc<LoadedSkillPackage>,
-    method_name: &str,
-    env: &BTreeMap<String, String>,
-    bundled_apart: bool,
-) -> Result<Weighed, SkillInspectionError> {
-    let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
-    inspector.bundled_apart = bundled_apart;
-    let closure = inspector.inspect_root_method_accumulator(method_name)?;
+fn weigh(closure: ClosureAccumulator) -> Weighed {
     // Each operation the closure may call, as the connectors its requirement
     // binds declare it.
     let mut declared = Vec::new();
@@ -377,7 +365,7 @@ pub(crate) fn weigh_method(
     let spends = declared
         .iter()
         .any(|operation| operation.amount.requires_amount());
-    Ok(Weighed {
+    Weighed {
         asks,
         spends,
         connectors: closure
@@ -386,7 +374,7 @@ pub(crate) fn weigh_method(
             .map(|binding| binding.connector.to_string())
             .collect(),
         bundled_children: closure.bundled_children,
-    })
+    }
 }
 
 /// The fixture packages a package's tests run, each once.
@@ -491,7 +479,7 @@ fn merge_local_closure(target: &mut LocalClosure, source: LocalClosure) {
     target.registry_refs.extend(source.registry_refs);
 }
 
-struct ClosureInspector<'a> {
+pub(crate) struct ClosureInspector<'a> {
     root: Arc<LoadedSkillPackage>,
     root_directory: PathBuf,
     package_root: PathBuf,
@@ -500,6 +488,9 @@ struct ClosureInspector<'a> {
     /// Each package root's connectors, read once per walk: building a scope
     /// parses every connector manifest the project holds.
     connector_scopes: BTreeMap<PathBuf, Arc<crate::kernel::connectors::ConnectorScope>>,
+    /// The resolved child edges for one catalog read, shared by its methods.
+    /// Admission still resolves and verifies its own package closure.
+    resolved_skills: Option<BTreeMap<SkillEdge, ResolvedStepSkill>>,
     /// Whether the walk binds a run, and so sets who each package is.
     identify: bool,
     /// The packages a kept closure gives, which its child skills are read
@@ -515,6 +506,21 @@ struct ClosureInspector<'a> {
 }
 
 impl<'a> ClosureInspector<'a> {
+    pub(crate) fn for_weighing(
+        loaded: Arc<LoadedSkillPackage>,
+        env: &'a BTreeMap<String, String>,
+        bundled_apart: bool,
+    ) -> Result<Self, SkillInspectionError> {
+        let mut inspector = Self::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
+        inspector.bundled_apart = bundled_apart;
+        inspector.resolved_skills = Some(BTreeMap::new());
+        Ok(inspector)
+    }
+
+    pub(crate) fn weigh(&mut self, method: &str) -> Result<Weighed, SkillInspectionError> {
+        self.inspect_root_method_accumulator(method).map(weigh)
+    }
+
     fn connector_scope(
         &mut self,
         package_root: &Path,
@@ -550,6 +556,7 @@ impl<'a> ClosureInspector<'a> {
             env,
             unheld_registry_refs,
             connector_scopes: BTreeMap::new(),
+            resolved_skills: None,
             identify: false,
             kept: None,
             started: None,
@@ -1142,6 +1149,18 @@ impl<'a> ClosureInspector<'a> {
                 nested: None,
             }));
         }
+        let edge = self.resolved_skills.as_ref().map(|_| SkillEdge {
+            directory: workflow_directory.to_path_buf(),
+            profile: profile_path.to_owned(),
+            reference: target.skill.clone(),
+            method: target.method.clone(),
+        });
+        if let Some(cached) = edge
+            .as_ref()
+            .and_then(|edge| self.resolved_skills.as_ref()?.get(edge))
+        {
+            return Ok(Some(cached.clone()));
+        }
         let empty_env = BTreeMap::new();
         let env = self.env.unwrap_or(&empty_env);
         if self.unheld_registry_refs == UnheldRegistryRefs::Report
@@ -1192,7 +1211,7 @@ impl<'a> ClosureInspector<'a> {
         } else {
             nested_profile_path(profile_path, reference)?
         };
-        Ok(Some(ResolvedStepSkill {
+        let resolved = ResolvedStepSkill {
             edge: format!("{}#{nested_method}", nested.package.skill.name),
             static_external_name: None,
             nested: Some(ResolvedNestedSkill {
@@ -1202,7 +1221,13 @@ impl<'a> ClosureInspector<'a> {
                 method_name: nested_method,
                 signed,
             }),
-        }))
+        };
+        if let Some(edge) = edge
+            && let Some(cache) = &mut self.resolved_skills
+        {
+            cache.insert(edge, resolved.clone());
+        }
+        Ok(Some(resolved))
     }
 }
 
@@ -1229,12 +1254,22 @@ struct ExecutionWalkState<'a> {
     visited: &'a mut BTreeSet<(PathBuf, String, bool)>,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct SkillEdge {
+    directory: PathBuf,
+    profile: String,
+    reference: String,
+    method: Option<String>,
+}
+
+#[derive(Clone)]
 struct ResolvedStepSkill {
     edge: String,
     static_external_name: Option<String>,
     nested: Option<ResolvedNestedSkill>,
 }
 
+#[derive(Clone)]
 struct ResolvedNestedSkill {
     loaded: Arc<LoadedSkillPackage>,
     canonical_directory: PathBuf,

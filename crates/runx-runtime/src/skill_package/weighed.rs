@@ -17,7 +17,7 @@ use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{BrokenSkill, LoopTemplate, MethodInput, Skill, SkillMethod};
 
 use super::LoadedSkillPackage;
-use super::inspection::weigh_method;
+use super::inspection::ClosureInspector;
 use crate::identity::PackageIdentity;
 use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RunxPaths};
 
@@ -294,20 +294,16 @@ fn methods(
     let Some(manifest) = loaded.manifest() else {
         return Ok((Vec::new(), BTreeMap::new()));
     };
+    let mut inspector = ClosureInspector::for_weighing(Arc::clone(loaded), env, bundled_apart)
+        .map_err(|error| error.to_string())?;
     let mut connectors = BTreeMap::new();
     let methods = manifest
         .methods
         .values()
         .map(|method| {
-            let weighed = weigh_method(Arc::clone(loaded), &method.name, env, bundled_apart)
+            let weighed = weigh(&mut inspector, &method.name)
                 .map_err(|error| format!("{}#{}: {error}", manifest.skill, method.name))?;
-            let (mut pauses, mut spends) = (weighed.asks, weighed.spends);
-            let mut reached = weighed.connectors;
-            for child in bundled_children(&weighed.bundled_children)? {
-                pauses |= child.pauses;
-                spends |= child.spends;
-                reached.extend(child.connectors);
-            }
+            let (pauses, spends, reached) = (weighed.pauses, weighed.spends, weighed.connectors);
             connectors.insert(method.name.clone(), reached);
             Ok(SkillMethod {
                 name: method.name.as_str().into(),
@@ -395,24 +391,44 @@ pub fn skill_connectors(
     let loaded = Arc::new(
         super::load_validated_skill_package(&directory).map_err(|error| error.to_string())?,
     );
-    Ok(methods(&loaded, env, true)?
-        .1
-        .remove(method)
-        .unwrap_or_default())
+    if !loaded
+        .manifest()
+        .is_some_and(|manifest| manifest.methods.contains_key(method))
+    {
+        return Ok(BTreeSet::new());
+    }
+    let mut inspector =
+        ClosureInspector::for_weighing(loaded, env, true).map_err(|error| error.to_string())?;
+    Ok(weigh(&mut inspector, method)?.connectors)
 }
 
-/// A bundled method a closure calls, as runx weighed it.
-struct BundledChild {
+/// A method and its bundled children, as runx weighed them.
+struct MethodWeight {
     pauses: bool,
     spends: bool,
     connectors: BTreeSet<String>,
+}
+
+fn weigh(inspector: &mut ClosureInspector<'_>, method: &str) -> Result<MethodWeight, String> {
+    let weighed = inspector.weigh(method).map_err(|error| error.to_string())?;
+    let mut result = MethodWeight {
+        pauses: weighed.asks,
+        spends: weighed.spends,
+        connectors: weighed.connectors,
+    };
+    for child in bundled_children(&weighed.bundled_children)? {
+        result.pauses |= child.pauses;
+        result.spends |= child.spends;
+        result.connectors.extend(child.connectors);
+    }
+    Ok(result)
 }
 
 /// The bundled methods a closure calls, as runx weighed them: each named
 /// method, or its skill's default.
 fn bundled_children(
     children: &BTreeSet<(String, Option<String>)>,
-) -> Result<Vec<BundledChild>, String> {
+) -> Result<Vec<MethodWeight>, String> {
     // Weighing the bundle itself walks its children, so it asks for none.
     if children.is_empty() {
         return Ok(Vec::new());
@@ -434,7 +450,7 @@ fn bundled_children(
                 .methods
                 .iter()
                 .find(|found| found.name.as_str() == method)
-                .map(|found| BundledChild {
+                .map(|found| MethodWeight {
                     pauses: found.pauses,
                     spends: found.spends,
                     connectors: weighed.connectors.get(method).cloned().unwrap_or_default(),
