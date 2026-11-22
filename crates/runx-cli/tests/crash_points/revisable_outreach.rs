@@ -1,7 +1,9 @@
 //! The actual outreach workflow, revised while a send has only an acknowledgement.
 
 use super::*;
-use runx_runtime::scripted_model::{drive_env, read_chat_request, write_chat_response};
+use runx_runtime::scripted_model::{
+    drive_env, read_chat_request, run_context, write_chat_response,
+};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
@@ -10,33 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-fn prompt(request: &Value) -> TestResult<Value> {
-    let text = request["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|message| message["role"] == "user")
-        .and_then(|message| message["content"].as_str())
-        .ok_or("no prompt")?;
-    // The run context follows its heading, whatever the heading says of it.
-    let marker = "Run context (JSON)";
-    let (_, context) = text
-        .split_once(marker)
-        .and_then(|(_, rest)| rest.split_once(":\n"))
-        .ok_or_else(|| {
-            format!(
-                "no run context: {}",
-                text.chars().take(300).collect::<String>()
-            )
-        })?;
-    Ok(serde_json::Deserializer::from_str(context)
-        .into_iter::<Value>()
-        .next()
-        .ok_or("no context JSON")??)
-}
-
 fn response(request: &Value) -> TestResult<Value> {
-    let context = prompt(request)?;
+    let context = run_context(request).ok_or("no run context")?;
     let inputs = &context["inputs"];
     let output = if let Some(qualification) = inputs.get("qualification_context") {
         if context["task"] != "lead-qualify-assess" {
@@ -52,10 +29,10 @@ fn response(request: &Value) -> TestResult<Value> {
             return Err("the selected writing task did not reach the model".into());
         }
         // The writer cites the admitted evidence it was given, by digest.
-        let cited = inputs["evidence_context"]["evidence_log"]
+        let cited = inputs["evidence_context"]["sources"]
             .as_array()
-            .into_iter()
-            .flatten()
+            .ok_or("no admitted sources")?
+            .iter()
             .filter_map(|entry| entry["source_digest"].as_str())
             .collect::<Vec<_>>();
         json!({"content_draft": {
@@ -262,7 +239,7 @@ impl Model {
                     let index = initial
                         .iter()
                         .position(|(_, request)| {
-                            prompt(request).is_ok_and(|context| {
+                            run_context(request).is_some_and(|context| {
                                 context["inputs"]["qualification_context"]["subject"]["id"]
                                     == format!("person:{name}")
                             })
@@ -313,8 +290,8 @@ impl Model {
         let qualifications = requests
             .iter()
             .filter(|request| {
-                prompt(request)
-                    .is_ok_and(|context| context["inputs"].get("qualification_context").is_some())
+                run_context(request)
+                    .is_some_and(|context| context["inputs"].get("qualification_context").is_some())
             })
             .count();
         Ok((qualifications, requests.len() - qualifications))

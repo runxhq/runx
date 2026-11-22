@@ -5,7 +5,9 @@
 //! a native read. The test requests that read so exposure is mandatory.
 
 use crate::memory::{Memory, said};
-use runx_runtime::scripted_model::{ScriptedModel, drive_env, memory_reader, tool_call};
+use runx_runtime::scripted_model::{
+    ScriptedModel, drive_env, memory_reader, run_context, tool_call,
+};
 use runx_runtime::{
     HttpMethod, ReqwestHttpTransport, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpTransport,
 };
@@ -87,26 +89,8 @@ methods:
     Ok(())
 }
 
-fn prompt(request: &Value) -> TestResult<Value> {
-    let text = request["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|message| message["role"] == "user")
-        .and_then(|message| message["content"].as_str())
-        .ok_or("no prompt")?;
-    // The run context follows its heading, whatever the heading says of it.
-    let marker = "Run context (JSON)";
-    let (_, context) = text.split_once(marker).ok_or("no run context")?;
-    let (_, context) = context.split_once(":\n").ok_or("no run context")?;
-    Ok(serde_json::Deserializer::from_str(context)
-        .into_iter::<Value>()
-        .next()
-        .ok_or("no context JSON")??)
-}
-
 fn incoming_page_read(request: &Value) -> Option<Value> {
-    let context = prompt(request).unwrap_or(Value::Null);
+    let context = run_context(request)?;
     let messages = request["messages"].as_array().cloned().unwrap_or_default();
     let read_page = messages
         .iter()
@@ -350,7 +334,7 @@ fn assert_page_delivered(requests: &[Value]) -> TestResult {
     let mut labelled = false;
     let mut delivered = false;
     for request in requests {
-        let context = prompt(request)?;
+        let context = run_context(request).ok_or("no run context")?;
         for entry in context["current_context"]
             .as_array()
             .into_iter()

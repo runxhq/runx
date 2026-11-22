@@ -164,6 +164,22 @@ pub fn drive_env(endpoint: &str, model: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// Decode the run context in a captured chat-completions request.
+#[must_use]
+pub fn run_context(request: &Value) -> Option<Value> {
+    let text = request["messages"]
+        .as_array()?
+        .iter()
+        .find(|message| message["role"] == "user")?["content"]
+        .as_str()?;
+    let (_, rest) = text.split_once("Run context (JSON)")?;
+    let (_, context) = rest.split_once(":\n")?;
+    serde_json::Deserializer::from_str(context)
+        .into_iter()
+        .next()?
+        .ok()
+}
+
 /// A scripted reader of `runx/memory`, for a turn offered memory's search
 /// and read: it searches for the turn's `question` input, reads the best
 /// match by its handle and returns the selected handle or its words, as the
@@ -217,18 +233,8 @@ pub fn memory_reader(request: &Value) -> Value {
     let output = &result["outcome"]["output"];
     match called {
         None => {
-            let question = messages
-                .iter()
-                .find(|message| message["role"] == "user")
-                .and_then(|message| message["content"].as_str())
-                .and_then(|prompt| prompt.split_once("\"question\": "))
-                .and_then(|(_, rest)| {
-                    serde_json::Deserializer::from_str(rest)
-                        .into_iter::<String>()
-                        .next()
-                })
-                .and_then(Result::ok)
-                .unwrap_or_default();
+            let context = run_context(request).unwrap_or(Value::Null);
+            let question = context["inputs"]["question"].as_str().unwrap_or_default();
             tool_call(
                 "call-search",
                 &tool("__search"),
