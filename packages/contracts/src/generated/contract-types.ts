@@ -2106,6 +2106,8 @@ export type LoopViewContract = {
   readonly schema: LoopViewSchemaContract;
   /** The loop as its listing shows it. */
   readonly summary: LoopSummaryContract;
+  /** Its latest runs, as its schedule's lane has them, oldest first: the runs its summary's `runs` counts, and any open or started since, a method's run among them. Absent when it has run nothing. */
+  readonly wakes?: readonly ScheduledWakeContract[];
   /** The workspace's id, which runx minted for it. */
   readonly workspace: string;
   /** Its file as written now, which an edit names by its revision; absent when it has none. */

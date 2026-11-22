@@ -17513,6 +17513,14 @@ export const runxSchemaArtifacts = {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
         "description": "The loop as its listing shows it."
       },
+      "wakes": {
+        "description": "Its latest runs, as its schedule's lane has them, oldest first: the runs its summary's `runs` counts, and any open or started since, a method's run among them. Absent when it has run nothing.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScheduledWake"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
       "workspace": {
         "description": "The workspace's id, which runx minted for it.",
         "minLength": 1,

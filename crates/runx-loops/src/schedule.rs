@@ -66,7 +66,7 @@ pub fn schedule_lanes(
     Ok((at, lanes))
 }
 
-fn lane(
+pub(crate) fn lane(
     loops: &Loops,
     workspace: &str,
     name: &LoopName,

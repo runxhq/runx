@@ -97,6 +97,33 @@ pub(crate) fn summaries(
     Ok((at, summaries))
 }
 
+/// A loop's latest runs, as its schedule's lane folds them, oldest first:
+/// from when the first run its state still counts settled, so the runs its
+/// counts count, and whatever is open or started since.
+fn latest_wakes(
+    loops: &Loops,
+    workspace: &str,
+    name: &LoopName,
+    state: &LoopState,
+    now: DateTime<Utc>,
+) -> Result<Vec<runx_contracts::views::ScheduledWake>, LoopError> {
+    let from = state
+        .settled
+        .front()
+        .and_then(|first| DateTime::parse_from_rfc3339(&first.at).ok())
+        .map_or(now, |first| first.with_timezone(&Utc));
+    Ok(crate::schedule::lane(
+        loops,
+        workspace,
+        name,
+        crate::schedule::Range {
+            from: from.min(now),
+            until: now,
+        },
+    )?
+    .wakes)
+}
+
 /// Loop `name` in full, at `now`.
 ///
 /// # Errors
@@ -142,6 +169,7 @@ pub fn loop_view(
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
         messages_to: loops.messages_to(name)?.as_str().into(),
+        wakes: latest_wakes(loops, workspace, name, &state, now)?,
     })
 }
 

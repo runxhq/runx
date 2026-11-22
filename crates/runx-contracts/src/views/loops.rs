@@ -69,6 +69,11 @@ pub struct LoopView {
     /// this one, when its method answers messages, else the workspace's
     /// conversation, which answers it about this loop.
     pub messages_to: NonEmptyString,
+    /// Its latest runs, as its schedule's lane has them, oldest first: the
+    /// runs its summary's `runs` counts, and any open or started since, a
+    /// method's run among them. Absent when it has run nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<super::ScheduledWake>,
 }
 
 /// A loop as its listing shows it, and what may be done with it now.
