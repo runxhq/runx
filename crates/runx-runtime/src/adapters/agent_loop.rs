@@ -659,6 +659,11 @@ enum TurnStop {
     /// The model stayed unavailable on every attempt it was given.
     Unavailable(String),
     EmptyTurns,
+    /// The exact input was too large, or the server answered from a cut prompt.
+    ModelWindow {
+        reason: String,
+        next: String,
+    },
     /// The run's money limit couldn't cover its next call.
     OverLimit(String),
     /// runx couldn't record or hold a call.
@@ -684,45 +689,71 @@ impl From<ModelMeterError> for TurnStop {
 fn next_reply_resilient<M, T>(
     (model, executor): (&M, &mut T),
     (tools, completion): (&AgentToolNameMap, Option<&str>),
-    (transcript, corrected): (&[AgentTurn], &mut bool),
+    (transcript, corrected): (&mut Vec<AgentTurn>, &mut bool),
     (max_resamples, limits, wait): (u32, &DriveLimits, &Waiter),
     ask: &ModelAsk,
     (model_calls, usage): (&mut u64, &mut Option<CallUsage>),
-    meter: &Meter<'_>,
+    (meter, window, counted): (
+        &Meter<'_>,
+        Option<super::window::ModelWindow>,
+        &mut Option<(u64, u64)>,
+    ),
 ) -> Result<ModelReply, TurnStop>
 where
     M: ModelCaller + ?Sized,
     T: ToolExecutor + ?Sized,
 {
-    // Asked again as it was, a model that answers alike answers alike: from
-    // the second time, it's told what its reply lacked.
-    let mut asked = std::borrow::Cow::Borrowed(transcript);
-    for _ in 0..=max_resamples {
-        let reply = answered(
-            (model, executor),
-            tools,
-            &asked,
-            (limits, wait),
-            ask.clone(),
-            (model_calls, usage),
-            meter,
-        )?;
-        if reply.schema_response || !reply.tool_uses.is_empty() {
-            return Ok(reply);
+    // A correction belongs to this request's resampling, and is recorded
+    // with that request. It does not become a user turn in later rounds.
+    let original = transcript.len();
+    let reply = (|| {
+        let mut sent = meter.sent(tools, transcript);
+        for attempt in 0..=max_resamples {
+            let bytes = sent.total();
+            let needs = super::window::needs(bytes, *counted);
+            if let Some(window) = window
+                && !window.fits(needs)
+            {
+                let (reason, next) = window.refusal(needs);
+                return Err(TurnStop::ModelWindow { reason, next });
+            }
+            let reply = answered(
+                (model, executor),
+                tools,
+                transcript,
+                (limits, wait),
+                ask.clone(),
+                (model_calls, usage),
+                (meter, sent),
+            )?;
+            // A reply to a trimmed request answers only what the server kept.
+            if let Some(reported) = reply.usage.as_ref().map(|usage| usage.input_tokens) {
+                if let Some(window) = window
+                    && window.cut(bytes, reported)
+                {
+                    let (reason, next) = window.kept(needs, reported);
+                    return Err(TurnStop::ModelWindow { reason, next });
+                }
+                *counted = Some((reported, bytes));
+            }
+            if reply.schema_response || !reply.tool_uses.is_empty() {
+                return Ok(reply);
+            }
+            if !*corrected && let Some(completion) = completed_in_words(tools, completion, &reply) {
+                let mut reply = reply;
+                reply.tool_uses.push(completion);
+                return Ok(reply);
+            }
+            if attempt < max_resamples && transcript.len() == original {
+                transcript.push(AgentTurn::User(no_call_correction(completion)));
+                sent = meter.sent(tools, transcript);
+                *corrected = true;
+            }
         }
-        if !*corrected && let Some(completion) = completed_in_words(tools, completion, &reply) {
-            let mut reply = reply;
-            reply.tool_uses.push(completion);
-            return Ok(reply);
-        }
-        if let std::borrow::Cow::Borrowed(_) = asked {
-            asked
-                .to_mut()
-                .push(AgentTurn::User(no_call_correction(completion)));
-            *corrected = true;
-        }
-    }
-    Err(TurnStop::EmptyTurns)
+        Err(TurnStop::EmptyTurns)
+    })();
+    transcript.truncate(original);
+    reply
 }
 
 /// What a model whose reply called no tool is told when it's asked again:
@@ -796,7 +827,7 @@ fn answered<M, T>(
     (limits, wait): (&DriveLimits, &Waiter),
     mut ask: ModelAsk,
     (model_calls, usage): (&mut u64, &mut Option<CallUsage>),
-    meter: &Meter<'_>,
+    (meter, sent): (&Meter<'_>, runx_contracts::ModelCallSent),
 ) -> Result<ModelReply, TurnStop>
 where
     M: ModelCaller + ?Sized,
@@ -808,7 +839,6 @@ where
     }
     let mut retried = 0_u32;
     loop {
-        let sent = meter.sent(tools, transcript);
         let most = meter.most(&sent, &ask);
         executor.model_calling(most)?;
         *model_calls = model_calls.saturating_add(1);
@@ -997,33 +1027,10 @@ where
             .forward_tool()
             .is_none()
             .then(|| config.final_result_tool.clone());
-        // A request its model's window can't hold is never sent: a server
-        // that cuts it says nothing, and its model answers what's left. It's
-        // counted high, from the server's count of the last one it answered.
-        let sent = meter.sent(&offered, &transcript).total();
-        let needs = super::window::needs(sent, counted);
-        if let Some(window) = config.window
-            && !window.fits(needs)
-        {
-            let (reason, next) = window.refusal(needs);
-            return Err(AgentLoopFailure::new(
-                AgentLoopFailureReason::ModelWindow,
-                reason,
-                telemetry(
-                    round,
-                    model_calls,
-                    usage,
-                    tool_calls,
-                    tools,
-                    tool_executions,
-                ),
-            )
-            .next(next));
-        }
         let reply = match next_reply_resilient(
             (model, executor),
             (&offered, completion.as_deref()),
-            (&transcript, &mut corrected),
+            (&mut transcript, &mut corrected),
             (
                 config.max_empty_turn_resamples,
                 &config.limits,
@@ -1031,9 +1038,24 @@ where
             ),
             &ask,
             (&mut model_calls, &mut usage),
-            &meter,
+            (&meter, config.window, &mut counted),
         ) {
             Ok(reply) => reply,
+            Err(TurnStop::ModelWindow { reason, next }) => {
+                return Err(AgentLoopFailure::new(
+                    AgentLoopFailureReason::ModelWindow,
+                    reason,
+                    telemetry(
+                        round,
+                        model_calls,
+                        usage,
+                        tool_calls,
+                        tools,
+                        tool_executions,
+                    ),
+                )
+                .next(next));
+            }
             Err(TurnStop::OverLimit(reason)) => {
                 return Err(AgentLoopFailure::new(
                     AgentLoopFailureReason::CostLimitExceeded,
@@ -1113,30 +1135,6 @@ where
                 ));
             }
         };
-        // A reply its server made from a cut request answers what was left
-        // of it, so it's never used; the server's count of a whole one is
-        // where the next round is counted from.
-        if let Some(reported) = reply.usage.as_ref().map(|usage| usage.input_tokens) {
-            if let Some(window) = config.window
-                && window.cut(sent, reported)
-            {
-                let (reason, next) = window.kept(needs, reported);
-                return Err(AgentLoopFailure::new(
-                    AgentLoopFailureReason::ModelWindow,
-                    reason,
-                    telemetry(
-                        round,
-                        model_calls,
-                        usage,
-                        tool_calls,
-                        tools,
-                        tool_executions,
-                    ),
-                )
-                .next(next));
-            }
-            counted = Some((reported, sent));
-        }
         if reply.schema_response {
             let mixed = !reply.tool_uses.is_empty();
             let submitted = reply
@@ -2748,6 +2746,75 @@ mod tests {
                     && error.sanitized_message().contains("its server kept 2,050 tokens of this turn's request")),
             "{cut:?}"
         );
+    }
+
+    #[test]
+    fn a_model_correction_uses_the_window_and_bytes_of_its_own_request() {
+        struct EmptyOnce(std::cell::Cell<usize>);
+        impl ModelCaller for EmptyOnce {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                let call = self.0.get();
+                self.0.set(call + 1);
+                if call == 0 {
+                    return Ok(metered(
+                        Vec::new(),
+                        4096 - super::super::window::REPLY_ROOM,
+                        0,
+                    ));
+                }
+                assert!(matches!(
+                    transcript.last(),
+                    Some(AgentTurn::User(text)) if text.starts_with("Your last reply called no tool")
+                ));
+                Ok(unmetered(vec![AgentToolUse {
+                    id: "finish".to_owned(),
+                    name: FINAL.to_owned(),
+                    input: done_payload(),
+                }]))
+            }
+        }
+
+        let run = |tokens| {
+            let model = EmptyOnce(std::cell::Cell::new(0));
+            let config = AgentLoopConfig {
+                model: "scripted".to_owned(),
+                pricing: None,
+                max_rounds: 2,
+                limits: DriveLimits::default(),
+                wait: Waiter::sleeping(),
+                max_empty_turn_resamples: 1,
+                prompt: PromptParts::default(),
+                final_result_tool: FINAL.to_owned(),
+                final_result_output: None,
+                final_result_schema: None,
+                window: Some(super::super::window::ModelWindow {
+                    tokens,
+                    from: super::super::window::WindowFrom::Setting,
+                }),
+            };
+            let result = run_agent_loop(
+                &config,
+                &model,
+                &mut OkExecutor,
+                vec![AgentTurn::User("Use the supplied context.".to_owned())],
+            );
+            (model.0.get(), result)
+        };
+
+        let (calls, small) = run(4096);
+        assert_eq!(calls, 1, "the corrected request would exceed the window");
+        assert!(matches!(
+            small, Err(error) if error.reason() == AgentLoopFailureReason::ModelWindow
+        ));
+
+        let (calls, large) = run(16_384);
+        assert_eq!(calls, 2);
+        assert!(matches!(large, Ok(end) if end.answer == Some(done_payload())));
     }
 
     #[test]
