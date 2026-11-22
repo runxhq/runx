@@ -15,6 +15,11 @@ fn main() -> std::io::Result<()> {
     let (digest, read) = source_digest(&manifest)?;
     println!("cargo:rustc-env=RUNX_JS_WORKER_SOURCE_DIGEST={digest}");
     println!("cargo:rerun-if-changed=../runx-runtime/source_digest.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Keep unused dynamic libraries off the authority-free worker's
+        // startup path. Its actual system calls still link normally.
+        println!("cargo:rustc-link-arg-bin=runx-js-worker=-Wl,-dead_strip_dylibs");
+    }
     for path in read {
         println!("cargo:rerun-if-changed={}", path.display());
     }
