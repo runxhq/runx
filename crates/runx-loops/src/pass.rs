@@ -4,7 +4,6 @@
 //! Every step commits at the record's version it read.
 
 use runx_contracts::Actor;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -66,6 +65,13 @@ pub struct Passed {
     people_until: Option<DateTime<Utc>>,
 }
 
+/// Whether a named action admitted new work or opened its matching live run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PersonRunStart {
+    Started(String),
+    Opened(String),
+}
+
 /// How a run's end was judged.
 enum Judged {
     Open(Waiting),
@@ -112,6 +118,13 @@ fn since(began: std::time::Instant) -> chrono::Duration {
 
 fn to_store(value: Value) -> Result<JsonValue, LoopError> {
     serde_json::from_value(value).map_err(|error| LoopError::json("a loop's inputs", &error))
+}
+
+fn stored_inputs(inputs: &Map<String, Value>) -> Result<runx_contracts::JsonObject, LoopError> {
+    inputs
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), to_store(value.clone())?)))
+        .collect()
 }
 
 impl Loops {
@@ -1203,10 +1216,6 @@ impl Loops {
         run_authority: Option<RunAuthority>,
         drive: DrivePolicy,
     ) -> Result<SkillRunRequest, LoopError> {
-        let inputs = inputs
-            .iter()
-            .map(|(key, value)| Ok((key.clone(), to_store(value.clone())?)))
-            .collect::<Result<BTreeMap<_, _>, LoopError>>()?;
         Ok(SkillRunRequest {
             current_context,
             historical_context: Vec::new(),
@@ -1216,7 +1225,7 @@ impl Loops {
             receipt_dir: None,
             run_id: Some(run.to_owned()),
             answers: None,
-            inputs,
+            inputs: stored_inputs(inputs)?,
             env: self.env.clone(),
             cwd: self.cwd.clone(),
             drive,
@@ -1413,8 +1422,7 @@ impl Loops {
     /// Start a person's run of `method` on loop `name` (§10), and drive it
     /// here, as a person at a terminal does: in the loop's scope, under its
     /// authority, with the loop's inputs the method declares and `given`
-    /// over them. One is live per method: starting it again opens the live
-    /// one.
+    /// over them. A terminal can also open the live run without giving inputs.
     pub fn person_run(
         &self,
         name: &LoopName,
@@ -1432,7 +1440,7 @@ impl Loops {
     /// drive: the same start as [`Self::person_run`], admitted and none of
     /// it carried out, so whoever started it never waits on it. The
     /// always-on's next pass takes it further, as it does any open run
-    /// nothing drives. Its run: the live one, when one is.
+    /// nothing drives. A retry with the same inputs opens the matching run.
     pub fn person_start(
         &self,
         name: &LoopName,
@@ -1440,7 +1448,7 @@ impl Loops {
         given: Map<String, Value>,
         by: &Actor,
         now: DateTime<Utc>,
-    ) -> Result<String, LoopError> {
+    ) -> Result<PersonRunStart, LoopError> {
         self.start_person_run(name, method, &given, by, now, Driven::ByItsHost)
             .map(|(run, _)| run)
     }
@@ -1455,7 +1463,7 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
         driven: Driven,
-    ) -> Result<(String, Option<RunResult>), LoopError> {
+    ) -> Result<(PersonRunStart, Option<RunResult>), LoopError> {
         // Every check is made on the record the start commits at: one that
         // moved under the decision, another start among what moved it, is
         // decided again from what's there.
@@ -1480,7 +1488,7 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
         driven: Driven,
-    ) -> Result<Option<(String, Option<RunResult>)>, LoopError> {
+    ) -> Result<Option<(PersonRunStart, Option<RunResult>)>, LoopError> {
         let here = driven == Driven::Here;
         // One that ended since is settled first, so it isn't taken as open.
         // Only a start driven here takes the loop's other open runs further.
@@ -1517,9 +1525,22 @@ impl Loops {
             .collect::<Map<_, _>>();
         inputs.extend(given.clone());
         if let Some(live) = state.people.get(method) {
-            // The live one: opened where it waits, when it's driven here.
+            if !(here && given.is_empty()) {
+                let supplied = stored_inputs(&inputs)?;
+                let same_inputs = runx_runtime::run_record::run_has_inputs(
+                    &self.env, &self.cwd, &live.run, &supplied,
+                )
+                .map_err(|error| LoopError::Runtime(error.to_string()))?;
+                if state.active.as_ref() != Some(&live.revision) || !same_inputs {
+                    return Err(LoopError::Refused(format!(
+                        "{name}'s {method} already has live run {} with different inputs or a different loop revision",
+                        live.run
+                    )));
+                }
+            }
+            let opened = PersonRunStart::Opened(live.run.clone());
             if !here {
-                return Ok(Some((live.run.clone(), None)));
+                return Ok(Some((opened, None)));
             }
             return self
                 .orchestrator
@@ -1529,7 +1550,7 @@ impl Loops {
                     None,
                     None,
                 )
-                .map(|result| Some((live.run.clone(), Some(result))))
+                .map(|result| Some((opened, Some(result))))
                 .map_err(|error| LoopError::Runtime(error.to_string()));
         }
         let Some(revision) = state.active.clone() else {
@@ -1621,11 +1642,11 @@ impl Loops {
         };
         if !here {
             // Its host's pass takes it from here.
-            return Ok(Some((run, None)));
+            return Ok(Some((PersonRunStart::Started(run), None)));
         }
         let mut passed = Passed::default();
         self.settle_people(name, &mut after, now, &mut passed, true)?;
-        Ok(Some((run, Some(result))))
+        Ok(Some((PersonRunStart::Started(run), Some(result))))
     }
 
     /// The package a loop's `calls` names, as a run resolves it.

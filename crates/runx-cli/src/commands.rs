@@ -757,8 +757,12 @@ pub(crate) fn execute(
                         .then(|| "/loop".to_owned()),
                     why: error.to_string(),
                 })?;
+            let (run, verb) = match run {
+                runx_loops::PersonRunStart::Started(run) => (run, "started"),
+                runx_loops::PersonRunStart::Opened(run) => (run, "opened"),
+            };
             started = Some(run);
-            format!("started {name}'s {method}")
+            format!("{verb} {name}'s {method}")
         }
         Command::LoopMessage(MessageArgs { name, text }) => {
             let name = loop_name(name)?;

@@ -10,8 +10,8 @@ use runx_contracts::views::{
     FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn, WakeKind,
 };
 use runx_loops::{
-    Ending, Host, LoopName, Loops, Range, Status, Trouble, Waiting, loop_view, schedule_lanes,
-    today_part,
+    Ending, Host, LoopName, Loops, PersonRunStart, Range, Status, Trouble, Waiting, loop_view,
+    schedule_lanes, today_part,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
 
@@ -754,7 +754,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     )?;
     std::fs::write(
         dir.join("run.yaml"),
-        "minimum_runx: 0.12.0\nmethods:\n  write:\n    effects: ask\n    steps:\n      - id: write\n        tool: fs.write\n        inputs: {path: told.txt, contents: told}\n",
+        "minimum_runx: 0.12.0\nmethods:\n  write:\n    inputs:\n      message: {type: string, optional: true}\n    effects: ask\n    steps:\n      - id: write\n        tool: fs.write\n        inputs: {path: told.txt, contents: told}\n",
     )?;
     write_loop(
         root,
@@ -807,6 +807,24 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     let state = loops.state(&asking)?;
     let person_run = &state.people["write"].run;
     assert_eq!(loops.waiting(person_run)?, Some(Waiting::Person));
+    let reopened = open(root)?;
+    let while_waiting = start + Duration::seconds(11);
+    assert_eq!(
+        reopened.person_start(
+            &asking,
+            "write",
+            serde_json::Map::new(),
+            &kam(),
+            while_waiting
+        )?,
+        PersonRunStart::Opened(person_run.clone())
+    );
+    let changed = serde_json::Map::from_iter([("message".to_owned(), "different".into())]);
+    let error = reopened
+        .person_start(&asking, "write", changed, &kam(), while_waiting)
+        .expect_err("a different request cannot open the earlier approval");
+    assert!(error.to_string().contains(person_run), "{error}");
+    assert_eq!(reopened.state(&asking)?.people["write"].run, *person_run);
     assert_eq!(state.reservations[person_run].micro_usd, 100_000);
     assert_eq!(state.left_today(1_000_000, "2026-11-17"), 800_000);
 
@@ -1938,7 +1956,11 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     let active = loops.file(&acme, &state)?.ok_or("active file")?;
     assert!(active.authority.is_none());
     assert_eq!(active.policy.spend.per_day_micro_usd(), 0);
-    assert!(loops.start(&acme, &runx_contracts::Actor::run("test"), now).is_err());
+    assert!(
+        loops
+            .start(&acme, &runx_contracts::Actor::run("test"), now)
+            .is_err()
+    );
     let state = loops.start(&acme, &kam(), now)?;
     let active = loops.file(&acme, &state)?.ok_or("funded file")?;
     assert_eq!(active.authority.as_deref(), Some("fixture"));

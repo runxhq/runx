@@ -38,7 +38,7 @@ pub use file::{
     Calls, DayZone, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
     OnFailure, Policy, Span, Spend, Trigger, digest,
 };
-pub use pass::{Passed, Waiting, stamp};
+pub use pass::{Passed, PersonRunStart, Waiting, stamp};
 pub use proposals::NewLoop;
 pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};
 pub use schedule::{Range, schedule_lanes, told, wake_of};

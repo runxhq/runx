@@ -28,6 +28,7 @@ use super::{
     call_input_digest, driven, standing, standing_event, validate_run_id, waiting_requests,
 };
 use crate::execution::engine::StepOutcome;
+use crate::kernel::store::Blob;
 use crate::kernel::store::{KernelStore, Recorded};
 use crate::paths::RunxPaths;
 
@@ -329,6 +330,20 @@ pub fn read_run_scope(
     let store = KernelStore::for_project(&paths)?;
     let started = readable_start(&store, validate_run_id(run_id)?)?;
     Ok(started.stream_scope)
+}
+
+/// Compare a retry with the original invocation without reading its history
+/// or exposing the recorded inputs to the caller.
+pub fn run_has_inputs(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+    inputs: &JsonObject,
+) -> Result<bool, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let started = readable_start(&store, validate_run_id(run_id)?)?;
+    Ok(started.inputs == Blob::json(inputs)?.digest())
 }
 
 fn readable_start(
