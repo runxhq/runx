@@ -205,24 +205,60 @@ impl Loops {
             .any(|(_, event)| matches!(event, InboxEvent::Message { .. })))
     }
 
+    /// The loops what the person said now is about, besides the one that
+    /// answers it, each once: first the loop each message was said about, on
+    /// its page or with `@`; then every loop a message names in its own
+    /// words, by where it first names it. A loop is named by its whole name,
+    /// so `reflect` isn't named by "reflection".
+    pub(crate) fn about(
+        &self,
+        answering: &LoopName,
+        said: &[Value],
+    ) -> Result<Vec<LoopName>, LoopError> {
+        let names = self.names()?;
+        let mut about: Vec<LoopName> = Vec::new();
+        let mut add = |name: &LoopName| {
+            if name != answering && !about.contains(name) {
+                about.push(name.clone());
+            }
+        };
+        for message in said {
+            if let Some(named) = message["about"]
+                .as_str()
+                .and_then(|named| names.iter().find(|name| name.as_str() == named))
+            {
+                add(named);
+            }
+        }
+        for message in said {
+            let Some(text) = message["text"].as_str() else {
+                continue;
+            };
+            let mut named: Vec<(usize, &LoopName)> = names
+                .iter()
+                .filter_map(|name| named_at(text, name.as_str()).map(|at| (at, name)))
+                .collect();
+            named.sort_by_key(|(at, _)| *at);
+            for (_, name) in named {
+                add(name);
+            }
+        }
+        Ok(about)
+    }
+
     /// What a wake of loop `name` that answers the person reads besides what
-    /// they said now: the conversation before inbox event `from`, and the
-    /// workspace's loops, each small enough that a turn is given it whole.
+    /// they said now: each loop it's `about`, whole, as its view; the
+    /// conversation before inbox event `from`; and the workspace's loops, a
+    /// line each, those it's about first. The conversation and the loops'
+    /// lines are each small enough that a turn is given them whole.
     pub(crate) fn answering_context(
         &self,
         name: &LoopName,
         from: u64,
         now: DateTime<Utc>,
+        about: &[LoopName],
     ) -> Result<Vec<ContextEntry>, LoopError> {
         let now_text = stamp(now);
-        let (exchanges, earlier) = self.exchanges(name, from)?;
-        let mut entries = vec![context::exchanges(
-            name.as_str(),
-            exchanges,
-            earlier,
-            from.saturating_sub(1),
-            &now_text,
-        )?];
         let host = crate::Host {
             status: HostStatus {
                 on: true,
@@ -231,6 +267,28 @@ impl Loops {
             troubles: Vec::new(),
         };
         let workspace = self.workspace_id.as_deref();
+        let mut entries = Vec::new();
+        // A view names its workspace by its id: one the home hasn't given
+        // an id is read by its loops' lines alone.
+        if let Some(workspace) = workspace {
+            for loop_name in about {
+                let view = crate::view::loop_view(self, workspace, loop_name, &host, now)?;
+                entries.push(context::about(
+                    loop_name.as_str(),
+                    workspace,
+                    &view,
+                    &now_text,
+                )?);
+            }
+        }
+        let (exchanges, earlier) = self.exchanges(name, from)?;
+        entries.push(context::exchanges(
+            name.as_str(),
+            exchanges,
+            earlier,
+            from.saturating_sub(1),
+            &now_text,
+        )?);
         let (at, listed) = crate::view::summaries(self, &host, now)?;
         let mut lines = Vec::new();
         // Every loop but the one answering: what it said before is in its
@@ -243,9 +301,17 @@ impl Loops {
                 .map_err(|error| LoopError::json("a loop's summary", &error))?;
             lines.push(loop_line(&value, now));
         }
-        // What wants the person first, then the rest, as many as fit whole;
-        // any past that by name, so the turn knows they're there.
-        lines.sort_by_key(|(troubled, _, _)| !troubled);
+        // The loops the message is about first, in its order, so one of
+        // them is never the one cut to a name; then what wants the person,
+        // then the rest, as many as fit whole; any past that by name, so the
+        // turn knows they're there.
+        let place = |loop_name: &str| {
+            about
+                .iter()
+                .position(|named| named.as_str() == loop_name)
+                .unwrap_or(about.len())
+        };
+        lines.sort_by_key(|(troubled, loop_name, _)| (place(loop_name), !troubled));
         let (mut shown, mut also, mut size) = (Vec::new(), Vec::new(), 0);
         for (_, loop_name, line) in lines {
             if size + line.len() <= WORKSPACE_BYTES {
@@ -466,6 +532,19 @@ fn method_commands(skill: &Path, method: &str) -> Result<Vec<String>, String> {
     Ok(commands)
 }
 
+/// Where `text` first names loop `name` by its whole name, whatever its
+/// case: a loop's name is letters, digits and hyphens, so one of those
+/// either side makes it part of another word.
+fn named_at(text: &str, name: &str) -> Option<usize> {
+    let text = text.to_ascii_lowercase();
+    let part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    text.match_indices(name).map(|(at, _)| at).find(|at| {
+        let before = text.as_bytes()[..*at].last().copied();
+        let after = text.as_bytes().get(at + name.len()).copied();
+        !before.is_some_and(part) && !after.is_some_and(part)
+    })
+}
+
 /// `text` cut at `bytes` or the char boundary before it.
 fn cut(text: &str, bytes: usize) -> &str {
     let mut end = bytes.min(text.len());
@@ -606,6 +685,22 @@ fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loop is named by its whole name, whatever its case, and never by a
+    /// longer word that holds it.
+    #[test]
+    fn a_loop_is_named_by_its_whole_name() {
+        for (text, name, at) in [
+            ("Why does Reflect fail?", "reflect", Some(9)),
+            ("its reflection is slow", "reflect", None),
+            ("pre-reflect it", "reflect", None),
+            ("ask notes-daily, then notes", "notes", Some(22)),
+            ("ask notes-daily", "notes-daily", Some(4)),
+            ("reflect", "reflect", Some(0)),
+        ] {
+            assert_eq!(named_at(text, name), at, "{text}");
+        }
+    }
 
     /// A message its run ended without answering says how in the person's
     /// words, never the receipt's label for the ending.

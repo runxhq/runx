@@ -22,7 +22,8 @@ const FOCUS = 512;
 /** Their memory for this turn: the index of what the run may read, the
  * entries that match what they said now first. */
 export async function recall(ctx) {
-  const focus = said(ctx).map((message) => message.text).join(" / ").replace(/\s+/g, " ").trim().slice(0, FOCUS);
+  // What they said, with the loop each thing was said about.
+  const focus = said(ctx).map((message) => (message.about ? `${message.text} (about ${message.about})` : message.text)).join(" / ").replace(/\s+/g, " ").trim().slice(0, FOCUS);
   const index = await ctx.skill("runx/memory#index", {
     levels: [{ level: "personal" }, { level: "workspace" }],
     ...(focus ? { focus } : {}),

@@ -472,6 +472,8 @@ methods:
           before: {type: array, items: {type: string}}
           loops: {type: array, items: {type: string}}
           about: {type: array}
+          given: {type: array}
+          order: {type: array, items: {type: string}}
 "#,
     )?;
     std::fs::write(
@@ -483,13 +485,20 @@ methods:
   const said = entries.find((entry) => entry.type === "runx.loop.message").data.messages;
   const before = entries.find((entry) => entry.type === "runx.loop.exchanges").data.exchanges;
   const workspace = entries.find((entry) => entry.type === "runx.loop.workspace").data;
-  const loops = [...workspace.loops.map((line) => line.split(/[ :(]/)[0]), ...(workspace.also ?? [])];
+  const order = workspace.loops.map((line) => line.split(/[ :(]/)[0]);
+  const loops = [...order, ...(workspace.also ?? [])];
   const text = said.map((message) => message.text).join(" / ");
+  // Each loop what they said is about, as its view: given whole.
+  const given = entries
+    .filter((entry) => entry.type === "runx.loop.about")
+    .map((entry) => ({ loop: entry.data.loop, calls: entry.data.view.summary.calls, runs: (entry.data.view.wakes ?? []).length }));
   return {
     loop: { reply: `you said: ${text}` },
     before: before.map((exchange) => `${exchange.from}: ${exchange.text}`),
-    loops: loops.sort(),
+    loops: [...loops].sort(),
     about: said.map((message) => message.about ?? null),
+    given,
+    order,
   };
 }
 "#,
@@ -633,7 +642,7 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         LoopName::new("tidy")?,
         LoopName::new("acme")?,
     );
-    let loops = open(root)?;
+    let loops = open(root)?.identified("ws".to_owned());
     let start = runx_loops::now();
     for name in [&runx, &tidy, &acme] {
         loops.start(name, &kam(), start)?;
@@ -671,6 +680,30 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         serde_json::json!(["person: hello", "runx: you said: hello"])
     );
     assert_eq!(said["about"], serde_json::json!(["tidy"]));
+    // What's said about a loop is given that loop, whole, as its view, and
+    // its line leads the workspace's.
+    assert_eq!(
+        said["given"],
+        serde_json::json!([{"loop": "tidy", "calls": "./skills/quiet#count", "runs": 0}])
+    );
+    assert_eq!(said["order"][0], "tidy", "{said}");
+
+    // So is a loop they only name, in their own words, by its whole name:
+    // "acmes" names none. Its view holds the runs it has made.
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::seconds(3))?;
+    loops.message(&runx, &kam(), "And how is Acme doing? Not the acmes.")?;
+    let third = loops
+        .pass(&runx, start + Duration::seconds(4))?
+        .woke
+        .ok_or("the conversation didn't wake a third time")?;
+    let said = sealed(root, &third, "skills/talker", "converse")?;
+    assert_eq!(said["about"], serde_json::json!([null]));
+    assert_eq!(
+        said["given"],
+        serde_json::json!([{"loop": "acme", "calls": "./skills/ticker#tick", "runs": 1}])
+    );
+    assert_eq!(said["order"][0], "acme", "{said}");
 
     let range = Range {
         from: start - Duration::days(1),
@@ -690,7 +723,7 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         &off(),
         range,
         None,
-        start + Duration::seconds(3),
+        start + Duration::seconds(5),
     )?;
     let changed: BTreeSet<_> = today
         .changed
@@ -700,6 +733,8 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     assert_eq!(
         changed,
         BTreeSet::from([
+            ("acme", "acme counted 1"),
+            ("runx", "Replied to “And how is Acme doing? Not the acmes.”"),
             ("runx", "Replied to “hello”"),
             ("runx", "Replied to “why so quiet?”")
         ])

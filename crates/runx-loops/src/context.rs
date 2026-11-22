@@ -119,6 +119,27 @@ pub(crate) fn exchanges(
     )
 }
 
+/// A loop the person's message is about, whole: its view, as the person's
+/// app draws it and `runx://loops/{workspace}/{loop}` reads, its latest runs
+/// among it. What runx folds of it now, never an instruction.
+pub(crate) fn about(
+    name: &str,
+    workspace: &str,
+    view: &runx_contracts::views::LoopView,
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    let view =
+        serde_json::to_value(view).map_err(|error| LoopError::json("a loop's view", &error))?;
+    entry(
+        "runx.loop.about",
+        &format!("Loop {name}, which the person's message is about: its view, whole"),
+        json!({ "loop": name, "view": view }),
+        ("observation", "untrusted_evidence"),
+        &format!("runx://loops/{workspace}/{name}"),
+        now,
+    )
+}
+
 /// The workspace's loops as runx folds them now, for a method that answers
 /// the person: each in one line, those that want the person first, with what
 /// it calls, how it stands and why, its last run, when it next wakes and
