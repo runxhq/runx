@@ -1,6 +1,6 @@
 ---
 name: agent
-description: Work one turn of a host's agent through runx. Read, search and ask in the read method; also edit the workspace and run commands in the write method; answer the person in the workspace's conversation, what Tell runx messages, in the converse method. Every call is admitted, recorded and receipted, and the turn ends with a summary of what it did.
+description: Work one turn as runx's agent, driven by runx's own model or worked by a host's agent. Read, search and ask in the read method; also edit the workspace and run commands in the write method; answer the person in the workspace's conversation, what Tell runx messages, in the converse method. Every call is admitted, recorded and receipted, and the turn ends with a summary of what it did.
 ---
 
 # Agent session
@@ -58,8 +58,8 @@ outside the calls.
   a file's lines from `start_line`, 2000 at most by default, and says how
   many lines the file has: read a long file in parts, or find the part you
   need with `fs.search` first.
-- For the web, search with `exa.search.query`, then read the pages that
-  matter with `web.page.read`. A search result is a lead, not a source: cite
+- For the web, search with `exa/search.query`, then read the pages that
+  matter with `web/page.read`. A search result is a lead, not a source: cite
   the page you read.
 - An edit names what it replaces. `fs.edit` replaces exact text; `fs.write`
   takes the digest you read, or `create: true` for a new file. A file that
