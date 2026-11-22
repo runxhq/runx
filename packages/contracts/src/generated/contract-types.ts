@@ -1154,6 +1154,12 @@ export type EmbeddedOfferVersionBindingContract = {
   readonly version: string;
 };
 
+/** How many of a loop's latest runs ended one way, and when the latest of them did. */
+export type EndedCountContract = {
+  readonly count: number;
+  readonly last: string;
+};
+
 /** How a run that held a loop's events ended, as §7 judges it: by its state, what it changed and who ended it. */
 export type EndingContract = {
   readonly as: "answered";
@@ -3757,9 +3763,9 @@ export type RunContextContract = {
 
 /** How a loop's latest runs ended, counted from its record: its wakes and the person's runs on it alike. */
 export type RunCountsContract = {
-  /** How many ended each way, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest. */
+  /** How many ended each way, and when the latest of them did, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest. */
   readonly ended: {
-    readonly [key: string]: number;
+    readonly [key: string]: EndedCountContract;
   };
   /** How many runs these count: its latest, at most ten. */
   readonly of: number;

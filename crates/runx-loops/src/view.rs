@@ -10,9 +10,10 @@ use crate::pass::stamp;
 use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Waiting};
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{
-    Failing, FailingWhat, FeedRead, HostStatus, LastRun, LiveRun, LoopAction, LoopFileView,
-    LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView,
-    LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
+    EndedCount, Failing, FailingWhat, FeedRead, HostStatus, LastRun, LiveRun, LoopAction,
+    LoopFileView, LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema,
+    LoopsView, LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook,
+    WrittenLoopFile,
 };
 use runx_contracts::{JsonObject, loops::Ending};
 use serde::{Deserialize, Serialize};
@@ -276,10 +277,16 @@ pub(crate) fn state_name(
 /// them; none before its first settles.
 pub(crate) fn run_counts(state: &LoopState) -> Option<RunCounts> {
     let mut ended = BTreeMap::new();
+    // Oldest first, so each outcome's last is its newest.
     for settled in &state.settled {
-        *ended
+        let count = ended
             .entry(settled.ending.outcome().to_owned())
-            .or_default() += 1;
+            .or_insert_with(|| EndedCount {
+                count: 0,
+                last: settled.at.clone(),
+            });
+        count.count += 1;
+        count.last.clone_from(&settled.at);
     }
     Some(RunCounts {
         of: u32::try_from(state.settled.len()).unwrap_or(u32::MAX),

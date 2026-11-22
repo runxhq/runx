@@ -484,7 +484,8 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
 }
 
 /// How a loop's latest runs ended, in words: how many ended each way, most
-/// first, by the outcome each run's receipt names. "Its last 10" when the
+/// first, by the outcome each run's receipt names, and when the latest of
+/// them did, so a failure that stopped reads as past. "Its last 10" when the
 /// loop has run more than its state keeps, else "Its 3", every one.
 fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
     let which = if counts.of as usize == crate::state::SETTLED {
@@ -493,13 +494,20 @@ fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
         "Its"
     };
     let runs = if counts.of == 1 { "run" } else { "runs" };
-    let mut ended: Vec<(&String, &u32)> = counts.ended.iter().collect();
-    ended.sort_by(|(a, many), (b, more)| more.cmp(many).then(a.cmp(b)));
+    let mut ended: Vec<_> = counts.ended.iter().collect();
+    ended.sort_by(|(a, many), (b, more)| more.count.cmp(&many.count).then(a.cmp(b)));
     let ended = ended
         .into_iter()
-        .map(|(outcome, count)| format!("{count} {}", outcome.replace('_', " ")))
+        .map(|(outcome, ended)| {
+            format!(
+                "{} {}, the latest {}",
+                ended.count,
+                outcome.replace('_', " "),
+                ago(&ended.last, now)
+            )
+        })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join("; ");
     format!(
         "{which} {} {runs}, since {}: {ended}",
         counts.of,
@@ -591,7 +599,13 @@ mod tests {
         );
         assert_eq!(
             counts.ended,
-            std::collections::BTreeMap::from([("completed".to_owned(), 10)])
+            std::collections::BTreeMap::from([(
+                "completed".to_owned(),
+                runx_contracts::views::EndedCount {
+                    count: 10,
+                    last: "2026-11-12T00:00:00Z".to_owned()
+                }
+            )])
         );
         let summary = json!({
             "name": "reflect",
@@ -608,7 +622,7 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-11-13T00:00:00Z")?.with_timezone(&Utc);
         assert_eq!(
             loop_line(&summary, now).2,
-            "reflect (runx/reflect#reflect): running. Its last 10 runs, since 10d ago: 10 completed. \
+            "reflect (runx/reflect#reflect): running. Its last 10 runs, since 10d ago: 10 completed, the latest 1d ago. \
              The last, run_12, completed 1d ago, saying “The agent skill met refused memory reads”."
         );
         let mut few = crate::LoopState::default();
@@ -625,14 +639,14 @@ mod tests {
                     changed: false,
                     spent_micro_usd: 0,
                     retry_at: None,
-                    at: "2026-11-12T00:00:00Z".to_owned(),
+                    at: format!("2026-11-{:02}T00:00:00Z", 9 + version),
                 },
             );
         }
         let few = crate::view::run_counts(&few).ok_or("its runs, counted")?;
         assert_eq!(
             counted(&few, now),
-            "Its 3 runs, since 1d ago: 2 completed, 1 timed out"
+            "Its 3 runs, since 3d ago: 2 completed, the latest 1d ago; 1 timed out, the latest 2d ago"
         );
         Ok(())
     }

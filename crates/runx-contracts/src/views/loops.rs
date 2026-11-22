@@ -192,9 +192,19 @@ pub struct RunCounts {
     pub of: u32,
     /// When the earliest of them settled.
     pub since: String,
-    /// How many ended each way, by the outcome each one's ending names, as
-    /// its receipt does: `completed`, `failed`, `timed_out` and the rest.
-    pub ended: BTreeMap<String, u32>,
+    /// How many ended each way, and when the latest of them did, by the
+    /// outcome each one's ending names, as its receipt does: `completed`,
+    /// `failed`, `timed_out` and the rest.
+    pub ended: BTreeMap<String, EndedCount>,
+}
+
+/// How many of a loop's latest runs ended one way, and when the latest of
+/// them did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndedCount {
+    pub count: u32,
+    pub last: String,
 }
 
 /// Something a loop can't do now.

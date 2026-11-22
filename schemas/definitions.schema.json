@@ -3002,6 +3002,25 @@
       "title": "EmbeddedOfferVersionBinding",
       "type": "object"
     },
+    "EndedCount": {
+      "additionalProperties": false,
+      "description": "How many of a loop's latest runs ended one way, and when the latest of them did.",
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "last"
+      ],
+      "title": "EndedCount",
+      "type": "object"
+    },
     "Ending": {
       "anyOf": [
         {
@@ -10251,10 +10270,9 @@
       "properties": {
         "ended": {
           "additionalProperties": {
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/EndedCount"
           },
-          "description": "How many ended each way, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest.",
+          "description": "How many ended each way, and when the latest of them did, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest.",
           "type": "object"
         },
         "of": {
