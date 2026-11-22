@@ -67,11 +67,7 @@ export function admitContact({
   blockers.push(...evidence_context.blockers);
   const eligible = blockers.length === 0 && evidence_context.decision === "ready";
   return {
-    writing_evidence: {
-      evidence_log: evidence_context.evidence_log,
-      research_brief: evidence_context.research_brief,
-      writing_contexts: evidence_context.writing_contexts,
-    },
+    writing_evidence: writingEvidence(evidence_context),
     // Recall standing rules, and what memory holds about the recipient
     // unless the caller admits its own evidence of them, only for a draft,
     // at the levels the caller names.
@@ -90,6 +86,24 @@ export function admitContact({
       blockers,
       follows: follows ?? null,
     },
+  };
+}
+
+/** Keep the admitted claims and their sources without copying verification metadata. */
+function writingEvidence(evidence) {
+  const brief = evidence.research_brief;
+  const sources = new Map();
+  for (const { source_digest, claim, confidence, relevance } of evidence.evidence_log ?? []) {
+    if (!sources.has(source_digest)) sources.set(source_digest, []);
+    sources.get(source_digest).push(
+      confidence === "operator_supplied" ? claim : { claim, confidence, relevance },
+    );
+  }
+  return {
+    ...(evidence.evidence_assurance ? { assurance: evidence.evidence_assurance } : {}),
+    ...(sources.size ? { sources: [...sources].map(([source_digest, claims]) => ({ source_digest, claims })) } : {}),
+    ...(brief && Object.keys(brief).length ? { research_brief: brief } : {}),
+    ...(evidence.writing_contexts?.length ? { writing_contexts: evidence.writing_contexts } : {}),
   };
 }
 

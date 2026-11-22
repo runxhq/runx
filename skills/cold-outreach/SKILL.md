@@ -39,7 +39,8 @@ For a follow-up, keep the first subject, add one useful point the earlier
 emails did not make, and keep it shorter than the first.
 
 Return `content_draft` with `decision` and `draft`. A ready draft has `title`,
-`body` and `claims`. Each material claim cites its exact admitted source digest.
+`body` and `claims`. Cite the exact digest from the source group that supports
+each material claim. Treat the research brief as orientation for those sources.
 Apply the relevant standing rules and supplied writing profiles. For each
 supplied profile, record its exact packet digest, applied rules, and scope
 judgment in `context_binding`. When no profiles were supplied, the binding has an empty `applied` list.

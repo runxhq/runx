@@ -1,4 +1,4 @@
-version: "0.1.9"
+version: "0.1.10"
 minimum_runx: 0.12.0
 default_method: prepare
 catalog:
@@ -240,7 +240,9 @@ methods:
     - id: draft
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
       agent: cold-outreach-draft
+      calls: {script: false}
       context:
+        inherit: false
         entries: [$steps.memory.entries]
       outputs:
         content_draft:
