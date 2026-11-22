@@ -62,6 +62,9 @@ pub struct Action {
     /// The button's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Offer this action without waiting for it before advancing simulated time.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub advisory: bool,
 }
 
 /// How a run that held a loop's events ended, as §7 judges it: by its state,

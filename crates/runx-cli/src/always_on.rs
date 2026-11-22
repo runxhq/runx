@@ -1516,7 +1516,7 @@ impl Sim {
 
     /// Whether the person has something to answer or act on, which holds
     /// the clock until they do: an open request, an unanswered proposal, or
-    /// a loop's latest notice with an action, until that loop runs again, as
+    /// a loop's latest notice with a required action, until that loop runs again, as
     /// the person's run of the action does; nothing else can wake it while
     /// the clock holds. What can't be read holds it too, since what waits
     /// can't be known.
@@ -1565,8 +1565,7 @@ impl Sim {
     }
 }
 
-/// Whether any loop served asks the person to act: its latest run ended
-/// with a notice that has an action, and no run of it has started since.
+/// Whether a loop's latest run asks the person to act before time moves.
 fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
     for workspace in served(home)? {
         let loops = crate::loops::open(&workspace)?;
@@ -1575,10 +1574,13 @@ fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
             let Some(last) = state.last() else { continue };
             if state.live.is_none()
                 && state.people.is_empty()
-                && state
-                    .notices
-                    .iter()
-                    .any(|notice| notice.action.is_some() && notice.run == last.run)
+                && state.notices.iter().any(|notice| {
+                    notice.run == last.run
+                        && notice
+                            .action
+                            .as_ref()
+                            .is_some_and(|action| !action.advisory)
+                })
             {
                 return Ok(true);
             }

@@ -11,6 +11,8 @@ export type ActFormContract = "observation" | "reply" | "review";
 
 /** A notice's action: a person's run of `method` with `inputs`. */
 export type ActionContract = {
+  /** Offer this action without waiting for it before advancing simulated time. */
+  readonly advisory?: true;
   readonly inputs?: {
     readonly [key: string]: unknown;
   };

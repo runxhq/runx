@@ -654,6 +654,9 @@ fn sim_said(root: &Path) -> TestResult<Option<Value>> {
 
 /// Watch the always-on's day until `done` holds of what sim mode says.
 pub(super) fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResult<Value> {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(15);
     let dir = root.join("home/always-on");
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
     let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
@@ -667,8 +670,11 @@ pub(super) fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResul
             return Ok(said);
         }
         changed
-            .recv()
-            .map_err(|_| "the server stopped telling what changed")?;
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| format!("waiting for simulated time: {error}"))?;
+        if Instant::now() >= deadline {
+            return Err("simulated time did not reach the expected state".into());
+        }
     }
 }
 
@@ -768,7 +774,7 @@ fn sim_mode_holds_while_the_person_has_something_to_answer() -> TestResult {
 
 /// A loop whose hourly wake ends asking the person to review, by a notice
 /// whose action is its `review` method.
-fn write_noting_loop(root: &Path) -> TestResult {
+fn write_noting_loop(root: &Path, advisory: bool) -> TestResult {
     let skill = root.join("skills/noter");
     fs::create_dir_all(&skill)?;
     fs::write(
@@ -777,7 +783,10 @@ fn write_noting_loop(root: &Path) -> TestResult {
     )?;
     fs::write(
         skill.join("noter.mjs"),
-        "export const cycle = () => ({ loop: { changed: true, notices: [{ text: \"Drafts wait.\", action: { method: \"review\", label: \"Review\" } }] } });\nexport const review = () => ({ reviewed: true });\n",
+        format!(
+            "export const cycle = () => ({{ loop: {{ changed: true, notices: [{{ text: \"Drafts wait.\", action: {{ method: \"review\", label: \"Review\"{} }} }}] }} }});\nexport const review = () => ({{ reviewed: true }});\n",
+            if advisory { ", advisory: true" } else { "" }
+        ),
     )?;
     fs::write(
         skill.join("run.yaml"),
@@ -797,7 +806,7 @@ fn write_noting_loop(root: &Path) -> TestResult {
 fn sim_mode_holds_on_a_notice_until_the_person_runs_its_action() -> TestResult {
     let root = temp_root("runx-sim-notice");
     fs::create_dir_all(&root)?;
-    write_noting_loop(&root)?;
+    write_noting_loop(&root, false)?;
     let started = runx(&root, &["start", "noting"]).output()?;
     assert!(
         started.status.success(),
@@ -836,4 +845,54 @@ fn sim_mode_holds_on_a_notice_until_the_person_runs_its_action() -> TestResult {
         "{moved}"
     );
     Ok(())
+}
+
+#[test]
+fn advisory_action_stays_visible_while_sim_time_continues() -> TestResult {
+    let root = temp_root("runx-sim-advisory");
+    fs::create_dir_all(&root)?;
+    write_noting_loop(&root, true)?;
+    write_ticking_loop(&root)?;
+    for name in ["noting", "hourly"] {
+        let output = runx(&root, &["start", name]).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let on = runx(&root, &["on", "--sim", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let checked = (|| -> TestResult {
+        let first = watch_sim(&root, |said| said["millis"].is_i64())?;
+        let millis = first["millis"].as_i64().ok_or("an instant")?;
+        let moved = watch_sim(&root, |said| {
+            said["millis"]
+                .as_i64()
+                .is_some_and(|at| at >= millis + 3_600_000)
+        })?;
+        assert_eq!(moved["holding"], false, "{moved}");
+        let output = runx(&root, &["loop", "show", "noting", "--json"]).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let view: Value = serde_json::from_slice(&output.stdout)?;
+        assert!(
+            view["notices"]
+                .as_array()
+                .is_some_and(|notices| notices.iter().any(|notice| {
+                    notice["action"]["method"] == "review" && notice["action"]["advisory"] == true
+                })),
+            "{view}"
+        );
+        Ok(())
+    })();
+    let _off = runx(&root, &["off"]).output()?;
+    checked
 }

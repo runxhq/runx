@@ -32,6 +32,11 @@
       "additionalProperties": false,
       "description": "A notice's action: a person's run of `method` with `inputs`.",
       "properties": {
+        "advisory": {
+          "const": true,
+          "description": "Offer this action without waiting for it before advancing simulated time.",
+          "type": "boolean"
+        },
         "inputs": {
           "additionalProperties": {},
           "type": "object"
