@@ -866,25 +866,29 @@ where
                         context: "delivering a call's result",
                         message: format!("packet output {field} holds no data"),
                     })?;
-                if !past_inline_bound(held, call.inline_bound)? {
-                    value.insert(field.clone(), held.clone());
+                // A bounded call only records artifacts for fields withheld
+                // from its inline result. Replay that choice from the ledger.
+                if call.inline_bound.is_some()
+                    && let Some(part) = call
+                        .outputs
+                        .iter()
+                        .find(|part| part.output.as_str() == field)
+                {
+                    references.push(ScriptReference {
+                        field: field.clone(),
+                        artifact: part.artifact.clone(),
+                    });
                     continue;
                 }
-                let artifact = call
-                    .outputs
-                    .iter()
-                    .find(|part| part.output.as_str() == field)
-                    .map(|part| part.artifact.clone())
-                    .ok_or_else(|| RuntimeError::EngineInvariant {
+                if past_inline_bound(held, call.inline_bound)? {
+                    return Err(RuntimeError::EngineInvariant {
                         context: "delivering a call's result",
                         message: format!(
                             "field {field} is past the inline bound and has no artifact"
                         ),
-                    })?;
-                references.push(ScriptReference {
-                    field: field.clone(),
-                    artifact,
-                });
+                    });
+                }
+                value.insert(field.clone(), held.clone());
             }
             ScriptCallOutcome::Resolved {
                 value: serde_json::to_value(&value).map_err(delivering)?,

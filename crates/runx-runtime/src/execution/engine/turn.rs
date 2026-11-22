@@ -929,6 +929,13 @@ pub(super) fn past_inline_bound(
     let Some(bound) = bound else {
         return Ok(false);
     };
+    // JSON escaping can only increase a string's byte count. Avoid allocating
+    // a second copy of a field that is already too large before its quotes.
+    if let JsonValue::String(text) = value
+        && (text.len() as u64).saturating_add(2) > bound
+    {
+        return Ok(true);
+    }
     let bytes = runx_contracts::to_canonical_bytes(value).map_err(|error| {
         RuntimeError::effect_state("measuring a call's result", error.to_string())
     })?;
