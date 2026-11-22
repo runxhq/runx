@@ -513,7 +513,9 @@ fn a_persons_no_to_a_runs_install_is_theirs_and_never_asked_again() -> TestResul
         "{settled:?}"
     );
     assert_eq!(settled.woke, None, "{settled:?}");
-    // Nor once its retry is due: there's nothing left to take.
+    // Nothing is left to take, so no time says it tries again, and a day on
+    // still wakes nothing.
+    assert_eq!(loops.state(&giver)?.retry_at, None);
     let due = runx_loops::now() + chrono::Duration::days(1);
     assert_eq!(loops.pass(&giver, due)?.woke, None);
     Ok(())

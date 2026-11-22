@@ -659,13 +659,18 @@ impl Loops {
                     &result,
                     ended,
                 )?;
+                // Whether the run is past its batch: its ending moves on, or
+                // the person's no in it ended it. One past it leaves nothing
+                // to try again.
+                let moved = ending.moves() || refused_by_person;
                 let mut record = vec![RecordEvent::Settled {
                     run: live.run.clone(),
                     ending: ending.clone(),
-                    through: (ending.moves() || refused_by_person).then_some(live.through),
+                    through: moved.then_some(live.through),
                     changed: proposals.changed,
                     spent_micro_usd: spent,
                     retry_at: match ending {
+                        _ if moved => None,
                         Ending::Failed { .. } => {
                             Some(stamp(ended + file.policy.retry_after(state.failures + 1)))
                         }
