@@ -1,5 +1,5 @@
 // Module rationale: router argument handling is centralized for CLI routing tests.
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::authority::AuthorityPlan;
@@ -155,195 +155,114 @@ fn route_args_with_optional_workspace(
         return RouterAction::PrintHelpJson;
     }
 
-    if args.is_empty() || single_arg_is(&args, "--help") || single_arg_is(&args, "-h") {
+    let command = args.first().and_then(|arg| arg.to_str());
+    if args.is_empty() || (args.len() == 1 && matches!(command, Some("--help" | "-h"))) {
         return RouterAction::PrintHelp;
     }
-
-    if single_arg_is(&args, "--version") || single_arg_is(&args, "-V") {
+    if args.len() == 1 && matches!(command, Some("--version" | "-V")) {
         return RouterAction::PrintVersion;
     }
-
-    if let Some(spec) = documented_command(&args)
-        && nested_help_requested(&args)
+    if nested_help_requested(&args)
+        && let Some(spec) = command.and_then(crate::command_spec::command_spec)
     {
         return RouterAction::PrintCommandHelp(spec.name);
     }
 
-    if first_arg_is(&args, "test") {
-        return normalize_json_error(&args, native_test_plan(&args));
-    }
-
-    if first_arg_is(&args, "config") {
-        return route_parse(
+    match command {
+        Some("test") => normalize_json_error(&args, native_test_plan(&args)),
+        Some("config") => route_parse(
             &args,
             crate::config::parse_config_plan(&args),
             RouterAction::RunConfig,
-        );
-    }
-
-    if first_arg_is(&args, "connector") {
-        return route_parse(
+        ),
+        Some("connector") => route_parse(
             &args,
             crate::connector::parse_connector_plan(&args),
             RouterAction::RunConnector,
-        );
-    }
-
-    if first_arg_is(&args, "authority") {
-        return route_parse(
+        ),
+        Some("authority") => route_parse(
             &args,
             crate::authority::parse_authority_plan(&args),
             RouterAction::RunAuthority,
-        );
-    }
-
-    if first_arg_is(&args, "secret") {
-        return route_parse(
+        ),
+        Some("secret") => route_parse(
             &args,
             crate::secret::parse_secret_plan(&args),
             RouterAction::RunSecret,
-        );
-    }
-
-    if first_arg_is(&args, "workspace") {
-        return route_parse(
+        ),
+        Some("workspace") => route_parse(
             &args,
             crate::workspace::parse_workspace_plan(&args),
             RouterAction::RunWorkspace,
-        );
-    }
-
-    if first_arg_is(&args, "trust") {
-        return route_parse(
+        ),
+        Some("trust") => route_parse(
             &args,
             crate::trust::parse_trust_plan(&args),
             RouterAction::RunTrust,
-        );
-    }
-
-    if first_arg_is(&args, "login") {
-        return route_parse(
+        ),
+        Some("login") => route_parse(
             &args,
             crate::login::parse_login_plan(&args),
             RouterAction::RunLogin,
-        );
-    }
-
-    if first_arg_is(&args, "notarize") {
-        return route_parse(
+        ),
+        Some("notarize") => route_parse(
             &args,
             crate::notarize::parse_notarize_plan(&args),
             RouterAction::RunNotarize,
-        );
-    }
-
-    if first_arg_is(&args, "doctor") {
-        return route_parse(&args, parse_doctor_plan(&args), RouterAction::RunDoctor);
-    }
-
-    if first_arg_is(&args, "export") {
-        return route_parse(
+        ),
+        Some("doctor") => route_parse(&args, parse_doctor_plan(&args), RouterAction::RunDoctor),
+        Some("export") => route_parse(
             &args,
             crate::export::parse_export_plan(&args),
             RouterAction::RunExport,
-        );
-    }
-
-    if first_arg_is(&args, "list") {
-        return route_parse(&args, parse_list_plan(&args), RouterAction::RunList);
-    }
-
-    if first_arg_is(&args, "history") {
-        return RouterAction::RunHistory(HistoryPlan { args });
-    }
-
-    if first_arg_is(&args, "process") {
-        return RouterAction::RunProcess(ProcessPlan { args });
-    }
-
-    if first_arg_is(&args, "resume") {
-        return crate::resume::parse_resume_plan(&args).map_or_else(
-            |message| json_or_human_error(&args, message),
+        ),
+        Some("list") => route_parse(&args, parse_list_plan(&args), RouterAction::RunList),
+        Some("history") => RouterAction::RunHistory(HistoryPlan { args }),
+        Some("process") => RouterAction::RunProcess(ProcessPlan { args }),
+        Some("resume") => route_parse(
+            &args,
+            crate::resume::parse_resume_plan(&args),
             RouterAction::RunResume,
-        );
-    }
-
-    if first_arg_is(&args, "verify") {
-        return RouterAction::RunVerify(VerifyPlan { args });
-    }
-
-    if first_arg_is(&args, "mcp") {
-        return crate::mcp::parse_mcp_plan(&args)
-            .map_or_else(RouterAction::Error, RouterAction::RunMcp);
-    }
-
-    if first_arg_is(&args, "tool") {
-        return route_parse(&args, parse_tool_plan(&args), RouterAction::RunTool);
-    }
-
-    if first_arg_is(&args, "registry") {
-        if args.len() == 1 {
-            return RouterAction::PrintCommandUsageError("registry");
+        ),
+        Some("verify") => RouterAction::RunVerify(VerifyPlan { args }),
+        Some("mcp") => {
+            crate::mcp::parse_mcp_plan(&args).map_or_else(RouterAction::Error, RouterAction::RunMcp)
         }
-        return parse_registry_plan(&args).map_or_else(
-            |message| json_or_human_error(&args, message),
-            RouterAction::RunRegistry,
-        );
-    }
-
-    if ["loops", "loop", "start", "stop", "run"]
-        .iter()
-        .any(|command| first_arg_is(&args, command))
-    {
-        return route_parse(
+        Some("tool") => route_parse(&args, parse_tool_plan(&args), RouterAction::RunTool),
+        Some("registry") if args.len() == 1 => RouterAction::PrintCommandUsageError("registry"),
+        Some("registry") => {
+            route_parse(&args, parse_registry_plan(&args), RouterAction::RunRegistry)
+        }
+        Some("loops" | "loop" | "start" | "stop" | "run") => route_parse(
             &args,
             crate::loops::parse_loops_plan(&args),
             RouterAction::RunLoops,
-        );
-    }
-
-    if ["on", "off", "status"]
-        .iter()
-        .any(|command| first_arg_is(&args, command))
-    {
-        return route_parse(
+        ),
+        Some("on" | "off" | "status") => route_parse(
             &args,
             crate::always_on::parse_always_on_plan(&args),
             RouterAction::RunAlwaysOn,
-        );
-    }
-
-    if ["link", "unlink"]
-        .iter()
-        .any(|command| first_arg_is(&args, command))
-    {
-        return route_parse(
+        ),
+        Some("link" | "unlink") => route_parse(
             &args,
             crate::link::parse_link_plan(&args),
             RouterAction::RunLink,
-        );
-    }
-
-    if first_arg_is(&args, "skill") {
-        let parsed = workspace.map_or_else(
-            || crate::skill::parse_skill_plan(&args),
-            |workspace| crate::skill::parse_skill_plan_with_workspace(&args, workspace),
-        );
-        return parsed.map_or_else(
-            |message| json_or_human_error(&args, message),
-            |plan| RouterAction::RunSkill(Box::new(plan)),
-        );
-    }
-
-    json_or_human_error(
-        &args,
-        format!(
-            "unknown command {}",
-            args.first()
-                .and_then(|arg| arg.to_str())
-                .unwrap_or("<non-utf8>")
         ),
-    )
+        Some("skill") => {
+            let parsed = workspace.map_or_else(
+                || crate::skill::parse_skill_plan(&args),
+                |workspace| crate::skill::parse_skill_plan_with_workspace(&args, workspace),
+            );
+            parsed.map_or_else(
+                |message| json_or_human_error(&args, message),
+                |plan| RouterAction::RunSkill(Box::new(plan)),
+            )
+        }
+        _ => json_or_human_error(
+            &args,
+            format!("unknown command {}", command.unwrap_or("<non-utf8>")),
+        ),
+    }
 }
 
 fn root_help_json_requested(args: &[OsString]) -> bool {
@@ -388,10 +307,6 @@ fn normalize_json_error(args: &[OsString], action: RouterAction) -> RouterAction
     }
 }
 
-fn single_arg_is(args: &[OsString], expected: &str) -> bool {
-    args.len() == 1 && first_arg_is(args, expected)
-}
-
 fn json_or_human_error(args: &[OsString], message: String) -> RouterAction {
     if json_requested(args) {
         RouterAction::JsonError(JsonErrorPlan {
@@ -408,16 +323,6 @@ fn nested_help_requested(args: &[OsString]) -> bool {
     args.iter()
         .skip(1)
         .any(|arg| matches!(arg.to_str(), Some("--help" | "-h")))
-}
-
-fn documented_command(args: &[OsString]) -> Option<&'static crate::command_spec::CommandSpec> {
-    args.first()
-        .and_then(|arg| arg.to_str())
-        .and_then(crate::command_spec::command_spec)
-}
-
-fn first_arg_is(args: &[OsString], expected: &str) -> bool {
-    args.first().is_some_and(|arg| arg == OsStr::new(expected))
 }
 
 // Function rationale: test flag parsing stays local to the router boundary

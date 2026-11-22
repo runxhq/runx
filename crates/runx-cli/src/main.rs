@@ -101,7 +101,7 @@ fn dispatch(action: RouterAction, workspace: Option<&runx_runtime::WorkspaceEnv>
             ExitCode::from(64)
         }
         RouterAction::PrintVersion => {
-            write_stdout_line(&format!("runx-cli {}", env!("CARGO_PKG_VERSION")))
+            write_stdout_line(concat!("runx-cli ", env!("CARGO_PKG_VERSION")))
         }
         command => {
             let Some(workspace) = workspace else {
