@@ -1317,6 +1317,33 @@ fn latest_kind_on<E: StreamEvent>(
     }))
 }
 
+/// Check only the committed heads of the given root runs. The browser
+/// executor may outlive the driver and needs neither a writer nor run data.
+pub(crate) fn sealed_root_keys(
+    path: &Path,
+    roots: &[&str],
+) -> Result<Vec<String>, KernelStoreError> {
+    let database = |source| KernelStoreError::Database {
+        path: path.to_path_buf(),
+        operation: "reading browser run heads",
+        source,
+    };
+    let connection = schema::open_reader(path).map_err(database)?;
+    let mut statement = connection.prepare(
+        "SELECT EXISTS (SELECT 1 FROM kernel_keys WHERE stream = 'run' AND key = ?1 AND event_type = 'sealed')",
+    ).map_err(database)?;
+    let mut sealed = Vec::new();
+    for root in roots {
+        if statement
+            .query_row([root], |row| row.get(0))
+            .map_err(database)?
+        {
+            sealed.push((*root).to_owned());
+        }
+    }
+    Ok(sealed)
+}
+
 /// `sha256(previous || 0 || type || 0 || data)`, hex.
 fn chain_link(previous: &str, event_type: &str, data: &[u8]) -> String {
     let mut hasher = Sha256::new();

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-import { lstat, mkdir, readFile, realpath, unlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, mkdir, readFile, realpath, stat as fileStat, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { connect } from "node:net";
+import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { browserSession, Refused, sitePolicy } from "./session.mjs";
 
@@ -26,7 +28,8 @@ if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077)
 const sessions = new Map();
 const inFlight = new Set();
 const contextOptions = { serviceWorkers: "block", acceptDownloads: false };
-const idleMs = 30 * 60_000;
+const runx = process.env.RUNX_BROWSER_RUNTIME || "runx";
+const queryRunx = promisify(execFile);
 let browser;
 let launch;
 let seed;
@@ -80,19 +83,24 @@ async function open() {
   const chromium = await chromiumForBinding();
   const context = await chromium.newContext({ ...contextOptions, ...(storage && { storageState: storage }) });
   try {
-    return { context, driver: await browserSession(context, policy, undefined, profile), touched: Date.now() };
+    return { context, driver: await browserSession(context, policy, undefined, profile) };
   } catch (error) {
     await context.close();
     throw error;
   }
 }
 
-async function sessionFor(scope, operation) {
+async function sessionFor(scope, operation, run) {
   let session = sessions.get(scope);
+  if (typeof run?.id !== "string" || !/^[a-zA-Z0-9_.:-]{1,200}$/.test(run.id) ||
+      typeof run.store !== "string" || !isAbsolute(run.store))
+    throw new Refused("Runx must identify the root run and its store.");
+  if (session && (run.id !== session.run.id || run.store !== session.run.store))
+    throw new Refused("The browser session belongs to another run.");
   if (!session) {
     if (operation !== "page.open" && operation !== "session")
       throw new Refused("The workflow's browser session is unavailable. Reopen the site to inspect it. Do not retry an unconfirmed submission.");
-    session = await open();
+    session = { ...await open(), run };
     sessions.set(scope, session);
     session.context.once("close", () => {
       if (sessions.get(scope) === session) sessions.delete(scope);
@@ -101,14 +109,61 @@ async function sessionFor(scope, operation) {
   return session.driver;
 }
 
-const sweep = setInterval(() => {
-  const now = Date.now();
+async function reclaimSealed() {
+  const byStore = new Map();
   for (const [scope, session] of sessions) {
-    if (inFlight.has(scope) || now - session.touched < idleMs) continue;
-    sessions.delete(scope);
-    void session.context.close().catch(() => {});
+    if (inFlight.has(scope)) continue;
+    const group = byStore.get(session.run.store) ?? [];
+    group.push([scope, session]);
+    byStore.set(session.run.store, group);
   }
-}, 60_000).unref();
+  for (const [store, candidates] of byStore) {
+    // SQLite commits land in the WAL. Check the database too for resets
+    // and checkpoints. Active sessions need no child process while the
+    // same committed files stand, with a periodic check as a fallback.
+    const stamp = (await Promise.all([store, store + "-wal"].map(async file => {
+      const info = await fileStat(file, { bigint: true }).catch(() => null);
+      return info && `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    }))).join("/");
+    const now = Date.now();
+    const group = candidates.filter(([, session]) => session.checked?.stamp !== stamp ||
+      now - session.checked.at >= 60_000);
+    for (let offset = 0; offset < group.length; offset += 64) {
+      const batch = group.slice(offset, offset + 64);
+      let sealed;
+      try {
+        const { stdout } = await queryRunx(runx,
+          ["--browser-sealed-roots", store, ...batch.map(([, session]) => session.run.id)],
+          { timeout: 2_000, maxBuffer: 32_768 });
+        const keys = JSON.parse(stdout);
+        if (!Array.isArray(keys)) continue;
+        sealed = new Set(keys);
+      } catch {
+        // An unavailable reader cannot prove that a run is finished.
+        continue;
+      }
+      await Promise.all(batch.map(async ([scope, session]) => {
+        if (inFlight.has(scope) || sessions.get(scope) !== session) return;
+        if (!sealed.has(session.run.id)) {
+          session.checked = { stamp, at: now };
+          return;
+        }
+        inFlight.add(scope);
+        try { await session.context.close(); }
+        catch { /* Recheck if the context still exists. */ }
+        finally { inFlight.delete(scope); }
+      }));
+    }
+  }
+}
+
+let sweeping = false;
+const sweep = setInterval(async () => {
+  if (sweeping || !sessions.size) return;
+  sweeping = true;
+  try { await reclaimSealed(); }
+  finally { sweeping = false; }
+}, 1_000).unref();
 
 async function principal() {
   if (!policy.account) return { id: profile, login: "guest" };
@@ -157,7 +212,7 @@ const server = createServer(async (req, res) => {
     held = scope;
     if (operation === "session" && !policy.account)
       return response(200, await principal());
-    const driver = await sessionFor(scope, operation);
+    const driver = await sessionFor(scope, operation, input.session_run);
     response(200, await driver.call({ ...input, connector_operation: operation }));
   } catch (error) {
     if (error instanceof Refused)
@@ -168,11 +223,7 @@ const server = createServer(async (req, res) => {
         "Browser operation did not complete. Inspect current site state before retrying.",
     });
   } finally {
-    if (held !== undefined) {
-      const session = sessions.get(held);
-      if (session) session.touched = Date.now();
-      inFlight.delete(held);
-    }
+    if (held !== undefined) inFlight.delete(held);
   }
 });
 server.requestTimeout = 30000;

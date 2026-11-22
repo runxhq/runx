@@ -17,6 +17,28 @@ fn main() -> ExitCode {
     if let Some(code) = runx_runtime::supervise_from_args(&args) {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    // The browser executor follows committed root heads even when no runx
+    // driver is running. This read does not load a workspace or its env.
+    if let [flag, path, roots @ ..] = args.as_slice()
+        && flag == "--browser-sealed-roots"
+    {
+        let result = roots
+            .iter()
+            .map(|root| root.clone().into_string())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "invalid browser run id".to_owned())
+            .and_then(|roots| {
+                runx_runtime::run_record::browser_sealed_roots(Path::new(path), &roots)
+            })
+            .and_then(|roots| serde_json::to_string(&roots).map_err(|error| error.to_string()));
+        return match result {
+            Ok(roots) => write_stdout_line(&roots),
+            Err(error) => {
+                let _ignored = write_stderr_line(&error);
+                ExitCode::from(1)
+            }
+        };
+    }
     let workspace = match load_workspace(&args) {
         Ok(workspace) => workspace,
         Err(exit_code) => return exit_code,

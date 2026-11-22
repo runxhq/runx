@@ -579,15 +579,7 @@ struct LaneInputs {
     run_id: String,
     /// Where a gate's payload goes when it is too large to carry inline.
     artifacts: PathBuf,
-}
-
-impl LaneInputs {
-    fn of(run_id: &str, artifacts: PathBuf) -> Self {
-        Self {
-            run_id: run_id.to_owned(),
-            artifacts,
-        }
-    }
+    store: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -608,12 +600,16 @@ impl std::fmt::Debug for OperationAdmission {
 }
 
 impl OperationAdmission {
-    fn browser_workflow(&self) -> String {
+    fn browser_workflow(&self) -> super::session::browser::Workflow<'_> {
         let root = crate::execution::run_record::root_run_id(&self.lanes.run_id);
         let mut scope = self.lanes.artifacts.as_os_str().as_encoded_bytes().to_vec();
         scope.push(0);
         scope.extend_from_slice(root.as_bytes());
-        runx_contracts::sha256_hex(&scope)
+        super::session::browser::Workflow {
+            scope: runx_contracts::sha256_hex(&scope),
+            root,
+            store: &self.lanes.store,
+        }
     }
 
     /// The step's skill label in its run record.
@@ -754,7 +750,11 @@ impl Grounds {
     ) -> Result<Self, RuntimeEffectError> {
         let paths = crate::paths::RunxPaths::resolve(request.env, request.workflow_dir);
         let store = KernelStore::for_project(&paths).map_err(state)?;
-        let lanes = LaneInputs::of(request.run_id, paths.artifacts());
+        let lanes = LaneInputs {
+            run_id: request.run_id.to_owned(),
+            artifacts: paths.artifacts(),
+            store: store.path().to_path_buf(),
+        };
         let scope = ConnectorScope::of_operation(target, request.workflow_dir, &paths)
             .map_err(|error| invalid(error.to_string()))?;
         let instances = Instances::new(Arc::clone(&store));
@@ -2298,7 +2298,7 @@ fn dispatch(
                     .as_ref()
                     .filter(|_| host_browser)
                     .map(|value| value.as_str()),
-                session_workflow: workflow.as_deref(),
+                session_workflow: workflow.as_ref(),
                 tools: local.tools,
                 tool: spec.tool.as_str(),
                 manifest: tool,

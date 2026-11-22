@@ -66,7 +66,7 @@ impl Tools for StandIn<'_> {
 pub(crate) struct Process<'a> {
     pub result_from: runx_contracts::connector::ProcessResultSource,
     pub session_account: Option<&'a str>,
-    pub session_workflow: Option<&'a str>,
+    pub session_workflow: Option<&'a crate::kernel::session::browser::Workflow<'a>>,
     pub tools: &'a dyn Tools,
     pub tool: &'a str,
     /// The installed manifest of the connector's tool.
@@ -174,19 +174,13 @@ impl Process<'_> {
                 JsonValue::Object(self.call.parameters.clone()),
             );
         }
-        if let Some(workflow) = self.session_workflow
-            && declares_input(self.manifest, SESSION_WORKFLOW)
-        {
-            if inputs.contains_key(SESSION_WORKFLOW) {
-                return Err(Unperformed::NotSent {
+        if let Some(workflow) = self.session_workflow {
+            workflow
+                .insert(self.manifest, &mut inputs)
+                .map_err(|reason| Unperformed::NotSent {
                     code: "invalid_context",
-                    reason: format!("{SESSION_WORKFLOW} is kernel-supplied process context"),
-                });
-            }
-            inputs.insert(
-                SESSION_WORKFLOW.to_owned(),
-                JsonValue::String(workflow.to_owned()),
-            );
+                    reason,
+                })?;
         }
         if inputs.contains_key(CONNECTOR_OPERATION) {
             return Err(Unperformed::NotSent {
@@ -222,7 +216,6 @@ impl Process<'_> {
 /// The input a tool declares to be told which of its connector's operations
 /// it performs.
 const CONNECTOR_OPERATION: &str = "connector_operation";
-pub(crate) const SESSION_WORKFLOW: &str = "session_workflow";
 
 /// Whether the tool whose manifest is at `manifest` declares `input`.
 pub(crate) fn declares_input(manifest: &Path, input: &str) -> bool {
@@ -466,6 +459,7 @@ mod tests {
 
     #[test]
     fn browser_session_workflow_is_native_context() -> Result<(), String> {
+        use crate::kernel::session::browser::{SESSION_RUN, SESSION_WORKFLOW, Workflow};
         let tool = Tool {
             runs: RefCell::new(Vec::new()),
         };
@@ -473,19 +467,27 @@ mod tests {
         std::fs::write(
             manifest.path(),
             serde_json::to_vec(&serde_json::json!({
-                "inputs": { (SESSION_WORKFLOW): { "type": "string" } }
+                "inputs": {
+                    (SESSION_WORKFLOW): { "type": "string" },
+                    (SESSION_RUN): { "type": "object" },
+                }
             }))
             .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
         let parameters = JsonObject::new();
         let env = BTreeMap::new();
+        let workflow = Workflow {
+            scope: "native".to_owned(),
+            root: "root",
+            store: Path::new("/workspace/.runx/kernel-v2.sqlite"),
+        };
         let drive = |arguments: &JsonValue| {
             let call = AdmittedCall::for_tests(arguments, &parameters, &env, OperationAccess::Read);
             Process {
                 result_from: Default::default(),
                 session_account: Some("pinned"),
-                session_workflow: Some("native"),
+                session_workflow: Some(&workflow),
                 tools: &tool,
                 tool: "browser.probe",
                 manifest: manifest.path(),
@@ -501,17 +503,26 @@ mod tests {
                 .and_then(JsonValue::as_str),
             Some("native")
         );
-        let forged = JsonValue::Object(JsonObject::from([(
-            SESSION_WORKFLOW.to_owned(),
-            JsonValue::String("another-workflow".to_owned()),
-        )]));
-        assert!(matches!(
-            drive(&forged),
-            Err(Unperformed::NotSent {
-                code: "invalid_context",
-                ..
-            })
-        ));
+        assert_eq!(
+            tool.runs.borrow()[0].get(SESSION_RUN),
+            Some(
+                &serde_json::from_value(serde_json::json!({
+                    "id": "root",
+                    "store": "/workspace/.runx/kernel-v2.sqlite",
+                }))
+                .map_err(|error| error.to_string())?
+            ),
+        );
+        for key in [SESSION_WORKFLOW, SESSION_RUN] {
+            let forged = JsonValue::Object(JsonObject::from([(key.to_owned(), JsonValue::Null)]));
+            assert!(matches!(
+                drive(&forged),
+                Err(Unperformed::NotSent {
+                    code: "invalid_context",
+                    ..
+                })
+            ));
+        }
         assert_eq!(tool.runs.borrow().len(), 1);
         Ok(())
     }

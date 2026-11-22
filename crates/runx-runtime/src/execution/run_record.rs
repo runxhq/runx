@@ -76,6 +76,34 @@ pub fn open_run_ids(
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
     Ok(KernelStore::for_project(&paths)?.open_run_keys()?)
 }
+
+/// The browser host's private run-state query. Only exact, terminal root
+/// keys are returned. No run data, credentials, or operator context is opened.
+///
+/// # Errors
+/// Returns why a root key or the workspace's store could not be read.
+#[doc(hidden)]
+pub fn browser_sealed_roots(
+    path: &std::path::Path,
+    roots: &[String],
+) -> Result<Vec<String>, String> {
+    if !path.is_absolute()
+        || path.file_name()
+            != Some(std::ffi::OsStr::new(
+                crate::kernel::store::KERNEL_STORE_FILE,
+            ))
+        || roots.is_empty()
+        || roots.len() > 64
+    {
+        return Err("invalid browser run-state query".to_owned());
+    }
+    let roots = roots
+        .iter()
+        .map(|root| validate_run_id(root))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    crate::kernel::store::sealed_root_keys(path, &roots).map_err(|error| error.to_string())
+}
 pub(crate) use read::{not_decided_by, read_call_pinned, reproduction};
 pub use view::run_view;
 

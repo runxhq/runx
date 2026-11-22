@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { browserSession, sitePolicy } from "../src/session.mjs";
 
@@ -41,9 +44,9 @@ before(async () => {
       return response.end("Unexpected effect");
     }
     if (url === "/" && method === "GET") return response.end('<a href="/booking">Find a slot</a>');
-    if (url === "/booking" && method === "GET") {
-      return response.end(`<form method="post">
-        <label>Guest <input name="guest" required></label>
+    if (["/booking", "/booking?prefill"].includes(url) && method === "GET") {
+      return response.end(`<form method="post" action="/booking">
+        <label>Guest <input name="guest" required value="${url.endsWith("?prefill") ? "Morgan Test" : ""}"></label>
         <label>Time <select name="time"><option>18:00</option><option>19:00</option></select></label>
         <button>Book</button>
       </form>
@@ -176,9 +179,7 @@ test("a new browser context cannot submit an earlier context's approval", async 
   assert.equal(records.size, 0);
 });
 
-test("isolates workflows, allows independent concurrency and recovers after the host dies during a submit", { timeout: 60_000 }, async t => {
-  records = new Map();
-  lost = true;
+async function executor(t, runtime) {
   const binding = "test-" + randomUUID();
   const tmp = await mkdtemp(join(await realpath("/tmp"), "runx-browser-test-"));
   const config = join(tmp, "browser.json");
@@ -199,7 +200,9 @@ test("isolates workflows, allows independent concurrency and recovers after the 
     await rm(tmp, { recursive: true });
   });
   async function start() {
-    const child = spawn(process.execPath, [new URL("../src/host.mjs", import.meta.url).pathname, config]);
+    const child = spawn(process.execPath, [fileURLToPath(new URL("../src/host.mjs", import.meta.url)), config], {
+      env: { ...process.env, ...(runtime && { RUNX_BROWSER_RUNTIME: runtime }) },
+    });
     const exited = once(child, "exit");
     children.push({ child, exited });
     const lines = createInterface({ input: child.stdout });
@@ -208,7 +211,8 @@ test("isolates workflows, allows independent concurrency and recovers after the 
     } finally { lines.close(); }
     return { child, exited };
   }
-  const client = scope => (operation, input = {}) => new Promise((resolve, reject) => {
+  const store = join(tmp, "workspace", ".runx", "kernel-v2.sqlite");
+  const client = (scope, id = scope) => (operation, input = {}) => new Promise((resolve, reject) => {
     const job = request({ socketPath, path: "/" + operation, method: "POST" }, response => {
       void (async () => {
         let data = "";
@@ -220,8 +224,15 @@ test("isolates workflows, allows independent concurrency and recovers after the 
     });
     job.on("error", reject);
     job.setTimeout(25_000, () => job.destroy(Error("Browser fixture timed out.")));
-    job.end(JSON.stringify({ ...input, session_workflow: scope }));
+    job.end(JSON.stringify({ ...input, session_workflow: scope, ...(scope && { session_run: { id, store } }) }));
   });
+  return { tmp, start, client, store, binding, socketPath };
+}
+
+test("isolates workflows, allows independent concurrency and recovers after the host dies during a submit", { timeout: 60_000 }, async t => {
+  records = new Map();
+  lost = true;
+  const { start, client, socketPath } = await executor(t);
   const first = client("a".repeat(64)), second = client("b".repeat(64));
   const { child, exited } = await start();
   const identity = await client()("session");
@@ -261,3 +272,132 @@ test("isolates workflows, allows independent concurrency and recovers after the 
   await assert.rejects(first("page.release", approved), /changed|Prepare|prepared/i);
   assert.equal(records.size, 1);
 });
+
+const runtime = process.env.RUNX_BROWSER_TEST_RUNTIME;
+test("native root sealing releases browser contexts while an approval survives a Runx restart", {
+  skip: !runtime, timeout: 60_000,
+}, async t => {
+  records = new Map();
+  lost = false;
+  const host = await executor(t, runtime);
+  await host.start();
+  const workspace = join(host.tmp, "workspace"), home = join(host.tmp, "home"), fake = join(host.tmp, "fake");
+  const skill = join(workspace, "skills", "lifecycle");
+  await Promise.all([skill, home, fake].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+  await Promise.all(["security", "secret-tool", "op", "vault"].map(tool =>
+    writeFile(join(fake, tool), "#!/bin/sh\nexit 79\n", { mode: 0o700 })));
+  await cp(fileURLToPath(new URL("../../../connectors/browser", import.meta.url)),
+    join(workspace, "connectors", "browser"), { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), "---\nname: lifecycle\ndescription: Exercise a test browser binding.\n---\n");
+  const bookingUrl = origin + "/booking?prefill";
+  const probe = await browser.newContext();
+  let submit;
+  try {
+    const driver = await browserSession(probe, sitePolicy({ origin, submitOrigins: [origin] }));
+    submit = reference(await driver.call({ connector_operation: "page.open", url: bookingUrl }), '"Book"');
+  } finally { await probe.close(); }
+  await writeFile(join(skill, "run.yaml"), `minimum_runx: 0.12.0
+methods:
+  read:
+    steps:
+      - id: open
+        operation: browser/page.open
+        inputs: {url: ${origin}/slow}
+  book:
+    steps:
+      - id: open
+        operation: browser/page.open
+        inputs: {url: ${bookingUrl}}
+      - id: prepare
+        operation: browser/page.prepare
+        inputs:
+          url: $steps.open.provider_operation.result.url
+          snapshot: $steps.open.provider_operation.result.snapshot
+          ref: ${submit}
+      - id: release
+        operation: browser/page.release
+        inputs: $steps.prepare.provider_operation.result
+        idempotency_key: $steps.prepare.provider_operation.result.proposal
+      - id: verify
+        operation: browser/page.open
+        inputs: {url: $steps.release.provider_operation.result.confirmation_url}
+`);
+  const env = {
+    HOME: home, RUNX_HOME: home, RUNX_CWD: workspace,
+    PATH: [fake, dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
+  };
+  const exec = promisify(execFile);
+  const run = async (...args) => {
+    try {
+      const { stdout } = await exec(runtime, [...args, "--json"], { env, cwd: workspace, timeout: 15_000 });
+      return JSON.parse(stdout);
+    } catch (error) {
+      if (error.code === 2 && error.stdout?.trim()) return JSON.parse(error.stdout);
+      throw error;
+    }
+  };
+  const bound = await run("connector", "use", "browser", "--session", "--parameter",
+    "profile=" + host.binding, "--scope", "browser.read", "--scope", "browser.release");
+  assert.equal(bound.status, "success", JSON.stringify(bound));
+  const authority = JSON.stringify({ delegations: [{ connector: "browser", terms: [{
+    verbs: ["read", "write"],
+    bounds: { operations: ["browser/*"], scopes: ["browser.read", "browser.release"],
+      targets: [origin + "/*"], packages: ["project:lifecycle"] },
+  }] }] });
+  const start = (method, id) => run("skill", "./skills/lifecycle#" + method, "--run-id", id,
+    "--run-authority", authority);
+  const client = id => host.client(createHash("sha256").update(join(workspace, ".runx", "artifacts"))
+    .update("\0").update(id).digest("hex"), id);
+
+  const id = "paused-booking";
+  await start("book", id);
+  const history = await run("history", id);
+  const approval = history.waiting.find(entry => entry.request.kind === "approval");
+  assert.ok(approval, JSON.stringify(history.run));
+  const before = await client(id)("page.read");
+  assert.match(before.page, /Morgan Test/);
+  assert.equal(records.size, 0);
+
+  const roots = ["reader-1", "reader-2", "reader-3", "reader-4"];
+  let arrived = 0;
+  const readingTogether = Promise.withResolvers(), releaseReads = Promise.withResolvers();
+  slow = () => {
+    if (++arrived === roots.length) readingTogether.resolve();
+    return releaseReads.promise;
+  };
+  const readers = Promise.all(roots.map(root => start("read", root)));
+  try {
+    await Promise.race([readingTogether.promise, readers]);
+    assert.equal(arrived, roots.length);
+  } finally {
+    releaseReads.resolve();
+  }
+  await readers;
+  const sealed = await exec(runtime, ["--browser-sealed-roots", host.store, id, ...roots], { env });
+  assert.deepEqual(JSON.parse(sealed.stdout), roots);
+  for (const root of roots) await expectReclaimed(client(root));
+  assert.equal((await client(id)("page.read")).snapshot, before.snapshot);
+  const after = await run("history", id);
+  assert.equal(after.waiting[0].request_digest, approval.request_digest);
+
+  const answer = join(host.tmp, "approve.json");
+  await writeFile(answer, JSON.stringify({ approvals: { [approval.address]: {
+    request_digest: approval.request_digest, approved: true, reason: "Approve the local fixture booking.",
+  } } }));
+  await run("resume", id, answer);
+  assert.deepEqual(records.get("R-1"), { guest: "Morgan Test", time: "18:00" });
+  assert.equal(records.size, 1);
+  await expectReclaimed(client(id));
+});
+
+async function expectReclaimed(call) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try { await call("page.read"); }
+    catch (error) {
+      if (/session is unavailable/.test(error.message)) return;
+      assert.match(error.message, /still running in this workflow/);
+    }
+    await delay(200);
+  }
+  assert.fail("Browser context remained available after the root sealed.");
+}

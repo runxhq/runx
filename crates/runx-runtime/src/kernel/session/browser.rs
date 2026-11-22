@@ -1,7 +1,7 @@
 //! A browser session's account, read through the connector's installed
 //! session tool: the tool reports the account the signed-in profile
 //! renders, setup pins it, and every operation checks it again before
-//! dispatch. No cookie, token or browser lifecycle passes through runx.
+//! dispatch. The executor gets the trusted root identity for reclamation.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,6 +12,50 @@ use runx_contracts::{JsonObject, JsonValue};
 use super::Principal;
 use crate::kernel::connectors::LoadedConnector;
 use crate::kernel::operation::Tools;
+
+pub(crate) const SESSION_WORKFLOW: &str = "session_workflow";
+pub(crate) const SESSION_RUN: &str = "session_run";
+
+/// Native context shared by the root's calls, including child runs.
+pub(crate) struct Workflow<'a> {
+    pub(crate) scope: String,
+    pub(crate) root: &'a str,
+    pub(crate) store: &'a Path,
+}
+
+impl Workflow<'_> {
+    pub(crate) fn insert(&self, manifest: &Path, input: &mut JsonObject) -> Result<(), String> {
+        use crate::drivers::process::declares_input;
+        if declares_input(manifest, SESSION_WORKFLOW) {
+            if input.contains_key(SESSION_WORKFLOW) {
+                return Err(format!(
+                    "{SESSION_WORKFLOW} is kernel-supplied process context"
+                ));
+            }
+            input.insert(
+                SESSION_WORKFLOW.to_owned(),
+                JsonValue::String(self.scope.clone()),
+            );
+        }
+        if declares_input(manifest, SESSION_RUN) {
+            if input.contains_key(SESSION_RUN) {
+                return Err(format!("{SESSION_RUN} is kernel-supplied process context"));
+            }
+            let store = self
+                .store
+                .to_str()
+                .ok_or("the browser's run store path is not UTF-8")?;
+            input.insert(
+                SESSION_RUN.to_owned(),
+                JsonValue::Object(JsonObject::from([
+                    ("id".to_owned(), JsonValue::String(self.root.to_owned())),
+                    ("store".to_owned(), JsonValue::String(store.to_owned())),
+                ])),
+            );
+        }
+        Ok(())
+    }
+}
 
 /// Who the browser profile `parameters` name is signed in as, by its
 /// session tool run through `tools` with `operation: session`.
@@ -31,7 +75,7 @@ fn principal_for(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     tools: &dyn Tools,
-    workflow: Option<&str>,
+    workflow: Option<&Workflow<'_>>,
 ) -> Result<Principal, String> {
     let Some(SessionAuth::HostBrowser { process }) = connector.manifest.auth.session.as_ref()
     else {
@@ -53,14 +97,8 @@ fn principal_for(
             JsonValue::Object(parameters.clone()),
         ),
     ]);
-    use crate::drivers::process::{SESSION_WORKFLOW, declares_input};
-    if let Some(workflow) = workflow
-        && declares_input(&manifest, SESSION_WORKFLOW)
-    {
-        input.insert(
-            SESSION_WORKFLOW.to_owned(),
-            JsonValue::String(workflow.to_owned()),
-        );
+    if let Some(workflow) = workflow {
+        workflow.insert(&manifest, &mut input)?;
     }
     let answer = tools
         .run(
@@ -86,7 +124,7 @@ pub(crate) fn verify(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     tools: &dyn Tools,
-    workflow: Option<&str>,
+    workflow: Option<&Workflow<'_>>,
 ) -> Result<(), String> {
     let principal = principal_for(connector, &instance.parameters, env, cwd, tools, workflow)?;
     if principal.principal_uri(connector.manifest.name.as_str()) != instance.principal_uri.as_str()

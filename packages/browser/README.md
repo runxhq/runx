@@ -48,8 +48,12 @@ installed Chrome, or set `executablePath` to an installed Chromium-compatible
 browser such as Brave. Run one supervised executor per binding. Runx gives
 each root run an isolated browser context, shared by its child skills.
 Separate runs have separate pages, cookies, and web storage, and can operate
-concurrently. An idle context is reaped after 30 minutes without a browser
-operation.
+concurrently. The executor closes a context when its root run seals, after
+any browser operation in progress returns. An open run, including one
+waiting on a person, keeps its context while the executor stays alive.
+Use the matching runx executable on the executor's PATH or set
+`RUNX_BROWSER_RUNTIME` to its absolute path. The executor uses it to read
+committed run heads from the local workspace store.
 Supply a distinct Runx project and process identity per hosted tenant. A
 guest binding made before workflow isolation needs to be bound again to
 record its stable guest identity.
@@ -112,3 +116,5 @@ Run `pnpm --filter @runxhq/browser test` after installing Chromium. On
 headless Linux, the same suite can exercise a window by setting
 `BROWSER_TEST_HEADED=1` and running under Xvfb. The tests use an in-process
 site and do not need a vendor account.
+Set `RUNX_BROWSER_TEST_RUNTIME` to the locally built runx binary to exercise
+durable root sealing and approval across separate native processes.
