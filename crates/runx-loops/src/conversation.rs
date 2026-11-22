@@ -156,7 +156,37 @@ impl Loops {
             runx_contracts::views::SkillLaunch::Loop,
         )
         .map_err(|why| LoopError::at("/calls", why))?;
-        self.write_whole(name, bytes)?;
+        // A template that lists no commands is granted the ones its method
+        // declares, written into the file, where the person reads what it
+        // may give: the package lists them once, in its method.
+        let give = if file.commands == crate::file::Commands::default() {
+            method_commands(&target_skill, &file.calls.method)
+                .map_err(|why| LoopError::at("/calls", why))?
+        } else {
+            Vec::new()
+        };
+        if give.is_empty() {
+            self.write_whole(name, bytes)?;
+            return Ok(target);
+        }
+        let mut granted = bytes.to_vec();
+        if !granted.ends_with(b"\n") {
+            granted.push(b'\n');
+        }
+        granted.extend_from_slice(
+            format!(
+                "# runx's own commands its runs give, as its method declares them.\ncommands:\n  give: [{}]\n",
+                give.join(", ")
+            )
+            .as_bytes(),
+        );
+        LoopFile::parse(&granted).map_err(|error| {
+            LoopError::at(
+                "/calls",
+                format!("{skill}'s method declares a command no loop gives: {error}"),
+            )
+        })?;
+        self.write_whole(name, &granted)?;
         Ok(target)
     }
 
@@ -403,6 +433,37 @@ pub(crate) fn method_answers(skill: &Path, method: &str) -> Result<bool, String>
         .find_map(|profile| profile.methods.get(method))
         .map(|definition| definition.answers == Some(runx_parser::Answers::Messages))
         .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))
+}
+
+/// runx's own commands method `method` of the package at `skill` declares,
+/// in the order its steps list them: the operations of runx's connector its
+/// turns and scripts may call.
+fn method_commands(skill: &Path, method: &str) -> Result<Vec<String>, String> {
+    let loaded =
+        runx_runtime::load_validated_skill_package(skill).map_err(|error| error.to_string())?;
+    let definition = loaded
+        .package
+        .profiles
+        .values()
+        .find_map(|profile| profile.methods.get(method))
+        .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))?;
+    let mut commands = Vec::new();
+    for step in &definition.workflow.steps {
+        let allowance = match &step.kind {
+            runx_parser::StepKind::Agent(task) => &task.allowance,
+            runx_parser::StepKind::Script(script) => &script.allowance,
+            _ => continue,
+        };
+        for allowed in &allowance.operations {
+            let operation = allowed.operation.as_str();
+            if allowed.requirement.as_str() == runx_parser::CONTROL_CONNECTOR
+                && !commands.iter().any(|listed| listed == operation)
+            {
+                commands.push(operation.to_owned());
+            }
+        }
+    }
+    Ok(commands)
 }
 
 /// `text` cut at `bytes` or the char boundary before it.
@@ -685,7 +746,12 @@ mod tests {
                     &RecordEvent::Settled {
                         run: format!("run_{hour}"),
                         ending: Ending::Failed {
-                            outcome: if hour <= failed { "failed" } else { "completed" }.to_owned(),
+                            outcome: if hour <= failed {
+                                "failed"
+                            } else {
+                                "completed"
+                            }
+                            .to_owned(),
                             why: None,
                         },
                         through: None,

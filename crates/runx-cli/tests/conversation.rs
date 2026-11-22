@@ -132,6 +132,131 @@ fn loops(root: &std::path::Path) -> TestResult<runx_loops::Loops> {
     )?)
 }
 
+/// A run starts another loop's method with inputs and never waits on it:
+/// the command admits the run and names it, its starter recorded as the run
+/// that gave it, and starting it again opens the same one. The loop's next
+/// pass, with nobody at a terminal, drives it to its end with those inputs.
+/// A run's own loop is refused.
+#[test]
+fn a_run_starts_a_loops_method_with_inputs_and_its_loops_pass_drives_it() -> TestResult {
+    let root = temp_root("runx-run-loop-method");
+    for (skill, manifest, module) in [
+        (
+            "count",
+            "minimum_runx: 0.12.0\nmethods:\n  count:\n    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: 1}\n  tally:\n    inputs:\n      of: {type: string}\n    steps:\n      - id: tally\n        script: {module: count.mjs, export: tally}\n        max_calls: 1\n        inputs: $input\n        outputs:\n          tallied: {type: string}\n",
+            Some((
+                "count.mjs",
+                "export function tally(ctx, { of }) { return { tallied: of }; }\n",
+            )),
+        ),
+        (
+            "starter",
+            "minimum_runx: 0.12.0\nmethods:\n  act:\n    steps:\n      - id: act\n        script: {module: starter.mjs, export: act}\n        calls:\n          operations: [runx/loop.run]\n        max_calls: 4\n        outputs:\n          started: {type: array, items: {type: object}}\n          own: {type: string}\n",
+            Some((
+                "starter.mjs",
+                r#"export async function act(ctx) {
+  const run = async (key, input) => (await ctx.operation("runx/loop.run", input, { idempotency_key: `starter:${key}` })).provider_operation.result;
+  const started = [];
+  for (const key of ["first", "again"]) {
+    started.push(await run(key, { loop: "acme", method: "tally", inputs: { of: "ticks" } }));
+  }
+  const own = await run("own", { loop: "starter", method: "act" }).then(() => "ran", (error) => String(error.message ?? error));
+  return { started, own };
+}
+"#,
+            )),
+        ),
+    ] {
+        let dir = root.join("skills").join(skill);
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {skill}\ndescription: A test skill.\n---\n\nA test skill.\n"),
+        )?;
+        fs::write(dir.join("run.yaml"), manifest)?;
+        if let Some((name, source)) = module {
+            fs::write(dir.join(name), source)?;
+        }
+    }
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/starter.yaml"),
+        "calls: ./skills/starter#act\nbrief: Start acme's tally.\ncommands:\n  give: [loop.run]\n",
+    )?;
+    fs::write(
+        root.join("loops/acme.yaml"),
+        "calls: ./skills/count#count\nbrief: Count acme's ticks.\n",
+    )?;
+    for name in ["starter", "acme"] {
+        ok(&runx(&root, &["start", name])?)?;
+    }
+    let ran = runx(&root, &["run", "starter", "act", "--json"])?;
+    ok(&ran)?;
+    let output: serde_json::Value = serde_json::from_slice(&ran.stdout)?;
+    let result = &output["result"];
+    let started = result["started"].as_array().ok_or("what it started")?;
+    let run = started[0]["run"].as_str().ok_or("the run it started")?;
+    assert_eq!(started[0]["said"], "started acme's tally", "{output}");
+    assert_eq!(
+        started[1]["run"], run,
+        "starting it again opens the live one"
+    );
+    assert!(
+        result["own"]
+            .as_str()
+            .is_some_and(|why| why.contains("a run doesn't run itself")),
+        "{output}"
+    );
+
+    // Admitted and not driven: it's acme's open run of the method, by the
+    // run that gave the command.
+    let loops = loops(&root)?;
+    let acme = runx_loops::LoopName::new("acme")?;
+    let open = loops.state(&acme)?.people;
+    let person = open.get("tally").ok_or("acme's open run of tally")?;
+    assert_eq!(person.run, run);
+    let read = |run: &str| runx_runtime::run_record::read_run(&env(&root), &root, run, None);
+    assert_ne!(read(run)?.run.state, runx_contracts::RunState::Sealed);
+    let lane = runx_loops::schedule_lanes(
+        &loops,
+        "ws",
+        runx_loops::Range {
+            from: runx_loops::now() - chrono::Duration::hours(1),
+            until: runx_loops::now() + chrono::Duration::hours(1),
+        },
+    )?
+    .1
+    .into_iter()
+    .find(|lane| lane.name.as_str() == "acme")
+    .ok_or("acme's lane")?;
+    let wake = lane
+        .wakes
+        .iter()
+        .find(|wake| wake.run.as_str() == run)
+        .ok_or("the run in acme's lane")?;
+    assert_eq!(wake.woken_by.name.as_deref(), Some("tally"));
+    assert!(
+        matches!(&wake.woken_by.by, Some(runx_contracts::Actor::Run { .. })),
+        "{wake:?}"
+    );
+
+    // The loop's pass drives it on, with the inputs it was given.
+    loops.pass(&acme, runx_loops::now())?;
+    let driven = read(run)?;
+    assert_eq!(
+        driven.run.state,
+        runx_contracts::RunState::Sealed,
+        "{driven:?}"
+    );
+    assert_eq!(
+        driven.run.outcome,
+        Some(runx_contracts::RunOutcome::Completed),
+        "{driven:?}"
+    );
+    assert!(loops.state(&acme)?.people.is_empty());
+    Ok(())
+}
+
 /// A run gives the commands its loop's file grants, as itself: it wakes a
 /// loop, the wake saying it asked; its edit of a loop its file doesn't let it
 /// write, and the loop it makes, wait for the person as its loop's
@@ -409,19 +534,38 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
     )?)?;
     let file = fs::read_to_string(root.join("loops/runx.yaml"))?;
     assert!(file.contains("calls: runx/agent#converse"), "{file}");
+    // Its commands are the ones its method declares, written into its file
+    // as runx made it from a template that lists none: one list, the
+    // method's.
     let made = runx_loops::LoopFile::parse(file.as_bytes())?;
-    assert_eq!(
-        made.commands.give,
-        [
-            "view.read",
-            "loop.message",
-            "loop.run_now",
-            "loop.edit",
-            "loop.new",
-            "loop.stop",
-            "skill.install",
-            "skill.remove"
-        ]
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/agent");
+    let agent = runx_runtime::load_validated_skill_package(&source)?;
+    let converse = agent
+        .package
+        .profiles
+        .values()
+        .find_map(|profile| profile.methods.get("converse"))
+        .ok_or("agent has no converse")?;
+    let declared: Vec<String> = converse
+        .workflow
+        .steps
+        .iter()
+        .filter_map(|step| match &step.kind {
+            runx_parser::StepKind::Agent(task) => Some(&task.allowance.operations),
+            _ => None,
+        })
+        .flatten()
+        .filter(|allowed| allowed.requirement.as_str() == "runx")
+        .map(|allowed| allowed.operation.to_string())
+        .collect();
+    assert!(
+        declared.iter().any(|operation| operation == "loop.run"),
+        "{declared:?}"
+    );
+    assert_eq!(made.commands.give, declared, "{file}");
+    assert!(
+        !fs::read_to_string(source.join("loops/runx.yaml"))?.contains("give:"),
+        "the template lists none"
     );
     assert!(
         !made

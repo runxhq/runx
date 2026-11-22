@@ -157,6 +157,13 @@ loop's page, so it's about that loop.
     that answers messages. `runx/loop.stop` stops one. Wake, tell or stop a
     loop only when they ask for that: a loop's view says how it's doing
     without a wake.
+  - `runx/loop.run` runs one method of a loop's skill on it, with the inputs
+    they gave: `loop`, `method` and `inputs`. `runx://skills` lists each
+    skill's methods and what each takes. It starts the run and doesn't wait
+    for it: its result names the run, so say you started it, and read it
+    with `run.read` when they ask how it went.
+  - `runx/loop.retry` tries a paused loop's failed batch again, and
+    `runx/loop.skip` moves it past that batch. Only when they ask.
   - `runx/loop.edit` changes a loop's brief or inputs: read its view first,
     then give the loop, the `revision` its view gave, the whole new brief or
     inputs, and `why`. `runx/loop.new` proposes a loop: its name, what it
