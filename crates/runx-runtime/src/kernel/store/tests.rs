@@ -66,6 +66,47 @@ fn appends_read_back_in_order_with_versions() {
 }
 
 #[test]
+fn a_read_sees_committed_state_while_the_local_writer_holds_a_transaction() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (_root, store) = store();
+    let append =
+        |expected, amount| Append::kernel("a", expected, &Ledger::Moved { amount }).unwrap();
+    store.append(vec![append(Expected::Absent, 1)]).unwrap();
+
+    std::thread::scope(|scope| {
+        let mut writer = store.lock();
+        let pending = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        pending
+            .execute("UPDATE kernel_keys SET version = 2 WHERE key = 'a'", [])
+            .unwrap();
+
+        let (send, received) = mpsc::channel();
+        let store = &store;
+        scope.spawn(move || {
+            let _ = send.send(store.version::<Ledger>("a"));
+        });
+        let read = received.recv_timeout(Duration::from_secs(2));
+        pending.rollback().unwrap();
+        drop(writer);
+        assert_eq!(
+            read.expect("the read must not wait for the writer")
+                .unwrap(),
+            1
+        );
+    });
+
+    store.append(vec![append(Expected::Version(1), 2)]).unwrap();
+    assert_eq!(
+        store.latest::<Ledger>("a").unwrap().unwrap().event,
+        Ledger::Moved { amount: 2 }
+    );
+}
+
+#[test]
 fn a_conflicting_stream_refuses_the_whole_batch() {
     let (_root, store) = store();
     store

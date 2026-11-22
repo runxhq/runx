@@ -319,13 +319,15 @@ impl Durability {
 }
 
 /// The protected store for one project workspace. Open it through [`KernelStore::open`]
-/// or [`KernelStore::for_project`], which share one connection per database
-/// within the process while any holder keeps it open; the last holder's drop
-/// closes it. A workspace is one kernel: its instances, standing
-/// approvals and effect custody travel together even if receipt storage moves.
+/// or [`KernelStore::for_project`], which share one store per database within
+/// the process. A single writer orders commits. Reads use one lazy WAL
+/// connection so they can see the last committed state during a full flush.
+/// Both connections close with the last holder. A workspace is one kernel:
+/// its instances, standing approvals and effect custody travel together.
 pub struct KernelStore {
     path: PathBuf,
-    connection: Mutex<Connection>,
+    reader: OnceLock<Mutex<Connection>>,
+    writer: Mutex<Connection>,
 }
 
 impl std::fmt::Debug for KernelStore {
@@ -370,7 +372,7 @@ impl KernelStore {
             return Ok(store);
         }
         // Opening can wait on SQLite or build an index. Keep the registry
-        // available to other workspaces and publish just one connection.
+        // available to other workspaces and publish just one writer.
         let connection = schema::open(&path)?;
         let mut stores = stores
             .lock()
@@ -381,7 +383,8 @@ impl KernelStore {
         stores.retain(|_, store| store.strong_count() > 0);
         let store = Arc::new(Self {
             path: path.clone(),
-            connection: Mutex::new(connection),
+            reader: OnceLock::new(),
+            writer: Mutex::new(connection),
         });
         stores.insert(path, Arc::downgrade(&store));
         Ok(store)
@@ -614,7 +617,7 @@ impl KernelStore {
         key: &str,
     ) -> Result<Option<Recorded<E>>, KernelStoreError> {
         let row = self
-            .lock()
+            .read_lock()?
             .query_row(
                 "SELECT event_type, data, chain, committed_at FROM kernel_events
                  WHERE stream = ?1 AND key = ?2 AND version = 1",
@@ -676,7 +679,7 @@ impl KernelStore {
         &self,
         root: &str,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
@@ -699,7 +702,7 @@ impl KernelStore {
         &self,
         prefix: &str,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
@@ -719,7 +722,7 @@ impl KernelStore {
         root: &str,
         event_type: &str,
     ) -> Result<Vec<String>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT DISTINCT key FROM kernel_events
@@ -765,7 +768,7 @@ impl KernelStore {
         after: u64,
         limit: usize,
     ) -> Result<Vec<TreeEvent<E>>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT e.key, e.version, e.event_type, e.data, e.chain, e.committed_at, e.sequence,
@@ -830,7 +833,7 @@ impl KernelStore {
         root: &str,
     ) -> Result<u64, KernelStoreError> {
         let sequence = self
-            .lock()
+            .read_lock()?
             .query_row(
                 "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
                 params![E::KIND, root],
@@ -863,7 +866,7 @@ impl KernelStore {
         limit: usize,
         since: Option<&str>,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
@@ -888,7 +891,7 @@ impl KernelStore {
     /// Root runs still open, from the partial head index in one snapshot.
     /// A head may be an answer, so the caller must still judge readiness.
     pub(crate) fn open_run_keys(&self) -> Result<Vec<String>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(OPEN_RUN_KEYS)
             .map_err(|source| self.database("preparing open run keys", source))?;
@@ -914,7 +917,7 @@ impl KernelStore {
         limit: i64,
     ) -> Result<Option<Vec<u8>>, KernelStoreError> {
         let data = self
-            .lock()
+            .read_lock()?
             .query_row(
                 "SELECT CASE WHEN length(data) <= ?2 THEN data END FROM kernel_blobs WHERE digest = ?1",
                 params![digest, limit],
@@ -941,7 +944,7 @@ impl KernelStore {
         &self,
         id: &str,
     ) -> Result<Vec<(String, String)>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let tree = connection
             .query_row(
                 "SELECT tree FROM kernel_receipts WHERE receipt_id = ?1",
@@ -973,7 +976,7 @@ impl KernelStore {
     /// Retained receipt ids from sealed root runs. Open runs still publish
     /// receipt projections through their normal completion path.
     pub(crate) fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut query = connection
             .prepare_cached(
                 "SELECT receipt_id FROM kernel_receipts AS receipt
@@ -988,7 +991,7 @@ impl KernelStore {
     }
 
     pub(crate) fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
-        self.lock()
+        self.read_lock()?
             .query_row(
                 "SELECT digest FROM kernel_receipts AS receipt
                  JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
@@ -1057,7 +1060,7 @@ impl KernelStore {
         after: u64,
         limit: Option<usize>,
     ) -> Result<Vec<StoredRow>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT version, event_type, data, chain, committed_at FROM kernel_events
@@ -1122,7 +1125,7 @@ impl KernelStore {
         kind: &str,
         key: &str,
     ) -> Result<Option<Recorded<E>>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         latest_kind_on(&connection, &self.path, kind, key)
     }
 
@@ -1134,7 +1137,7 @@ impl KernelStore {
     ///
     /// Returns why the store can't be read.
     pub fn position(&self) -> Result<u64, KernelStoreError> {
-        self.lock()
+        self.read_lock()?
             .query_row(
                 "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
                 [],
@@ -1145,7 +1148,7 @@ impl KernelStore {
     }
 
     pub(crate) fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
-        self.lock()
+        self.read_lock()?
             .query_row(
                 "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
                 params![kind, key],
@@ -1165,7 +1168,7 @@ impl KernelStore {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        let connection = self.lock();
+        let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
@@ -1181,8 +1184,22 @@ impl KernelStore {
             .map_err(|source| self.database("listing stream heads", source))
     }
 
+    fn read_lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, KernelStoreError> {
+        let reader = match self.reader.get() {
+            Some(reader) => reader,
+            None => {
+                let connection = schema::open_reader(&self.path)
+                    .map_err(|source| self.database("opening the reader", source))?;
+                self.reader.get_or_init(|| Mutex::new(connection))
+            }
+        };
+        Ok(reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.connection
+        self.writer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use super::{BUSY_TIMEOUT, KernelStoreError};
 
@@ -129,6 +129,17 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
             .execute_batch(OPEN_RUN_INDEX)
             .map_err(database("indexing open runs"))?;
     }
+    Ok(connection)
+}
+
+/// The writer has already identified the store and enabled WAL. The read
+/// handle takes a snapshot without taking its lock or changing its settings.
+pub(super) fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
     Ok(connection)
 }
 
