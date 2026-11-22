@@ -325,6 +325,40 @@ impl Session {
 }
 
 #[test]
+fn a_linked_client_can_wake_a_loop_after_simulation_advances() -> TestResult {
+    let root = temp_root("runx-link-sim");
+    fs::create_dir_all(&root)?;
+    crate::control::write_ticking_loop(&root)?;
+    assert!(runx(&root, &["start", "hourly"]).output()?.status.success());
+    let after = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let on = runx(&root, &["on", "--sim", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let exercised = (|| -> TestResult {
+        crate::control::watch_sim(&root, |said| {
+            said["millis"].as_i64().is_some_and(|at| at >= after)
+        })?;
+        let (socket, code) = linked(&root, &[])?;
+        let mut session = Session::open(socket, &code)?;
+        let loops = session.read("runx://loops")?;
+        let workspace = loops["workspace"].as_str().ok_or("a workspace")?;
+        let wake = session.call(
+            "loop_run_now",
+            json!({"workspace": workspace, "loop": "hourly"}),
+        )?;
+        assert_ne!(wake["isError"], true, "{wake}");
+        assert!(wake["structuredContent"]["said"].is_string(), "{wake}");
+        Ok(())
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert!(off.status.success());
+    exercised
+}
+
+#[test]
 fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> TestResult {
     let root = temp_root("runx-link");
     fs::create_dir_all(&root)?;

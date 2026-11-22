@@ -614,7 +614,7 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
 }
 
 /// A loop that ticks every hour, asking nothing of the person.
-fn write_ticking_loop(root: &Path) -> TestResult {
+pub(super) fn write_ticking_loop(root: &Path) -> TestResult {
     let skill = root.join("skills/ticker");
     fs::create_dir_all(&skill)?;
     fs::write(
@@ -643,7 +643,7 @@ fn sim_said(root: &Path) -> TestResult<Option<Value>> {
 }
 
 /// Watch the always-on's day until `done` holds of what sim mode says.
-fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResult<Value> {
+pub(super) fn watch_sim(root: &Path, done: impl Fn(&Value) -> bool) -> TestResult<Value> {
     let dir = root.join("home/always-on");
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
     let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();

@@ -23,11 +23,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::WorkspaceEnv;
 use crate::adapters::mcp::{Control, ControlPort};
-use crate::time::{iso8601_from_unix_millis, millis_of, now_millis};
+use crate::time::{iso8601_from_unix_millis, millis_of, wall_millis};
 
 /// How long a code waits for its client.
 pub const CODE_LIVES_MINUTES: i64 = 10;
-/// How far a signed message's time may be from runx's clock.
+/// How far a signed message's time may be from the wall clock.
 const SKEW_SECONDS: i64 = 60;
 /// Crockford's base32, with no letters that read as digits.
 const CODE_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -155,7 +155,7 @@ pub fn issue_code(home: &WorkspaceEnv, address: Option<&str>) -> Result<Issued, 
         Some(held) if held.relay == relay => held,
         _ => register(&relay)?,
     };
-    let now = now_millis();
+    let now = wall_millis();
     link.codes
         .retain(|code| millis_of(&code.until).is_some_and(|until| until > now));
     let code = mint_code()?;
@@ -443,7 +443,7 @@ impl Linked {
         let (socket, _) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|error| format!("reaching {}: {error}", link.relay))?;
-        self.stands(Some(iso8601_from_unix_millis(now_millis())), None);
+        self.stands(Some(iso8601_from_unix_millis(wall_millis())), None);
         let (mut out, mut incoming) = socket.split();
         let (sends, mut sending) = mpsc::unbounded_channel::<Value>();
         let mut told = BTreeSet::new();
@@ -577,7 +577,7 @@ impl Linked {
         let (asked, name, key, proof) =
             (text("code")?, text("name")?, text("key")?, text("proof")?);
         let mut link = read_link(&self.home)?.ok_or("this runx isn't linking")?;
-        let now = now_millis();
+        let now = wall_millis();
         let code = link
             .codes
             .iter()
@@ -683,7 +683,7 @@ fn verified(session: &mut Session, id: &str, frame: &Value, body: &str) -> Resul
         return Err("the message was signed for another session".to_owned());
     }
     let at = millis_of(time).ok_or("the message's time isn't a time")?;
-    if (now_millis() - at).abs() > SKEW_SECONDS * 1_000 {
+    if (wall_millis() - at).abs() > SKEW_SECONDS * 1_000 {
         return Err(format!(
             "the message's time is more than {SKEW_SECONDS} seconds from runx's"
         ));

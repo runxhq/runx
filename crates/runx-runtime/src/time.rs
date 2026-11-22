@@ -44,12 +44,15 @@ pub fn now_iso8601() -> String {
 
 /// The milliseconds since the epoch now.
 pub(crate) fn now_millis() -> i64 {
-    standing().unwrap_or_else(|| {
-        let duration = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
-    })
+    standing().unwrap_or_else(wall_millis)
+}
+
+/// Epoch milliseconds for external protocol timestamps and expiry.
+pub(crate) fn wall_millis() -> i64 {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The milliseconds since the epoch an RFC 3339 time `at` names; none for
