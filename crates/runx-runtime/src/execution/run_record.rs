@@ -224,6 +224,12 @@ pub(crate) struct Started {
     pub description: Option<String>,
     pub package_digest: String,
     pub closure_digest: String,
+    /// The `runx/<name>` its package bound as when it started, when it was a
+    /// skill this runx bundles: a continuation goes on as it, from the home's
+    /// own copy of the bytes it started on, though a later runx carries
+    /// other bytes for the skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundled: Option<String>,
     /// Blob: the run's inputs.
     pub inputs: String,
     /// Blob: the caller's current and historical context, when supplied.
@@ -1392,6 +1398,7 @@ impl RunLog {
             method: started.method,
             package_digest: started.package_digest,
             closure_digest: started.closure_digest,
+            bundled: started.bundled,
             purchase: started.purchase,
             waiting: self.waiting()?,
         }))
@@ -1789,6 +1796,7 @@ impl RunLog {
             description: started.description.map(str::to_owned),
             package_digest: started.package_digest.to_owned(),
             closure_digest: started.closure_digest.to_owned(),
+            bundled: started.bundled.map(str::to_owned),
             inputs: inputs.digest().to_owned(),
             context: context.as_ref().map(|blob| blob.digest().to_owned()),
             run_authority: started.run_authority.cloned(),
@@ -2763,6 +2771,8 @@ pub(crate) struct StartRequest<'a> {
     pub description: Option<&'a str>,
     pub package_digest: &'a str,
     pub closure_digest: &'a str,
+    /// The `runx/<name>` its package binds as, when it's a bundled skill.
+    pub bundled: Option<&'a str>,
     pub inputs: &'a JsonObject,
     pub context: &'a CallerContext,
     pub run_authority: Option<&'a RunAuthority>,
@@ -3767,6 +3777,9 @@ pub struct PausedRun {
     pub method: String,
     pub package_digest: String,
     pub closure_digest: String,
+    /// The `runx/<name>` its package bound as when it started, when it was a
+    /// skill this runx bundles.
+    pub bundled: Option<String>,
     /// The registry reference the run buys, when it is a purchase.
     pub purchase: Option<String>,
     pub waiting: Vec<PendingRequest>,
@@ -3800,6 +3813,7 @@ pub fn paused_run(
         method: started.method,
         package_digest: started.package_digest,
         closure_digest: started.closure_digest,
+        bundled: started.bundled,
         purchase: started.purchase,
         waiting: waiting_requests(&store, run_id)?,
     }))

@@ -272,6 +272,35 @@ pub(crate) fn skill_identity(
     })
 }
 
+/// The identity of the root of a run that goes on, which its record says
+/// started as the bundled skill `started`, its bytes already checked against
+/// the digest the run recorded as it started: as [`skill_identity`], and
+/// `started` too while it is the home's own copy of that skill, which a later
+/// runx may carry other bytes for. So a run paused across an upgrade goes on
+/// as the skill it started as, and never as one it didn't; every new run
+/// binds only the CLI's own bytes.
+///
+/// # Errors
+///
+/// As [`skill_identity`].
+pub(crate) fn started_skill_identity(
+    loaded: &LoadedSkillPackage,
+    env: &BTreeMap<String, String>,
+    started: &str,
+) -> Result<PackageIdentity, String> {
+    let identity = skill_identity(loaded, env)?;
+    if !identity.is_project() {
+        return Ok(identity);
+    }
+    let paths = RunxPaths::resolve(env, &loaded.package_root);
+    Ok(
+        match crate::registry::started_bundled_identity(&loaded.package_root, &paths)? {
+            Some(name) if name == started => PackageIdentity::Bundled { name },
+            _ => identity,
+        },
+    )
+}
+
 /// The identity the skill package at `skill_path` keeps its streams under:
 /// `runx/<name>` for a skill this runx bundles, `<publisher>/<name>` for a
 /// signed one, `project:<name>` for the workspace's own. A host that scopes

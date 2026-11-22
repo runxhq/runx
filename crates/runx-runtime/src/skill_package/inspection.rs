@@ -467,14 +467,18 @@ pub(crate) fn method_makes_calls(
     )
 }
 
+/// Bind `loaded`'s `selected_method`, its children read from `kept` when a
+/// kept closure gives them. `started` is the `runx/<name>` a run that goes
+/// on started as, its root's bytes checked against the digest it started on.
 pub(crate) fn inspect_loaded_closure_binding(
     loaded: Arc<LoadedSkillPackage>,
     selected_method: &str,
     env: &std::collections::BTreeMap<String, String>,
     kept: Option<&super::AdmittedPackages>,
+    started: Option<&str>,
 ) -> Result<InspectedClosureBinding, SkillInspectionError> {
     let (closure, packages, identities, projects) =
-        inspect_method_closure(loaded, selected_method, env, kept)?;
+        inspect_method_closure(loaded, selected_method, env, kept, started)?;
     let closure = closure
         .as_object()
         .ok_or_else(|| SkillInspectionError::ClosureInvalid {

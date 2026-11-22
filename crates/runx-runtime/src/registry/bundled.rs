@@ -86,19 +86,47 @@ pub(crate) fn bundled_identity(
     package_digest: &str,
     paths: &RunxPaths,
 ) -> Result<Option<String>, String> {
-    let Ok(home) = std::fs::canonicalize(paths.bundled_skills()) else {
-        return Ok(None);
-    };
-    let Some(name) = package_root
-        .strip_prefix(&home)
-        .ok()
-        .and_then(|relative| relative.components().next())
-        .map(|name| format!("runx/{}", name.as_os_str().to_string_lossy()))
-    else {
+    let Some(name) = bundled_name(package_root, paths) else {
         return Ok(None);
     };
     let digests = PACKAGE_DIGESTS.as_ref().map_err(Clone::clone)?;
     Ok((digests.get(&name).map(String::as_str) == Some(package_digest)).then_some(name))
+}
+
+/// `runx/<name>` for the root of a run that goes on, when the package at
+/// `package_root` is the home's own copy of a skill this runx bundles: the
+/// bytes it started on, which its binding checked against the digest its
+/// run recorded as they were read, though this runx carries other bytes for
+/// the skill. A copy in a workspace, or in a home that fell back to a
+/// workspace's, which a repository can ship, never is; nor is anything a
+/// new run binds, which takes only the CLI's own bytes.
+///
+/// # Errors
+///
+/// Returns an error when the bundle the CLI carries does not read.
+pub(crate) fn started_bundled_identity(
+    package_root: &Path,
+    paths: &RunxPaths,
+) -> Result<Option<String>, String> {
+    if paths.home_fell_back() {
+        return Ok(None);
+    }
+    let Some(name) = bundled_name(package_root, paths) else {
+        return Ok(None);
+    };
+    let digests = PACKAGE_DIGESTS.as_ref().map_err(Clone::clone)?;
+    Ok(digests.contains_key(&name).then_some(name))
+}
+
+/// `runx/<name>` when `path` lies in the home's bundled skills, under
+/// `<name>`: where the CLI materializes its own, and nowhere else.
+pub(crate) fn bundled_name(path: &Path, paths: &RunxPaths) -> Option<String> {
+    let home = std::fs::canonicalize(paths.bundled_skills()).ok()?;
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    path.strip_prefix(&home)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .map(|name| format!("runx/{}", name.as_os_str().to_string_lossy()))
 }
 
 /// Whether `reference` names a bundled skill the way only a bundled skill is

@@ -261,6 +261,9 @@ pub(crate) struct SkillRunOverrides {
     /// The log of the run a continuation drives, opened as it found the run
     /// paused, so the binding reads the run's record once.
     pub(crate) run_log: Option<crate::execution::run_record::RunLog>,
+    /// The `runx/<name>` the run's package bound as when it started, which a
+    /// continuation goes on as.
+    pub(crate) bundled: Option<String>,
 }
 
 pub(crate) struct ResolvedSkillRun<'a> {
@@ -413,6 +416,7 @@ pub(crate) fn bind_skill_run(
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: true,
+            bundled: overrides.bundled.as_deref(),
         };
         return bind_pinned(request, overrides, effects, &paths, pins);
     }
@@ -421,7 +425,7 @@ pub(crate) fn bind_skill_run(
         None => None,
     };
     let pins = match &recorded {
-        Some((package_digest, closure_digest)) => {
+        Some((package_digest, closure_digest, bundled)) => {
             if expected_package_digest.is_some_and(|pinned| pinned != package_digest)
                 || expected_closure_digest.is_some_and(|pinned| pinned != closure_digest)
             {
@@ -433,12 +437,14 @@ pub(crate) fn bind_skill_run(
                 package_digest: Some(package_digest),
                 closure_digest: Some(closure_digest),
                 continuation: true,
+                bundled: bundled.as_deref(),
             }
         }
         None => crate::skill_package::kept::Pins {
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: false,
+            bundled: None,
         },
     };
     bind_pinned(request, overrides, effects, &paths, pins)
@@ -453,8 +459,28 @@ fn bind_pinned(
     paths: &crate::paths::RunxPaths,
     pins: crate::skill_package::kept::Pins<'_>,
 ) -> Result<BoundRun, SkillRunError> {
-    let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
-        .map_err(bind_error)?;
+    // A run that started on a skill runx bundles goes on as that skill, from
+    // the home's copy of the bytes it started on (run-across-upgrades.md).
+    // One that can't have them says so, never that its terms don't cover
+    // what its package would read as instead.
+    let started_on = pins.bundled.filter(|_| pins.continuation);
+    let cant = |name: &str, why: &str| {
+        invalid(format!(
+            "run {} started on {name}, and {why}, so it can't go on with the skill it started with",
+            request.run_id.as_deref().unwrap_or("this")
+        ))
+    };
+    let bound =
+        match crate::skill_package::kept::package(&request.skill_path, paths.project(), pins) {
+            Ok(bound) => bound,
+            Err(crate::skill_package::kept::BindError::Load(_))
+                if !request.skill_path.exists()
+                    && let Some(name) = &started_on =>
+            {
+                return Err(cant(name, "the copy it started on is gone"));
+            }
+            Err(error) => return Err(bind_error(error)),
+        };
     let loaded = std::sync::Arc::clone(&bound.loaded);
     let skill_dir = loaded.directory.clone();
     let manifest = loaded.manifest().cloned().ok_or_else(|| {
@@ -469,9 +495,34 @@ fn bind_pinned(
     // admits is what the run's steps reach.
     let workspace =
         WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
-    let binding = bound
-        .bind(&method.name, workspace.env(), paths.project(), pins)
-        .map_err(bind_error)?;
+    let binding = match bound.bind(&method.name, workspace.env(), paths.project(), pins) {
+        Ok(binding) => binding,
+        Err(crate::skill_package::kept::BindError::Binding(
+            crate::skill_package::SkillInspectionError::PackageDigestMismatch { .. },
+        )) if let Some(name) = &started_on => {
+            return Err(cant(name, "the copy it started on has changed"));
+        }
+        Err(error) => return Err(bind_error(error)),
+    };
+    if let Some(name) = &started_on
+        && binding
+            .packages
+            .identity(&loaded.package_root)
+            .is_some_and(crate::identity::PackageIdentity::is_project)
+    {
+        return Err(cant(
+            name,
+            if paths.home_fell_back() {
+                "its home is the workspace's own, where no copy is runx's"
+            } else if crate::registry::bundled_name(&loaded.package_root, paths).as_deref()
+                != Some(name)
+            {
+                "the copy it binds isn't the home's own copy of it"
+            } else {
+                "this runx no longer bundles it"
+            },
+        ));
+    }
     bind_resolved(
         ResolvedSkillRun {
             loaded: &loaded,
@@ -539,7 +590,7 @@ pub(crate) fn submitted_run(
 fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
-) -> Result<Option<(String, String)>, SkillRunError> {
+) -> Result<Option<(String, String, Option<String>)>, SkillRunError> {
     let store = crate::kernel::store::KernelStore::for_project(paths)
         .map_err(crate::execution::run_record::RunRecordError::from)?;
     let log = crate::execution::run_record::RunLog::open(
@@ -547,9 +598,13 @@ fn started_under(
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
     refuse_stranded(&log)?;
-    Ok(log
-        .started()?
-        .map(|started| (started.package_digest, started.closure_digest)))
+    Ok(log.started()?.map(|started| {
+        (
+            started.package_digest,
+            started.closure_digest,
+            started.bundled,
+        )
+    }))
 }
 
 /// What continues a paused run: the run, where its receipts go, and what
@@ -751,6 +806,7 @@ pub(crate) fn bind_paused_run(
             method: Some(paused.method),
             purchase: paused.purchase,
             run_log: Some(log),
+            bundled: paused.bundled,
             ..SkillRunOverrides::default()
         },
         effects,

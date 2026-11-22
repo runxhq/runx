@@ -231,10 +231,12 @@ pub(super) fn inspect_method_closure(
     method_name: &str,
     env: &BTreeMap<String, String>,
     kept: Option<&crate::skill_package::AdmittedPackages>,
+    started: Option<&str>,
 ) -> Result<AdmittedClosure, SkillInspectionError> {
     let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Reject)?;
     inspector.identify = true;
     inspector.kept = kept;
+    inspector.started = started;
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
     let packages = std::mem::take(&mut closure.packages);
     let identities = std::mem::take(&mut closure.identities)
@@ -503,6 +505,10 @@ struct ClosureInspector<'a> {
     /// The packages a kept closure gives, which its child skills are read
     /// from instead of disk, so a continuation binds what its run admitted.
     kept: Option<&'a crate::skill_package::AdmittedPackages>,
+    /// The `runx/<name>` a run that goes on started as, whose root's bytes
+    /// its binding checked against the digest the run started on: its root
+    /// goes on as it (`identity::started_skill_identity`).
+    started: Option<&'a str>,
     /// Whether a bundled child skill is recorded rather than walked: what it
     /// can do is weighed apart, so a walk here never materializes one.
     bundled_apart: bool,
@@ -546,6 +552,7 @@ impl<'a> ClosureInspector<'a> {
             connector_scopes: BTreeMap::new(),
             identify: false,
             kept: None,
+            started: None,
             bundled_apart: false,
         })
     }
@@ -572,6 +579,10 @@ impl<'a> ClosureInspector<'a> {
         }
         let refused = SkillInspectionError::Identity;
         let (identity, own) = match reach {
+            Reach::Root if let Some(started) = self.started => (
+                crate::identity::started_skill_identity(loaded, env, started).map_err(refused)?,
+                true,
+            ),
             Reach::Root | Reach::Registry(None) => (
                 crate::identity::skill_identity(loaded, env).map_err(refused)?,
                 true,
@@ -1512,7 +1523,7 @@ mod tests {
             .and_then(|manifest| manifest.default_method())
             .map(|method| method.name.clone())
             .ok_or("a default method")?;
-        let (closure, ..) = inspect_method_closure(loaded, &method, &BTreeMap::new(), None)?;
+        let (closure, ..) = inspect_method_closure(loaded, &method, &BTreeMap::new(), None, None)?;
         Ok(closure
             .as_object()
             .and_then(|closure| closure.get("summary"))

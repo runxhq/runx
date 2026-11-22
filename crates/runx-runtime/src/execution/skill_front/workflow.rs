@@ -230,6 +230,14 @@ impl BoundRun {
         // operations admitted, then its worker started if it runs JavaScript.
         let workflow = self.workflow(&workflow_inputs, run_act.as_ref(), log.run_id())?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
+        // Who its package binds as, kept when it's a skill this runx
+        // bundles, so a continuation goes on as it across an upgrade.
+        let bundled = self.packages.get(&self.skill_dir).ok().and_then(|root| {
+            match self.packages.identity(&root.package_root) {
+                Some(crate::identity::PackageIdentity::Bundled { name }) => Some(name.clone()),
+                _ => None,
+            }
+        });
         match started {
             // A continuation with an act in flight runs only on the
             // implementation the run started on, unless it's refused as it
@@ -266,6 +274,7 @@ impl BoundRun {
                     description: self.method.description.as_deref(),
                     package_digest: &self.package_digest,
                     closure_digest,
+                    bundled: bundled.as_deref(),
                     inputs: &workflow_inputs,
                     context: &request_context,
                     run_authority: request.run_authority.as_ref(),
@@ -1474,6 +1483,7 @@ methods:
                 description: None,
                 package_digest: "sha256:package",
                 closure_digest: "sha256:closure",
+                bundled: None,
                 inputs: &JsonObject::new(),
                 context: &CallerContext::default(),
                 run_authority: None,

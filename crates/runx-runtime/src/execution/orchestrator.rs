@@ -346,6 +346,7 @@ impl LocalOrchestrator {
                 run_log: None,
                 host_events: None,
                 stream_scope: None,
+                bundled: None,
             },
             &self.effects,
             Some(package_digest),

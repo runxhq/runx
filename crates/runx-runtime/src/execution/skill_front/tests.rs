@@ -419,3 +419,180 @@ fn a_resume_reads_each_event_of_its_run_once() {
         "every event of the run, once: {reads:?}"
     );
 }
+
+/// A run paused on a skill runx bundles goes on as that skill from the
+/// home's own copy of the bytes it started on, which a later runx carries
+/// other bytes for (run-across-upgrades.md). A repository's forged paused
+/// run, naming that skill and planted bytes in the workspace, never binds as
+/// runx's: not in a home that fell back to the workspace's, not beside a
+/// home of its own. It says it can't go on with the skill it started with.
+#[test]
+fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_alone() {
+    use crate::execution::run_record::{RunLog, StartRequest};
+    use crate::identity::PackageIdentity;
+    let pause = |env: &BTreeMap<String, String>,
+                 workspace: &std::path::Path,
+                 package: &std::path::Path,
+                 bundled: Option<&str>| {
+        std::fs::create_dir_all(package).unwrap();
+        std::fs::write(
+            package.join("SKILL.md"),
+            "---\nname: skill-lab\ndescription: An earlier runx's copy.\n---\n\n# Skill lab\n\n## Agent task: read\n\nRead.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  go:\n    steps:\n      - id: read\n        agent: read\n        outputs:\n          answer: {type: string}\n",
+        )
+        .unwrap();
+        let loaded = std::sync::Arc::new(crate::load_validated_skill_package(package).unwrap());
+        let closure = crate::skill_package::inspect_loaded_closure_binding(
+            std::sync::Arc::clone(&loaded),
+            "go",
+            env,
+            None,
+            None,
+        )
+        .unwrap();
+        let paths = crate::paths::RunxPaths::resolve(env, workspace);
+        let store = crate::kernel::store::KernelStore::for_project(&paths).unwrap();
+        let log = RunLog::open(store, "run_skill-lab_1").unwrap();
+        log.begin(StartRequest {
+            skill: "skill-lab",
+            skill_path: &loaded.directory.display().to_string(),
+            method: "go",
+            description: None,
+            package_digest: &loaded.package.package_digest,
+            closure_digest: &closure.digest,
+            bundled,
+            inputs: &runx_contracts::JsonObject::new(),
+            context: &crate::execution::run_record::CallerContext::default(),
+            run_authority: None,
+            act: None,
+            driver: runx_contracts::RunDriver::Attached,
+            prepared: None,
+            purchase: None,
+            implementation: &runx_contracts::RunImplementation {
+                runtime: "sha256:runtime".into(),
+                worker: None,
+            },
+            stream_scope: None,
+            ran_on: runx_contracts::RanOn::Local,
+            created_at: "2026-11-22T00:00:00.000Z",
+        })
+        .unwrap();
+        log.record_request(
+            "read",
+            1,
+            &runx_contracts::ResolutionRequest::Approval {
+                id: "read.approval".into(),
+                gate: Box::new(runx_contracts::ApprovalGate {
+                    id: "read.approval".into(),
+                    reason: "go on".into(),
+                    gate_type: None,
+                    summary: None,
+                    payload: None,
+                    payload_artifact: None,
+                    presented: None,
+                    revisable: Vec::new(),
+                }),
+            },
+        )
+        .unwrap();
+        super::bind_paused_run(
+            super::Continuation {
+                run_id: "run_skill-lab_1",
+                receipt_dir: None,
+                env,
+                cwd: workspace,
+                answers: None,
+                drive: crate::execution::orchestrator::DrivePolicy::HostDriven,
+                package_digest: None,
+                closure_digest: None,
+            },
+            &crate::RuntimeEffectRegistry::default(),
+        )
+        .map(|run| {
+            let root = run.packages.get(&run.skill_dir).unwrap();
+            run.packages.identity(&root.package_root).cloned().unwrap()
+        })
+        .map_err(|error| error.to_string())
+    };
+    let planted = |root: &std::path::Path| root.join(".runx/bundled/skill-lab/sha-000000000000");
+    let cant = "so it can't go on with the skill it started with";
+
+    // Forged, in a home that fell back to the workspace's.
+    let workspace = tempfile::tempdir().unwrap();
+    let fell_back = BTreeMap::from([(
+        crate::paths::RUNX_CWD_ENV.to_owned(),
+        workspace.path().display().to_string(),
+    )]);
+    let refused = pause(
+        &fell_back,
+        workspace.path(),
+        &planted(workspace.path()),
+        Some("runx/skill-lab"),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains(cant) && refused.contains("its home is the workspace's own"),
+        "{refused}"
+    );
+
+    // Forged in the workspace, beside a home of its own.
+    let workspace = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let rooted = BTreeMap::from([
+        (
+            crate::paths::RUNX_CWD_ENV.to_owned(),
+            workspace.path().display().to_string(),
+        ),
+        ("RUNX_HOME".to_owned(), home.path().display().to_string()),
+    ]);
+    let refused = pause(
+        &rooted,
+        workspace.path(),
+        &planted(workspace.path()),
+        Some("runx/skill-lab"),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains(cant) && refused.contains("isn't the home's own copy"),
+        "{refused}"
+    );
+
+    // The home's own copy, from an earlier runx: it goes on as runx's.
+    let workspace = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let rooted = BTreeMap::from([
+        (
+            crate::paths::RUNX_CWD_ENV.to_owned(),
+            workspace.path().display().to_string(),
+        ),
+        ("RUNX_HOME".to_owned(), home.path().display().to_string()),
+    ]);
+    let copy = home.path().join("bundled/skill-lab/sha-000000000000");
+    assert_eq!(
+        pause(&rooted, workspace.path(), &copy, Some("runx/skill-lab")),
+        Ok(PackageIdentity::Bundled {
+            name: "runx/skill-lab".to_owned()
+        })
+    );
+
+    // The same copy, for a run that started as the project's: it never
+    // becomes runx's on its way.
+    let workspace = tempfile::tempdir().unwrap();
+    let rooted = BTreeMap::from([
+        (
+            crate::paths::RUNX_CWD_ENV.to_owned(),
+            workspace.path().display().to_string(),
+        ),
+        ("RUNX_HOME".to_owned(), home.path().display().to_string()),
+    ]);
+    assert_eq!(
+        pause(&rooted, workspace.path(), &copy, None),
+        Ok(PackageIdentity::Project {
+            name: "skill-lab".to_owned()
+        })
+    );
+}

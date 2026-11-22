@@ -183,6 +183,7 @@ pub(crate) fn verify_loaded_execution_binding(
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: false,
+            bundled: None,
         },
         None,
     )
@@ -207,7 +208,12 @@ fn verify_binding(
             received: loaded.package.package_digest.clone(),
         });
     }
-    let closure = inspect_loaded_closure_binding(loaded, method, env, kept)?;
+    // A run that goes on binds its root as the bundled skill it started as,
+    // its bytes checked just now against the digest it started on.
+    let started = pins
+        .bundled
+        .filter(|_| pins.continuation && expected_package_digest.is_some());
+    let closure = inspect_loaded_closure_binding(loaded, method, env, kept, started)?;
     if let Some(expected) = expected_closure_digest {
         if !closure.fully_bound {
             return Err(SkillInspectionError::ClosureNotFullyBound {

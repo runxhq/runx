@@ -22,7 +22,9 @@ mod source_authority;
 mod trust_record;
 mod types;
 
-pub(crate) use bundled::{bundled_identity, bundled_skills};
+pub(crate) use bundled::{
+    bundled_identity, bundled_name, bundled_skills, started_bundled_identity,
+};
 pub use bundled::{is_bundled_reference, materialize_bundled_skill};
 pub(crate) use connector_install::write_connector_version;
 pub use connector_install::{

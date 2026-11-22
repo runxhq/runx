@@ -40,6 +40,9 @@ pub(crate) struct Pins<'a> {
     pub(crate) package_digest: Option<&'a str>,
     pub(crate) closure_digest: Option<&'a str>,
     pub(crate) continuation: bool,
+    /// The `runx/<name>` a continued run's package bound as when it started,
+    /// which it goes on as from the home's own copy of those bytes.
+    pub(crate) bundled: Option<&'a str>,
 }
 
 /// Why a package couldn't be bound: it couldn't be read, its binding didn't

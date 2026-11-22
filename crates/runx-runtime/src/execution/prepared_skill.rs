@@ -314,6 +314,7 @@ impl PreparedSkillRun {
             package_digest: Some(&self.package_digest),
             closure_digest: self.closure_digest(),
             continuation: false,
+            bundled: None,
         };
         let drift = |message: String| {
             SkillRunError::Invalid(format!(
@@ -374,6 +375,7 @@ pub(crate) fn prepare_skill_run_with_effects(
         package_digest: entry.package_digest.as_deref(),
         closure_digest: entry.closure_digest.as_deref(),
         continuation: false,
+        bundled: None,
     };
     let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
         .map_err(super::skill_front::bind_error)?;
@@ -984,6 +986,7 @@ mod tests {
             "inspect",
             &BTreeMap::new(),
             None,
+            None,
         )?;
         assert!(closure.fully_bound);
         let prepared = LocalOrchestrator::default().prepare_skill(
@@ -1039,6 +1042,7 @@ mod tests {
             loaded.into(),
             "main",
             &BTreeMap::new(),
+            None,
             None,
         )?;
         assert!(closure.fully_bound);

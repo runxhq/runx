@@ -591,6 +591,7 @@ where
             package_digest: Some(bound.package_digest.as_str()),
             closure_digest: Some(bound.closure_digest.as_str()),
             continuation: true,
+            bundled: None,
         };
         let kept = match crate::skill_package::kept::kept(paths.project(), pins)
             .map_err(|error| changed(error.to_string()))?

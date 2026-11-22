@@ -217,6 +217,7 @@ fn export_skill(
                 name,
                 execution_env,
                 None,
+                None,
             )
             .map_err(|error| RunxExportLoadError::Parse(error.to_string()))?;
             if !binding.fully_bound {
