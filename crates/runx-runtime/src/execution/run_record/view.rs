@@ -396,7 +396,8 @@ fn subject(
     })
 }
 
-/// How a call came out, in a line.
+/// How a call came out: what it came to, in a line, or why it didn't, whole,
+/// since the cause of a refusal is often its last part.
 fn result(outcome: &RunCallOutcome) -> Option<String> {
     Some(match outcome {
         RunCallOutcome::Completed {
@@ -408,7 +409,7 @@ fn result(outcome: &RunCallOutcome) -> Option<String> {
         }
         | RunCallOutcome::Refused { reason }
         | RunCallOutcome::Declined { reason }
-        | RunCallOutcome::Failed { reason } => line(reason.as_str()),
+        | RunCallOutcome::Failed { reason } => reason.as_str().trim().to_owned(),
         RunCallOutcome::Completed {
             succeeded: true,
             outputs,
@@ -433,5 +434,40 @@ fn line(text: &str) -> String {
     match first.char_indices().nth(LINE) {
         Some((cut, _)) => format!("{}…", &first[..cut]),
         None => first.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use runx_contracts::RunCallOutcome;
+    use runx_contracts::schema::NonEmptyString;
+
+    /// A refusal's cause is often its last part, so why a call didn't run is
+    /// whole; what one came to is a line.
+    #[test]
+    fn why_a_call_didnt_run_is_whole_and_what_it_came_to_a_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let why = format!(
+            "no term covers this call: {}its packages [runx/agent] don't cover [project:agent]",
+            "term 0 of the run's delegation on runx: its verbs [read] don't cover [write]; "
+                .repeat(3)
+        );
+        let refused = RunCallOutcome::Refused {
+            reason: NonEmptyString::new(why.clone()).ok_or("a reason")?,
+        };
+        assert_eq!(super::result(&refused), Some(why));
+        let said = "x".repeat(200);
+        let completed = RunCallOutcome::Completed {
+            succeeded: true,
+            receipt_id: NonEmptyString::new("sha256:receipt").ok_or("an id")?,
+            output: runx_contracts::JsonObject::new(),
+            outputs: Vec::new(),
+            reason: None,
+            line: NonEmptyString::new(said),
+        };
+        let line = super::result(&completed).ok_or("a line")?;
+        assert_eq!(line.chars().count(), super::LINE + 1, "{line}");
+        assert!(line.ends_with('…'), "{line}");
+        Ok(())
     }
 }

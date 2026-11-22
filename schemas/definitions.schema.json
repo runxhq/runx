@@ -9894,7 +9894,7 @@
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCallOutcome"
         },
         "result": {
-          "description": "How it came out, in a line: why it failed, or what it returned.",
+          "description": "How it came out: what it returned, in a line, or why it failed, was refused or declined, whole.",
           "type": "string"
         },
         "started": {

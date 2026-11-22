@@ -118,7 +118,8 @@ pub struct RunCall {
     /// What it acted on, from its input: a path, an address, an id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// How it came out, in a line: why it failed, or what it returned.
+    /// How it came out: what it returned, in a line, or why it failed, was
+    /// refused or declined, whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
 }

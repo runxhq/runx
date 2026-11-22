@@ -3658,7 +3658,7 @@ export type RunCallContract = {
   /** When it settled; absent while it runs or waits. */
   readonly ended?: string;
   readonly outcome: RunCallOutcomeContract;
-  /** How it came out, in a line: why it failed, or what it returned. */
+  /** How it came out: what it returned, in a line, or why it failed, was refused or declined, whole. */
   readonly result?: string;
   /** When it began: its claim, or a read's start, else the event before it. */
   readonly started: string;
