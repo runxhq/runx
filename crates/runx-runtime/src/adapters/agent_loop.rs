@@ -472,11 +472,8 @@ pub struct PromptParts {
     pub calls: u64,
 }
 
-impl Meter<'_> {
-    /// What a request of `tools` and `transcript` sends, in bytes, by part.
-    /// A text token is at least a byte, so its total bounds its input
-    /// tokens.
-    fn sent(
+impl PromptParts {
+    pub(super) fn sent(
         &self,
         tools: &AgentToolNameMap,
         transcript: &[AgentTurn],
@@ -520,9 +517,9 @@ impl Meter<'_> {
             }
         }
         let (system, opening) = (bytes(system), bytes(opening.unwrap_or(0)));
-        let instructions = self.parts.instructions.min(system);
-        let manuals = self.parts.manuals.min(system - instructions);
-        let calls = self.parts.calls.min(opening);
+        let instructions = self.instructions.min(system);
+        let manuals = self.manuals.min(system - instructions);
+        let calls = self.calls.min(opening);
         runx_contracts::ModelCallSent {
             policy: system - instructions - manuals,
             instructions,
@@ -532,6 +529,19 @@ impl Meter<'_> {
             tools: bytes(offered),
             transcript: bytes(rounds),
         }
+    }
+}
+
+impl Meter<'_> {
+    /// What a request of `tools` and `transcript` sends, in bytes, by part.
+    /// A text token is at least a byte, so its total bounds its input
+    /// tokens.
+    fn sent(
+        &self,
+        tools: &AgentToolNameMap,
+        transcript: &[AgentTurn],
+    ) -> runx_contracts::ModelCallSent {
+        self.parts.sent(tools, transcript)
     }
 
     /// The most a call sending `sent` can cost, asking `ask`.

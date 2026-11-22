@@ -403,3 +403,39 @@ mod tests {
         }
     }
 }
+
+/// Space for the conversation and workspace evidence a loop collects before
+/// it opens a turn. The driver measures these entries with its actual tools
+/// and may leave them behind locators if the whole opening is larger.
+pub struct ConversationRoom {
+    pub exchanges: usize,
+    pub exchange_text: usize,
+    pub workspace: usize,
+}
+
+impl ConversationRoom {
+    /// Use the same served window as the driver, with the historical sizes
+    /// when a model does not report one or the host drives the turn.
+    pub fn for_model(
+        env: &std::collections::BTreeMap<String, String>,
+        cwd: &std::path::Path,
+    ) -> Self {
+        #[cfg(feature = "agent")]
+        let bytes = load_drive_config(env, cwd)
+            .ok()
+            .flatten()
+            .and_then(|config| crate::adapters::window::served_window(&config))
+            .map_or(0, |window| window.opening_bytes());
+        #[cfg(not(feature = "agent"))]
+        let bytes = {
+            let _ = (env, cwd);
+            0
+        };
+        let exchange_share = bytes / 8;
+        Self {
+            exchanges: exchange_share.max(1_200),
+            exchange_text: (exchange_share / 3).max(480),
+            workspace: (bytes / 8).max(1_600),
+        }
+    }
+}

@@ -21,16 +21,6 @@ use crate::{LoopError, Loops, context};
 /// The most exchanges a wake that answers the person is given.
 const EXCHANGES: usize = 40;
 
-/// The most bytes of them, the newest kept: with the workspace's loops and
-/// what the person said now, what a turn is given whole.
-const EXCHANGE_BYTES: usize = 1_200;
-
-/// The most of one exchange's text kept; its run's record holds it whole.
-const EXCHANGE_TEXT: usize = 480;
-
-/// The most bytes of the workspace's loops a turn is given whole.
-const WORKSPACE_BYTES: usize = 1_600;
-
 /// Where a message went: the loop whose run answers it, and the loop it's
 /// about when that's another.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,7 +271,8 @@ impl Loops {
                 )?);
             }
         }
-        let (exchanges, earlier) = self.exchanges(name, from)?;
+        let room = runx_runtime::ConversationRoom::for_model(&self.env, &self.cwd);
+        let (exchanges, earlier) = self.exchanges(name, from, &room)?;
         entries.push(context::exchanges(
             name.as_str(),
             exchanges,
@@ -314,7 +305,7 @@ impl Loops {
         lines.sort_by_key(|(troubled, loop_name, _)| (place(loop_name), !troubled));
         let (mut shown, mut also, mut size) = (Vec::new(), Vec::new(), 0);
         for (_, loop_name, line) in lines {
-            if size + line.len() <= WORKSPACE_BYTES {
+            if size + line.len() <= room.workspace {
                 size += line.len() + 8;
                 shown.push(line);
             } else {
@@ -330,7 +321,12 @@ impl Loops {
     /// its runs' replies, oldest first: the newest that fit, and how many
     /// earlier ones were left out. Each reply follows the last message its
     /// run took, by the inbox's order, not by any clock's.
-    fn exchanges(&self, name: &LoopName, before: u64) -> Result<(Vec<Value>, usize), LoopError> {
+    fn exchanges(
+        &self,
+        name: &LoopName,
+        before: u64,
+        room: &runx_runtime::ConversationRoom,
+    ) -> Result<(Vec<Value>, usize), LoopError> {
         let mut all = Vec::new();
         self.each_inbox(name, |version, at, event| {
             if let InboxEvent::Message { text, about, .. } = event
@@ -375,15 +371,15 @@ impl Loops {
         for exchange in all.iter().rev() {
             let mut exchange = exchange.clone();
             if let Some(text) = exchange["text"].as_str()
-                && text.len() > EXCHANGE_TEXT
+                && text.len() > room.exchange_text
             {
                 exchange["text"] = Value::String(format!(
                     "{}… (cut: its run's record holds it whole)",
-                    cut(text, EXCHANGE_TEXT)
+                    cut(text, room.exchange_text)
                 ));
             }
             let size = exchange.to_string().len();
-            if kept.len() == EXCHANGES || bytes + size > EXCHANGE_BYTES {
+            if kept.len() == EXCHANGES || bytes + size > room.exchanges {
                 break;
             }
             bytes += size;

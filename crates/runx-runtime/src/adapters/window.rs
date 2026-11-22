@@ -50,7 +50,39 @@ impl ModelWindow {
     /// Whether a request of about `needs` tokens, with room for its reply,
     /// fits.
     pub(crate) const fn fits(&self, needs: u64) -> bool {
-        needs + REPLY_ROOM <= self.tokens
+        needs.saturating_add(REPLY_ROOM) <= self.tokens
+    }
+
+    /// The opening keeps room for the transcript as the turn proceeds.
+    const fn opening_tokens(&self) -> u64 {
+        let share = self.tokens.saturating_mul(2) / 3;
+        let after_reply = self.tokens.saturating_sub(REPLY_ROOM);
+        if share < after_reply {
+            share
+        } else {
+            after_reply
+        }
+    }
+
+    pub(crate) const fn fits_opening(&self, needs: u64) -> bool {
+        needs <= self.opening_tokens()
+    }
+
+    pub(crate) fn opening_bytes(&self) -> usize {
+        usize::try_from(self.opening_tokens().saturating_mul(DENSEST.0) / DENSEST.1)
+            .unwrap_or(usize::MAX)
+    }
+
+    pub(crate) fn opening_refusal(&self, needs: u64) -> (String, String) {
+        (
+            format!(
+                "this turn's opening needs about {} tokens, and the {}-token model has room for {} while reserving space for the rest of the turn",
+                thousands(needs),
+                thousands(self.tokens),
+                thousands(self.opening_tokens())
+            ),
+            self.room(needs),
+        )
     }
 
     /// Whether a reply to a request of `bytes` came from a request its
