@@ -199,8 +199,12 @@ impl Drive {
             calls.inline_current.clone_from(&prompt.inline_current);
             calls.given = given;
             calls.offer(&tools)?;
+            let can_work = !single_round
+                && calls.offered.definitions().iter().any(|tool| {
+                    !matches!(tool.name.as_str(), TURN_COMPLETE_TOOL | TURN_FORWARD_TOOL)
+                });
             if window.is_none() {
-                return Ok((prompt, 0));
+                return Ok((prompt, 0, can_work));
             }
             let sent = if single_round {
                 let completion = calls.offered.filtered(|name| {
@@ -210,16 +214,16 @@ impl Drive {
             } else {
                 prompt.parts.sent(&calls.offered, &prompt.turns)
             };
-            Ok::<_, RuntimeError>((prompt, sent.total().saturating_add(policy_bytes)))
+            Ok::<_, RuntimeError>((prompt, sent.total().saturating_add(policy_bytes), can_work))
         };
-        let (prompt, bytes) = match window {
+        let (prompt, bytes, can_work) = match window {
             Some(window) => {
                 let empty = BTreeSet::new();
                 let base = opening(&mut calls, Some(&empty))?;
                 let inline = select_opening(
                     &calls.turn.invocation().envelope.current_context,
                     base.1,
-                    |bytes| fits_first_call(window, single_round, bytes),
+                    |bytes| fits_first_call(window, base.2, bytes),
                 )
                 .map_err(&fail)?;
                 if inline.is_empty() {
@@ -231,13 +235,13 @@ impl Drive {
             None => opening(&mut calls, None)?,
         };
         if let Some(window) = window
-            && !fits_first_call(window, single_round, bytes)
+            && !fits_first_call(window, can_work, bytes)
         {
             let needs = super::window::needs(bytes, None);
-            let (reason, next) = if single_round {
-                window.refusal(needs)
-            } else {
+            let (reason, next) = if can_work {
                 window.opening_refusal(needs)
+            } else {
+                window.refusal(needs)
             };
             return Err(fail(DriveError::sanitized(reason).next(next)));
         }
@@ -845,12 +849,12 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
     })
 }
 
-fn fits_first_call(window: super::window::ModelWindow, single_round: bool, bytes: u64) -> bool {
+fn fits_first_call(window: super::window::ModelWindow, can_work: bool, bytes: u64) -> bool {
     let tokens = super::window::needs(bytes, None);
-    if single_round {
-        window.fits(tokens)
-    } else {
+    if can_work {
         window.fits_opening(tokens)
+    } else {
+        window.fits(tokens)
     }
 }
 
@@ -1169,7 +1173,7 @@ mod tests {
         let (_, base_bytes) = opening(Some(&BTreeSet::new()))?;
         let select = |window| {
             select_opening(&envelope.current_context, base_bytes, |bytes| {
-                fits_first_call(window, false, bytes)
+                fits_first_call(window, true, bytes)
             })
         };
         let small = window(4096);
