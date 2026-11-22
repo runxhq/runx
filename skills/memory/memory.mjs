@@ -271,14 +271,23 @@ const answering = (data, stream) =>
     ? `, in answer to ${data.answers.asked_by}, who asked: "${data.answers.question}". Kept, every turn that reads ${stream} is given them for anyone who asks the same`
     : "";
 
+/// The entry a gate changes, as the person knows it: its own line, else its
+/// first words, in quotes; its handle only when it has neither, which the
+/// request still carries beside the reason.
+function named(handle, current) {
+  const data = current?.last_event?.data ?? {};
+  const words = String(data.summary ?? data.text ?? "").replace(/\s+/g, " ").trim();
+  return words ? `"${words.length > 160 ? `${words.slice(0, 159)}…` : words}"` : handle;
+}
+
 const DESCRIBED = {
   "memory.remembered": ({ stream, data }) =>
     `Keep these exact words on ${stream}, as ${PURPOSES[data.purpose]}: "${data.text}"${answering(data, stream)} (${dated(data)}). The index shows them as: ${data.summary}`,
-  "memory.corrected": ({ handle, data }) =>
-    `Replace ${handle} with these exact words, as ${PURPOSES[data.purpose]}: "${data.text}"${answering(data, handle.slice("memory:".length).split("#")[0])} (${dated(data)}). The index shows them as: ${data.summary}`,
-  "memory.disabled": ({ handle, data }) => `Stop ${handle} applying, because: ${data.reason}`,
-  "memory.observed": ({ stream, handle, data }) =>
-    `${handle ? `Supersede ${handle} with` : `Keep on ${stream}`} this observation: "${data.text}" (${dated(data)}). The index shows it as: ${data.summary}`,
+  "memory.corrected": ({ handle, current, data }) =>
+    `Replace ${named(handle, current)} with these exact words, as ${PURPOSES[data.purpose]}: "${data.text}"${answering(data, handle.slice("memory:".length).split("#")[0])} (${dated(data)}). The index shows them as: ${data.summary}`,
+  "memory.disabled": ({ handle, current, data }) => `Stop ${named(handle, current)} applying, because: ${data.reason}`,
+  "memory.observed": ({ stream, handle, current, data }) =>
+    `${handle ? `Supersede ${named(handle, current)} with` : `Keep on ${stream}`} this observation: "${data.text}" (${dated(data)}). The index shows it as: ${data.summary}`,
 };
 
 /// Decide one write: refused unless the entry is where the write expects it,
@@ -317,7 +326,7 @@ export function change({ entry, current, type, data, valid_until }) {
   if (valid_until !== undefined) content.valid_until = valid_until;
   if (standing) content.standing = true;
   return {
-    reason: describe({ stream: entry.stream, handle, data: content }),
+    reason: describe({ stream: entry.stream, handle, current, data: content }),
     expected_version: at,
     idempotency_key: `memory:${sha256(JSON.stringify([type, entry.stream, entry.key, at, content]))}`,
     // Only the person's words have a purpose, which decides it, and are

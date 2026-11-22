@@ -118,6 +118,31 @@ impl Memory {
         Ok((resumed["result"].clone(), shown))
     }
 
+    /// What `method`'s gate `gate` asks the person, its run left waiting.
+    fn asks(&self, method: &str, gate: &str, inputs: Value) -> TestResult<String> {
+        let paused = self.run(method, inputs, EVERY_STREAM)?;
+        assert_eq!(paused["status"], "needs_approval", "{paused}");
+        let run_id = paused["run_id"].as_str().ok_or("no run id")?.to_owned();
+        let read: Value =
+            serde_json::from_slice(&self.runx(&["history", &run_id, "--json"])?.stdout)?;
+        let mut stack = vec![&read];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Object(object) => {
+                    if object.get("id").and_then(Value::as_str) == Some(gate)
+                        && let Some(reason) = object.get("reason").and_then(Value::as_str)
+                    {
+                        return Ok(reason.to_owned());
+                    }
+                    stack.extend(object.values());
+                }
+                Value::Array(items) => stack.extend(items),
+                _ => {}
+            }
+        }
+        Err(format!("no gate {gate} in {read}").into())
+    }
+
     /// A change a gate decides, approved on resume.
     pub(crate) fn approved(&self, method: &str, gate: &str, inputs: Value) -> TestResult<Value> {
         let paused = self.run(method, inputs, EVERY_STREAM)?;
@@ -381,11 +406,20 @@ fn search_finds_the_corrected_words_and_read_reaches_the_old() -> TestResult {
 }
 
 /// A disabled entry stops applying: the index and search leave it out, and
-/// the record keeps it.
+/// the record keeps it. Its gate names it by its words.
 #[test]
 fn a_disabled_entry_leaves_the_index_and_search() -> TestResult {
     let memory = Memory::new("runx-memory-disable")?;
     let kept = memory.remember(words("I take my tea black."))?;
+    // The person is asked about the entry by what it says, never its handle.
+    assert_eq!(
+        memory.asks(
+            "disable",
+            "memory.disable",
+            json!({"handle": kept, "reason": "No longer true."})
+        )?,
+        "Stop \"I take my tea black.\" applying, because: No longer true."
+    );
     let disabled = memory.approved(
         "disable",
         "memory.disable",
