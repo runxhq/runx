@@ -57,8 +57,7 @@ pub const MAX_CPU_MILLISECONDS: u64 = 30_000;
 /// runtime. Each process executes exactly one invocation at a time.
 pub const MAX_WORKER_POOL_SIZE: usize = 4;
 pub const JAVASCRIPT_HEAP_BYTES: u64 = 64 * 1024 * 1024;
-mod stack;
-pub use stack::JAVASCRIPT_STACK_BYTES;
+pub const JAVASCRIPT_STACK_BYTES: usize = 4 * 1024 * 1024;
 // glibc can reserve 64-128 MiB of non-committed address space for allocator
 // arenas and loader mappings. The AS guard leaves conservative cross-libc
 // headroom; the working-set limit below is the committed-memory boundary.

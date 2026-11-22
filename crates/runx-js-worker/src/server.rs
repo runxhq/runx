@@ -28,14 +28,8 @@ pub enum WorkerServerError {
 /// when it fills.
 pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     crate::limits::install().map_err(|error| WorkerServerError::Limits(error.to_string()))?;
-    // The macOS executable reserves this stack at link time. Elsewhere a
-    // dedicated thread supplies the same limit without using the host's
-    // default main-thread stack.
-    #[cfg(target_os = "macos")]
-    return serve_requests(allocated);
     // Pure invocations execute one at a time on the server's bounded Boa stack.
     // A script that suspends still owns a separate stack until it ends.
-    #[cfg(not(target_os = "macos"))]
     thread::Builder::new()
         .name("runx-js-worker".to_owned())
         .stack_size(JAVASCRIPT_STACK_BYTES)
