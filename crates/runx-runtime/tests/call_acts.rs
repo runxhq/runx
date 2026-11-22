@@ -379,13 +379,29 @@ host:
           input:
             input: {{channel_locator: chat://T123/C456, text: Deploy finished.}}
             idempotency_key: post-1
+            purpose: Tell the channel
+          expect:
+            subset:
+              outcome: {{status: refused, reason: "purpose is act's: give it as act.purpose"}}
+        - tool: fixture_chat__channel_post
+          input:
+            input: {{channel_locator: chat://T123/C456, text: Deploy finished.}}
+            idempotency_key: post-1
+            mood: cheerful
+          expect:
+            subset:
+              outcome: {{status: refused, reason: "this call takes act, idempotency_key and input, not mood"}}
+        - tool: fixture_chat__channel_post
+          input:
+            input: {{channel_locator: chat://T123/C456, text: Deploy finished.}}
+            idempotency_key: post-1
             act: {{form: reply, purpose: Tell the channel, reason: In the agent's own words.}}
           expect:
             subset:
               outcome: {{status: completed}}
       output: {{answer: posted}}
   approvals:
-    turn/2: true
+    turn/4: true
 providers:
   hosted:
     principal_id: operator-fixture
@@ -415,7 +431,7 @@ expect:
         .steps
         .iter()
         .flat_map(|step| step.nested_receipts.iter())
-        .find(|receipt| receipt.subject.reference.uri.as_str().ends_with("#turn/2"))
+        .find(|receipt| receipt.subject.reference.uri.as_str().ends_with("#turn/4"))
         .expect("the call's own receipt");
     let act = &call.acts[0];
     assert_eq!(act.form, ActForm::Reply);

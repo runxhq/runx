@@ -2935,6 +2935,15 @@ where
                 requirement,
                 operation,
             } => {
+                // A turn's call takes the fields its tool offered, and a field
+                // it gave in the wrong place is refused saying where it goes.
+                if self.turn.is_some()
+                    && let Some(tool) = self
+                        .offered_operation(target)
+                        .map_err(|error| error.to_string())?
+                {
+                    offered_fields(&tool.input_schema, input)?;
+                }
                 let (mut target, arguments) = operation_call_step(
                     requirement.as_str(),
                     operation.as_str(),
@@ -3311,6 +3320,32 @@ where
             | CallTarget::Wait { .. }
             | CallTarget::Read { .. } => Ok(("call", BTreeMap::new())),
         }
+    }
+
+    /// The tool this turn offers for operation `target`: its step's, else
+    /// one a load of the turn bound. None when it offers none, which
+    /// admission refuses with its own reason.
+    fn offered_operation(&self, target: &CallTarget) -> Result<Option<TurnTool>, RuntimeError> {
+        let CallTarget::Operation {
+            requirement,
+            operation,
+        } = target
+        else {
+            return Ok(None);
+        };
+        if let Some(allowed) = self.scope.allowance.operations.iter().find(|allowed| {
+            allowed.requirement.as_str() == requirement.as_str()
+                && allowed.operation.as_str() == operation.as_str()
+        }) {
+            return self
+                .operation_tool(&self.connector_scope()?, allowed)
+                .map(Some);
+        }
+        Ok(self
+            .loads()?
+            .into_iter()
+            .flat_map(|load| load.tools)
+            .find(|tool| &tool.target == target))
     }
 
     /// An operation's tool: the call fields the turn accepts, with the
@@ -4071,6 +4106,49 @@ fn label(target: &CallTarget) -> String {
         CallTarget::Wait { .. } => "wait".to_owned(),
         CallTarget::Read { digest } => format!("read {digest}"),
     }
+}
+
+/// Refuse a call's field its tool doesn't offer, saying where it goes: a
+/// field of one of the tool's objects, as `purpose` is `act`'s, is given
+/// inside it; any other by the fields the tool takes.
+fn offered_fields(schema: &JsonObject, input: &JsonObject) -> Result<(), String> {
+    let Some(JsonValue::Object(properties)) = schema.get("properties") else {
+        return Ok(());
+    };
+    let Some(field) = input.keys().find(|field| !properties.contains_key(*field)) else {
+        return Ok(());
+    };
+    let within = properties
+        .iter()
+        .filter(|(_, schema)| match schema {
+            JsonValue::Object(schema) => matches!(
+                schema.get("properties"),
+                Some(JsonValue::Object(inner)) if inner.contains_key(field)
+            ),
+            _ => false,
+        })
+        .map(|(name, _)| format!("{name}.{field}"))
+        .collect::<Vec<_>>();
+    let listed = |names: &[String], joined: &str| match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {joined} {last}", rest.join(", ")),
+    };
+    Err(match within.as_slice() {
+        [] => format!(
+            "this call takes {}, not {field}",
+            listed(&properties.keys().cloned().collect::<Vec<_>>(), "and")
+        ),
+        [one] => format!(
+            "{field} is {}'s: give it as {one}",
+            one.split_once('.')
+                .map_or(one.as_str(), |(object, _)| object)
+        ),
+        several => format!(
+            "{field} goes inside the one it's for: give it as {}",
+            listed(several, "or")
+        ),
+    })
 }
 
 /// An operation's tool: the call fields the turn accepts, with the
