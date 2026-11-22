@@ -248,7 +248,9 @@ pub fn today(
         let part = match workspace_today(home, &id, &workspace, person, day, now) {
             Ok(part) => part,
             Err(why) => {
-                today.unready.push(unreadable(&id, why, now));
+                today
+                    .unready
+                    .push(unreadable(UnreadyWhat::Store, &id, why, now));
                 today.tally.unready += 1;
                 continue;
             }
@@ -276,7 +278,9 @@ pub fn today(
         sum.ran += add.ran;
     }
     for (location, why) in home.unread()? {
-        today.unready.push(unreadable(&location, why, now));
+        today
+            .unready
+            .push(unreadable(UnreadyWhat::Workspace, &location, why, now));
         today.tally.unready += 1;
     }
     today
@@ -308,16 +312,35 @@ fn workspace_today(
     today_part(&loops, id, &home.host(workspace), day, seen, now).map_err(|error| error.to_string())
 }
 
-/// A served workspace this read couldn't read, by its id or where it lies,
-/// as that workspace's trouble alone: its loops are in its store, so none
-/// is named, and the day goes on with every other workspace.
-fn unreadable(name: &str, why: String, now: DateTime<Utc>) -> Unready {
+/// A served workspace this read couldn't read, as that workspace's trouble
+/// alone, and the day goes on with every other workspace. A store, by the
+/// workspace's id, names no loop, since its loops are in it; a workspace
+/// that doesn't load where it lies, by where it lies, names each loop whose
+/// file is still there.
+fn unreadable(what: UnreadyWhat, name: &str, why: String, now: DateTime<Utc>) -> Unready {
+    let (loops, why) = match what {
+        // A `loops/` that can't be read names no loop, and says so with why.
+        UnreadyWhat::Workspace => match crate::written_names(std::path::Path::new(name)) {
+            Ok(names) => (
+                names
+                    .into_iter()
+                    .map(|loop_name| format!("{name}/{loop_name}").into())
+                    .collect(),
+                why,
+            ),
+            Err(error) => (
+                Vec::new(),
+                format!("{why}; and its loops can't be named: {error}"),
+            ),
+        },
+        UnreadyWhat::Model | UnreadyWhat::Connection | UnreadyWhat::Store => (Vec::new(), why),
+    };
     Unready {
-        what: UnreadyWhat::Store,
+        what,
         name: name.into(),
         why: why.into(),
         since: stamp(now).into(),
-        loops: Vec::new(),
+        loops,
     }
 }
 

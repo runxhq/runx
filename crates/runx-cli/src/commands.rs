@@ -439,6 +439,20 @@ pub(crate) struct Executed {
     /// The run the command started: a skill submission's, or a loop's
     /// method's.
     pub run: Option<String>,
+    /// For a command that asks for a wake, while runx isn't on for its
+    /// workspace, the host's line saying so: nothing wakes until it is.
+    pub not_on: Option<String>,
+}
+
+impl Executed {
+    /// What a caller of the command hears: what it said, and the host's
+    /// line when nothing it asked for will wake yet.
+    pub(crate) fn answer(&self) -> String {
+        match &self.not_on {
+            Some(line) => format!("{}\n{line}", self.said),
+            None => self.said.clone(),
+        }
+    }
 }
 
 impl Command {
@@ -893,11 +907,25 @@ pub(crate) fn execute(
     if drive.is_none() {
         crate::always_on::ring(workspace);
     }
+    // A command that asks for a wake carries, while runx isn't on for this
+    // workspace, the host's line saying so, since a tool's caller hears only
+    // its answer.
+    let asks_a_wake = matches!(
+        command,
+        Command::LoopRunNow(_)
+            | Command::LoopRun(_)
+            | Command::LoopRetry(_)
+            | Command::LoopSkip(_)
+            | Command::LoopMessage(_)
+    );
     Ok(Executed {
         said,
         at: position(&loops)?,
         drive,
         run: started,
+        not_on: asks_a_wake
+            .then(|| crate::always_on::not_on_here(workspace))
+            .flatten(),
     })
 }
 

@@ -196,7 +196,12 @@ fn a_run_starts_a_loops_method_with_inputs_and_its_loops_pass_drives_it() -> Tes
     let result = &output["result"];
     let started = result["started"].as_array().ok_or("what it started")?;
     let run = started[0]["run"].as_str().ok_or("the run it started")?;
-    assert_eq!(started[0]["said"], "started acme's tally", "{output}");
+    // runx is off here, so its caller hears that nothing drives it yet.
+    assert_eq!(
+        started[0]["said"],
+        "started acme's tally\nrunx is off: `runx on` runs your loops while this machine is awake",
+        "{output}"
+    );
     assert_eq!(
         started[1]["run"], run,
         "starting it again opens the live one"

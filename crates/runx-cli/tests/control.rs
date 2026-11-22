@@ -348,16 +348,26 @@ fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads(
     let unready = today["unready"].as_array().ok_or("unready")?;
     assert_eq!(unready.len(), 2, "{today}");
     assert!(
-        unready
-            .iter()
-            .all(|unready| unready["what"] == "store" && unready["loops"] == json!([])),
+        unready.iter().all(|unready| unready["loops"] == json!([])),
+        "{today}"
+    );
+    // The removed workspace, where it lay, with its load's refusal; the
+    // broken store by its workspace's id.
+    let removed = unready
+        .iter()
+        .find(|unready| unready["name"] == gone_at.as_str())
+        .ok_or_else(|| format!("the removed workspace, where it lay: {today}"))?;
+    assert_eq!(removed["what"], "workspace", "{today}");
+    assert_eq!(
+        removed["why"],
+        format!("{gone_at} is gone, so runx runs nothing there"),
         "{today}"
     );
     assert!(
         unready
             .iter()
-            .any(|unready| unready["name"] == gone_at.as_str()),
-        "the removed workspace, where it lay: {today}"
+            .any(|unready| unready["what"] == "store" && unready["name"] != gone_at.as_str()),
+        "the broken store: {today}"
     );
     assert_eq!(today["tally"]["unready"], 2, "{today}");
     assert_eq!(

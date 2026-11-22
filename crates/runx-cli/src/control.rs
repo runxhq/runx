@@ -85,7 +85,7 @@ impl Host {
                 for (_, workspace) in home.served()? {
                     let command = commands::from_tool(tool, arguments.clone())?;
                     let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
-                    said.push(executed.said);
+                    said.push(executed.answer());
                     at.extend(executed.at);
                 }
                 return Ok(serde_json::json!({ "said": said.join("; "), "at": at }));
@@ -99,7 +99,7 @@ impl Host {
         };
         let command = commands::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
-        let mut answer = serde_json::json!({ "said": executed.said, "at": executed.at });
+        let mut answer = serde_json::json!({ "said": executed.answer(), "at": executed.at });
         if let Some(run) = &executed.run {
             answer["run"] = Value::String(run.clone());
         }
@@ -142,7 +142,7 @@ impl ControlHost for RunHost {
         let workspace = self.workspace()?;
         let command = commands::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
-        let mut answer = serde_json::json!({ "said": executed.said, "at": executed.at });
+        let mut answer = serde_json::json!({ "said": executed.answer(), "at": executed.at });
         if let Some(run) = &executed.run {
             answer["run"] = Value::String(run.clone());
         }

@@ -473,14 +473,9 @@ fn show(
     json_out: bool,
 ) -> Result<String, String> {
     let now = runx_loops::now();
-    let view = runx_loops::loop_view(
-        loops,
-        &crate::workspace::id(workspace)?,
-        name,
-        &crate::always_on::host(workspace),
-        now,
-    )
-    .map_err(|error| error.to_string())?;
+    let host = crate::always_on::host(workspace);
+    let view = runx_loops::loop_view(loops, &crate::workspace::id(workspace)?, name, &host, now)
+        .map_err(|error| error.to_string())?;
     if json_out {
         return json(&view);
     }
@@ -523,6 +518,11 @@ fn show(
         if let Ok(detail) = serde_json::to_string_pretty(&pending.proposal) {
             out.push_str(&format!("{detail}\n"));
         }
+    }
+    // Its times are what runx would do: while runx isn't on for this
+    // workspace, nothing keeps them, and the host's own line says why.
+    if !host.status.on {
+        out.push_str(&format!("\n{}\n", host.status.status));
     }
     Ok(out)
 }

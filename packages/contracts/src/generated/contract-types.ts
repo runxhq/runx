@@ -5559,17 +5559,17 @@ export type UnreadMemoryContract = {
 
 /** Something loops need that isn't there. */
 export type UnreadyContract = {
-  /** The loops it stops, `<workspace>/<loop>` each; none for a store, whose loops are in it. */
+  /** The loops it stops, `<workspace>/<loop>` each, named as `name` names the workspace; none for a store, whose loops are in it; for a workspace, each whose file is still there. */
   readonly loops: readonly string[];
   /** The model; the connection, `<connector>/<instance>`; or the workspace, by its id, or where it lies when runx can't read it as a workspace there. */
   readonly name: string;
-  /** Since the loops it stops last found it so; for a store, the read that found it, since what it would say is in the store. */
+  /** Since the loops it stops last found it so; for a store or a workspace, the read that found it, since what it would say is in the store. */
   readonly since: string;
   readonly what: UnreadyWhatContract;
   readonly why: string;
 };
 
-export type UnreadyWhatContract = "model" | "connection" | "store";
+export type UnreadyWhatContract = "model" | "connection" | "store" | "workspace";
 
 /** Whether an exact subject meets a fixed set of checks it didn't choose, each check answered, with the evidence the evaluator obtained itself. */
 export type VerdictContract = {

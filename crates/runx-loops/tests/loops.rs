@@ -1982,11 +1982,12 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     Ok(())
 }
 
+/// A served workspace as a home reads it: by its id, or where it lies and
+/// why it didn't load there.
+type ServedRead = Result<(String, runx_runtime::WorkspaceEnv), (String, String)>;
+
 /// A home serving `workspaces`, each opened as these tests open loops.
-struct Serving(
-    Vec<(String, runx_runtime::WorkspaceEnv)>,
-    BTreeMap<String, String>,
-);
+struct Serving(Vec<ServedRead>, BTreeMap<String, String>);
 
 impl runx_loops::home::Home for Serving {
     fn env(&self) -> &BTreeMap<String, String> {
@@ -1994,11 +1995,15 @@ impl runx_loops::home::Home for Serving {
     }
 
     fn served(&self) -> Result<Vec<(String, runx_runtime::WorkspaceEnv)>, String> {
-        Ok(self.0.clone())
+        Ok(self.0.iter().filter_map(|read| read.clone().ok()).collect())
     }
 
     fn unread(&self) -> Result<Vec<(String, String)>, String> {
-        Ok(Vec::new())
+        Ok(self
+            .0
+            .iter()
+            .filter_map(|read| read.clone().err())
+            .collect())
     }
 
     fn loops(&self, workspace: &runx_runtime::WorkspaceEnv) -> Result<Loops, String> {
@@ -2019,27 +2024,45 @@ impl runx_loops::home::Home for Serving {
     }
 }
 
-/// A served workspace whose store runx can't read is Not ready in the
-/// person's day, by its id and why, and every other workspace's day is read
-/// as before.
+/// A served workspace runx can't read is Not ready in the person's day, and
+/// every other workspace's day is read as before: a store that can't be
+/// read by the workspace's id, naming no loop; a workspace that doesn't
+/// load where it lies, by where it lies, with why and each loop whose file
+/// is still there.
 #[test]
-fn a_workspace_whose_store_cant_be_read_is_not_ready_and_the_rest_of_the_day_reads() -> TestResult {
+fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (work, broken) = (temp.path().join("work"), temp.path().join("broken"));
+    let dir = |name: &str| temp.path().join(name);
+    let (work, broken, moved, misread) = (dir("work"), dir("broken"), dir("moved"), dir("misread"));
     write_skill(&work)?;
+    std::fs::create_dir_all(broken.join("loops"))?;
     std::fs::create_dir_all(broken.join(".runx"))?;
     std::fs::write(broken.join(".runx/kernel-v2.sqlite"), "no store")?;
-    let served = |root: &Path| {
-        runx_runtime::WorkspaceEnv::load_located(&runx_runtime::WorkspaceLocation {
-            workspace: root.to_path_buf(),
-            project: None,
-            receipts: None,
-        })
+    for workspace in [&moved, &misread] {
+        std::fs::create_dir_all(workspace.join("loops"))?;
+        std::fs::write(
+            workspace.join("loops/tally.yaml"),
+            "calls: ./skills/tally#count\n",
+        )?;
+    }
+    std::fs::write(misread.join(".env"), "RUNX_HOME=/elsewhere\n")?;
+    let location = |root: &Path| runx_runtime::WorkspaceLocation {
+        workspace: root.to_path_buf(),
+        project: None,
+        receipts: None,
     };
+    let read = |id: &str, root: &Path| -> ServedRead {
+        runx_runtime::WorkspaceEnv::load_located(&location(root))
+            .map(|workspace| (id.to_owned(), workspace))
+            .map_err(|why| (root.display().to_string(), why.to_string()))
+    };
+    std::fs::rename(&moved, dir("elsewhere"))?;
     let home = Serving(
         vec![
-            ("broken".to_owned(), served(&broken)?),
-            ("work".to_owned(), served(&work)?),
+            read("broken", &broken),
+            read("work", &work),
+            read("moved", &moved),
+            read("misread", &misread),
         ],
         env(&work),
     );
@@ -2048,15 +2071,37 @@ fn a_workspace_whose_store_cant_be_read_is_not_ready_and_the_rest_of_the_day_rea
     let unready: Vec<_> = today
         .unready
         .iter()
-        .map(|unready| (unready.what, unready.name.as_str(), unready.loops.len()))
+        .map(|unready| {
+            let loops: Vec<_> = unready.loops.iter().map(|name| name.as_str()).collect();
+            (unready.what, unready.name.as_str(), loops)
+        })
         .collect();
+    let (moved_at, misread_at) = (moved.display().to_string(), misread.display().to_string());
+    let tally = format!("{misread_at}/tally");
     assert_eq!(
         unready,
-        [(runx_contracts::views::UnreadyWhat::Store, "broken", 0)],
+        [
+            (runx_contracts::views::UnreadyWhat::Store, "broken", vec![]),
+            (
+                runx_contracts::views::UnreadyWhat::Workspace,
+                moved_at.as_str(),
+                vec![]
+            ),
+            (
+                runx_contracts::views::UnreadyWhat::Workspace,
+                misread_at.as_str(),
+                vec![tally.as_str()]
+            ),
+        ],
         "{today:?}"
     );
     assert!(!today.unready[0].why.is_empty());
-    assert_eq!(today.tally.unready, 1);
+    assert_eq!(
+        today.unready[1].why.as_str(),
+        format!("{moved_at} is gone, so runx runs nothing there")
+    );
+    assert!(!moved.exists(), "nothing is made where it was");
+    assert_eq!(today.tally.unready, 3);
     assert_eq!(today.at.len(), 1, "the readable workspace's day is read");
     Ok(())
 }

@@ -124,6 +124,37 @@ struct Written {
 /// once, never taken back.
 pub type GivingWay = Arc<std::sync::atomic::AtomicBool>;
 
+/// The loops whose files the workspace at `cwd` holds in `loops/`, by
+/// name, read without its store: what a workspace runx can't load still
+/// shows it holds.
+///
+/// # Errors
+///
+/// Returns why `loops/` is there but can't be read.
+pub fn written_names(cwd: &Path) -> Result<std::collections::BTreeSet<LoopName>, LoopError> {
+    let mut names = std::collections::BTreeSet::new();
+    let dir = cwd.join(LOOPS_DIR);
+    match std::fs::read_dir(&dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| LoopError::io("reading loops/", error))?;
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("yaml")
+                    && let Some(name) = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .and_then(|stem| LoopName::new(stem).ok())
+                {
+                    names.insert(name);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(LoopError::io("reading loops/", error)),
+    }
+    Ok(names)
+}
+
 /// The loops of one workspace, and the acts on them.
 pub struct Loops {
     env: BTreeMap<String, String>,
@@ -240,26 +271,7 @@ impl Loops {
     /// Every loop here: each file in `loops/`, and each loop with a record
     /// whose file has gone, unless the person removed it, by name.
     pub fn names(&self) -> Result<Vec<LoopName>, LoopError> {
-        let mut names = std::collections::BTreeSet::new();
-        let dir = self.cwd.join(LOOPS_DIR);
-        match std::fs::read_dir(&dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|error| LoopError::io("reading loops/", error))?;
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("yaml")
-                        && let Some(name) = path
-                            .file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .and_then(|stem| LoopName::new(stem).ok())
-                    {
-                        names.insert(name);
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(LoopError::io("reading loops/", error)),
-        }
+        let mut names = written_names(&self.cwd)?;
         let mut after: Option<String> = None;
         loop {
             let heads = self.streams.heads(after.as_deref(), 500)?;

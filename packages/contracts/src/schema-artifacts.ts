@@ -16190,7 +16190,7 @@ export const runxSchemaArtifacts = {
         "description": "Something loops need that isn't there.",
         "properties": {
           "loops": {
-            "description": "The loops it stops, `<workspace>/<loop>` each; none for a store, whose loops are in it.",
+            "description": "The loops it stops, `<workspace>/<loop>` each, named as `name` names the workspace; none for a store, whose loops are in it; for a workspace, each whose file is still there.",
             "items": {
               "minLength": 1,
               "type": "string"
@@ -16203,7 +16203,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "since": {
-            "description": "Since the loops it stops last found it so; for a store, the read that found it, since what it would say is in the store.",
+            "description": "Since the loops it stops last found it so; for a store or a workspace, the read that found it, since what it would say is in the store.",
             "minLength": 1,
             "type": "string"
           },
@@ -16229,7 +16229,8 @@ export const runxSchemaArtifacts = {
         "enum": [
           "model",
           "connection",
-          "store"
+          "store",
+          "workspace"
         ],
         "title": "UnreadyWhat",
         "type": "string"

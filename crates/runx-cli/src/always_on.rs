@@ -228,6 +228,31 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&staged, path).map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
+/// Where `workspace` lies as the always-on serves it: its directory, made
+/// canonical, and its own state and receipt roots, so the host loads it
+/// there and never where the host was started.
+fn served_location(workspace: &WorkspaceEnv) -> Result<WorkspaceLocation, String> {
+    let mut location = workspace.location();
+    location.workspace = location
+        .workspace
+        .canonicalize()
+        .map_err(|error| format!("reading {}: {error}", workspace.cwd().display()))?;
+    Ok(location)
+}
+
+/// Whether the always-on runx of `workspace`'s home serves `workspace`: the
+/// one check that every word saying so reads.
+///
+/// # Errors
+///
+/// Returns why the list it serves, or where `workspace` lies, can't be read.
+pub(crate) fn serves(workspace: &WorkspaceEnv) -> Result<bool, String> {
+    if !workspace.paths().workspace_found() {
+        return Ok(false);
+    }
+    Ok(workspaces(&dir(workspace))?.contains(&served_location(workspace)?))
+}
+
 /// Serve `workspace` from now on: it joins the list, and the always-on runx
 /// is rung.
 pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
@@ -236,13 +261,7 @@ pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
     }
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
-    // Where it lies, its own state and receipt roots among it, so the host
-    // loads it there and never where the host was started.
-    let mut location = workspace.location();
-    location.workspace = location
-        .workspace
-        .canonicalize()
-        .map_err(|error| format!("reading {}: {error}", workspace.cwd().display()))?;
+    let location = served_location(workspace)?;
     // Registration is one change at a time: two starts at once never lose
     // one. The home's workspace ids key a repository, every worktree one,
     // while a loop lives where it was started, so the host keeps its own.
@@ -368,18 +387,89 @@ fn login_unit(workspace: &WorkspaceEnv) -> Option<crate::at_login::Unit> {
 /// The always-on runx as a view of `workspace` reads it: whether it's on,
 /// in its own words, and what it can't do for the workspace.
 pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
-    let dir = dir(workspace);
     let here = workspace.location().workspace;
+    let troubles = troubles(workspace);
     runx_loops::Host {
         status: runx_contracts::views::HostStatus {
-            on: read_serving(&dir).is_some() && running(&dir),
-            status: status_line(workspace),
+            on: on_here(workspace, &troubles).0,
+            status: status_with(workspace, &troubles),
         },
-        troubles: troubles(workspace)
+        troubles: troubles
             .into_iter()
             .filter(|trouble| trouble.workspace == here)
             .collect(),
     }
+}
+
+/// The line saying runx isn't on for `workspace`, when it isn't: what a
+/// command that asks for a wake says with its answer, since nothing wakes
+/// until it is.
+pub(crate) fn not_on_here(workspace: &WorkspaceEnv) -> Option<String> {
+    let (on, line) = on_here(workspace, &troubles(workspace));
+    (!on).then_some(line)
+}
+
+/// Whether runx is on for `workspace`, running and serving it, and the line
+/// that says how it stands: off; on; or on for other workspaces and not
+/// this one, with what serves it.
+fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
+    let dir = dir(workspace);
+    let Some(serving) = read_serving(&dir).filter(|_| running(&dir)) else {
+        return (
+            false,
+            "runx is off: `runx on` runs your loops while this machine is awake".to_owned(),
+        );
+    };
+    // What it serves is each listed workspace but those its pass keeps a
+    // trouble for, said after it in their own words: counted from the list
+    // and its troubles, so no read loads a workspace.
+    let serving_what = match workspaces(&dir) {
+        Ok(listed) => {
+            let cant_serve = |location: &WorkspaceLocation| {
+                troubles.iter().any(|trouble| {
+                    trouble.workspace == location.workspace
+                        && trouble.loop_name.is_none()
+                        && trouble.feed.is_none()
+                        && trouble.run.is_none()
+                })
+            };
+            format!(
+                "serving {} workspace(s)",
+                listed
+                    .iter()
+                    .filter(|location| !cant_serve(location))
+                    .count()
+            )
+        }
+        Err(why) => format!("serving what it can't tell: {why}"),
+    };
+    let served = serves(workspace);
+    let here = match served {
+        Ok(false) if workspace.paths().workspace_found() => {
+            ", but not this workspace: `runx on` here serves it"
+        }
+        Ok(_) | Err(_) => "",
+    };
+    let sim = sim_said(workspace)
+        .map(|said| {
+            format!(
+                ", in sim mode at {}{}",
+                said.at,
+                if said.holding {
+                    ", holding for your answer"
+                } else {
+                    ""
+                }
+            )
+        })
+        .unwrap_or_default();
+    (
+        matches!(served, Ok(true)),
+        format!(
+            "runx is on (process {}, since {}), {serving_what}{here}{sim}",
+            serving.pid, serving.started_at,
+        ),
+    )
 }
 
 /// A line saying whether runx is on, and when it is, how the local model it
@@ -422,36 +512,14 @@ fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
 
 fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
     let dir = dir(workspace);
-    let on = match read_serving(&dir).filter(|_| running(&dir)) {
-        Some(serving) => {
-            let model = crate::local_model::read_state(&dir)
-                .and_then(|state| crate::local_model::status_line(&state))
-                .map(|line| format!("\n{line}"))
-                .unwrap_or_default();
-            let serving_what = match workspaces(&dir) {
-                Ok(served) => format!("serving {} workspace(s)", served.len()),
-                Err(why) => format!("serving what it can't tell: {why}"),
-            };
-            let sim = sim_said(workspace)
-                .map(|said| {
-                    format!(
-                        ", in sim mode at {}{}",
-                        said.at,
-                        if said.holding {
-                            ", holding for your answer"
-                        } else {
-                            ""
-                        }
-                    )
-                })
-                .unwrap_or_default();
-            format!(
-                "runx is on (process {}, since {}), {serving_what}{sim}{model}",
-                serving.pid, serving.started_at,
-            )
-        }
-        None => "runx is off: `runx on` runs your loops while this machine is awake".to_owned(),
-    };
+    // While it runs, how the local model it keeps up stands.
+    let model = read_serving(&dir)
+        .filter(|_| running(&dir))
+        .and_then(|_| crate::local_model::read_state(&dir))
+        .and_then(|state| crate::local_model::status_line(&state))
+        .map(|line| format!("\n{line}"))
+        .unwrap_or_default();
+    let on = on_here(workspace, troubles).1 + &model;
     let binary = std::env::current_exe().unwrap_or_default();
     let troubles = troubles
         .iter()
@@ -2253,10 +2321,94 @@ mod tests {
         Ok(())
     }
 
+    /// Whether runx is on is said for the workspace asking: an always-on
+    /// running for its home that doesn't serve it is off for it, and its
+    /// line says what serves it. A served folder that's gone isn't counted
+    /// as served, and nothing is made where it was.
+    #[test]
+    fn runx_is_on_for_a_workspace_only_while_it_serves_it() -> Tested {
+        use fs2::FileExt as _;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (home, served, unserved, moved) = (
+            root.join("home"),
+            root.join("served"),
+            root.join("unserved"),
+            root.join("moved"),
+        );
+        for workspace in [&served, &unserved, &moved] {
+            std::fs::create_dir_all(workspace.join("skills"))?;
+        }
+        let workspace = |cwd: &std::path::Path| {
+            super::WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+                ("RUNX_HOME".to_owned(), home.display().to_string()),
+                ("RUNX_CWD".to_owned(), cwd.display().to_string()),
+            ]))
+        };
+        let (served, unserved, moved_env) = (
+            workspace(&served)?,
+            workspace(&unserved)?,
+            workspace(&moved)?,
+        );
+        super::serve_workspace(&served)?;
+        super::serve_workspace(&moved_env)?;
+        // It runs: its state written, and its lock held.
+        let dir = super::dir(&served);
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"pid": 4242, "port": 9, "started_at": "2026-11-22T10:00:00Z"}"#,
+        )?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("lock"))?;
+        lock.lock_exclusive()?;
+        std::fs::rename(&moved, root.join("elsewhere"))?;
+        // Its pass lists what it serves, and keeps the moved one's refusal.
+        let bell: Ringer = Arc::new((
+            Mutex::new(Bell {
+                home: dir.clone(),
+                ..Bell::default()
+            }),
+            Condvar::new(),
+        ));
+        super::loops_listed(&dir, &bell).ok_or("the list didn't read")?;
+
+        let (here, there) = (super::host(&served), super::host(&unserved));
+        assert!(here.status.on, "{}", here.status.status);
+        assert!(!there.status.on, "{}", there.status.status);
+        let first = |line: &str| line.lines().next().unwrap_or_default().to_owned();
+        assert_eq!(
+            first(&here.status.status),
+            "runx is on (process 4242, since 2026-11-22T10:00:00Z), serving 1 workspace(s)"
+        );
+        assert_eq!(
+            first(&there.status.status),
+            "runx is on (process 4242, since 2026-11-22T10:00:00Z), serving 1 workspace(s), but not this workspace: `runx on` here serves it"
+        );
+        let gone = moved.display();
+        assert!(
+            here.status
+                .status
+                .contains(&format!("\n  {gone} can't be served (since "))
+                && here
+                    .status
+                    .status
+                    .contains(&format!("): {gone} is gone, so runx runs nothing there")),
+            "said once, as the pass keeps it: {}",
+            here.status.status
+        );
+        assert_eq!(here.status.status.matches("is gone").count(), 1);
+        assert!(!moved.exists(), "nothing is made where it was");
+        Ok(())
+    }
+
     /// The always-on's port, served for the home `dir`, which serves no
     /// workspace.
     fn port(bell: &Ringer, dir: &std::path::Path) -> Tested<u16> {
         // Only plain routes and a refused MCP call reach it: no home is read.
+        std::fs::create_dir_all(dir.join("skills"))?;
         let workspace = super::WorkspaceEnv::load_located(&runx_runtime::WorkspaceLocation {
             workspace: dir.to_path_buf(),
             project: None,

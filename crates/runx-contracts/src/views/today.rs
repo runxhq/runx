@@ -206,11 +206,13 @@ pub struct Unready {
     /// workspace there.
     pub name: NonEmptyString,
     pub why: NonEmptyString,
-    /// Since the loops it stops last found it so; for a store, the read
-    /// that found it, since what it would say is in the store.
+    /// Since the loops it stops last found it so; for a store or a
+    /// workspace, the read that found it, since what it would say is in
+    /// the store.
     pub since: NonEmptyString,
-    /// The loops it stops, `<workspace>/<loop>` each; none for a store,
-    /// whose loops are in it.
+    /// The loops it stops, `<workspace>/<loop>` each, named as `name` names
+    /// the workspace; none for a store, whose loops are in it; for a
+    /// workspace, each whose file is still there.
     pub loops: Vec<NonEmptyString>,
 }
 
@@ -219,10 +221,13 @@ pub struct Unready {
 pub enum UnreadyWhat {
     Model,
     Connection,
-    /// A served workspace runx couldn't read: its store, or the workspace
-    /// itself, moved or removed. That workspace's day alone is missing from
-    /// Today.
+    /// A served workspace whose store runx couldn't read. That workspace's
+    /// day alone is missing from Today.
     Store,
+    /// A served workspace runx couldn't read where it lies: moved or
+    /// removed, no longer a workspace of its own, or its environment
+    /// doesn't load. Its day is missing from Today.
+    Workspace,
 }
 
 /// A loop whose wakes fail, or that couldn't run, or that runx paused for

@@ -59,8 +59,24 @@ impl WorkspaceEnv {
     /// The workspace at `location`, from the process's environment less what
     /// names one workspace's location, so a host serving several loads each
     /// where it lies, its own state and receipt roots among it, and never
-    /// where the host itself was started.
+    /// where the host itself was started. Only where it still is: a folder
+    /// moved or removed is refused before anything is read there, and so is
+    /// one that's no longer a workspace of its own, so a host serving it
+    /// never makes state where it was.
     pub fn load_located(location: &WorkspaceLocation) -> Result<Self, WorkspaceEnvError> {
+        let path = &location.workspace;
+        let here = match path.canonicalize() {
+            Ok(here) => here,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(WorkspaceEnvError::Gone { path: path.clone() });
+            }
+            Err(source) => {
+                return Err(WorkspaceEnvError::Located {
+                    path: path.clone(),
+                    source,
+                });
+            }
+        };
         let mut ambient: BTreeMap<String, String> = std::env::vars().collect();
         for located in [RUNX_CWD_ENV, RUNX_PROJECT_DIR_ENV, RUNX_RECEIPT_DIR_ENV] {
             ambient.remove(located);
@@ -73,7 +89,15 @@ impl WorkspaceEnv {
                 ambient.insert(name.to_owned(), root.to_string_lossy().into_owned());
             }
         }
-        Self::load(ambient, location.workspace.clone())
+        // Its own markers make it a workspace: a folder that lost them, or
+        // that now reads as the workspace around it, isn't the one served.
+        let resolved = RunxPaths::resolve(&ambient, path);
+        if !resolved.workspace_found()
+            || resolved.workspace().canonicalize().ok().as_deref() != Some(here.as_path())
+        {
+            return Err(WorkspaceEnvError::NotAWorkspace { path: path.clone() });
+        }
+        Self::load(ambient, path.clone())
     }
 
     /// Where this workspace lies, as a host serving it loads it again: its
@@ -258,6 +282,21 @@ pub enum WorkspaceEnvError {
     MissingCwd,
     #[error("workspace cwd must be absolute, got {path}")]
     RelativeCwd { path: PathBuf },
+    /// A served workspace's folder that isn't there any more.
+    #[error("{path} is gone, so runx runs nothing there")]
+    Gone { path: PathBuf },
+    /// A served workspace's folder that holds no marker of its own any more.
+    #[error(
+        "{path} isn't a workspace of its own any more: it holds none of {markers}, so runx runs nothing there",
+        markers = crate::workspace_markers!()
+    )]
+    NotAWorkspace { path: PathBuf },
+    #[error("could not read the workspace at {path}: {source}")]
+    Located {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("could not read workspace environment file {path}: {source}")]
     Read {
         path: PathBuf,
@@ -415,9 +454,9 @@ fn merge_path_env(existing: &str, addition: &str) -> String {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::{RUNX_CWD_ENV, WorkspaceEnv, WorkspaceEnvError, merge_path_env};
+    use super::{RUNX_CWD_ENV, WorkspaceEnv, WorkspaceEnvError, WorkspaceLocation, merge_path_env};
 
     /// A workspace started with its own state and receipt roots is loaded
     /// where it lies with them, as a host serving it does; one with neither
@@ -426,7 +465,7 @@ mod tests {
     fn a_workspace_is_loaded_again_where_it_lies() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let workspace = temp.path().join("work");
-        fs::create_dir_all(&workspace)?;
+        fs::create_dir_all(workspace.join("skills"))?;
         let named = BTreeMap::from([
             (super::RUNX_PROJECT_DIR_ENV.to_owned(), "state".to_owned()),
             (
@@ -450,6 +489,59 @@ mod tests {
             WorkspaceEnv::load_located(&plain)?.paths().project(),
             workspace.join(".runx")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_is_loaded_again_only_where_it_still_is() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let repository = temp.path().join("repository");
+        let (moved, emptied, inside) = (
+            temp.path().join("moved"),
+            temp.path().join("emptied"),
+            repository.join("inside"),
+        );
+        for workspace in [&moved, &emptied, &inside] {
+            fs::create_dir_all(workspace.join("skills"))?;
+        }
+        fs::create_dir_all(repository.join(".git"))?;
+        let served = |workspace: &Path| WorkspaceLocation {
+            workspace: workspace
+                .canonicalize()
+                .unwrap_or_else(|_| workspace.to_path_buf()),
+            project: None,
+            receipts: None,
+        };
+        let (moved_at, emptied_at, inside_at) = (served(&moved), served(&emptied), served(&inside));
+        for location in [&moved_at, &emptied_at, &inside_at] {
+            WorkspaceEnv::load_located(location)?;
+        }
+
+        fs::rename(&moved, temp.path().join("elsewhere"))?;
+        fs::remove_dir(emptied.join("skills"))?;
+        fs::remove_dir(inside.join("skills"))?;
+
+        let refused = |location: &WorkspaceLocation| match WorkspaceEnv::load_located(location) {
+            Ok(_) => "loaded".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        let gone = moved_at.workspace.display();
+        assert_eq!(
+            refused(&moved_at),
+            format!("{gone} is gone, so runx runs nothing there")
+        );
+        assert!(!moved_at.workspace.exists(), "nothing is made where it was");
+        for location in [&emptied_at, &inside_at] {
+            assert_eq!(
+                refused(location),
+                format!(
+                    "{} isn't a workspace of its own any more: it holds none of {}, so runx runs nothing there",
+                    location.workspace.display(),
+                    crate::workspace_markers!()
+                )
+            );
+        }
         Ok(())
     }
 
