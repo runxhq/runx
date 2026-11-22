@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use runx_contracts::views::{
     Failing, FailingWhat, FeedRead, HostStatus, LastRun, LiveRun, LoopAction, LoopFileView,
     LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView,
-    LoopsViewSchema, OpenRun, Position, Trigger, WaitsOn, Webhook, WrittenLoopFile,
+    LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
 };
 use runx_contracts::{JsonObject, loops::Ending};
 use serde::{Deserialize, Serialize};
@@ -214,8 +214,7 @@ fn summary(
         why,
         live,
         last: state
-            .last
-            .as_ref()
+            .last()
             .map(|last| {
                 Ok::<_, LoopError>(LastRun {
                     run: last.run.clone().into(),
@@ -225,6 +224,7 @@ fn summary(
                 })
             })
             .transpose()?,
+        runs: run_counts(state),
         next_wake: loops.next(name, state, now)?.map(stamp),
         retry_at: state.retry_at.map(stamp),
         failing: failing(name, state, &host.troubles),
@@ -270,6 +270,22 @@ pub(crate) fn state_name(
         }
         Status::Running => (LoopStateName::Running, None),
     }
+}
+
+/// How the loop's latest runs ended, counted, from what its state keeps of
+/// them; none before its first settles.
+pub(crate) fn run_counts(state: &LoopState) -> Option<RunCounts> {
+    let mut ended = BTreeMap::new();
+    for settled in &state.settled {
+        *ended
+            .entry(settled.ending.outcome().to_owned())
+            .or_default() += 1;
+    }
+    Some(RunCounts {
+        of: u32::try_from(state.settled.len()).unwrap_or(u32::MAX),
+        since: state.settled.front()?.at.clone(),
+        ended,
+    })
 }
 
 /// Why a run failed, in its own words, else its outcome.

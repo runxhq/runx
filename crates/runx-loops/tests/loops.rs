@@ -289,7 +289,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     // It asked to wake in ten minutes; its min_interval paces it to thirty
     // after its run ended, when the wake was checked.
     let state = loops.state(&beta)?;
-    let ended = chrono::DateTime::parse_from_rfc3339(&state.last.ok_or("beta's run")?.at)?
+    let ended = chrono::DateTime::parse_from_rfc3339(&state.last().ok_or("beta's run")?.at)?
         .with_timezone(&chrono::Utc);
     let wakes: Vec<_> = state.wakes.into_values().map(|wake| wake.at).collect();
     assert_eq!(wakes, [ended + Duration::minutes(30)]);

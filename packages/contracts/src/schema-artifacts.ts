@@ -6815,6 +6815,10 @@ export const runxSchemaArtifacts = {
             "description": "When a wake it couldn't run or that failed is tried again.",
             "type": "string"
           },
+          "runs": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunCounts",
+            "description": "How its latest runs ended, counted; absent until one settles."
+          },
           "state": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopStateName"
           },
@@ -11575,6 +11579,36 @@ export const runxSchemaArtifacts = {
           "outcome"
         ],
         "title": "RunClose",
+        "type": "object"
+      },
+      "RunCounts": {
+        "additionalProperties": false,
+        "description": "How a loop's latest runs ended, counted from its record: its wakes and the person's runs on it alike.",
+        "properties": {
+          "ended": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "How many ended each way, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest.",
+            "type": "object"
+          },
+          "of": {
+            "description": "How many runs these count: its latest, at most ten.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "since": {
+            "description": "When the earliest of them settled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "of",
+          "since",
+          "ended"
+        ],
+        "title": "RunCounts",
         "type": "object"
       },
       "RunDriver": {

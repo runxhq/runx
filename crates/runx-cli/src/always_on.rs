@@ -1278,7 +1278,7 @@ fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
         let loops = crate::loops::open(&workspace)?;
         for name in loops.names().map_err(|error| error.to_string())? {
             let state = loops.state(&name).map_err(|error| error.to_string())?;
-            let Some(last) = &state.last else { continue };
+            let Some(last) = state.last() else { continue };
             if state.live.is_none()
                 && state.people.is_empty()
                 && state

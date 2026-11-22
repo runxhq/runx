@@ -1,7 +1,7 @@
 //! A loop's state, a fold of its record (§5.1). Nothing about a loop is
 //! kept anywhere else: not in a model's context, not in the UI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use chrono::{DateTime, Utc};
 use runx_contracts::Actor;
@@ -122,6 +122,10 @@ pub struct Reservation {
 /// The most notices a loop's state keeps: the record keeps them all.
 const NOTICES: usize = 20;
 
+/// The most settled runs a loop's state keeps, to say how its latest ended:
+/// the record keeps them all.
+pub const SETTLED: usize = 10;
+
 /// A loop, as its record folds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoopState {
@@ -164,7 +168,8 @@ pub struct LoopState {
     /// The end of the batch the next try takes up: a wake that didn't move
     /// the loop leaves it, and a person's skip moves past it.
     pub retry_through: Option<u64>,
-    pub last: Option<Last>,
+    /// How its latest runs settled, oldest first: the latest `SETTLED`.
+    pub settled: VecDeque<Last>,
     /// When a run last settled with an answer of its own.
     pub last_answered_at: Option<String>,
     pub frontiers: BTreeMap<String, Frontier>,
@@ -353,11 +358,14 @@ impl LoopState {
                 if matches!(ending, Ending::Answered { .. }) {
                     self.last_answered_at = Some(at.clone());
                 }
-                self.last = Some(Last {
+                self.settled.push_back(Last {
                     run: run.clone(),
                     ending: ending.clone(),
                     at: at.clone(),
                 });
+                if self.settled.len() > SETTLED {
+                    self.settled.pop_front();
+                }
             }
             RecordEvent::Proposed {
                 run,
@@ -540,6 +548,12 @@ impl LoopState {
     pub(crate) fn outdated(&self, pending: &Pending) -> bool {
         matches!(pending.proposal, Proposal::Change { .. })
             && self.active.as_deref() != Some(pending.revision.as_str())
+    }
+
+    /// How its run last settled.
+    #[must_use]
+    pub fn last(&self) -> Option<&Last> {
+        self.settled.back()
     }
 
     /// The file of the revision the loop runs.

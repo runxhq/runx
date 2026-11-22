@@ -84,7 +84,7 @@ pub fn today_part(
             let since = state
                 .troubled_since
                 .clone()
-                .or_else(|| state.last.as_ref().map(|last| last.at.clone()))
+                .or_else(|| state.last().map(|last| last.at.clone()))
                 .unwrap_or_else(|| stamp(now));
             failing.push(FailingLoop {
                 notice: notice("failing", &[workspace, loop_name.as_str(), &since]),
@@ -102,7 +102,7 @@ pub fn today_part(
             });
         }
         if state.outages > 0
-            && let Some(last) = &state.last
+            && let Some(last) = state.last()
             && let Ending::Unavailable { why, .. } = &last.ending
         {
             outages.push((

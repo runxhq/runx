@@ -231,8 +231,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     assert!(!root.join("loops/notes.yaml").exists());
     // Acme's wake is in its inbox, by the run that asked.
     let run = boss
-        .last
-        .as_ref()
+        .last()
         .map(|last| last.run.clone())
         .ok_or("boss ran no run")?;
     // Its record says what each command acted on and how it came out, as the

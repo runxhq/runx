@@ -2008,6 +2008,8 @@ export type LoopSummaryContract = {
   readonly proposals?: readonly LoopProposalContract[];
   /** When a wake it couldn't run or that failed is tried again. */
   readonly retry_at?: string;
+  /** How its latest runs ended, counted; absent until one settles. */
+  readonly runs?: RunCountsContract;
   readonly state: LoopStateNameContract;
   /** How many of its runs wait on the person. */
   readonly waiting: number;
@@ -3751,6 +3753,18 @@ export type RunContextContract = {
   readonly test?: {
     readonly [key: string]: unknown;
   };
+};
+
+/** How a loop's latest runs ended, counted from its record: its wakes and the person's runs on it alike. */
+export type RunCountsContract = {
+  /** How many ended each way, by the outcome each one's ending names, as its receipt does: `completed`, `failed`, `timed_out` and the rest. */
+  readonly ended: {
+    readonly [key: string]: number;
+  };
+  /** How many runs these count: its latest, at most ten. */
+  readonly of: number;
+  /** When the earliest of them settled. */
+  readonly since: string;
 };
 
 /** Who works a run's agent turns, fixed when it starts: the host it is attached to, or runx, which drives them (`--drive`). */

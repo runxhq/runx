@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use runx_contracts::views::{HostStatus, MessageAnswer};
+use runx_contracts::views::{HostStatus, MessageAnswer, RunCounts};
 use runx_contracts::{Actor, ContextEntry};
 use serde_json::{Value, json};
 
@@ -426,8 +426,11 @@ fn ago(at: &str, now: DateTime<Utc>) -> String {
 }
 
 /// One loop as the conversation is told it, in one line: what it calls, how
-/// it stands and why, its last run and how it ended, when it next wakes, and
-/// what of it waits on the person; with whether any of that wants them.
+/// it stands and why, how its latest runs ended, counted, then its last run
+/// and what it said, in its words, when it next wakes, and what of it waits
+/// on the person; with whether any of that wants them. The counts come
+/// first: what a run said can be about other runs' trouble, never how its
+/// own runs ended.
 fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
     let text = |value: &Value| value.as_str().map(str::to_owned);
     let name = text(&summary["name"]).unwrap_or_default();
@@ -440,17 +443,23 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
     if let Some(why) = text(&summary["why"]) {
         line.push_str(&format!(", {}", cut(&why, 200)));
     }
+    if let Ok(counts) = serde_json::from_value::<RunCounts>(summary["runs"].clone()) {
+        line.push_str(&format!(". {}", counted(&counts, now)));
+    }
     let last = &summary["last"];
     if let Some(run) = text(&last["run"]) {
         let ended = text(&last["ending"]["outcome"]).unwrap_or_else(|| "ended".to_owned());
         line.push_str(&format!(
-            ". Last run {run} {ended} {}",
+            ". The last, {run}, {ended} {}",
             text(&last["at"])
                 .map(|at| ago(&at, now))
                 .unwrap_or_default()
         ));
         if let Some(said) = text(&last["line"]) {
-            line.push_str(&format!(": {}", cut(&said, 120)));
+            line.push_str(&format!(
+                ", saying “{}”",
+                cut(&said, 120).trim_end_matches('.')
+            ));
         }
     }
     if let Some(next) = text(&summary["next_wake"]) {
@@ -472,6 +481,30 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
             .as_array()
             .is_some_and(|failing| !failing.is_empty());
     (troubled, name, line)
+}
+
+/// How a loop's latest runs ended, in words: how many ended each way, most
+/// first, by the outcome each run's receipt names. "Its last 10" when the
+/// loop has run more than its state keeps, else "Its 3", every one.
+fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
+    let which = if counts.of as usize == crate::state::SETTLED {
+        "Its last"
+    } else {
+        "Its"
+    };
+    let runs = if counts.of == 1 { "run" } else { "runs" };
+    let mut ended: Vec<(&String, &u32)> = counts.ended.iter().collect();
+    ended.sort_by(|(a, many), (b, more)| more.cmp(many).then(a.cmp(b)));
+    let ended = ended
+        .into_iter()
+        .map(|(outcome, count)| format!("{count} {}", outcome.replace('_', " ")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{which} {} {runs}, since {}: {ended}",
+        counts.of,
+        ago(&counts.since, now)
+    )
 }
 
 #[cfg(test)]
@@ -518,5 +551,89 @@ mod tests {
         for (ending, words) in said {
             assert_eq!(unanswered(&ending), words, "{ending:?}");
         }
+    }
+
+    /// A loop's line counts how its latest runs ended, by their receipts'
+    /// outcomes, before what its last run said, which it quotes: a report
+    /// about other runs' trouble never reads as the loop's own.
+    #[test]
+    fn a_loops_line_counts_how_its_runs_ended_before_what_its_last_said()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = crate::LoopState::default();
+        for day in 1..=12_u64 {
+            let ending = if day == 2 {
+                Ending::Failed {
+                    outcome: "timed_out".to_owned(),
+                    why: None,
+                }
+            } else {
+                Ending::Answered {
+                    outcome: "completed".to_owned(),
+                }
+            };
+            state.apply(
+                day,
+                &RecordEvent::Settled {
+                    run: format!("run_{day}"),
+                    ending,
+                    through: None,
+                    changed: false,
+                    spent_micro_usd: 0,
+                    retry_at: None,
+                    at: format!("2026-11-{day:02}T00:00:00Z"),
+                },
+            );
+        }
+        let counts = crate::view::run_counts(&state).ok_or("its runs, counted")?;
+        assert_eq!(
+            (counts.of, counts.since.as_str()),
+            (10, "2026-11-03T00:00:00Z")
+        );
+        assert_eq!(
+            counts.ended,
+            std::collections::BTreeMap::from([("completed".to_owned(), 10)])
+        );
+        let summary = json!({
+            "name": "reflect",
+            "calls": "runx/reflect#reflect",
+            "state": "running",
+            "runs": counts,
+            "last": {
+                "run": "run_12",
+                "at": "2026-11-12T00:00:00Z",
+                "ending": {"as": "answered", "outcome": "completed"},
+                "line": "The agent skill met refused memory reads.",
+            },
+        });
+        let now = DateTime::parse_from_rfc3339("2026-11-13T00:00:00Z")?.with_timezone(&Utc);
+        assert_eq!(
+            loop_line(&summary, now).2,
+            "reflect (runx/reflect#reflect): running. Its last 10 runs, since 10d ago: 10 completed. \
+             The last, run_12, completed 1d ago, saying “The agent skill met refused memory reads”."
+        );
+        let mut few = crate::LoopState::default();
+        for (version, outcome) in [(1, "completed"), (2, "timed_out"), (3, "completed")] {
+            few.apply(
+                version,
+                &RecordEvent::Settled {
+                    run: format!("run_{version}"),
+                    ending: Ending::Failed {
+                        outcome: outcome.to_owned(),
+                        why: None,
+                    },
+                    through: None,
+                    changed: false,
+                    spent_micro_usd: 0,
+                    retry_at: None,
+                    at: "2026-11-12T00:00:00Z".to_owned(),
+                },
+            );
+        }
+        let few = crate::view::run_counts(&few).ok_or("its runs, counted")?;
+        assert_eq!(
+            counted(&few, now),
+            "Its 3 runs, since 1d ago: 2 completed, 1 timed out"
+        );
+        Ok(())
     }
 }

@@ -94,6 +94,9 @@ pub struct LoopSummary {
     pub live: Option<LiveRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<LastRun>,
+    /// How its latest runs ended, counted; absent until one settles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<RunCounts>,
     /// When it next wakes by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_wake: Option<String>,
@@ -178,6 +181,20 @@ pub struct LastRun {
     pub line: Option<String>,
     pub at: String,
     pub ending: Ending,
+}
+
+/// How a loop's latest runs ended, counted from its record: its wakes and
+/// the person's runs on it alike.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunCounts {
+    /// How many runs these count: its latest, at most ten.
+    pub of: u32,
+    /// When the earliest of them settled.
+    pub since: String,
+    /// How many ended each way, by the outcome each one's ending names, as
+    /// its receipt does: `completed`, `failed`, `timed_out` and the rest.
+    pub ended: BTreeMap<String, u32>,
 }
 
 /// Something a loop can't do now.
