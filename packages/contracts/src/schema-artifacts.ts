@@ -9685,6 +9685,41 @@ export const runxSchemaArtifacts = {
         "title": "ProfileFile",
         "type": "object"
       },
+      "ProfileIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "email": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "legal_name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "logo": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "phone": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "site": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "ProfileIdentity",
+        "type": "object"
+      },
       "ProjectBinding": {
         "additionalProperties": false,
         "description": "A skill package of the person's own, as a run binds it (D30): it is `project:<name>`, and one directory is that package in the run.",
@@ -12865,6 +12900,10 @@ export const runxSchemaArtifacts = {
           "name": {
             "minLength": 1,
             "type": "string"
+          },
+          "profile": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WorkspaceProfile",
+            "description": "Operator-confirmed facts setup may suggest for this workspace."
           }
         },
         "required": [
@@ -13317,6 +13356,16 @@ export const runxSchemaArtifacts = {
         "title": "SkillInspectionStatus",
         "type": "string"
       },
+      "SkillLaunch": {
+        "description": "Where a method can enter a new operator run.",
+        "enum": [
+          "run",
+          "loop",
+          "loop_action"
+        ],
+        "title": "SkillLaunch",
+        "type": "string"
+      },
       "SkillLoop": {
         "additionalProperties": false,
         "description": "A loop that calls a skill.",
@@ -13361,6 +13410,18 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "One method of a skill, and what a run of it can do, its child skills' calls included.",
         "properties": {
+          "connector_choices": {
+            "additionalProperties": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Allowed connector names at the supplied input paths.",
+            "minProperties": 1,
+            "type": "object"
+          },
           "input_schema": {
             "additionalProperties": {},
             "description": "The JSON Schema a run's inputs are checked against: every input as a field, which are required, the constraints across them, and no other field. `inputs` lists each one alone.",
@@ -13369,6 +13430,13 @@ export const runxSchemaArtifacts = {
           "inputs": {
             "items": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MethodInput"
+            },
+            "type": "array"
+          },
+          "launches": {
+            "description": "The entry points the manifest declares. An empty list is a composition-only method. Absent on packages with legacy entry rules.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillLaunch"
             },
             "type": "array"
           },
@@ -16450,6 +16518,19 @@ export const runxSchemaArtifacts = {
         ],
         "title": "WorkState",
         "type": "string"
+      },
+      "WorkspaceProfile": {
+        "additionalProperties": false,
+        "properties": {
+          "company": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ProfileIdentity"
+          },
+          "person": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ProfileIdentity"
+          }
+        },
+        "title": "WorkspaceProfile",
+        "type": "object"
       },
       "WrittenLoopFile": {
         "additionalProperties": false,

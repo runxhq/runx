@@ -22,6 +22,9 @@ pub struct RunxConfigFile {
     pub agent: Option<RunxAgentConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public: Option<RunxPublicConfig>,
+    /// Values the person confirmed, keyed by the served workspace's identity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_profiles: BTreeMap<String, runx_contracts::views::WorkspaceProfile>,
     /// The secrets the operator keeps in runx, by name (`runx secret`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<SecretName, RunxSecretRecord>,
@@ -829,6 +832,7 @@ pub fn lookup_runx_config_value(config: &RunxConfigFile, key: ConfigKey) -> Opti
 
 pub fn mask_runx_config_file(config: &RunxConfigFile) -> RunxConfigFile {
     let mut masked = config.clone();
+    masked.workspace_profiles.clear();
     if let Some(public) = masked.public.as_mut()
         && public.api_token_material_id.is_some()
     {

@@ -17,6 +17,8 @@ use runx_runtime::{Instances, KernelStore, WorkspaceEnv};
 ///
 /// Returns why its config, a workspace's store or its link couldn't be read.
 pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String> {
+    let config = runx_runtime::load_runx_config_file(&home.paths().config_file())
+        .map_err(|error| error.to_string())?;
     let mut at = Position::new();
     let mut workspaces = Vec::new();
     let mut connections = Vec::new();
@@ -26,6 +28,7 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
         let id = crate::workspace::id(&workspace)?;
         workspaces.push(ServedWorkspace {
             id: id.as_str().into(),
+            profile: config.workspace_profiles.get(&id).cloned(),
             name: workspace
                 .cwd()
                 .file_name()

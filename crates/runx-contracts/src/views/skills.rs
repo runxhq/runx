@@ -77,6 +77,15 @@ pub struct Skill {
     pub loops: Vec<SkillLoop>,
 }
 
+/// Where a method can enter a new operator run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillLaunch {
+    Run,
+    Loop,
+    LoopAction,
+}
+
 /// One method of a skill, and what a run of it can do, its child skills'
 /// calls included.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
@@ -86,6 +95,13 @@ pub struct SkillMethod {
     /// What it does, in its package's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// The entry points the manifest declares. An empty list is a
+    /// composition-only method. Absent on packages with legacy entry rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launches: Option<Vec<SkillLaunch>>,
+    /// Allowed connector names at the supplied input paths.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connector_choices: BTreeMap<String, Vec<NonEmptyString>>,
     pub inputs: Vec<MethodInput>,
     /// The JSON Schema a run's inputs are checked against: every input as a
     /// field, which are required, the constraints across them, and no other

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use runx_contracts::views::SkillLaunch;
 use runx_contracts::{JsonObject, JsonValue};
 
 use crate::ValidationError;
@@ -9,6 +10,8 @@ use super::{FIELDS, SkillMethodDefinition, validate_input_fields};
 
 const METHOD_FIELDS: &[&str] = &[
     "description",
+    "part",
+    "launches",
     "inputs",
     "input_constraints",
     "outputs",
@@ -39,6 +42,35 @@ const INPUT_CONSTRAINT_KEYS: &[&str] = &[
 /// The workflow keys a method carries for its steps.
 const WORKFLOW_FIELDS: &[&str] = &["result_from", "outputs", "effects", "reach", "steps"];
 
+fn launches(name: &str, method: &JsonObject) -> Result<Option<Vec<SkillLaunch>>, ValidationError> {
+    let invalid = |reason: &str| FIELDS.validation_error(format!("methods.{name}: {reason}"));
+    let part = match method.get("part") {
+        None => false,
+        Some(JsonValue::Bool(value)) => *value,
+        Some(_) => return Err(invalid("part must be a boolean")),
+    };
+    match (part, method.get("launches")) {
+        (true, None) => Ok(Some(Vec::new())),
+        (true, Some(_)) => Err(invalid("a part cannot declare launches")),
+        (false, None) => Ok(None),
+        (false, Some(raw)) => {
+            let value = serde_json::to_value(raw)
+                .map_err(|_| invalid("launches must be a list of entry points"))?;
+            let values: Vec<SkillLaunch> = serde_json::from_value(value)
+                .map_err(|_| invalid("launches must list run, loop or loop_action"))?;
+            if values.is_empty()
+                || values
+                    .iter()
+                    .enumerate()
+                    .any(|(i, value)| values[..i].contains(value))
+            {
+                return Err(invalid("launches must list distinct entry points"));
+            }
+            Ok(Some(values))
+        }
+    }
+}
+
 /// Validate one method. `inputs` are its inputs as written, each shared input
 /// it names already taken from `shared_inputs`.
 pub(crate) fn validate_method_definition(
@@ -61,6 +93,7 @@ pub(crate) fn validate_method_definition(
     let workflow = bound_schemas_required(name, method_workflow(skill, name, &method)?, &inputs)?;
     Ok(SkillMethodDefinition {
         name: name.to_owned(),
+        launches: launches(name, &method)?,
         description: FIELDS
             .optional_non_empty_string(
                 method.get("description"),

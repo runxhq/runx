@@ -131,7 +131,7 @@ pub use tool_catalogs::native::{NativeCapabilitySnapshot, native_capability_snap
 
 pub mod adapters;
 pub use identity::{StreamScope, stream_owner};
-pub use input_contract::check_method_inputs;
+pub use input_contract::{check_method_inputs, check_method_launch};
 pub use kernel::host_streams::{
     HostAppend, HostEvents, HostName, HostRecord, HostStreamError, HostStreams,
 };

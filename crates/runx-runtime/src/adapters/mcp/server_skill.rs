@@ -57,7 +57,8 @@ pub(super) fn load_mcp_server_tools(
     };
     let default = manifest.default_method().map(|method| method.name.as_str());
     for method in manifest.methods.values() {
-        if default == Some(method.name.as_str())
+        if !method.allows_launch(runx_contracts::views::SkillLaunch::Run)
+            || default == Some(method.name.as_str())
             || !crate::skill_package::method_has_sealed_test(&loaded.package, manifest, method)
             || !crate::skill_package::method_makes_calls(
                 loaded.clone().into(),
@@ -97,6 +98,9 @@ fn load_mcp_server_tool(
         crate::execution::skill_front::method_manifest::selected_method(manifest, selected)
             .map_err(|error| mcp_method_error(&loaded.package.skill.name, error))?
             .clone();
+    method
+        .require_launch(runx_contracts::views::SkillLaunch::Run)
+        .map_err(|error| mcp_method_error(&loaded.package.skill.name, error))?;
     // A tool is shown by its method's own words (surfaces.md).
     let description = manifest
         .method_description(&method, loaded.package.skill.description.as_deref())

@@ -52,6 +52,9 @@ pub(crate) struct SkillRunArgs {
     submission: NonEmptyString,
     #[serde(default)]
     inputs: JsonObject,
+    /// The operator's brief for this run, carried as run context.
+    #[serde(default)]
+    brief: Option<NonEmptyString>,
     /// Most the submitted run and its children may spend, in integer micro-USD.
     #[serde(default)]
     max_spend_micro_usd: Option<u64>,
@@ -770,7 +773,7 @@ pub(crate) fn execute(
             format!("seen through {through}")
         }
         Command::SkillRun(args) => {
-            let id = submit_skill(workspace, args)?;
+            let id = submit_skill(workspace, args, &giver, now)?;
             drive = Some(id.clone());
             submitted = Some(id);
             format!("started {}#{}", args.skill, args.method)
@@ -888,12 +891,22 @@ fn is_submission_uuid(submission: &str) -> bool {
         })
 }
 
-fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String, ControlRefusal> {
+fn submit_skill(
+    workspace: &WorkspaceEnv,
+    args: &SkillRunArgs,
+    giver: &Giver,
+    now: DateTime<Utc>,
+) -> Result<String, ControlRefusal> {
     let submission = args.submission.as_str();
     if !is_submission_uuid(submission) {
         return Err("skill submission must be a UUID".to_owned().into());
     }
     let id = format!("{SKILL_SUBMISSION_PREFIX}{submission}");
+    let current_context = args
+        .brief
+        .as_ref()
+        .map(|brief| skill_brief(brief, submission, giver, now))
+        .transpose()?;
     let path = runx_runtime::registry::resolve::resolve_skill_path(
         std::path::Path::new(args.skill.as_str()),
         workspace.cwd(),
@@ -902,6 +915,15 @@ fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String,
     .map_err(|why| ControlRefusal {
         why,
         field: Some("/skill".to_owned()),
+    })?;
+    runx_runtime::check_method_launch(
+        &path,
+        args.method.as_str(),
+        runx_contracts::views::SkillLaunch::Run,
+    )
+    .map_err(|why| ControlRefusal {
+        why,
+        field: Some("/method".to_owned()),
     })?;
     runx_runtime::check_method_inputs(&path, args.method.as_str(), &args.inputs).map_err(
         |why| ControlRefusal {
@@ -924,7 +946,7 @@ fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String,
                 inputs: args.inputs.clone().into_iter().collect(),
                 run_authority: authority,
                 act: None,
-                current_context: Vec::new(),
+                current_context: current_context.into_iter().collect(),
                 historical_context: Vec::new(),
                 receipt_dir: None,
                 answers: None,
@@ -937,6 +959,45 @@ fn submit_skill(workspace: &WorkspaceEnv, args: &SkillRunArgs) -> Result<String,
         )
         .map_err(|error| error.to_string())?;
     Ok(id)
+}
+
+fn skill_brief(
+    brief: &NonEmptyString,
+    submission: &str,
+    giver: &Giver,
+    now: DateTime<Utc>,
+) -> Result<runx_contracts::ContextEntry, ControlRefusal> {
+    if brief.as_str().len() > 8_192 {
+        return Err(ControlRefusal {
+            why: "The brief takes at most 8,192 bytes.".to_owned(),
+            field: Some("/brief".to_owned()),
+        });
+    }
+    let (purpose, trust) = if matches!(giver, Giver::Person(_)) {
+        ("mandate", "person_confirmed")
+    } else {
+        ("observation", "untrusted_evidence")
+    };
+    let data = serde_json::json!({ "brief": brief });
+    let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
+    let digest = runx_contracts::sha256_prefixed(&bytes);
+    serde_json::from_value(serde_json::json!({
+        "schema": "runx.context_entry.v1",
+        "type": "runx.skill.brief",
+        "summary": "The operator's brief for this run",
+        "data": data,
+        "labels": { "purpose": purpose, "trust": trust, "sharing": "configured_model" },
+        "sources": [format!("runx:skill-submission:{submission}")],
+        "origin": {
+            "artifact_id": digest,
+            "step_id": null,
+            "producer": { "skill": "runx/control", "method": "skill_run" },
+            "created_at": now.to_rfc3339(),
+            "digest": digest,
+            "size_bytes": bytes.len(),
+        },
+    }))
+    .map_err(|error| error.to_string().into())
 }
 
 /// Install registry skill `skill` in `workspace`, and what runx says of it.

@@ -159,7 +159,11 @@ pub fn parse_config_plan(args: &[OsString]) -> Result<ConfigPlan, String> {
             let key = key(name)?;
             if !matches!(
                 key.as_str(),
-                "agent.endpoint_url" | "agent.dialect" | "agent.secret" | "agent.serve"
+                "agent.endpoint_url"
+                    | "agent.dialect"
+                    | "agent.secret"
+                    | "agent.serve"
+                    | "workspace.profile"
             ) && !matches!(
                 parse_config_key(&key),
                 Ok(ConfigKey::Drive(_) | ConfigKey::Price(_))
@@ -230,6 +234,9 @@ fn execute_config_plan(
 ) -> Result<ConfigResult, ConfigCliError> {
     let config_path = RunxPaths::resolve(env, cwd).config_file();
     let config = load_runx_config_file(&config_path)?;
+    if plan.key.as_deref() == Some("workspace.profile") {
+        return workspace_profile(plan, env, cwd, &config_path, config);
+    }
 
     match plan.action {
         ConfigAction::List => Ok(ConfigResult::List {
@@ -281,6 +288,70 @@ fn execute_config_plan(
                 value: None,
             })
         }
+    }
+}
+
+/// Read or explicitly replace this workspace's profile in the private config.
+fn workspace_profile(
+    plan: &ConfigPlan,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    path: &Path,
+    mut config: RunxConfigFile,
+) -> Result<ConfigResult, ConfigCliError> {
+    let mut admitted = env.clone();
+    admitted.insert("RUNX_CWD".to_owned(), cwd.to_string_lossy().into_owned());
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(admitted)
+        .map_err(|error| ConfigCliError::InvalidArgs(error.to_string()))?;
+    let id = crate::workspace::id(&workspace).map_err(ConfigCliError::InvalidArgs)?;
+    let key = "workspace.profile".to_owned();
+    match plan.action {
+        ConfigAction::Set => {
+            let text = plan.value.as_deref().unwrap_or_default();
+            if text.len() > 8_192 {
+                return Err(ConfigCliError::InvalidArgs(
+                    "workspace.profile takes at most 8,192 bytes".into(),
+                ));
+            }
+            let profile: runx_contracts::views::WorkspaceProfile = serde_json::from_str(text)
+                .map_err(|_| {
+                    ConfigCliError::InvalidArgs(
+                        "workspace.profile needs a JSON object with person or company fields"
+                            .into(),
+                    )
+                })?;
+            config.workspace_profiles.insert(id, profile);
+            write_runx_config_file(path, &config)?;
+            Ok(ConfigResult::Set {
+                action: plan.action,
+                key,
+                value: None,
+            })
+        }
+        ConfigAction::Get => {
+            let value = config
+                .workspace_profiles
+                .get(&id)
+                .map(serde_json::to_string)
+                .transpose()?;
+            Ok(ConfigResult::Get {
+                action: plan.action,
+                key,
+                value,
+            })
+        }
+        ConfigAction::Unset => {
+            config.workspace_profiles.remove(&id);
+            write_runx_config_file(path, &config)?;
+            Ok(ConfigResult::Unset {
+                action: plan.action,
+                key,
+                value: None,
+            })
+        }
+        ConfigAction::List => Err(ConfigCliError::InvalidArgs(
+            "use config get workspace.profile".into(),
+        )),
     }
 }
 

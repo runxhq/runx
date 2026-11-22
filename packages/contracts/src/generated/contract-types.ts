@@ -2975,6 +2975,16 @@ export type ProfileFileContract = {
   readonly sharing: ContextSharingContract;
 };
 
+export type ProfileIdentityContract = {
+  readonly address?: string;
+  readonly email?: string;
+  readonly legal_name?: string;
+  readonly logo?: string;
+  readonly name?: string;
+  readonly phone?: string;
+  readonly site?: string;
+};
+
 /** A skill package of the person's own, as a run binds it (D30): it is `project:<name>`, and one directory is that package in the run. */
 export type ProjectBindingContract = {
   /** Its directory: relative to the workspace when within it, else absolute. */
@@ -4240,6 +4250,8 @@ export type SealReasonContract = "preflight_refused" | "input_contract_invalid" 
 export type ServedWorkspaceContract = {
   readonly id: string;
   readonly name: string;
+  /** Operator-confirmed facts setup may suggest for this workspace. */
+  readonly profile?: WorkspaceProfileContract;
 };
 
 /** A local session: authority the person already holds on this machine. */
@@ -4482,6 +4494,9 @@ export type SkillInspectionSchemaContract = "runx.skill.inspect.v1";
 
 export type SkillInspectionStatusContract = "ok";
 
+/** Where a method can enter a new operator run. */
+export type SkillLaunchContract = "run" | "loop" | "loop_action";
+
 /** A loop that calls a skill. */
 export type SkillLoopContract = {
   readonly loop: string;
@@ -4497,11 +4512,17 @@ export type SkillManualContract = {
 
 /** One method of a skill, and what a run of it can do, its child skills' calls included. */
 export type SkillMethodContract = {
+  /** Allowed connector names at the supplied input paths. */
+  readonly connector_choices?: {
+    readonly [key: string]: readonly string[];
+  };
   /** The JSON Schema a run's inputs are checked against: every input as a field, which are required, the constraints across them, and no other field. `inputs` lists each one alone. */
   readonly input_schema: {
     readonly [key: string]: unknown;
   };
   readonly inputs: readonly MethodInputContract[];
+  /** The entry points the manifest declares. An empty list is a composition-only method. Absent on packages with legacy entry rules. */
+  readonly launches?: readonly SkillLaunchContract[];
   readonly name: string;
   /** Whether a run can stop and wait on a person: it asks, or its writes wait on an approval. */
   readonly pauses: boolean;
@@ -5657,6 +5678,11 @@ export type WorkProposalContract = {
   };
   readonly route_id: string;
   readonly target_locator: string;
+};
+
+export type WorkspaceProfileContract = {
+  readonly company?: ProfileIdentityContract;
+  readonly person?: ProfileIdentityContract;
 };
 
 /** Where the work stands after the run: done, waiting on a follow-up, or held. */

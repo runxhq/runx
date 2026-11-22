@@ -490,6 +490,11 @@ fn bind_pinned(
         ))
     })?;
     let method = selected_method(&manifest, overrides.method.as_deref())?.clone();
+    if !pins.continuation && overrides.stream_scope.is_none() {
+        method
+            .require_launch(runx_contracts::views::SkillLaunch::Run)
+            .map_err(invalid)?;
+    }
     let package_digest = loaded.package.package_digest.clone();
     // The closure resolves in the workspace the run executes in, so what it
     // admits is what the run's steps reach.

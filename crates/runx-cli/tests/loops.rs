@@ -71,3 +71,55 @@ fn a_template_that_isn_t_a_loop_is_never_copied() -> TestResult {
     assert!(!root.join("loops/daily.yaml").exists());
     Ok(())
 }
+
+#[test]
+fn a_part_can_be_composed_but_cannot_start_a_run_or_loop() -> TestResult {
+    let root = temp_root("runx-skill-launch");
+    let package = crate::support::write_agent_task_skill(&root.join("skills"))?;
+    fs::write(
+        package.join("run.yaml"),
+        r#"
+minimum_runx: 0.12.0
+default_method: intake
+methods:
+  intake:
+    launches: [run]
+    steps:
+      - id: composed
+        skill: .#parse
+  parse:
+    part: true
+    steps:
+      - id: parse
+        agent: code-intake
+        outputs:
+          intake_report: { type: object, additionalProperties: true }
+"#,
+    )?;
+    fs::create_dir_all(package.join("loops"))?;
+    fs::write(
+        package.join("loops/intake.yaml"),
+        "calls: ./skills/code-intake#parse\nbrief: Read the next issue.\n",
+    )?;
+    for (args, message) in [
+        (
+            vec!["skill", "./skills/code-intake#parse"],
+            "standalone run",
+        ),
+        (
+            vec!["loop", "new", "./skills/code-intake", "intake"],
+            "loop's wake",
+        ),
+    ] {
+        let refused = runx(&root, &args)?;
+        assert!(!refused.status.success());
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains(message), "{said}");
+    }
+    assert!(!root.join("loops/intake.yaml").exists());
+    let started = runx(&root, &["skill", "./skills/code-intake", "--json"])?;
+    let view: serde_json::Value = serde_json::from_slice(&started.stdout)?;
+    assert_eq!(view["status"], "needs_agent", "{view}");
+    assert_eq!(view["requests"][0]["id"], "composed#parse");
+    Ok(())
+}

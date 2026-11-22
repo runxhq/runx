@@ -141,12 +141,21 @@ impl Loops {
             .as_deref()
             .and_then(|path| package.file_bytes(path))
             .ok_or_else(|| LoopError::at("/calls", format!("{skill} ships no loop template")))?;
-        LoopFile::parse(bytes).map_err(|error| {
+        let file = LoopFile::parse(bytes).map_err(|error| {
             LoopError::at(
                 "/calls",
                 format!("{skill}'s loop template isn't a loop: {error}"),
             )
         })?;
+        let target_skill = self
+            .skill_path(&file.calls)
+            .map_err(|why| LoopError::at("/calls", why))?;
+        runx_runtime::check_method_launch(
+            &target_skill,
+            &file.calls.method,
+            runx_contracts::views::SkillLaunch::Loop,
+        )
+        .map_err(|why| LoopError::at("/calls", why))?;
         self.write_whole(name, bytes)?;
         Ok(target)
     }

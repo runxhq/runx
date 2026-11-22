@@ -373,17 +373,34 @@ pub fn check_method_inputs(
     method: &str,
     inputs: &JsonObject,
 ) -> Result<(), String> {
+    let definition = read_method(skill_path, method)?;
+    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, inputs)
+        .map(|_| ())
+        .map_err(|error| error.into_runtime_error().to_string())
+}
+
+/// Check a declared operator entry before admitting a new job.
+pub fn check_method_launch(
+    skill_path: &std::path::Path,
+    method: &str,
+    launch: runx_contracts::views::SkillLaunch,
+) -> Result<(), String> {
+    read_method(skill_path, method)?.require_launch(launch)
+}
+
+fn read_method(
+    skill_path: &std::path::Path,
+    method: &str,
+) -> Result<runx_parser::SkillMethodDefinition, String> {
     let loaded = crate::skill_package::load_validated_skill_package(skill_path)
         .map_err(|error| error.to_string())?;
-    let definition = loaded
+    loaded
         .package
         .profiles
         .values()
         .find_map(|profile| profile.methods.get(method))
-        .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))?;
-    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, inputs)
-        .map(|_| ())
-        .map_err(|error| error.into_runtime_error().to_string())
+        .cloned()
+        .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))
 }
 
 #[derive(Clone, Debug, PartialEq)]

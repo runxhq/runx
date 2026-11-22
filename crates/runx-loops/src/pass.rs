@@ -392,6 +392,11 @@ impl Loops {
             .unattended(file)
             .and_then(|()| self.bind(&file.calls))
             .and_then(|bound| {
+                runx_runtime::check_method_launch(
+                    &bound.skill_path,
+                    &bound.method,
+                    runx_contracts::views::SkillLaunch::Loop,
+                )?;
                 let inputs = to_store(Value::Object(file.inputs.clone()))
                     .map_err(|error| error.to_string())?;
                 let JsonValue::Object(inputs) = inputs else {
@@ -1226,6 +1231,12 @@ impl Loops {
         };
         let file = parsed?;
         let bound = self.bind(&file.calls).map_err(LoopError::Refused)?;
+        runx_runtime::check_method_launch(
+            &bound.skill_path,
+            &bound.method,
+            runx_contracts::views::SkillLaunch::Loop,
+        )
+        .map_err(LoopError::Refused)?;
         let JsonValue::Object(inputs) = to_store(Value::Object(file.inputs.clone()))? else {
             return Err(LoopError::Invalid("inputs: a map".to_owned()));
         };
@@ -1442,6 +1453,14 @@ impl Loops {
                 method: method.to_owned(),
             })
             .map_err(LoopError::Refused)?;
+        if !state.people.contains_key(method) {
+            runx_runtime::check_method_launch(
+                &bound.skill_path,
+                method,
+                runx_contracts::views::SkillLaunch::LoopAction,
+            )
+            .map_err(LoopError::Refused)?;
+        }
         let declared = declared_inputs(&bound.skill_path, method).map_err(LoopError::Refused)?;
         let mut inputs = file
             .inputs

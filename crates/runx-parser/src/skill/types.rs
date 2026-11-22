@@ -126,6 +126,9 @@ pub struct SkillMethodDefinition {
     /// methods: the purpose a model chooses it by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The new operator runs this method may enter. An empty list is a part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launches: Option<Vec<runx_contracts::views::SkillLaunch>>,
     pub inputs: BTreeMap<String, SkillInput>,
     /// JSON Schema the whole input object must also satisfy, across its
     /// fields: only combinators and dependencies, never `properties` or
@@ -163,6 +166,27 @@ pub enum Answers {
 }
 
 impl SkillMethodDefinition {
+    /// Check an operator's entry point, keeping older manifests callable.
+    #[must_use]
+    pub fn allows_launch(&self, launch: runx_contracts::views::SkillLaunch) -> bool {
+        self.launches
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(&launch))
+    }
+
+    pub fn require_launch(&self, launch: runx_contracts::views::SkillLaunch) -> Result<(), String> {
+        use runx_contracts::views::SkillLaunch;
+        if self.allows_launch(launch) {
+            return Ok(());
+        }
+        let place = match launch {
+            SkillLaunch::Run => "a standalone run",
+            SkillLaunch::Loop => "a loop's wake",
+            SkillLaunch::LoopAction => "an action on a loop",
+        };
+        Err(format!("method {} does not support {place}", self.name))
+    }
+
     /// The method's input schema: every input field, with which are
     /// required, and the constraints across them.
     #[must_use]

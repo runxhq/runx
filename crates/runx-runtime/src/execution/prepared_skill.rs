@@ -399,6 +399,11 @@ pub(crate) fn prepare_skill_run_with_effects(
         entry.closure_digest = closure_digest.clone();
     }
     let run_log = super::skill_front::restore_continuation_inputs(&mut request, &workspace, None)?;
+    if run_log.is_none() {
+        method
+            .require_launch(runx_contracts::views::SkillLaunch::Run)
+            .map_err(SkillRunError::Invalid)?;
+    }
     crate::input_contract::apply_defaults(&method.inputs, &mut request.inputs);
     let input_failure = match crate::input_contract::materialize_present_method_inputs(
         &method.inputs,

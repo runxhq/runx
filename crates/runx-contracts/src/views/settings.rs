@@ -124,6 +124,37 @@ pub struct ModelServing {
 pub struct ServedWorkspace {
     pub id: NonEmptyString,
     pub name: NonEmptyString,
+    /// Operator-confirmed facts setup may suggest for this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<WorkspaceProfile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<ProfileIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<ProfileIdentity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_name: Option<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<NonEmptyString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

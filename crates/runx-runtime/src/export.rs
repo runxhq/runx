@@ -177,7 +177,8 @@ fn has_agent_export_contract(
     }
     // A host is offered a package whose default method a sealed test proves.
     manifest.default_method().is_some_and(|method| {
-        crate::skill_package::method_has_sealed_test(package, manifest, method)
+        method.allows_launch(runx_contracts::views::SkillLaunch::Run)
+            && crate::skill_package::method_has_sealed_test(package, manifest, method)
     })
 }
 
@@ -305,8 +306,9 @@ fn export_methods(
         .methods
         .values()
         .filter(|method| {
-            default == Some(method.name.as_str())
-                || crate::skill_package::method_has_sealed_test(package, manifest, method)
+            method.allows_launch(runx_contracts::views::SkillLaunch::Run)
+                && (default == Some(method.name.as_str())
+                    || crate::skill_package::method_has_sealed_test(package, manifest, method))
         })
         .map(|method| RunxExportMethod {
             name: Some(method.name.clone()),

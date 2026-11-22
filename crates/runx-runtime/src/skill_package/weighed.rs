@@ -249,8 +249,13 @@ fn weighed_skill(
     }))
 }
 
-const fn offered(public: bool, skill: &Skill) -> bool {
-    public || skill.template.is_some()
+fn offered(public: bool, skill: &Skill) -> bool {
+    skill.methods.iter().any(|method| {
+        method.launches.as_ref().is_some_and(|launches| {
+            launches.contains(&runx_contracts::views::SkillLaunch::Run)
+                || launches.contains(&runx_contracts::views::SkillLaunch::Loop)
+        }) || (method.launches.is_none() && (public || skill.template.is_some()))
+    })
 }
 
 /// The loop `loaded` ships to start from, in its file's own words.
@@ -307,6 +312,24 @@ fn methods(
             Ok(SkillMethod {
                 name: method.name.as_str().into(),
                 purpose: method.description.clone(),
+                launches: method.launches.clone(),
+                connector_choices: manifest
+                    .connectors
+                    .values()
+                    .filter_map(|connector| {
+                        let path = connector.choose.as_deref()?.strip_prefix("$input.")?;
+                        let mut segments = path.split('.');
+                        method.inputs.get(segments.next()?)?;
+                        Some((
+                            path.to_owned(),
+                            connector
+                                .from
+                                .iter()
+                                .map(|name| name.as_str().into())
+                                .collect(),
+                        ))
+                    })
+                    .collect(),
                 inputs: method
                     .inputs
                     .iter()

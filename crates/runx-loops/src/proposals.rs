@@ -250,6 +250,11 @@ fn check_action(loops: &Loops, file: &LoopFile, action: &Action) -> Result<(), S
         method: action.method.clone(),
     };
     let skill = loops.skill_path(&calls)?;
+    runx_runtime::check_method_launch(
+        &skill,
+        &calls.method,
+        runx_contracts::views::SkillLaunch::LoopAction,
+    )?;
     let declared = crate::pass::declared_inputs(&skill, &calls.method)?;
     let mut inputs = object(&file.inputs)?;
     inputs.retain(|key, _| declared.contains(key.as_str()));
@@ -299,6 +304,12 @@ pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), LoopErr
     let skill = loops
         .skill_path(&file.calls)
         .map_err(|why| LoopError::at("/calls", why))?;
+    runx_runtime::check_method_launch(
+        &skill,
+        &file.calls.method,
+        runx_contracts::views::SkillLaunch::Loop,
+    )
+    .map_err(|why| LoopError::at("/calls", why))?;
     runx_runtime::check_method_inputs(
         &skill,
         &file.calls.method,
