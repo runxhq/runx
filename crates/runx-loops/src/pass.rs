@@ -129,7 +129,7 @@ impl Loops {
             (now, chrono::Duration::zero()),
             &mut passed,
         )?;
-        self.settle_people(name, &mut state, now, &mut passed)?;
+        self.settle_people(name, &mut state, now, &mut passed, true)?;
         // A file that doesn't validate starts nothing until it does: no wake
         // runs on the revision before it as if nothing were wrong.
         if !valid {
@@ -702,13 +702,17 @@ impl Loops {
         }
     }
 
-    /// Settle each person's run on the loop that ended.
+    /// Settle each person's run on the loop that ended; and, where `drives`,
+    /// take each open one further first, as the pass does. A start its host
+    /// drives settles what ended and drives nothing, so whoever gave it
+    /// never waits on a run.
     fn settle_people(
         &self,
         name: &LoopName,
         state: &mut LoopState,
         now: DateTime<Utc>,
         passed: &mut Passed,
+        drives: bool,
     ) -> Result<(), LoopError> {
         for person in state.people.values().cloned().collect::<Vec<_>>() {
             let Some(file) = state
@@ -724,7 +728,8 @@ impl Loops {
             // died.
             let mut judged = self.judge(&person.run)?;
             let mut ended = now;
-            if let Judged::Open(waiting) = &judged
+            if drives
+                && let Judged::Open(waiting) = &judged
                 && self.drives_on(waiting, now)
             {
                 let bound = self
@@ -1400,10 +1405,11 @@ impl Loops {
         Ok(())
     }
 
-    /// Start a person's run of `method` on loop `name` (§10): in the loop's
-    /// scope, under its authority, with the loop's inputs the method
-    /// declares and `given` over them. One is live per method: starting it
-    /// again opens the live one.
+    /// Start a person's run of `method` on loop `name` (§10), and drive it
+    /// here, as a person at a terminal does: in the loop's scope, under its
+    /// authority, with the loop's inputs the method declares and `given`
+    /// over them. One is live per method: starting it again opens the live
+    /// one.
     pub fn person_run(
         &self,
         name: &LoopName,
@@ -1412,12 +1418,45 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<RunResult, LoopError> {
+        self.start_person_run(name, method, &given, by, now, Driven::Here)?
+            .1
+            .ok_or_else(|| LoopError::Runtime(format!("{name}'s {method} wasn't driven here")))
+    }
+
+    /// Start a person's run of `method` on loop `name` for the loop's host to
+    /// drive: the same start as [`Self::person_run`], admitted and none of
+    /// it carried out, so whoever started it never waits on it. The
+    /// always-on's next pass takes it further, as it does any open run
+    /// nothing drives. Its run: the live one, when one is.
+    pub fn person_start(
+        &self,
+        name: &LoopName,
+        method: &str,
+        given: Map<String, Value>,
+        by: &Actor,
+        now: DateTime<Utc>,
+    ) -> Result<String, LoopError> {
+        self.start_person_run(name, method, &given, by, now, Driven::ByItsHost)
+            .map(|(run, _)| run)
+    }
+
+    /// The person's run of `method`, started or opened: its id, and where it
+    /// stands when it was driven here.
+    fn start_person_run(
+        &self,
+        name: &LoopName,
+        method: &str,
+        given: &Map<String, Value>,
+        by: &Actor,
+        now: DateTime<Utc>,
+        driven: Driven,
+    ) -> Result<(String, Option<RunResult>), LoopError> {
         // Every check is made on the record the start commits at: one that
         // moved under the decision, another start among what moved it, is
         // decided again from what's there.
         for _ in 0..PERSON_RUN_TRIES {
-            if let Some(result) = self.try_person_run(name, method, &given, by, now)? {
-                return Ok(result);
+            if let Some(started) = self.try_person_run(name, method, given, by, now, driven)? {
+                return Ok(started);
             }
         }
         Err(LoopError::Refused(format!(
@@ -1435,10 +1474,13 @@ impl Loops {
         given: &Map<String, Value>,
         by: &Actor,
         now: DateTime<Utc>,
-    ) -> Result<Option<RunResult>, LoopError> {
+        driven: Driven,
+    ) -> Result<Option<(String, Option<RunResult>)>, LoopError> {
+        let here = driven == Driven::Here;
         // One that ended since is settled first, so it isn't taken as open.
+        // Only a start driven here takes the loop's other open runs further.
         let mut state = self.read(name)?;
-        self.settle_people(name, &mut state, now, &mut Passed::default())?;
+        self.settle_people(name, &mut state, now, &mut Passed::default(), here)?;
         let file = match state.active_file() {
             Some(file) => file?,
             None => {
@@ -1470,7 +1512,10 @@ impl Loops {
             .collect::<Map<_, _>>();
         inputs.extend(given.clone());
         if let Some(live) = state.people.get(method) {
-            // The live one, opened where it waits.
+            // The live one: opened where it waits, when it's driven here.
+            if !here {
+                return Ok(Some((live.run.clone(), None)));
+            }
             return self
                 .orchestrator
                 .run_skill_with_binding(
@@ -1479,7 +1524,7 @@ impl Loops {
                     None,
                     None,
                 )
-                .map(Some)
+                .map(|result| Some((live.run.clone(), Some(result))))
                 .map_err(|error| LoopError::Runtime(error.to_string()));
         }
         let Some(revision) = state.active.clone() else {
@@ -1531,16 +1576,21 @@ impl Loops {
             &state.answers,
             (&day, &stamp(start), &stamp(end)),
         )?];
-        // A person's run is theirs, driven on the model they have.
+        // A run a person drives at their terminal is theirs, driven on the
+        // model they have; one its host drives, nobody watches.
         let request = self.request(
             &bound,
             &run,
             &inputs,
             current_context,
             authority,
-            DrivePolicy::Inline {
-                max_rounds: None,
-                bounded_only: false,
+            if here {
+                DrivePolicy::Inline {
+                    max_rounds: None,
+                    bounded_only: false,
+                }
+            } else {
+                DrivePolicy::unattended()
             },
         )?;
         let claim = HostEvents {
@@ -1550,9 +1600,13 @@ impl Loops {
                 .collect(),
         };
         let scope = StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?;
-        let started = self
-            .orchestrator
-            .run_claimed(&request, Some(method), (claim, Some(scope)));
+        let claimed = (claim, Some(scope));
+        let started = if here {
+            self.orchestrator
+                .run_claimed(&request, Some(method), claimed)
+        } else {
+            self.orchestrator.submit_claimed(&request, method, claimed)
+        };
         let mut after = self.read(name)?;
         let ours = after.people.get(method).is_some_and(|live| live.run == run);
         let result = match started {
@@ -1560,9 +1614,13 @@ impl Loops {
             Err(_) if !ours && after.version != state.version => return Ok(None),
             started => started.map_err(|error| LoopError::Runtime(error.to_string()))?,
         };
+        if !here {
+            // Its host's pass takes it from here.
+            return Ok(Some((run, None)));
+        }
         let mut passed = Passed::default();
-        self.settle_people(name, &mut after, now, &mut passed)?;
-        Ok(Some(result))
+        self.settle_people(name, &mut after, now, &mut passed, true)?;
+        Ok(Some((run, Some(result))))
     }
 
     /// The package a loop's `calls` names, as a run resolves it.
@@ -1573,6 +1631,15 @@ impl Loops {
 
 /// How often a person's start is decided again on a record that keeps moving.
 const PERSON_RUN_TRIES: u32 = 4;
+
+/// Who drives a person's run of a method once it's started.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Driven {
+    /// Whoever started it, where they started it: a person at a terminal.
+    Here,
+    /// The loop's host, on its next pass.
+    ByItsHost,
+}
 
 /// Whether `event` is the person's own: their "run now" or a message.
 fn is_persons(event: &InboxEvent) -> bool {

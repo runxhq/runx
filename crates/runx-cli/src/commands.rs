@@ -28,6 +28,7 @@ pub(crate) enum Command {
     LoopStart(LoopArgs),
     LoopStop(StopArgs),
     LoopRunNow(LoopArgs),
+    LoopRun(RunArgs),
     LoopMessage(MessageArgs),
     LoopRetry(LoopArgs),
     LoopSkip(LoopArgs),
@@ -67,6 +68,21 @@ pub(crate) struct LoopArgs {
     /// The loop's name.
     #[serde(rename = "loop")]
     pub name: LoopNameText,
+}
+
+/// A method of a loop's skill, run on the loop with inputs.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// The method to run: one of its skill's that a person starts, as
+    /// runx://skills lists each.
+    pub method: NonEmptyString,
+    /// The method's inputs, over the loop's own.
+    #[serde(default)]
+    pub inputs: JsonObject,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
@@ -238,6 +254,7 @@ kinds!(
     LoopStart,
     LoopStop,
     LoopRunNow,
+    LoopRun,
     LoopMessage,
     LoopRetry,
     LoopSkip,
@@ -261,6 +278,7 @@ impl Kind {
             Self::LoopStart => "loop_start",
             Self::LoopStop => "loop_stop",
             Self::LoopRunNow => "loop_run_now",
+            Self::LoopRun => "loop_run",
             Self::LoopMessage => "loop_message",
             Self::LoopRetry => "loop_retry",
             Self::LoopSkip => "loop_skip",
@@ -303,6 +321,11 @@ impl Kind {
             ),
             Self::LoopStop => by_run("loop.stop", "", false),
             Self::LoopRunNow => by_run("loop.run_now", "", false),
+            Self::LoopRun => by_run(
+                "loop.run",
+                "From a run it never runs that run's own loop, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
+                false,
+            ),
             Self::LoopMessage => by_run(
                 "loop.message",
                 "From a run it tells only a loop that answers messages, never its own.",
@@ -336,6 +359,9 @@ impl Kind {
             Self::LoopStart => "Start a loop, on its file as written now.",
             Self::LoopStop => "Stop a loop.",
             Self::LoopRunNow => "Wake a loop now.",
+            Self::LoopRun => {
+                "Run a method on a loop, with its inputs: started now, for runx to drive."
+            }
             Self::LoopMessage => "Send a loop a message; it wakes on it.",
             Self::LoopRetry => "Try a paused loop's failed batch again.",
             Self::LoopSkip => "Move a paused loop past its failed batch.",
@@ -367,6 +393,7 @@ impl Kind {
             Self::LoopStart => LoopArgs::accepted_schema(),
             Self::LoopStop => StopArgs::accepted_schema(),
             Self::LoopRunNow => LoopArgs::accepted_schema(),
+            Self::LoopRun => RunArgs::accepted_schema(),
             Self::LoopMessage => MessageArgs::accepted_schema(),
             Self::LoopRetry => LoopArgs::accepted_schema(),
             Self::LoopSkip => LoopArgs::accepted_schema(),
@@ -409,7 +436,8 @@ pub(crate) struct Executed {
     pub at: Position,
     /// The run the command answered, which its host drives on.
     pub drive: Option<String>,
-    /// The new run a skill submission admitted.
+    /// The run the command started: a skill submission's, or a loop's
+    /// method's.
     pub run: Option<String>,
 }
 
@@ -423,6 +451,7 @@ impl Command {
             Self::LoopStart(_) => Kind::LoopStart,
             Self::LoopStop(_) => Kind::LoopStop,
             Self::LoopRunNow(_) => Kind::LoopRunNow,
+            Self::LoopRun(_) => Kind::LoopRun,
             Self::LoopMessage(_) => Kind::LoopMessage,
             Self::LoopRetry(_) => Kind::LoopRetry,
             Self::LoopSkip(_) => Kind::LoopSkip,
@@ -537,7 +566,7 @@ pub(crate) fn execute(
         why: error.to_string(),
     };
     let mut drive = None;
-    let mut submitted = None;
+    let mut started = None;
     let said = match command {
         Command::LoopNew(NewArgs {
             name,
@@ -696,6 +725,41 @@ pub(crate) fn execute(
             loops.run_now(&name, &giver.actor()).map_err(fail)?;
             format!("{name} wakes now")
         }
+        Command::LoopRun(RunArgs {
+            name,
+            method,
+            inputs,
+        }) => {
+            let name = loop_name(name)?;
+            // A run never runs its own loop: what it would run there, it
+            // does.
+            if let Giver::Run(run) = &giver
+                && loops
+                    .loop_of(run)
+                    .map_err(fail)?
+                    .is_some_and(|(from, _)| from == name)
+            {
+                return Err(ControlRefusal {
+                    why: format!("{name} is the run's own loop: a run doesn't run itself"),
+                    field: Some("/loop".to_owned()),
+                });
+            }
+            let given = match serde_json::to_value(inputs).map_err(|error| error.to_string())? {
+                Value::Object(given) => given,
+                _ => Map::new(),
+            };
+            // Started for its loop's host to drive, so whoever gave it never
+            // waits on it: the ring below wakes that host's pass.
+            let run = loops
+                .person_start(&name, method.as_str(), given, &giver.actor(), now)
+                .map_err(|error| ControlRefusal {
+                    field: matches!(error, runx_loops::LoopError::Unknown(_))
+                        .then(|| "/loop".to_owned()),
+                    why: error.to_string(),
+                })?;
+            started = Some(run);
+            format!("started {name}'s {method}")
+        }
         Command::LoopMessage(MessageArgs { name, text }) => {
             let name = loop_name(name)?;
             let to = loops.messages_to(&name).map_err(fail)?;
@@ -812,7 +876,7 @@ pub(crate) fn execute(
         Command::SkillRun(args) => {
             let id = submit_skill(workspace, args, &giver, now)?;
             drive = Some(id.clone());
-            submitted = Some(id);
+            started = Some(id);
             format!("started {}#{}", args.skill, args.method)
         }
         Command::SkillInstall(InstallArgs { skill, version }) => install(
@@ -829,7 +893,7 @@ pub(crate) fn execute(
         said,
         at: position(&loops)?,
         drive,
-        run: submitted,
+        run: started,
     })
 }
 
@@ -1124,6 +1188,7 @@ pub(crate) fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Com
         Kind::LoopStart => Command::LoopStart(args(tool, arguments)?),
         Kind::LoopStop => Command::LoopStop(args(tool, arguments)?),
         Kind::LoopRunNow => Command::LoopRunNow(args(tool, arguments)?),
+        Kind::LoopRun => Command::LoopRun(args(tool, arguments)?),
         Kind::LoopMessage => Command::LoopMessage(args(tool, arguments)?),
         Kind::LoopRetry => Command::LoopRetry(args(tool, arguments)?),
         Kind::LoopSkip => Command::LoopSkip(args(tool, arguments)?),

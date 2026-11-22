@@ -143,8 +143,13 @@ impl ControlHost for RunHost {
         let command = commands::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
         let mut answer = serde_json::json!({ "said": executed.said, "at": executed.at });
-        if let Some(run) = executed.run {
+        if let Some(run) = &executed.run {
             answer["run"] = Value::String(run.clone());
+        }
+        // A run its host drives on apart is a standalone submission's: the
+        // always-on is rung for it. A loop's is its loop's pass's, which
+        // the command already rang.
+        if let Some(run) = executed.drive {
             crate::always_on::ring_submission(&workspace, run);
         }
         Ok(answer)

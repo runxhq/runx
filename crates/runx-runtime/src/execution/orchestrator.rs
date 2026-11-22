@@ -392,6 +392,30 @@ impl LocalOrchestrator {
         )?)
     }
 
+    /// Start a new run of `request` as [`Self::run_claimed`] does, the
+    /// host's claim and its start in one commit, and carry out none of its
+    /// steps: its host drives the same recorded run on.
+    pub fn submit_claimed(
+        &self,
+        request: &SkillRunRequest,
+        method: &str,
+        (host_events, stream_scope): (
+            crate::kernel::host_streams::HostEvents,
+            Option<crate::identity::StreamScope>,
+        ),
+    ) -> Result<RunResult, OrchestratorError> {
+        let overrides = super::skill_front::SkillRunOverrides {
+            method: Some(method.to_owned()),
+            host_events: Some(host_events),
+            stream_scope,
+            ..Default::default()
+        };
+        Ok(
+            super::skill_front::bind_skill_run(request, &overrides, &self.effects, None, None)
+                .and_then(|run| run.submit())?,
+        )
+    }
+
     pub fn run_skill_with_binding(
         &self,
         request: &SkillRunRequest,
