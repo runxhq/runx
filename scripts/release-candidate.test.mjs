@@ -121,6 +121,12 @@ test("the real generated platform matrix satisfies the build and smoke workflow"
     for (const platform of include) for (const field of fields) assert.ok(platform[field], `${platform.platform} must supply ${field}`);
     assert.equal(job.if, "github.event_name == 'workflow_dispatch'", "a tag never enters a native build or smoke");
   }
+  const dockerSmoke = workflow.jobs["smoke-docker"];
+  assert.equal(dockerSmoke["runs-on"], "${{ matrix.runner }}");
+  assert.deepEqual(
+    [...dockerSmoke.strategy.matrix.runner].sort(),
+    include.filter(platform => platform.target.includes("-linux-")).map(platform => platform.host).sort(),
+  );
   const recorder = workflow.jobs.build.steps.find(step => step.name === "Record deterministic module platform evidence");
   assert.match(recorder.run, /--host "\$\{\{ matrix\.host \}\}"/u);
   const directory = mkdtempSync(path.join(os.tmpdir(), "runx-platform-contract-"));

@@ -76,16 +76,23 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Resolve version
         id: resolve
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             version="${GITHUB_REF_NAME#cli-v}"
-            echo "publish=true" >> "$GITHUB_OUTPUT"
+            publish=true
           else
-            version="${{ github.event.inputs.version }}"
-            echo "publish=false" >> "$GITHUB_OUTPUT"
+            version="$DISPATCH_VERSION"
+            publish=false
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::a stable X.Y.Z release version is required"
+            exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "resolved version=$version publish from tag=${{ github.event_name == 'push' }}"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "resolved version=$version publish from tag=$publish"
       - name: Resolve the exact rehearsed candidate
         if: steps.resolve.outputs.publish == 'true'
         id: candidate
@@ -173,7 +180,7 @@ jobs:
       - name: Verify committed manifests match the tag
         run: pnpm exec tsx scripts/set-release-version.ts --check "${{ steps.resolve.outputs.version }}"
       - name: Verify release metadata checks
-        run: node --test scripts/build-channel-input.test.mjs scripts/check-publishable-package-manifests.test.mjs
+        run: node --test scripts/build-channel-input.test.mjs scripts/check-publishable-package-manifests.test.mjs scripts/release-candidate.test.mjs
 
   # The release revision's fast verification runs beside the platform builds
   # instead of ahead of them; nothing is published until it, the runtime
@@ -252,6 +259,14 @@ jobs:
       - name: Build release binary
         working-directory: crates
         run: cargo build --release --locked --target ${{ matrix.target }} -p runx-cli -p runx-js-worker
+      - name: Inspect macOS SDK and deployment targets
+        if: startsWith(matrix.platform, 'darwin-')
+        shell: bash
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun vtool -show-build "crates/target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          xcrun vtool -show-build "crates/target/${{ matrix.target }}/release/${{ matrix.worker }}"
       - name: Prove the optimized worker starts on the release runner
         working-directory: crates
         env:
@@ -966,7 +981,7 @@ jobs:
       fail-fast: true
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - name: Smoke the published image on the native runner

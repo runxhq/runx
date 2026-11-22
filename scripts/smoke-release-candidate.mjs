@@ -54,6 +54,7 @@ try {
   const quickstart = proveQuickstart();
   const nested = proveNestedRegistryExecution();
   const environment = proveDeclaredEnvironment();
+  const fileScope = proveFileScope();
   const context = proveOperatorContext();
   const approval = proveSingleApproval();
   const interruption = await proveInterruption();
@@ -66,6 +67,7 @@ try {
       readme_quickstart: quickstart,
       nested_signed_registry: nested,
       declared_workspace_environment: environment,
+      file_scope: fileScope,
       operator_context_digest: context,
       single_approval: approval,
       interruption,
@@ -228,6 +230,67 @@ methods:
     throw new Error(
       "declared workspace environment did not reach JavaScript intact and exclusively",
     );
+  }
+  return true;
+}
+
+function proveFileScope() {
+  const workspace = path.join(root, "file-workspace");
+  const external = path.join(root, "file-input");
+  const ordinary = path.join(external, "notes.txt");
+  const secret = path.join(external, ".env");
+  const skill = path.join(workspace, "scope-probe");
+  const marker = "release-file-scope";
+  const visible = `${marker}-ordinary`;
+  const protectedValue = `${marker}-secret`;
+  mkdirSync(external);
+  writeFileSync(ordinary, visible);
+  writeFileSync(secret, `SYNTHETIC_SECRET=${protectedValue}\n`);
+  writeSkill(skill, "scope-probe", `minimum_runx: 0.12.0
+methods:
+  read:
+    inputs:
+      file: {type: string}
+    steps:
+      - id: probe
+        tool: fs.read
+        inputs: {path: $input.file}
+  unlisted:
+    steps:
+      - id: probe
+        tool: fs.read
+        inputs: {path: ${JSON.stringify(ordinary)}}
+  search:
+    inputs:
+      directory: {type: string}
+    steps:
+      - id: probe
+        tool: fs.search
+        inputs: {path: $input.directory, pattern: ${marker}}
+`);
+
+  const probe = (method, args, status) => parseJson(run([
+    "skill", `${skill}#${method}`, ...args, "--receipt-dir", receipts, "--json",
+  ], {
+    env: { RUNX_CWD: workspace },
+    expectedStatuses: [status],
+  }).stdout, `filesystem scope ${method}`);
+
+  const unlisted = probe("unlisted", [], 1);
+  const read = probe("read", ["-i", `file=${ordinary}`], 0);
+  const search = probe("search", ["-i", `directory=${external}`], 0);
+  const refused = probe("read", ["-i", `file=${secret}`], 1);
+  if (unlisted.outcome !== "failed" || refused.outcome !== "failed") {
+    throw new Error("the raw archive admitted an unlisted path or a secret file");
+  }
+  if (read.outcome !== "completed" || !JSON.stringify(read.result).includes(visible)) {
+    throw new Error("the raw archive could not read the exact file its input named");
+  }
+  if (search.outcome !== "completed" || !JSON.stringify(search.result).includes(visible)) {
+    throw new Error("the raw archive could not search the directory its input named");
+  }
+  if ([unlisted, read, search, refused].some((output) => JSON.stringify(output).includes(protectedValue))) {
+    throw new Error("a native file tool exposed a protected file");
   }
   return true;
 }
