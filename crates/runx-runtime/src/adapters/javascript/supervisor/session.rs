@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,8 +21,35 @@ use super::{WorkerInvocationResult, lock, worker_error};
 // performs first-launch policy verification, so this must tolerate cold-host
 // startup without weakening the independently governed invocation CPU limit.
 const WORKER_START_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RESIDENT_WORKERS: usize = 64;
+static RESIDENT_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A process slot is held from spawn through reap, including idle workers
+/// and scripts detached from a pool. Refuse at the hard ceiling so a parent
+/// script cannot deadlock while asking a nested call for another worker.
+struct ResidentWorker;
+
+impl ResidentWorker {
+    fn acquire() -> Result<Self, RuntimeError> {
+        RESIDENT_WORKERS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < MAX_RESIDENT_WORKERS).then_some(count + 1)
+            })
+            .map(|_| Self)
+            .map_err(|_| {
+                worker_error("this runx process is at its resident JavaScript worker limit")
+            })
+    }
+}
+
+impl Drop for ResidentWorker {
+    fn drop(&mut self) {
+        RESIDENT_WORKERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 pub(super) struct WorkerSession {
+    _resident: ResidentWorker,
     child: Option<Child>,
     cpu: CpuClock,
     _active_process: crate::interrupt::ActiveProcessGroup,
@@ -110,6 +138,7 @@ impl WorkerSession {
     }
 
     pub(super) fn start(plan: &WorkerLaunchPlan) -> Result<Self, RuntimeError> {
+        let resident = ResidentWorker::acquire()?;
         let mut command = Command::new(&plan.command);
         let cwd = crate::process::child_process_cwd(&plan.cwd);
         command
@@ -139,6 +168,7 @@ impl WorkerSession {
         let stderr = Arc::new(Mutex::new(BoundedStderr::default()));
         let child = starting.take()?;
         let mut session = Self {
+            _resident: resident,
             cpu: CpuClock::of(child.id()),
             child: Some(child),
             _active_process: active_process,
