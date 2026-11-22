@@ -51,9 +51,13 @@ Separate runs have separate pages, cookies, and web storage, and can operate
 concurrently. The executor closes a context when its root run seals, after
 any browser operation in progress returns. An open run, including one
 waiting on a person, keeps its context while the executor stays alive.
+Each binding admits 16 resident contexts by default. Set `maxContexts` to a
+value from 1 to 64 for its host. At capacity an existing context stays
+usable and new browser roots are refused until a context is freed.
 Use the matching runx executable on the executor's PATH or set
 `RUNX_BROWSER_RUNTIME` to its absolute path. The executor uses it to read
-committed run heads from the local workspace store.
+committed run heads from the local workspace store through one reusable
+native reader while there are contexts to reconcile.
 Supply a distinct Runx project and process identity per hosted tenant. A
 guest binding made before workflow isolation needs to be bound again to
 record its stable guest identity.
@@ -78,6 +82,9 @@ For form submissions, enumerate `site.submitOrigins` as a subset of those
 origins. Where the task uses a signed-in local profile, `site.account` names
 the account page and the visible selectors for its stable ID and login. The
 executor checks that identity when it observes or prepares a page.
+Page observations include rendered submit controls, their DOM-owned fields,
+and visible offer paragraphs. Their references belong to the same snapshot
+as the accessibility text.
 
 Grant `browser.release` to the task that needs to submit. Add
 `browser/page.prepare` and `browser/page.release` to that agent step. The

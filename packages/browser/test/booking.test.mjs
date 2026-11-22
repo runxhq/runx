@@ -44,6 +44,13 @@ before(async () => {
       return response.end("Unexpected effect");
     }
     if (url === "/" && method === "GET") return response.end('<a href="/booking">Find a slot</a>');
+    if (url === "/form-owners") {
+      return response.end(`<form id="tour" method="post">
+        <p>Tour terms.</p><label>Tour guest <input name="guest"></label><button>Reserve tour</button>
+      </form>
+      <form id="visit" method="post"><p>Visit terms.</p><button>Reserve visit</button></form>
+      <label>Visit guest <input name="guest" form="visit"></label>`);
+    }
     if (["/booking", "/booking?prefill"].includes(url) && method === "GET") {
       return response.end(`<form method="post" action="/booking">
         <label>Guest <input name="guest" required value="${url.endsWith("?prefill") ? "Morgan Test" : ""}"></label>
@@ -179,13 +186,13 @@ test("a new browser context cannot submit an earlier context's approval", async 
   assert.equal(records.size, 0);
 });
 
-async function executor(t, runtime) {
+async function executor(t, runtime, maxContexts) {
   const binding = "test-" + randomUUID();
   const tmp = await mkdtemp(join(await realpath("/tmp"), "runx-browser-test-"));
   const config = join(tmp, "browser.json");
   const socketPath = join(await realpath("/tmp"), "runx-browser-" + process.getuid(), binding + ".sock");
   await writeFile(config, JSON.stringify({
-    binding, backend: "local", headless: process.env.BROWSER_TEST_HEADED !== "1",
+    binding, backend: "local", headless: process.env.BROWSER_TEST_HEADED !== "1", maxContexts,
     site: { origin, submitOrigins: [origin] },
   }));
   const children = [];
@@ -274,12 +281,25 @@ test("isolates workflows, allows independent concurrency and recovers after the 
 });
 
 const runtime = process.env.RUNX_BROWSER_TEST_RUNTIME;
+test("browser observations bind unnamed forms and external fields to their DOM owners", async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const driver = await browserSession(context, sitePolicy({ origin }));
+  const view = await driver.call({ connector_operation: "page.open", url: origin + "/form-owners" });
+  assert.deepEqual(view.forms.map(({ label, quotes, fields }) => ({
+    label, quotes, refs: fields.map(({ ref }) => ref),
+  })), [
+    { label: "Reserve tour", quotes: ["Tour terms."], refs: [reference(view, '"Tour guest"')] },
+    { label: "Reserve visit", quotes: ["Visit terms."], refs: [reference(view, '"Visit guest"')] },
+  ]);
+});
+
 test("native root sealing releases browser contexts while an approval survives a Runx restart", {
   skip: !runtime, timeout: 60_000,
 }, async t => {
   records = new Map();
   lost = false;
-  const host = await executor(t, runtime);
+  const host = await executor(t, runtime, 5);
   await host.start();
   const workspace = join(host.tmp, "workspace"), home = join(host.tmp, "home"), fake = join(host.tmp, "fake");
   const skill = join(workspace, "skills", "lifecycle");
@@ -369,12 +389,17 @@ methods:
   try {
     await Promise.race([readingTogether.promise, readers]);
     assert.equal(arrived, roots.length);
+    await assert.rejects(client("overflow")("page.open", { url: bookingUrl }), /context limit/);
   } finally {
     releaseReads.resolve();
   }
   await readers;
-  const sealed = await exec(runtime, ["--browser-sealed-roots", host.store, id, ...roots], { env });
-  assert.deepEqual(JSON.parse(sealed.stdout), roots);
+  const sealed = await new Promise((resolve, reject) => {
+    const child = execFile(runtime, ["--browser-sealed-roots"], { env }, (error, stdout) =>
+      error ? reject(error) : resolve(stdout));
+    child.stdin.end(JSON.stringify([host.store, [id, ...roots]]) + "\n");
+  });
+  assert.deepEqual(JSON.parse(sealed), roots);
   for (const root of roots) await expectReclaimed(client(root));
   assert.equal((await client(id)("page.read")).snapshot, before.snapshot);
   const after = await run("history", id);

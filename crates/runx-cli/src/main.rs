@@ -2,7 +2,7 @@
 // boundary so release shims and exit-code handling are visible in one place.
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,24 +19,12 @@ fn main() -> ExitCode {
     }
     // The browser executor follows committed root heads even when no runx
     // driver is running. This read does not load a workspace or its env.
-    if let [flag, path, roots @ ..] = args.as_slice()
+    if let [flag] = args.as_slice()
         && flag == "--browser-sealed-roots"
     {
-        let result = roots
-            .iter()
-            .map(|root| root.clone().into_string())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| "invalid browser run id".to_owned())
-            .and_then(|roots| {
-                runx_runtime::run_record::browser_sealed_roots(Path::new(path), &roots)
-            })
-            .and_then(|roots| serde_json::to_string(&roots).map_err(|error| error.to_string()));
-        return match result {
-            Ok(roots) => write_stdout_line(&roots),
-            Err(error) => {
-                let _ignored = write_stderr_line(&error);
-                ExitCode::from(1)
-            }
+        return match browser_sealed_roots() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
         };
     }
     let workspace = match load_workspace(&args) {
@@ -70,6 +58,23 @@ fn main() -> ExitCode {
     } else {
         exit_code
     }
+}
+
+fn browser_sealed_roots() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let sealed = (line.len() <= 32_768)
+            .then(|| serde_json::from_str::<(PathBuf, Vec<String>)>(&line).ok())
+            .flatten()
+            .and_then(|(path, roots)| {
+                runx_runtime::run_record::browser_sealed_roots(&path, &roots).ok()
+            });
+        serde_json::to_writer(&mut output, &sealed)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+    Ok(())
 }
 
 fn install_interrupt_handler() -> Result<(), ctrlc::Error> {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { formSubmission, matchesSubmission } from "./form.mjs";
+import { formSubmission, matchesSubmission, observedForms } from "./form.mjs";
 import { httpUrl, requireThat } from "./protocol.mjs";
 
 export { Refused } from "./protocol.mjs";
@@ -142,13 +142,16 @@ export async function browserSession(context, policy, existingTab, guestId) {
     const url = page.url();
     requireThat(url !== "about:blank" && admitted(httpUrl(url)), "Open a scoped page first.");
     const tree = await page.ariaSnapshot({ mode: "ai", timeout: TIMEOUT });
-    requireThat(page.url() === url, "The page changed during observation.");
     requireThat(Number.isSafeInteger(offset) && offset >= 0 && offset <= tree.length, "Invalid offset.");
     const end = offset + MAX_TREE;
+    const forms = await observedForms(page, tree.slice(0, MAX_TREE));
+    const owner = await principal();
+    requireThat(page.url() === url, "The page changed during observation.");
     return {
       url,
-      snapshot: digest([id, revision, url, tree, await principal()]),
+      snapshot: digest([id, revision, url, tree, forms, owner]),
       page: tree.slice(offset, end),
+      forms,
       next_offset: end < tree.length ? end : null,
       tree,
     };

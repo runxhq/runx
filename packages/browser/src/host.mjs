@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { lstat, mkdir, readFile, realpath, stat as fileStat, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isAbsolute, join } from "node:path";
 import { connect } from "node:net";
-import { promisify } from "node:util";
+import { createInterface } from "node:readline";
 import { chromium } from "playwright-core";
 import { browserSession, Refused, sitePolicy } from "./session.mjs";
 
@@ -29,7 +29,11 @@ const sessions = new Map();
 const inFlight = new Set();
 const contextOptions = { serviceWorkers: "block", acceptDownloads: false };
 const runx = process.env.RUNX_BROWSER_RUNTIME || "runx";
-const queryRunx = promisify(execFile);
+const maximum = config.maxContexts ?? 16;
+if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64)
+  throw Error("Choose between 1 and 64 resident browser contexts per binding.");
+let resident = 0;
+let reader;
 let browser;
 let launch;
 let seed;
@@ -79,13 +83,19 @@ async function readProfile() {
 }
 
 async function open() {
-  const storage = await storageState();
-  const chromium = await chromiumForBinding();
-  const context = await chromium.newContext({ ...contextOptions, ...(storage && { storageState: storage }) });
+  if (resident >= maximum)
+    throw new Refused("This browser binding is at its context limit. Finish an open run before starting another.");
+  resident++;
+  let context;
   try {
+    const storage = await storageState();
+    const chromium = await chromiumForBinding();
+    context = await chromium.newContext({ ...contextOptions, ...(storage && { storageState: storage }) });
+    context.once("close", () => { resident--; });
     return { context, driver: await browserSession(context, policy, undefined, profile) };
   } catch (error) {
-    await context.close();
+    if (context) await context.close();
+    else resident--;
     throw error;
   }
 }
@@ -104,9 +114,42 @@ async function sessionFor(scope, operation, run) {
     sessions.set(scope, session);
     session.context.once("close", () => {
       if (sessions.get(scope) === session) sessions.delete(scope);
+      if (!sessions.size) stopReader();
     });
   }
   return session.driver;
+}
+
+function stopReader() {
+  reader?.child.stdin.end();
+  reader = undefined;
+}
+
+async function sealedRoots(store, roots) {
+  if (!reader) {
+    const child = spawn(runx, ["--browser-sealed-roots"], { stdio: ["pipe", "pipe", "ignore"] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    child.on("error", () => child.stdout.destroy());
+    child.stdin.on("error", () => child.stdout.destroy());
+    reader = { child, lines };
+  }
+  const { child, lines } = reader;
+  let timer;
+  try {
+    child.stdin.write(JSON.stringify([store, roots]) + "\n");
+    const line = await Promise.race([
+      lines.next(),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ done: true }), 2_000); }),
+    ]);
+    if (line.done || line.value.length > 32_768) throw Error("Browser state reader unavailable.");
+    return JSON.parse(line.value);
+  } catch {
+    if (reader?.child === child) reader = undefined;
+    child.kill();
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function reclaimSealed() {
@@ -119,8 +162,8 @@ async function reclaimSealed() {
   }
   for (const [store, candidates] of byStore) {
     // SQLite commits land in the WAL. Check the database too for resets
-    // and checkpoints. Active sessions need no child process while the
-    // same committed files stand, with a periodic check as a fallback.
+    // and checkpoints. The native reader stays idle while those files
+    // stand, with a periodic check as a fallback.
     const stamp = (await Promise.all([store, store + "-wal"].map(async file => {
       const info = await fileStat(file, { bigint: true }).catch(() => null);
       return info && `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
@@ -130,18 +173,10 @@ async function reclaimSealed() {
       now - session.checked.at >= 60_000);
     for (let offset = 0; offset < group.length; offset += 64) {
       const batch = group.slice(offset, offset + 64);
-      let sealed;
-      try {
-        const { stdout } = await queryRunx(runx,
-          ["--browser-sealed-roots", store, ...batch.map(([, session]) => session.run.id)],
-          { timeout: 2_000, maxBuffer: 32_768 });
-        const keys = JSON.parse(stdout);
-        if (!Array.isArray(keys)) continue;
-        sealed = new Set(keys);
-      } catch {
-        // An unavailable reader cannot prove that a run is finished.
-        continue;
-      }
+      const keys = await sealedRoots(store, batch.map(([, session]) => session.run.id));
+      // An unavailable reader cannot prove that a run is finished.
+      if (!Array.isArray(keys)) continue;
+      const sealed = new Set(keys);
       await Promise.all(batch.map(async ([scope, session]) => {
         if (inFlight.has(scope) || sessions.get(scope) !== session) return;
         if (!sealed.has(session.run.id)) {
@@ -265,6 +300,7 @@ process.stdout.write("ready\n");
 
 async function close() {
   clearInterval(sweep);
+  stopReader();
   server.close();
   for (const { context } of sessions.values()) await context.close().catch(() => {});
   if (browser) await browser.close();
