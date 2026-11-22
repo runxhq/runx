@@ -517,6 +517,42 @@ fn an_agent_turn_records_its_calls_and_seals_them_with_its_answer() -> TestResul
     Ok(())
 }
 
+/// A turn's call keeps the packet it returns as an artifact, out of its
+/// record; what it came to is recorded with it, so the run's view says it
+/// as the call did, never as the name of the output its artifact holds.
+#[test]
+fn a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output() -> TestResult {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("history-turn");
+    crate::support::write_test_skill_package(
+        &skill_dir,
+        "---\nname: history-turn\ndescription: Lists the runs.\n---\n# History turn\n\n## Agent task: answer\n\nList the runs, then answer.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  answer:\n    inputs:\n      question: {type: string}\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          tools: [run.list]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
+    )?;
+    let paused = Paused::start(temp.path(), skill_dir, TURN)?;
+    let turn = paused.open()?;
+    let listed = turn.call(TURN, "run_list", None, JsonObject::new())?;
+    assert!(
+        matches!(&listed.outcome, TurnCallOutcome::Completed { artifacts, .. } if artifacts.contains_key("run_list")),
+        "an artifact holds the listing: {listed:?}"
+    );
+    drop(turn);
+    let view = runx_runtime::run_record::run_view(&env(temp.path()), temp.path(), &paused.run_id)?;
+    let results: Vec<_> = view
+        .steps
+        .iter()
+        .flat_map(|step| {
+            step.rounds
+                .iter()
+                .flat_map(|round| &round.calls)
+                .chain(&step.calls)
+        })
+        .map(|call| call.result.as_deref())
+        .collect();
+    assert_eq!(results, [Some("1 run")]);
+    Ok(())
+}
+
 #[test]
 fn a_turns_context_is_an_index_each_entry_of_which_reads_by_its_ref() -> TestResult {
     let temp = tempdir()?;

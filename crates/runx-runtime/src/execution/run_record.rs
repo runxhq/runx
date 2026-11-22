@@ -598,6 +598,10 @@ enum CallOutcomeEvent {
         nested: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outputs: Vec<RunCallOutput>,
+        /// What it came to, in a line, as the call itself says it, read from
+        /// its whole output before an artifact held any field of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<String>,
     },
     /// Admission refused the call; nothing ran.
     Refused { reason: String },
@@ -2269,6 +2273,11 @@ impl RunLog {
                         .chain(step.recorded_nested.iter().cloned())
                         .collect(),
                     outputs: call.outputs.to_vec(),
+                    line: step
+                        .outcome
+                        .succeeded()
+                        .then(|| call_line(call.target, &step.contract))
+                        .flatten(),
                 };
                 blobs.extend([record, receipt]);
                 blobs.extend(nested);
@@ -3215,6 +3224,7 @@ fn call_outcome(store: &KernelStore, call: &CallEvent) -> Result<CallOutcome, Ru
             receipt,
             nested,
             outputs,
+            ..
         } => {
             let mut run = step_run(
                 store,
@@ -3317,6 +3327,27 @@ fn held_by_reference(
         }
     }
     contract
+}
+
+/// What a call came to, in a line, as the call says it: a core tool's own
+/// summary of its output, or what an operation's result `said`, as runx's
+/// own commands answer.
+fn call_line(target: &CallTarget, contract: &JsonObject) -> Option<String> {
+    match target {
+        CallTarget::Tool { tool } => crate::tool_catalogs::native::line(tool.as_str(), contract),
+        CallTarget::Operation { .. } => match contract
+            .get("provider_operation")
+            .and_then(crate::output_contract::artifact_data)
+            .and_then(JsonValue::as_object)
+            .and_then(|packet| packet.get("result"))
+            .and_then(JsonValue::as_object)
+            .and_then(|result| result.get("said"))
+        {
+            Some(JsonValue::String(said)) => Some(said.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Put back into a replayed call's output each field its artifact holds, read

@@ -51,7 +51,16 @@ impl CapabilityInput for SearchInput {
     }
 }
 
-impl CapabilityOutput for RegistrySearchPacket {}
+impl CapabilityOutput for RegistrySearchPacket {
+    fn line(&self) -> Option<String> {
+        let found = match self.hits.as_slice() {
+            [] => "nothing".to_owned(),
+            [hit] => hit.package.clone(),
+            hits => format!("{} packages", hits.len()),
+        };
+        Some(format!("found {found} for {:?}", self.query))
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]

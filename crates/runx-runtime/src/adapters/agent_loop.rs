@@ -669,11 +669,14 @@ where
     M: ModelCaller + ?Sized,
     T: ToolExecutor + ?Sized,
 {
+    // Asked again as it was, a model that answers alike answers alike: from
+    // the second time, it's told what its reply lacked.
+    let mut asked = std::borrow::Cow::Borrowed(transcript);
     for _ in 0..=max_resamples {
         let reply = answered(
             (model, executor),
             tools,
-            transcript,
+            &asked,
             (limits, wait),
             ask.clone(),
             (model_calls, usage),
@@ -687,8 +690,24 @@ where
             reply.tool_uses.push(completion);
             return Ok(reply);
         }
+        if let std::borrow::Cow::Borrowed(_) = asked {
+            asked
+                .to_mut()
+                .push(AgentTurn::User(no_call_correction(completion)));
+        }
     }
     Err(TurnStop::EmptyTurns)
+}
+
+/// What a model whose reply called no tool is told when it's asked again:
+/// that a turn moves only by calls, and the one that ends it.
+fn no_call_correction(completion: Option<&str>) -> String {
+    let ending = completion.map_or_else(String::new, |completion| {
+        format!(" To answer and end your turn, call `{completion}`.")
+    });
+    format!(
+        "Your last reply called no tool, so nothing happened. This turn moves only by calling the tools you're offered: call one now, with its arguments as the tool's schema gives them.{ending}"
+    )
 }
 
 /// A model that answers in words and calls nothing, where its turn's
@@ -2407,6 +2426,61 @@ mod tests {
                     && error.telemetry().tool_calls == Some(0)
             ),
             "loop should fail closed on an empty turn; got: {result:?}"
+        );
+    }
+
+    /// A model that answers the same request the same way, as a local one
+    /// does, calls nothing again if it's only asked again: asked with what its
+    /// reply lacked, it calls the tool that ends its turn.
+    #[test]
+    fn a_model_that_answers_alike_is_told_its_reply_called_nothing() {
+        struct Alike;
+        impl ModelCaller for Alike {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                let told = matches!(
+                    transcript.last(),
+                    Some(AgentTurn::User(said)) if said.contains("called no tool") && said.contains(FINAL)
+                );
+                Ok(unmetered(if told {
+                    vec![AgentToolUse {
+                        id: "f".to_owned(),
+                        name: FINAL.to_owned(),
+                        input: done_payload(),
+                    }]
+                } else {
+                    Vec::new()
+                }))
+            }
+        }
+        let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
+            pricing: None,
+            max_rounds: 3,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: None,
+            final_result_schema: None,
+        };
+        let result = run_agent_loop(
+            &config,
+            &Alike,
+            &mut OkExecutor,
+            vec![AgentTurn::User("go".to_owned())],
+        );
+        assert!(
+            matches!(
+                &result,
+                Ok(end) if end.answer == Some(done_payload()) && end.telemetry.model_calls == Some(2)
+            ),
+            "{result:?}"
         );
     }
 

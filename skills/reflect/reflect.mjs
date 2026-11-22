@@ -1275,7 +1275,7 @@ export function reportFacts({ survey, findings = [], proposals = [], promotion =
     return { skill: run.skill, method: run.method, purpose: run.purpose, met: entry?.finding?.met ?? null, summary: entry?.finding?.summary ?? entry?.dropped ?? null, evidence: [run.evidence] };
   });
   return {
-    window: { runs: survey.runs ?? 0, read_to_end: survey.read_to_end !== false, gone: (survey.gone ?? []).length },
+    window: { runs: survey.runs ?? 0, through: survey.mark?.through ?? null, read_to_end: survey.read_to_end !== false, gone: (survey.gone ?? []).length },
     previously: survey.mark?.reported ?? null,
     patterns,
     said,

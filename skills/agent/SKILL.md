@@ -63,8 +63,11 @@ outside the calls.
 - A change to the workspace or a command goes as the turn's effects allow:
   it may wait on the person, unless a standing approval covers it, or be
   refused. A call that waits is pending: say what you are waiting for, and
-  carry on with what does not depend on it. A refused call is the person's
-  answer, so don't look for another way to do it.
+  carry on with what does not depend on it. A declined call is the person's
+  no: it didn't run, so don't make it again or look for another way to do
+  it, and tell them what didn't happen. A call refused for its arguments is
+  made again with the arguments its refusal names; one refused by what the
+  turn may do is its answer, so don't look for another way to do it.
 - Ask the person with `ask_human` when the act leaves a choice that is theirs.
   Do not ask what you can find out.
 - When the act names a skill and method, `load` that exact target directly.
@@ -124,6 +127,10 @@ loop's page, so it's about that loop.
 - Find the cause, not the symptom. When the same thing failed more than once,
   say how often and what the failures share. When the record doesn't show the
   cause, say what it does show and what would tell you.
+- How a loop's runs ended and the calls refused inside them are different
+  things: a run can complete with calls refused in it, and a notice can
+  report what other runs met. Say which the record shows: how its runs
+  ended, then what was refused or failed within them, and whose.
 - Use their memory. Their rules and what they said before are under the
   `memory:` headers in your context. Search it before you ask them anything
   it may hold.
