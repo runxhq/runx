@@ -1,4 +1,4 @@
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 use std::sync::mpsc;
 use std::thread;
 
@@ -41,7 +41,7 @@ pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
 
 fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     let stdin = std::io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     let stdout = std::io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
 
