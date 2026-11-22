@@ -3420,10 +3420,8 @@ where
             return Err(describing("a child skill's call names a skill".to_owned()));
         };
         let reference = crate::execution::workflow::turn_skill_target(skill.as_str()).skill;
-        // Its registry name, or its directory in the workspace, as a load
-        // names it; a package a step reaches outside the workspace, which no
-        // load reaches, goes by the name its step calls it by, or, called by
-        // a path, its directory's own name: never where runx keeps it.
+        // Its registry name, as a load names it, else the name a package
+        // with no registry record goes by.
         let package = match &loaded.registry {
             Some(registry) => registry.signed.name.clone(),
             None => {
@@ -3434,22 +3432,7 @@ where
                     &self.scope.runtime.options.env,
                     self.scope.workflow_dir,
                 );
-                let workspace = std::fs::canonicalize(paths.workspace()).ok();
-                match workspace.and_then(|workspace| {
-                    directory
-                        .strip_prefix(workspace)
-                        .ok()
-                        .map(Path::to_path_buf)
-                }) {
-                    Some(relative) => relative.to_string_lossy().into_owned(),
-                    None if !names_a_place(&reference) => reference.clone(),
-                    None => directory
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .ok_or_else(|| {
-                            describing(format!("{} names no package", directory.display()))
-                        })?,
-                }
+                unregistered_package_name(&directory, &paths, &reference).map_err(describing)?
             }
         };
         let method = crate::execution::workflow::turn_skill_target(skill.as_str()).method;
@@ -4311,6 +4294,36 @@ fn load_target(input: &JsonObject) -> Result<LoadTarget, String> {
     }
 }
 
+/// The name a package with no registry record goes by. A bundled skill goes
+/// by its own name, `runx/<name>`, wherever its home keeps the copy, a home
+/// inside the workspace too. Any other goes by its directory in the
+/// workspace, as a load names it; or, outside the workspace, where no load
+/// reaches, by the name its step calls it by, or, called by a path, its
+/// directory's own name. Never where runx keeps it.
+fn unregistered_package_name(
+    directory: &Path,
+    paths: &crate::paths::RunxPaths,
+    reference: &str,
+) -> Result<String, String> {
+    if let Some(bundled) = crate::registry::bundled_name(directory, paths) {
+        return Ok(bundled);
+    }
+    let workspace = std::fs::canonicalize(paths.workspace()).ok();
+    match workspace.and_then(|workspace| {
+        directory
+            .strip_prefix(workspace)
+            .ok()
+            .map(Path::to_path_buf)
+    }) {
+        Some(relative) => Ok(relative.to_string_lossy().into_owned()),
+        None if !names_a_place(reference) => Ok(reference.to_owned()),
+        None => directory
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("{} names no package", directory.display())),
+    }
+}
+
 /// The name a package's method is offered by, whether the turn's step calls
 /// it or the turn loads it, so one method has one name:
 /// `skill__<package>__<method>`, or `skill__<package>` for a call that names
@@ -4569,6 +4582,43 @@ mod tests {
             JsonObject::new(),
             CallTarget::Ask,
         )
+    }
+
+    /// A bundled skill's tool is named by its package wherever its home
+    /// keeps the copy, a home inside the workspace too: never by a path or a
+    /// digest, which change with every release. A workspace's own skill
+    /// goes by its directory there.
+    #[test]
+    fn a_bundled_skills_tool_is_named_by_its_package_not_where_it_is_kept()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let workspace = std::fs::canonicalize(temp.path())?;
+        let env = std::collections::BTreeMap::from([
+            ("RUNX_CWD".to_owned(), workspace.display().to_string()),
+            (
+                "RUNX_HOME".to_owned(),
+                workspace.join(".home").display().to_string(),
+            ),
+        ]);
+        let paths = crate::paths::RunxPaths::resolve(&env, &workspace);
+        let kept = paths
+            .bundled_skills()
+            .join("memory")
+            .join("sha-611042d6ce82");
+        let own = workspace.join("skills").join("notes");
+        for directory in [&kept, &own] {
+            std::fs::create_dir_all(directory)?;
+        }
+        let tool = |directory: &Path, reference: &str, method: &str| {
+            unregistered_package_name(directory, &paths, reference)
+                .map(|package| mcp_name(&package_tool_name(&package, Some(method))))
+        };
+        assert_eq!(
+            tool(&kept, "runx/memory", "disable")?,
+            "skill__runx_memory__disable"
+        );
+        assert_eq!(tool(&own, "./skills/notes", "add")?, "skill__notes__add");
+        Ok(())
     }
 
     #[test]
