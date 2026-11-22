@@ -901,7 +901,16 @@ methods:
         .ok_or("standalone workspace")?
         .workspace;
     let loaded = runx_runtime::load_validated_skill_package(&skill)?;
-    let submit = |session: &mut Session, number: usize, ticket: &str| -> TestResult<String> {
+    let loop_workspace = &views
+        .iter()
+        .find(|view| !view.loops.is_empty())
+        .ok_or("loop workspace")?
+        .workspace;
+    let submit = |session: &mut Session,
+                  workspace: &str,
+                  number: usize,
+                  ticket: &str|
+     -> TestResult<String> {
         let submission = format!("00000000-0000-4000-8000-{number:012}");
         let result = session.call(
             "skill_run",
@@ -915,24 +924,30 @@ methods:
         assert_eq!(result["structuredContent"]["run"], id, "{result}");
         Ok(id)
     };
-    let interrupted = submit(&mut session, 0, "hold-run")?;
+    let interrupted = submit(&mut session, workspace, 0, "hold-run")?;
     let (ticket, held_run) = backlog_request(&model, Instant::now() + Duration::from_secs(10))?;
     assert_eq!(ticket, "hold-run");
     let mut accepted = BTreeMap::new();
     for number in 1..=BACKLOG {
         let ticket = format!("ticket-{number}");
-        let id = submit(&mut session, number, &ticket)?;
+        let id = submit(&mut session, workspace, number, &ticket)?;
         if number == 1 || number == BACKLOG {
-            assert_eq!(submit(&mut session, number, &ticket)?, id);
+            assert_eq!(submit(&mut session, workspace, number, &ticket)?, id);
         }
         accepted.insert(id, ticket);
     }
+
+    let neighbor = submit(&mut session, loop_workspace, BACKLOG + 2, "neighbor")?;
+    assert_eq!(
+        read_run(&loop_env, loop_root, &neighbor, None)?.run.state,
+        RunState::Running
+    );
 
     let queued = list_runs(&env, root, &filter)?;
     let interrupted_loop = list_runs(&loop_env, loop_root, &filter)?
         .runs
         .into_iter()
-        .next()
+        .find(|run| run.run_id.as_str() != neighbor)
         .ok_or("no live loop run")?
         .run_id
         .to_string();
@@ -989,10 +1004,15 @@ methods:
     accepted.insert(interrupted, "hold-run".into());
     accepted.insert(interrupted_loop.clone(), "hold-loop".into());
     accepted.insert(parked.into(), "parked".into());
+    accepted.insert(neighbor.clone(), "neighbor".into());
     let mut pending: BTreeSet<_> = accepted.values().cloned().collect();
     let deadline = Instant::now() + Duration::from_secs(20);
+    let mut neighbor_position = 0;
     while !pending.is_empty() {
         let (ticket, mut stream) = backlog_request(&model, deadline)?;
+        if ticket == "neighbor" {
+            neighbor_position = accepted.len() - pending.len() + 1;
+        }
         assert!(
             pending.remove(&ticket),
             "unexpected or duplicate model work for {ticket}"
@@ -1002,6 +1022,10 @@ methods:
             &complete("confirm", &json!({"ticket": ticket})),
         )?;
     }
+    assert!(
+        (1..=4).contains(&neighbor_position),
+        "the other workspace's queued run started in position {neighbor_position}"
+    );
     loop {
         let finished = list_runs(&env, root, &filter)?
             .runs
@@ -1023,7 +1047,7 @@ methods:
     }
     let mut receipts = BTreeSet::new();
     for (id, ticket) in accepted {
-        let (env, root) = if id == interrupted_loop {
+        let (env, root) = if id == interrupted_loop || id == neighbor {
             (&loop_env, loop_root)
         } else {
             (&env, root)
@@ -1060,7 +1084,8 @@ methods:
     }
     assert!(matches!(model.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
     eprintln!(
-        "workspaces=2 active_limit=2 held_loop=1 held_standalone=1 queued={BACKLOG} duplicate_submissions=2 interrupted_recovered=2 parked_turn_recovered=1 completed={} unique_receipts={} saturated_read_ms={:.2} restart_to_verified_ms={:.2}",
+        "workspaces=2 active_limit=2 held_loop=1 held_standalone=1 queued={} neighbor_dispatch={neighbor_position} duplicate_submissions=2 interrupted_recovered=2 parked_turn_recovered=1 completed={} unique_receipts={} saturated_read_ms={:.2} restart_to_verified_ms={:.2}",
+        BACKLOG + 1,
         receipts.len(),
         receipts.len(),
         saturated_read.as_secs_f64() * 1000.0,

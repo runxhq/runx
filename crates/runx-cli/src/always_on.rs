@@ -561,9 +561,7 @@ struct Bell {
     max_active: usize,
     active: usize,
     active_runs: BTreeSet<Arc<RunKey>>,
-    /// The durable run record or inbox owns the work. Keep only its key here.
-    queued: VecDeque<Arc<RunKey>>,
-    queued_runs: BTreeSet<Arc<RunKey>>,
+    queued: RunQueue,
     /// Going off or giving way to a new binary: no new work starts.
     draining: bool,
     /// Set as it drains: a run being driven admits no further step, and
@@ -1197,6 +1195,57 @@ fn off(bell: &Ringer) -> bool {
 type Key = (WorkspaceLocation, LoopName);
 type RunKey = (WorkspaceLocation, String);
 
+/// Queue only the keys of durable submissions or inbox work. Each workspace
+/// with ready work gets one turn before a workspace with a backlog goes again.
+#[derive(Default)]
+struct RunQueue {
+    workspaces: VecDeque<PathBuf>,
+    by_workspace: BTreeMap<PathBuf, VecDeque<Arc<RunKey>>>,
+    pending: BTreeSet<Arc<RunKey>>,
+}
+
+impl RunQueue {
+    fn push(&mut self, key: Arc<RunKey>) -> bool {
+        if !self.pending.insert(Arc::clone(&key)) {
+            return false;
+        }
+        let workspace = &key.0.workspace;
+        if let Some(queue) = self.by_workspace.get_mut(workspace) {
+            queue.push_back(key);
+        } else {
+            self.workspaces.push_back(workspace.clone());
+            self.by_workspace
+                .insert(workspace.clone(), VecDeque::from([key]));
+        }
+        true
+    }
+
+    fn take(&mut self, active: &BTreeSet<Arc<RunKey>>) -> Option<Arc<RunKey>> {
+        for _ in 0..self.workspaces.len() {
+            let workspace = self.workspaces.pop_front()?;
+            let Some(queue) = self.by_workspace.get_mut(&workspace) else {
+                continue;
+            };
+            // A live drive can acquire a pending wake while exiting. Keep it
+            // until the drive releases its slot, and take other ready work.
+            let ready = queue
+                .iter()
+                .position(|key| !active.contains(key))
+                .and_then(|index| queue.remove(index));
+            if queue.is_empty() {
+                self.by_workspace.remove(&workspace);
+            } else {
+                self.workspaces.push_back(workspace);
+            }
+            if let Some(key) = ready {
+                self.pending.remove(&key);
+                return Some(key);
+            }
+        }
+        None
+    }
+}
+
 /// How a pass ended: with when the loop is next due, if anything is, or
 /// failed, as one that met a record moving under it does.
 enum PassEnd {
@@ -1730,9 +1779,8 @@ fn enqueue_key(bell: &Ringer, key: RunKey) {
     if let Ok(mut state) = bell.0.lock()
         && !state.draining
         && !state.off
-        && state.queued_runs.insert(key.clone())
+        && state.queued.push(key)
     {
-        state.queued.push_back(key);
         state.dispatch_changed = true;
         bell.1.notify_all();
     }
@@ -1746,17 +1794,14 @@ fn dispatch_run(bell: &Ringer) -> bool {
         if !state.can_start() {
             return false;
         }
-        // Keep at most one pending wake for a live drive. An answer can arrive
-        // after that drive's last inbox check, so dropping its wake is unsafe.
-        let Some(run) = state
-            .queued
-            .iter()
-            .position(|key| !state.active_runs.contains(key))
-            .and_then(|index| state.queued.remove(index))
-        else {
+        let Bell {
+            queued,
+            active_runs,
+            ..
+        } = &mut *state;
+        let Some(run) = queued.take(active_runs) else {
             return false;
         };
-        state.queued_runs.remove(&run);
         state.active_runs.insert(Arc::clone(&run));
         state.active += 1;
         let slot = ActiveRun {
@@ -2111,6 +2156,36 @@ mod tests {
     }
 
     type Tested<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_workspace_does_not_wait_behind_another_workspaces_backlog() {
+        let key = |workspace: &str, run: &str| {
+            Arc::new((
+                super::WorkspaceLocation {
+                    workspace: workspace.into(),
+                    project: None,
+                    receipts: None,
+                },
+                run.to_owned(),
+            ))
+        };
+        let mut queue = super::RunQueue::default();
+        let live = key("/first", "live");
+        let neighbor = key("/second", "neighbor");
+        let first = key("/first", "first");
+        let second = key("/first", "second");
+        let active = std::collections::BTreeSet::from([Arc::clone(&live)]);
+        for run in [&live, &first, &second, &neighbor] {
+            assert!(queue.push(Arc::clone(run)));
+        }
+        assert!(!queue.push(Arc::clone(&neighbor)));
+        assert_eq!(queue.take(&active), Some(first));
+        assert_eq!(queue.take(&active), Some(neighbor));
+        assert_eq!(queue.take(&active), Some(second));
+        assert_eq!(queue.take(&active), None);
+        assert_eq!(queue.take(&Default::default()), Some(live));
+        assert_eq!(queue.take(&Default::default()), None);
+    }
 
     /// What the host can't do is in its directory, said once with the time
     /// it began however often it's met again, and gone once it works, so
