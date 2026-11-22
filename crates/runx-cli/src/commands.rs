@@ -784,7 +784,7 @@ pub(crate) fn execute(
             match &giver {
                 // What the person says to a loop that answers none goes to
                 // the workspace's conversation, which runx makes the first
-                // time: "Tell runx" always has someone to tell.
+                // time: "Talk to runx" always has someone to tell.
                 Giver::Person(person) | Giver::Agent(person) => {
                     crate::loops::converse(&loops, workspace, &to, person, now)?;
                 }

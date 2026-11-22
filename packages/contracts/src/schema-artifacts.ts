@@ -17563,7 +17563,7 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "conversation": {
-        "description": "The loop \"Tell runx\" messages: the workspace's conversation, which runx makes the first time anything is said to it.",
+        "description": "The loop \"Talk to runx\" messages: the workspace's conversation, which runx makes the first time anything is said to it.",
         "minLength": 1,
         "type": "string"
       },

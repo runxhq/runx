@@ -79,7 +79,7 @@ takes.
   An answer, an accept or decline, a loop's removal, a run closed and what was
   seen are the person's, refused from a run on any channel.
 - **The conversation** is the loop named `runx`, which runx makes from
-  `runx/agent`'s template the first time anything is said to it: "Tell runx"
+  `runx/agent`'s template the first time anything is said to it: "Talk to runx"
   is a message to it. Its turn reads what was said before, every loop's state
   and the record of runs, and the person's memory; it replies, and gives the
   commands its template grants as it goes: it reads the loops' views, wakes a

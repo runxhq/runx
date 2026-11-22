@@ -27,7 +27,7 @@ pub struct LoopsView {
     pub loops: Vec<LoopSummary>,
     /// Whether the always-on runx is on to wake them.
     pub host: HostStatus,
-    /// The loop "Tell runx" messages: the workspace's conversation, which
+    /// The loop "Talk to runx" messages: the workspace's conversation, which
     /// runx makes the first time anything is said to it.
     pub conversation: NonEmptyString,
 }

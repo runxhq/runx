@@ -432,6 +432,14 @@ fn write_skill_text(
     if let Some(reason) = stop_reason(object) {
         writeln!(writer, "reason: {}", truncate_chars(reason))?;
     }
+    if object_string(object, "seal_reason")
+        == Some(runx_contracts::SealReason::DriveRoundBudgetExhausted.label())
+    {
+        writeln!(
+            writer,
+            "Check why its calls did not produce a valid answer before increasing --drive-rounds."
+        )?;
+    }
     if let Some(result) = object
         .get("result")
         .filter(|result| !matches!(result, JsonValue::Null))

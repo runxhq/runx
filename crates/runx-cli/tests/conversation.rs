@@ -604,3 +604,79 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn running_out_of_rounds_gives_each_reader_its_next_step() -> TestResult {
+    use runx_runtime::scripted_model::{ScriptedModel, complete};
+    use serde_json::json;
+
+    let root = temp_root("runx-conversation-rounds");
+    fs::create_dir_all(&root)?;
+    write_workspace(&root)?;
+    ok(&runx(&root, &["start", "tidy"])?)?;
+    let model = ScriptedModel::serve(|_| complete("invalid", &json!({"reply": []})))?;
+    let mut settings = env(&root);
+    settings.insert(
+        "RUNX_AGENT_ENDPOINT_URL".to_owned(),
+        model.endpoint().to_owned(),
+    );
+    settings.insert("RUNX_AGENT_ROUNDS".to_owned(), "1".to_owned());
+    let driver = runx_cli::runtime::local_orchestrator(&settings)?;
+    let conversation = runx_loops::LoopName::new("runx")?;
+    let loops =
+        runx_loops::Loops::open(settings.clone(), &root, driver)?.conversing(conversation.clone());
+    let person = runx_contracts::Actor::person_at_terminal("fixture".into());
+    loops.message(
+        &runx_loops::LoopName::new("tidy")?,
+        &person,
+        "What did tidy do?",
+    )?;
+    fs::write(
+        root.join("loops/runx.yaml"),
+        "calls: runx/agent#converse\nbrief: Answer the person.\ncommands: {give: [view.read]}\n",
+    )?;
+    let passed = loops.pass(&conversation, runx_loops::now())?;
+    assert!(passed.woke.is_some(), "{passed:?}");
+    let now = runx_loops::now();
+    let (_, lanes) = runx_loops::schedule_lanes(
+        &loops,
+        "ws",
+        runx_loops::Range {
+            from: now - chrono::Duration::hours(1),
+            until: now + chrono::Duration::hours(1),
+        },
+    )?;
+    let message = lanes
+        .iter()
+        .flat_map(|lane| &lane.messages)
+        .find(|message| message.text == "What did tidy do?")
+        .ok_or("the conversation message")?;
+    let answer = serde_json::to_value(&message.answer)?;
+    let why = answer["why"]
+        .as_str()
+        .ok_or_else(|| format!("the unanswered message: {answer} ({passed:?})"))?;
+    assert!(why.contains("ask for less at once"), "{why}");
+    assert!(!why.contains("--drive-rounds"), "{why}");
+
+    let mut cli = unsigned_runx_command_at(&root);
+    cli.envs(settings).args([
+        "skill",
+        "runx/agent#converse",
+        "--drive",
+        "--drive-rounds",
+        "1",
+    ]);
+    let output = cli.output()?;
+    assert!(!output.status.success());
+    let terminal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        terminal.contains("before increasing --drive-rounds"),
+        "{terminal}"
+    );
+    assert_eq!(model.finish()?.len(), 2);
+    Ok(())
+}

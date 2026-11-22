@@ -1,5 +1,5 @@
 //! The workspace's conversation (control §10): the loop its host names, which
-//! "Tell runx" messages. Its method answers the person's messages, and so
+//! "Talk to runx" messages. Its method answers the person's messages, and so
 //! does any loop's whose method declares `answers: messages`. A message to a
 //! loop whose method answers none goes to the conversation instead, about
 //! that loop, so nothing the person says is dropped. Its host makes it, the

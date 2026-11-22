@@ -536,7 +536,7 @@ impl RuntimeError {
                 match (source.next_step(), source.reason()) {
                     (Some(next), _) => failure.next(next),
                     (None, runx_contracts::SealReason::DriveRoundBudgetExhausted) => failure
-                        .next("check why its calls did not produce a valid answer before increasing --drive-rounds"),
+                        .next("ask again, or ask for less at once"),
                     _ => failure,
                 }
             }

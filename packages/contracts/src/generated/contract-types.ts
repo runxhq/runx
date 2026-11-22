@@ -2041,7 +2041,7 @@ export type LoopsViewContract = {
   readonly at: {
     readonly [key: string]: number;
   };
-  /** The loop "Tell runx" messages: the workspace's conversation, which runx makes the first time anything is said to it. */
+  /** The loop "Talk to runx" messages: the workspace's conversation, which runx makes the first time anything is said to it. */
   readonly conversation: string;
   /** Whether the always-on runx is on to wake them. */
   readonly host: HostStatusContract;

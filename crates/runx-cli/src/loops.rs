@@ -164,7 +164,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
     Ok(LoopsPlan { action, json })
 }
 
-/// The workspace's conversation (control §10): "Tell runx" messages the loop
+/// The workspace's conversation (control §10): "Talk to runx" messages the loop
 /// of this name, and what the person says to a loop that answers none goes
 /// to it, about that loop.
 pub(crate) const CONVERSATION: &str = "runx";

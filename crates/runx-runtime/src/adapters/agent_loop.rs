@@ -700,8 +700,8 @@ impl From<ModelMeterError> for TurnStop {
 /// turn, or fails closed if every attempt is empty. Each reply is asked for as
 /// [`answered`] asks. Every call counts in `model_calls`, and its usage joins
 /// `usage`, which a call that reports none leaves at none. `corrected` is
-/// whether the turn has told its model its reply called nothing: from then
-/// on its words answer runx, never the person, so they complete nothing.
+/// whether the turn has asked for a tool call. A retry for an answer after
+/// tool results instead directs the model back to the person's request.
 fn next_reply_resilient<M, T>(
     (model, executor): (&M, &mut T),
     (tools, completion): (&AgentToolNameMap, Option<&str>),
@@ -722,8 +722,13 @@ where
     // A correction belongs to this request's resampling, and is recorded
     // with that request. It does not become a user turn in later rounds.
     let original = transcript.len();
+    let can_answer_again = completion_text_field(tools, completion).is_some()
+        && transcript
+            .iter()
+            .any(|turn| matches!(turn, AgentTurn::ToolResults(_)));
     let reply = (|| {
         let mut sent = meter.sent(tools, transcript);
+        let mut answering_again = false;
         for attempt in 0..=max_resamples {
             let bytes = sent.total();
             let needs = super::window::needs(bytes, *counted);
@@ -755,15 +760,23 @@ where
             if reply.schema_response || !reply.tool_uses.is_empty() {
                 return Ok(reply);
             }
-            if !*corrected && let Some(completion) = completed_in_words(tools, completion, &reply) {
+            if (!*corrected || answering_again)
+                && let Some(completion) = completed_in_words(tools, completion, &reply)
+            {
                 let mut reply = reply;
                 reply.tool_uses.push(completion);
                 return Ok(reply);
             }
             if attempt < max_resamples && transcript.len() == original {
-                transcript.push(AgentTurn::User(no_call_correction(completion)));
+                let correction = if can_answer_again {
+                    answering_again = true;
+                    "Continue the original request. Give the person your answer, using the recorded results for what changed, what was declined and what still waits. If further work is needed, call an offered tool.".to_owned()
+                } else {
+                    *corrected = true;
+                    no_call_correction(completion)
+                };
+                transcript.push(AgentTurn::User(correction));
                 sent = meter.sent(tools, transcript);
-                *corrected = true;
             }
         }
         Err(TurnStop::EmptyTurns)
@@ -794,16 +807,30 @@ fn completed_in_words(
     completion: Option<&str>,
     reply: &ModelReply,
 ) -> Option<AgentToolUse> {
-    let completion = completion?;
-    let tool = tools
-        .definitions()
-        .iter()
-        .find(|tool| tool.name == completion)?;
     let text = reply
         .text
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())?;
+    let field = completion_text_field(tools, completion)?;
+    let name = completion?.to_owned();
+    Some(AgentToolUse {
+        id: format!("words-{name}"),
+        name,
+        input: JsonValue::Object(JsonObject::from([(
+            field.to_owned(),
+            JsonValue::String(text.to_owned()),
+        )])),
+        sent: None,
+    })
+}
+
+fn completion_text_field<'a>(
+    tools: &'a AgentToolNameMap,
+    completion: Option<&str>,
+) -> Option<&'a str> {
+    let name = completion?;
+    let tool = tools.definitions().iter().find(|tool| tool.name == name)?;
     let schema = tool.input_schema.as_object()?;
     let [field] = schema.get("required")?.as_array()?.as_slice() else {
         return None;
@@ -814,18 +841,7 @@ fn completed_in_words(
         .as_object()?
         .get(field)?
         .as_object()?;
-    if declared.get("type").and_then(JsonValue::as_str) != Some("string") {
-        return None;
-    }
-    Some(AgentToolUse {
-        id: format!("words-{}", tool.name),
-        name: tool.name.clone(),
-        input: JsonValue::Object(JsonObject::from([(
-            field.to_owned(),
-            JsonValue::String(text.to_owned()),
-        )])),
-        sent: None,
-    })
+    (declared.get("type").and_then(JsonValue::as_str) == Some("string")).then_some(field)
 }
 
 /// One reply from the model (contracts/driver.md). A transient failure is
@@ -2611,8 +2627,7 @@ mod tests {
     /// "I see. To proceed, I need to call one of the available tools", and it
     /// went to the person as the reply. Such words complete nothing.
     #[test]
-    fn words_after_runx_corrected_the_model_are_never_the_persons_reply()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_retry_after_tool_results_can_finish_in_words() -> Result<(), Box<dyn std::error::Error>> {
         use super::super::agent_tool_definitions::AgentToolDefinition;
         struct Finishing(AgentToolNameMap);
         impl ToolExecutor for Finishing {
@@ -2662,6 +2677,23 @@ mod tests {
                 })
             }
         }
+        struct AfterDecline(std::cell::Cell<bool>);
+        impl ModelCaller for AfterDecline {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                _transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                Ok(ModelReply {
+                    text: self
+                        .0
+                        .replace(true)
+                        .then(|| "The edit was declined.".to_owned()),
+                    ..unmetered(Vec::new())
+                })
+            }
+        }
         let finishing = AgentToolNameMap::new(vec![AgentToolDefinition {
             name: FINAL.to_owned(),
             description: String::new(),
@@ -2685,13 +2717,28 @@ mod tests {
         let result = run_agent_loop(
             &config,
             &ToRunx,
-            &mut Finishing(finishing),
+            &mut Finishing(finishing.clone()),
             vec![AgentTurn::User("tell me about the runs".to_owned())],
         );
         assert!(
             !matches!(&result, Ok(end) if end.answer.is_some()),
             "words to runx became the reply: {result:?}"
         );
+        let after_decline = run_agent_loop(
+            &config,
+            &AfterDecline(std::cell::Cell::new(false)),
+            &mut Finishing(finishing),
+            vec![
+                AgentTurn::User("edit the loop".to_owned()),
+                AgentTurn::ToolResults(vec![AgentToolResult {
+                    tool_use_id: "edit".to_owned(),
+                    content: "The person declined the edit.".to_owned(),
+                    is_error: true,
+                }]),
+                AgentTurn::User("Submit your final answer.".to_owned()),
+            ],
+        )?;
+        assert!(after_decline.answer.is_some(), "{after_decline:?}");
         Ok(())
     }
 

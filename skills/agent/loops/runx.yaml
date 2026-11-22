@@ -1,4 +1,4 @@
-# The workspace's conversation: what "Tell runx" messages. runx makes it from
+# The workspace's conversation: what "Talk to runx" messages. runx makes it from
 # this template, as loop `runx`, the first time anything is said to runx, and
 # a message said to a loop whose method answers none comes here, about that
 # loop. Each message wakes it; nothing else does.
