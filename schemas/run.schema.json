@@ -20,7 +20,7 @@
       "type": "object"
     },
     "cost_micro_usd": {
-      "description": "What its model calls cost, in micro-USD; absent when none was priced.",
+      "description": "What its model calls cost, in micro-USD, with those of every run its calls started; absent when none was priced.",
       "minimum": 0,
       "type": "integer"
     },
@@ -51,7 +51,7 @@
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunViewSchema"
     },
     "steps": {
-      "description": "Its steps, each attempt in the order it began.",
+      "description": "Its steps, each attempt in the order it began, those of the runs under it among them: one flat list, each such step naming what started its run, by `under`.",
       "items": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunStep"
       },
@@ -59,7 +59,7 @@
     },
     "usage": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeUsage",
-      "description": "What its model calls used, summed; absent when it made none."
+      "description": "What its model calls used, summed, with those of every run its calls started: the whole run's, as its budget is charged. Absent when none was made."
     },
     "waited": {
       "description": "The spans it waited on the person and was answered.",

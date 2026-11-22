@@ -47,7 +47,11 @@ pub fn run_view(
     let glance = glance(env, cwd, run_id)?;
     let mut fold = Fold::default();
     for record in events {
-        fold.event(record.committed_at.as_str(), record.event);
+        fold.event(
+            record.stream.as_str(),
+            record.committed_at.as_str(),
+            record.event,
+        );
     }
     let mut steps = fold.steps.into_values().collect::<Vec<_>>();
     for call in steps.iter_mut().flat_map(|step| {
@@ -117,29 +121,73 @@ pub fn run_view(
     })
 }
 
-/// The run's steps as its events fold, keyed by the order each attempt
-/// began.
+/// The run's steps as its events fold, with those of the runs its calls
+/// started, keyed by the order each attempt began.
 #[derive(Default)]
 struct Fold {
     steps: BTreeMap<usize, RunStep>,
-    /// Each step attempt's key in `steps`, by `<step>@<attempt>`.
+    /// Each step attempt's key in `steps`, by its run and `<step>@<attempt>`:
+    /// two runs' steps never share one, whatever their ids.
     order: BTreeMap<String, usize>,
     /// The latest event's time in each step attempt: the start of a call
     /// that records none of its own.
     latest: BTreeMap<String, String>,
     /// Each call's start, by address, from its claim or a read's start.
     begun: BTreeMap<String, (String, bool)>,
+    /// Each run under the root, by its id, with the address of what started
+    /// it, as its first event records: a call, or a step that calls a skill.
+    started: BTreeMap<String, String>,
     cost: Option<u64>,
 }
 
+/// One step attempt of a run in the tree: the run, and the step in it.
+struct At<'a> {
+    /// The run the step is a step of: the root, or a run under it.
+    run: &'a str,
+    step: &'a str,
+    attempt: u32,
+}
+
+impl<'a> At<'a> {
+    /// The step attempt an event of `stream` is about. A step's calls are on
+    /// its attempt's own stream; its start and end are on its run's.
+    fn of(stream: &'a str, step: &'a str, attempt: u32) -> Self {
+        let run = super::calls_run(stream, step, attempt).unwrap_or(stream);
+        Self { run, step, attempt }
+    }
+
+    fn key(&self) -> String {
+        format!("{}/{}@{}", self.run, self.step, self.attempt)
+    }
+
+    /// The step's address, as its run's requests are addressed: where its
+    /// turn is worked.
+    fn address(&self) -> String {
+        super::request_address(self.run, self.step)
+    }
+
+    /// The address of this step's call `index`.
+    fn call(&self, index: u32) -> String {
+        super::request_address(self.run, &format!("{}/{index}", self.step))
+    }
+}
+
 impl Fold {
-    fn step(&mut self, step_id: &str, attempt: u32, at: &str) -> &mut RunStep {
-        let key = format!("{step_id}@{attempt}");
+    fn step(&mut self, of: &At<'_>, at: &str) -> &mut RunStep {
         let next = self.order.len();
-        let index = *self.order.entry(key).or_insert(next);
+        let index = *self.order.entry(of.key()).or_insert(next);
+        // The calls a call made itself, as a turn's script does, are under
+        // that call; any other step is under what started its run.
+        let under = if super::is_call_step(of.step) {
+            Some(of.address())
+        } else {
+            self.started.get(of.run).cloned()
+        };
         self.steps.entry(index).or_insert_with(|| RunStep {
-            step: step_id.into(),
-            attempt,
+            step: of.step.into(),
+            address: of.address().into(),
+            attempt: of.attempt,
+            under: under.map(Into::into),
             started: at.into(),
             ended: None,
             rounds: Vec::new(),
@@ -147,8 +195,18 @@ impl Fold {
         })
     }
 
-    fn event(&mut self, at: &str, event: RunEventFact) {
+    fn event(&mut self, stream: &str, at: &str, event: RunEventFact) {
         match event {
+            // A run under the root says what started it before anything
+            // else of it is recorded.
+            RunEventFact::ChildStarted {
+                parent, step_id, ..
+            } => {
+                self.started.insert(
+                    stream.to_owned(),
+                    super::request_address(parent.as_str(), step_id.as_str()),
+                );
+            }
             RunEventFact::ModelCall {
                 step_id,
                 attempt,
@@ -157,9 +215,9 @@ impl Fold {
                 if let Some(cost) = call.cost_micro_usd {
                     self.cost = Some(self.cost.unwrap_or_default() + cost);
                 }
-                self.latest
-                    .insert(format!("{step_id}@{attempt}"), call.ended_at.to_string());
-                let step = self.step(&step_id, attempt, call.started_at.as_str());
+                let of = At::of(stream, &step_id, attempt);
+                self.latest.insert(of.key(), call.ended_at.to_string());
+                let step = self.step(&of, call.started_at.as_str());
                 match step.rounds.last_mut() {
                     Some(round) if round.round == call.round => round.model_calls.push(*call),
                     _ => step.rounds.push(RunRound {
@@ -177,9 +235,9 @@ impl Fold {
                 outcome,
                 ..
             } => {
-                let key = format!("{step_id}@{attempt}");
-                let address = format!("{step_id}/{index}");
-                let before = self.latest.insert(key, at.to_owned());
+                let of = At::of(stream, &step_id, attempt);
+                let address = of.call(index);
+                let before = self.latest.insert(of.key(), at.to_owned());
                 let starting = matches!(
                     *outcome,
                     RunCallOutcome::Claimed { .. } | RunCallOutcome::Executing
@@ -212,7 +270,7 @@ impl Fold {
                     claimed,
                     subject: None,
                 };
-                let step = self.step(&step_id, attempt, at);
+                let step = self.step(&of, at);
                 let calls = match step.rounds.last_mut() {
                     Some(round) => &mut round.calls,
                     None => &mut step.calls,
@@ -234,7 +292,8 @@ impl Fold {
                 reason,
                 ..
             } => {
-                self.step(&step_id, attempt, at).ended = Some(StepEnd {
+                let of = At::of(stream, &step_id, attempt);
+                self.step(&of, at).ended = Some(StepEnd {
                     at: at.into(),
                     succeeded,
                     reason,
@@ -243,7 +302,8 @@ impl Fold {
             RunEventFact::Suspended {
                 step_id, attempt, ..
             } => {
-                self.step(&step_id, attempt, at);
+                let of = At::of(stream, &step_id, attempt);
+                self.step(&of, at);
             }
             _ => {}
         }
@@ -368,8 +428,11 @@ fn subject(
     run_id: &str,
     address: &str,
 ) -> Option<String> {
+    // A call of a run under this one is `<path>#<step>/<index>`: its step's
+    // calls are on `<run>/<path>/<step>@<attempt>`.
     let (step, index) = address.rsplit_once('/')?;
-    let (read, _) = super::read_call(env, cwd, run_id, step, index.parse().ok()?, 0).ok()?;
+    let step = step.replace('#', "/");
+    let (read, _) = super::read_call(env, cwd, run_id, &step, index.parse().ok()?, 0).ok()?;
     // An operation call's arguments are its `input`; any other call's are
     // its input itself.
     let input = match &read.call.target {

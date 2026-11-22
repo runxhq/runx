@@ -9964,7 +9964,7 @@
       "description": "One call, as it stands now, with how long it took.",
       "properties": {
         "address": {
-          "description": "`<step>/<index>`.",
+          "description": "`<step>/<index>` for the run's own call; for a call of a run a call of it started, `<path>#<step>/<index>`, the path being that run's place under the root, as its requests and answers are addressed.",
           "minLength": 1,
           "type": "string"
         },
@@ -11084,8 +11084,13 @@
     },
     "RunStep": {
       "additionalProperties": false,
-      "description": "One attempt at one step.",
+      "description": "One attempt at one step, of the run or of a run a call of it started.",
       "properties": {
+        "address": {
+          "description": "Where the step is in the run's tree: `<step>` for the run's own, and `<path>#<step>` for a step of a run under it, the path being that run's place under the root. It's the address its turn is worked at.",
+          "minLength": 1,
+          "type": "string"
+        },
         "attempt": {
           "minimum": 0,
           "type": "integer"
@@ -11116,12 +11121,19 @@
           "type": "string"
         },
         "step": {
+          "description": "The step's id in its own run. For the calls a call made itself, as a turn's script does, the step that call runs as, `<step>/<index>`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "under": {
+          "description": "What this step's work belongs to, by its address: what started the run it's a step of, a call or a step that calls a skill; or, for the calls a call made itself, that call. Absent for the run's own steps. Such a step ran inside the span of what it's under: its model's and its calls' time is part of that call's or step's time, never more of the run's.",
           "minLength": 1,
           "type": "string"
         }
       },
       "required": [
         "step",
+        "address",
         "attempt",
         "started"
       ],

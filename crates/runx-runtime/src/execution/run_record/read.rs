@@ -698,7 +698,7 @@ pub(crate) fn read_call_pinned(
     let mut page = Vec::new();
     let mut bytes = 0_usize;
     let mut next = None;
-    let stream = format!("{run_id}/{address}@{attempt}");
+    let stream = super::calls_key(run_id, &address, attempt);
     let mut children = BTreeMap::new();
     visit_calls(
         &store,

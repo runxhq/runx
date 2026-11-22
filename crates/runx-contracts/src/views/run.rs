@@ -41,12 +41,17 @@ pub struct RunView {
     /// The loop wake it is, when it's one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<RunWake>,
-    /// Its steps, each attempt in the order it began.
+    /// Its steps, each attempt in the order it began, those of the runs
+    /// under it among them: one flat list, each such step naming what
+    /// started its run, by `under`.
     pub steps: Vec<RunStep>,
-    /// What its model calls used, summed; absent when it made none.
+    /// What its model calls used, summed, with those of every run its calls
+    /// started: the whole run's, as its budget is charged. Absent when none
+    /// was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<WakeUsage>,
-    /// What its model calls cost, in micro-USD; absent when none was priced.
+    /// What its model calls cost, in micro-USD, with those of every run its
+    /// calls started; absent when none was priced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_micro_usd: Option<u64>,
     /// Its answers, oldest first.
@@ -60,12 +65,26 @@ pub struct RunView {
     pub findings: Vec<Finding>,
 }
 
-/// One attempt at one step.
+/// One attempt at one step, of the run or of a run a call of it started.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunStep {
+    /// The step's id in its own run. For the calls a call made itself, as a
+    /// turn's script does, the step that call runs as, `<step>/<index>`.
     pub step: NonEmptyString,
+    /// Where the step is in the run's tree: `<step>` for the run's own, and
+    /// `<path>#<step>` for a step of a run under it, the path being that
+    /// run's place under the root. It's the address its turn is worked at.
+    pub address: NonEmptyString,
     pub attempt: u32,
+    /// What this step's work belongs to, by its address: what started the
+    /// run it's a step of, a call or a step that calls a skill; or, for the
+    /// calls a call made itself, that call. Absent for the run's own steps.
+    /// Such a step ran inside the span of what it's under: its model's and
+    /// its calls' time is part of that call's or step's time, never more of
+    /// the run's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<NonEmptyString>,
     /// When its first event committed.
     pub started: NonEmptyString,
     /// How it ended; absent while it runs or waits.
@@ -104,7 +123,9 @@ pub struct RunRound {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunCall {
-    /// `<step>/<index>`.
+    /// `<step>/<index>` for the run's own call; for a call of a run a call
+    /// of it started, `<path>#<step>/<index>`, the path being that run's
+    /// place under the root, as its requests and answers are addressed.
     pub address: NonEmptyString,
     pub target: CallTarget,
     /// When it began: its claim, or a read's start, else the event before it.

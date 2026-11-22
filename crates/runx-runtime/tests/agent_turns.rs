@@ -572,6 +572,111 @@ fn a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output() -> Te
     Ok(())
 }
 
+/// A run's view places the steps of a run under it beneath what started
+/// that run, by its address: a call, or a step that calls a skill. Two calls
+/// to the same skill show two runs, so neither's rows replace the other's,
+/// and a call inside one is addressed as that run's requests are.
+#[test]
+fn a_run_view_places_a_child_runs_steps_under_what_started_it() -> TestResult {
+    /// A step as the view places it: its address, what it's under, and its
+    /// calls' addresses.
+    type Placed = (String, Option<String>, Vec<String>);
+    let placed = |root: &Path, run_id: &str| -> TestResult<Vec<Placed>> {
+        let view = runx_runtime::run_record::run_view(&env(root), root, run_id)?;
+        Ok(view
+            .steps
+            .iter()
+            .map(|step| {
+                (
+                    step.address.to_string(),
+                    step.under.as_ref().map(ToString::to_string),
+                    step.rounds
+                        .iter()
+                        .flat_map(|round| &round.calls)
+                        .chain(&step.calls)
+                        .map(|call| call.address.to_string())
+                        .collect(),
+                )
+            })
+            .collect())
+    };
+    let step = |address: &str, under: Option<&str>, calls: &[&str]| {
+        (
+            address.to_owned(),
+            under.map(str::to_owned),
+            calls
+                .iter()
+                .map(|call| (*call).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    };
+    // Two calls of one turn to the same skill.
+    let twice = tempdir()?;
+    let paused = Paused::start(twice.path(), write_turn_skill(twice.path())?, TURN)?;
+    let turn = paused.open()?;
+    for value in ["one", "two"] {
+        let called = turn.call(
+            TURN,
+            "skill__digest-child",
+            None,
+            input(serde_json::json!({ "value": value }))?,
+        )?;
+        assert!(
+            matches!(called.outcome, TurnCallOutcome::Completed { .. }),
+            "{called:?}"
+        );
+    }
+    // And a script, whose own call is under the script call.
+    let scripted = turn.call(
+        TURN,
+        "script",
+        None,
+        input(serde_json::json!({
+            "source": "export default async function (ctx) { await ctx.tool('data.digest', {value: 'three', encoding: 'utf8_text'}); return {done: true}; }",
+        }))?,
+    )?;
+    assert!(
+        matches!(scripted.outcome, TurnCallOutcome::Completed { .. }),
+        "{scripted:?}"
+    );
+    drop(turn);
+    assert_eq!(
+        placed(twice.path(), &paused.run_id)?,
+        [
+            step("answer", None, &["answer/0", "answer/1", "answer/2"]),
+            step("answer/0#digest", Some("answer/0"), &[]),
+            step("answer/1#digest", Some("answer/1"), &[]),
+            step("answer/2", Some("answer/2"), &["answer/2/0"]),
+        ]
+    );
+    // A turn inside the run a skill step started, and its call.
+    let nested = tempdir()?;
+    let child_turn = "delegate#answer";
+    let paused = Paused::start(
+        nested.path(),
+        write_parent_skill(nested.path())?,
+        child_turn,
+    )?;
+    let turn = paused.open()?;
+    turn.call(
+        child_turn,
+        "data_digest",
+        None,
+        input(serde_json::json!({"value": "nested", "encoding": "utf8_text"}))?,
+    )?;
+    drop(turn);
+    let placed = placed(nested.path(), &paused.run_id)?;
+    assert!(
+        placed.contains(&step(
+            "delegate#answer",
+            Some("delegate"),
+            &["delegate#answer/0"]
+        )),
+        "{placed:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_turns_context_is_an_index_each_entry_of_which_reads_by_its_ref() -> TestResult {
     let temp = tempdir()?;

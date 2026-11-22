@@ -11300,7 +11300,7 @@ export const runxSchemaArtifacts = {
         "description": "One call, as it stands now, with how long it took.",
         "properties": {
           "address": {
-            "description": "`<step>/<index>`.",
+            "description": "`<step>/<index>` for the run's own call; for a call of a run a call of it started, `<path>#<step>/<index>`, the path being that run's place under the root, as its requests and answers are addressed.",
             "minLength": 1,
             "type": "string"
           },
@@ -12420,8 +12420,13 @@ export const runxSchemaArtifacts = {
       },
       "RunStep": {
         "additionalProperties": false,
-        "description": "One attempt at one step.",
+        "description": "One attempt at one step, of the run or of a run a call of it started.",
         "properties": {
+          "address": {
+            "description": "Where the step is in the run's tree: `<step>` for the run's own, and `<path>#<step>` for a step of a run under it, the path being that run's place under the root. It's the address its turn is worked at.",
+            "minLength": 1,
+            "type": "string"
+          },
           "attempt": {
             "minimum": 0,
             "type": "integer"
@@ -12452,12 +12457,19 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "step": {
+            "description": "The step's id in its own run. For the calls a call made itself, as a turn's script does, the step that call runs as, `<step>/<index>`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "under": {
+            "description": "What this step's work belongs to, by its address: what started the run it's a step of, a call or a step that calls a skill; or, for the calls a call made itself, that call. Absent for the run's own steps. Such a step ran inside the span of what it's under: its model's and its calls' time is part of that call's or step's time, never more of the run's.",
             "minLength": 1,
             "type": "string"
           }
         },
         "required": [
           "step",
+          "address",
           "attempt",
           "started"
         ],
@@ -19321,7 +19333,7 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "cost_micro_usd": {
-        "description": "What its model calls cost, in micro-USD; absent when none was priced.",
+        "description": "What its model calls cost, in micro-USD, with those of every run its calls started; absent when none was priced.",
         "minimum": 0,
         "type": "integer"
       },
@@ -19352,7 +19364,7 @@ export const runxSchemaArtifacts = {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunViewSchema"
       },
       "steps": {
-        "description": "Its steps, each attempt in the order it began.",
+        "description": "Its steps, each attempt in the order it began, those of the runs under it among them: one flat list, each such step naming what started its run, by `under`.",
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunStep"
         },
@@ -19360,7 +19372,7 @@ export const runxSchemaArtifacts = {
       },
       "usage": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeUsage",
-        "description": "What its model calls used, summed; absent when it made none."
+        "description": "What its model calls used, summed, with those of every run its calls started: the whole run's, as its budget is charged. Absent when none was made."
       },
       "waited": {
         "description": "The spans it waited on the person and was answered.",

@@ -1181,6 +1181,12 @@ pub(crate) fn calls_key(run_id: &str, step_id: &str, attempt: u32) -> String {
     format!("{run_id}/{step_id}@{attempt}")
 }
 
+/// The run whose step `step_id`'s `attempt` keeps its calls on `stream`:
+/// [`calls_key`] read back. None for any other stream, as a run's own is.
+pub(crate) fn calls_run<'a>(stream: &'a str, step_id: &str, attempt: u32) -> Option<&'a str> {
+    stream.strip_suffix(&format!("/{step_id}@{attempt}"))
+}
+
 /// Whether `stream` holds the calls of one of run `run_id`'s steps.
 #[must_use]
 pub fn is_calls_stream_of(stream: &str, run_id: &str) -> bool {
@@ -3316,6 +3322,13 @@ pub(crate) fn local_request_id(address: &str) -> &str {
 /// is `<run>/<turn step>/<index>`.
 pub fn call_step_id(turn_step: &str, index: u32) -> String {
     format!("{turn_step}/{index}")
+}
+
+/// Whether `step_id` is the step a call runs as ([`call_step_id`]), whose
+/// calls are that call's own, as a script's are: a step of a run holds no
+/// `/`.
+pub(crate) fn is_call_step(step_id: &str) -> bool {
+    step_id.contains('/')
 }
 
 /// A call's output as its record holds it: a field a project artifact holds
