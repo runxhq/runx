@@ -1219,10 +1219,12 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     loops.run_now(&acme, &kam())?;
     let failed = loops.pass(&acme, start)?;
     assert!(failed.woke.is_some(), "{failed:?}");
-    assert!(
-        matches!(failed.settled.as_slice(), [(_, Ending::Failed { .. })]),
-        "{failed:?}"
-    );
+    let [(_, Ending::Failed { why: Some(why), .. })] = failed.settled.as_slice() else {
+        return Err(format!("it failed: {failed:?}").into());
+    };
+    // Why, in the failure's own words: what decided it and where are its
+    // run's view's, never the person's line.
+    assert_eq!(why, "told to fail");
     let state = loops.state(&acme)?;
     assert_eq!(
         (state.failures, state.position),

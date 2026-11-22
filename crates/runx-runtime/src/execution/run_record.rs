@@ -64,6 +64,7 @@ pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
     RunChanges, changes, read_call, read_run, read_run_scope, read_run_standing, read_run_summary,
+    stopped,
 };
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the

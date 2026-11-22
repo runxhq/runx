@@ -83,6 +83,25 @@ impl Failure {
     }
 }
 
+impl Failure {
+    /// Why, and what to do about it when there's something, without what
+    /// decided it or where: what a person is told where a run's view keeps
+    /// those beside it.
+    #[must_use]
+    pub fn reason_and_next(&self) -> String {
+        let reason = self.reason.trim().trim_end_matches('.');
+        match self
+            .next
+            .as_deref()
+            .map(str::trim)
+            .filter(|next| !next.is_empty())
+        {
+            Some(next) => format!("{reason}. {}", next.trim_end_matches('.')),
+            None => reason.to_owned(),
+        }
+    }
+}
+
 impl fmt::Display for Failure {
     /// `{reason} ({decided_by}, at {at}). Next: {next}`
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

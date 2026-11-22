@@ -870,7 +870,11 @@ impl Loops {
                 // Read from the record and the receipt alone, so a run whose
                 // skill changed since still settles.
                 let reason = self.seal_reason(summary.receipt_id.as_ref().map(|id| id.as_str()))?;
-                let why = summary.why.as_ref().map(|why| why.as_str().to_owned());
+                // Why it stopped, from its failure's own parts: what decided
+                // it and where are its view's, never the person's line.
+                let why = runx_runtime::run_record::stopped(&self.env, &self.cwd, run)
+                    .map_err(|error| LoopError::Runtime(error.to_string()))?
+                    .map(|stop| stop.reason_and_next());
                 let label = outcome.label().to_owned();
                 let ending = match (outcome, reason.as_deref()) {
                     (_, Some("host_closed" | "approval_declined")) => {

@@ -386,14 +386,7 @@ fn project_standing(
         closure_digest: started.closure_digest.into(),
         driver: started.driver,
         receipt_id: receipt_id.map(Into::into),
-        why: match &latest.event {
-            RunEvent::Sealed(sealed) => match &sealed.stop {
-                Some(stop) => Some(reason(stop.to_string())),
-                None if sealed.outcome == runx_contracts::RunOutcome::Failed => why(store, run_id)?,
-                None => None,
-            },
-            _ => None,
-        },
+        why: stop(store, run_id, &latest.event)?.map(|stop| reason(stop.to_string())),
         driven: driven(paths, run_id)?,
         created_at: started.created_at.into(),
         updated_at: updated_at.into(),
@@ -1252,7 +1245,54 @@ const WHY_TAIL: u64 = 16;
 /// that step's failure. Its children's steps are theirs. A run's last step
 /// sits just before its seal, so the stream is read from its tail, a few
 /// events at first, and never whole unless its last step is that far back.
-fn why(store: &KernelStore, run_id: &str) -> Result<Option<NonEmptyString>, RunRecordError> {
+/// How run `run_id` of the workspace at `cwd` stopped, when it stopped
+/// short: the failure that stopped it, as its record holds it, its parts
+/// apart. A run's view says it whole; a host that tells the person only why
+/// and what to do next takes those parts, never a cut of that sentence.
+///
+/// # Errors
+///
+/// Returns why the run's record can't be read, or that there's no such run.
+pub fn stopped(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<Option<crate::Failure>, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let run_id = validate_run_id(run_id)?;
+    let Some(latest) = standing_event(&store, run_id)? else {
+        return Err(RunRecordError::UnknownRun {
+            run_id: run_id.to_owned(),
+        });
+    };
+    stop(&store, run_id, &latest.event)
+}
+
+/// What stopped a run whose standing event is `latest`: the failure it
+/// sealed with, else, when it failed, its last step's.
+fn stop(
+    store: &KernelStore,
+    run_id: &str,
+    latest: &RunEvent,
+) -> Result<Option<crate::Failure>, RunRecordError> {
+    match latest {
+        RunEvent::Sealed(sealed) => match &sealed.stop {
+            Some(stop) => Ok(Some(stop.clone())),
+            None if sealed.outcome == runx_contracts::RunOutcome::Failed => {
+                failed_step(store, run_id)
+            }
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The failure of a failed run's last step, placed at it.
+fn failed_step(
+    store: &KernelStore,
+    run_id: &str,
+) -> Result<Option<crate::Failure>, RunRecordError> {
     let head = store.version::<RunEvent>(run_id)?;
     let mut span = WHY_TAIL;
     let last = loop {
@@ -1273,7 +1313,9 @@ fn why(store: &KernelStore, run_id: &str) -> Result<Option<NonEmptyString>, RunR
         }
     };
     let (outcome, _) = step_status(store, &last.record, &last.receipt)?;
-    Ok((!outcome.succeeded()).then(|| failed_at(&outcome, &last.step_id)))
+    Ok(outcome
+        .failure("its process")
+        .map(|failure| failure.at_step(&last.step_id)))
 }
 
 /// A failed step's failure as a reader of its record is told it: placed at
