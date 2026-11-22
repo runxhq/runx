@@ -16,6 +16,20 @@ function said(ctx) {
     .map((message) => ({ text: message.text, about: message.about ?? null }));
 }
 
+/** The longest focus memory's index takes. */
+const FOCUS = 512;
+
+/** Their memory for this turn: the index of what the run may read, the
+ * entries that match what they said now first. */
+export async function recall(ctx) {
+  const focus = said(ctx).map((message) => message.text).join(" / ").replace(/\s+/g, " ").trim().slice(0, FOCUS);
+  const index = await ctx.skill("runx/memory#index", {
+    levels: [{ level: "personal" }, { level: "workspace" }],
+    ...(focus ? { focus } : {}),
+  });
+  return { entries: await ctx.read(index.entries) };
+}
+
 export function answer(ctx, { turn }) {
   const messages = said(ctx);
   const heard = [];

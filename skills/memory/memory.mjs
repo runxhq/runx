@@ -179,9 +179,12 @@ function parsed(handle, kind, { short = false } = {}) {
 /// The entry a `said` or `observed` write names: its stream, from its level,
 /// and its key. A write that names nothing it supersedes is a new entry, at
 /// version 0, whose key is the digest of its kind, level and
-/// content, so the same words name one entry. One that supersedes a handle
-/// names that entry at its version: an observation's next version, or for
-/// the person's words, the entry their correction replaces.
+/// content, so the same words name one entry. An observation under a
+/// subject is keyed by its stream and subject alone: one subject is one
+/// entry, and a write under one memory holds is that entry's next version,
+/// which its change finds. One that supersedes a handle names that entry at
+/// its version: an observation's next version, or for the person's words,
+/// the entry their correction replaces.
 export function newEntry({ kind, level, project, brand, workspace_id, text, date, sources, subject, supersedes }) {
   const stream = streamOf(kind, { level, project, brand, workspace_id });
   if (supersedes !== undefined) {
@@ -191,7 +194,9 @@ export function newEntry({ kind, level, project, brand, workspace_id, text, date
     }
     return { stream, key: replaced.key, version: replaced.version };
   }
-  const key = sha256(JSON.stringify(["runx/memory.entry.v1", kind, stream, text, date, sources, ...(subject === undefined ? [] : [subject])]));
+  const key = kind === "observed" && subject !== undefined
+    ? sha256(JSON.stringify(["runx/memory.subject.v1", stream, subject]))
+    : sha256(JSON.stringify(["runx/memory.entry.v1", kind, stream, text, date, sources, ...(subject === undefined ? [] : [subject])]));
   return { stream, key, version: 0 };
 }
 
@@ -325,19 +330,24 @@ export function change({ entry, current, type, data, valid_until }) {
 /// and swap. Superseding an observation also requires inspecting its current
 /// status, under read authority; a write-only caller cannot supersede it.
 export async function observationChange(ctx, { entry, data, valid_until }) {
-  const current = entry.version > 0
+  // Under a subject, the entry is the subject's: a write is its next
+  // version, at the version the store holds now, guarded by the append.
+  const subjected = entry.version === 0 && data.subject !== undefined;
+  const current = entry.version > 0 || subjected
     ? await resultOf(ctx, await ctx.operation("private/key.inspect", { stream: entry.stream, key: entry.key }))
     : undefined;
-  return change({ entry, current, type: "memory.observed", data, valid_until });
+  const at = subjected ? { ...entry, version: current?.version ?? 0 } : entry;
+  return change({ entry: at, current, type: "memory.observed", data, valid_until });
 }
 
 /// The handle of a committed or replayed append. The native private driver
 /// verifies the event under its idempotency key before returning this result.
-/// An additional inspection, when supplied, must agree with that version.
-export function entryHandle({ entry, appended, readback }) {
+/// An additional inspection, when supplied, must agree with that version. An
+/// append after `expected_version`, a subject's next version, is that one's.
+export function entryHandle({ entry, appended, readback, expected_version }) {
   const version = appended?.version;
   if (!["committed", "replayed"].includes(appended?.status) ||
-      !appended?.event || version !== entry.version + 1 ||
+      !appended?.event || version !== (expected_version ?? entry.version) + 1 ||
       (readback !== undefined && readback !== null && readback.version !== version)) {
     throw new Error(`the append to ${entry.stream}#${entry.key} wasn't committed and verified at its expected version`);
   }

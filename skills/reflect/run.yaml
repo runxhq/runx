@@ -62,15 +62,17 @@ methods:
         outputs:
           promotion: { type: object, description: "promoted, each rule written into AGENTS.md word for word with its date and handle; or refused, why none was, when the file would pass the bound a turn reads whole; or declined, the person's reason." }
       - id: observe
-        # An observation for each repair, with its sources, on the
-        # workspace's observed stream.
+        # One observation a cause, under the cause's own subject, kept
+        # current on the workspace's observed stream, and one ended that no
+        # longer happens.
         script: { module: reflect.mjs, export: observe }
         inputs: { survey: $steps.survey, findings: $steps.judge.findings }
         calls:
+          tools: [data.digest]
           skills: [runx/memory#observe]
-        max_calls: 64
+        max_calls: 128
         outputs:
-          observed: { type: array, items: { type: object }, description: "Each repair's observation by its handle." }
+          observed: { type: array, items: { type: object }, description: "Each repair's observation by its handle, under its cause's signature, and each cause no longer seen, ended." }
       - id: decide
         tool: { module: reflect.mjs, export: assessments }
         inputs: { survey: $steps.survey, findings: $steps.judge.findings, proposals: $steps.propose.proposals, promoted: $steps.promote.promotion.promoted, observed: $steps.observe.observed }

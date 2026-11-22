@@ -18,6 +18,7 @@ export default defineConfig({
       "tests/cli-feature-parity.test.ts",
       "tests/client-native.test.ts",
       "tests/least-privilege-scope.test.ts",
+      "tests/reflect-observe.test.ts",
       "tests/scope-policy-differential.test.ts",
       "tests/eval-binaries-read-one-document.test.ts",
       "tests/runtime-architecture.test.ts",

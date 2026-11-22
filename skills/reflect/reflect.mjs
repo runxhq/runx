@@ -482,7 +482,7 @@ export async function survey(ctx, { reader, until: given }) {
     unheld,
     held,
     edited,
-    mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort(), seen: mark.seen ?? {}, ...(mark.reported ? { reported: mark.reported } : {}) },
+    mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort(), seen: mark.seen ?? {}, observed: mark.observed ?? {}, ...(mark.reported ? { reported: mark.reported } : {}) },
     read_to_end,
     runs: readRuns.length,
     gone,
@@ -829,7 +829,7 @@ export async function judge(ctx, { survey }) {
  * what its purpose asks is met, and one with no finding kept is unresolved.
  */
 export function assessments({ survey, findings, proposals = [], promoted = [], observed = [] }) {
-  const observations = new Map(observed.filter((entry) => entry.handle).map((entry) => [entry.criterion, entry.handle]));
+  const observations = new Map(observed.filter((entry) => entry.handle && entry.criterion).map((entry) => [entry.criterion, entry.handle]));
   const written = new Set(promoted.map((rule) => rule.handle));
   const by = new Map(findings.map((entry) => [entry.criterion, entry]));
   const proposed = new Map(proposals.map((entry) => [entry.criterion, entry]));
@@ -1135,23 +1135,80 @@ export async function promote(ctx, { survey }) {
   return { promotion: { promoted: survey.unheld.map(({ handle, text, date }) => ({ handle, text, date })) } };
 }
 
+/** How many causes a reader's mark keeps an observation of, the latest seen kept. */
+const OBSERVED = 100;
+
 /**
- * An observation for each repair, with its evidence as its sources, on the
- * workspace's observed stream, dated by its run.
+ * Keep each cause a repair met as one observation on the workspace's
+ * observed stream, under a subject that is the cause's own (its signature's
+ * digest), so a cause is one entry kept current, never one a run: what it
+ * is, how often across how many windows, and when it was last seen, its
+ * evidence as its sources. A cause an earlier window kept that this one no
+ * longer sees is ended once, its last version good until it was last seen,
+ * so the index leaves it out. A cause the person disabled stays disabled.
  */
 export async function observe(ctx, { survey, findings }) {
+  const seen = remembered(survey.mark.seen ?? {}, survey.patterns ?? []);
+  const kept = survey.mark.observed ?? {};
+  const still = new Set((survey.patterns ?? []).map((pattern) => pattern.signature));
+  const write = async (inputs) => {
+    try {
+      return { handle: (await ctx.skill("runx/memory#observe", inputs)).handle };
+    } catch (rejection) {
+      if (rejection?.code === "failed" && /is disabled, and a disabled entry doesn't change/.test(rejection.message ?? "")) {
+        return { disabled: true };
+      }
+      throw rejection;
+    }
+  };
   const observed = [];
+  const written = new Map();
   for (const { criterion, item, finding } of repairsOf(survey, findings)) {
-    const kept = await ctx.skill("runx/memory#observe", {
+    const signature = signatureOf(item);
+    if (!written.has(signature)) {
+      const subject = `reflect/cause/${(await ctx.tool("data.digest", { value: { cause: signature } })).digest_result.digest.slice(7, 23)}`;
+      const times = seen[signature] ?? { count: 1, windows: 1, first: item.date, last: item.date };
+      const summary = `${item.skill}: ${finding.summary}`.replace(/\s+/g, " ").slice(0, 120);
+      const text = `${item.skill}: ${finding.summary}${finding.cause ? ` ${finding.cause}` : ""} Seen ${counted(times.count, "time")} in ${counted(times.windows, "window")}, from ${times.first} to ${times.last}.`.slice(0, 4000);
+      const sources = finding.evidence.slice(0, 16);
+      const result = await write({ level: "workspace", subject, text, summary, date: times.last, sources });
+      written.set(signature, { result, kept: { subject, text, summary, last: times.last, sources } });
+    }
+    const { result, kept: as } = written.get(signature);
+    observed.push({ criterion, signature, ...result, ...(result.handle ? { kept: as } : {}) });
+  }
+  for (const [signature, prior] of Object.entries(kept)) {
+    if (written.has(signature) || still.has(signature)) continue;
+    const result = await write({
       level: "workspace",
-      text: `${item.skill}: ${finding.summary}${finding.cause ? ` ${finding.cause}` : ""}`.slice(0, 4000),
-      summary: `${item.skill}: ${finding.summary}`.replace(/\s+/g, " ").slice(0, 120),
-      date: item.date,
-      sources: finding.evidence.slice(0, 16),
+      subject: prior.subject,
+      text: `${prior.text} It hasn't been seen since.`.slice(0, 4000),
+      summary: prior.summary,
+      date: prior.last,
+      valid_until: prior.last,
+      sources: prior.sources,
     });
-    observed.push({ criterion, handle: kept.handle });
+    observed.push({ signature, ended: true, ...result });
   }
   return { observed };
+}
+
+/**
+ * The causes a reader's mark keeps an observation of once a window is kept:
+ * each one this window wrote, as it wrote it, and each earlier one it
+ * neither wrote nor ended, the latest `OBSERVED` of them.
+ */
+export function stillObserved(kept = {}, observed = []) {
+  const next = { ...kept };
+  for (const entry of observed) {
+    if (entry.ended || entry.disabled) delete next[entry.signature];
+    else if (entry.kept) next[entry.signature] = entry.kept;
+  }
+  return Object.fromEntries(
+    Object.entries(next)
+      .sort(([, left], [, right]) => (left.last < right.last ? 1 : left.last > right.last ? -1 : 0))
+      .slice(0, OBSERVED),
+  );
 }
 
 /**
@@ -1199,13 +1256,16 @@ export async function keep(ctx, { reader, survey, proposals = [], promotion = nu
   // The mark remembers each cause it has seen, so the next window can say
   // what came back, and the headline this one told, to see if it held.
   const seen = remembered(survey.mark.seen ?? {}, survey.patterns ?? []);
+  // And each cause it keeps an observation of, so the next window ends one
+  // it no longer sees.
+  const causes = stillObserved(survey.mark.observed ?? {}, observed);
   const date = (through ?? "").slice(0, 10);
   const reported = report?.headline ? { date, headline: report.headline } : survey.mark.reported;
   let mark;
   try {
     const moved = await ctx.operation(
       "store/events.append",
-      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open, seen, ...(reported ? { reported } : {}) } },
+      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open, seen, observed: causes, ...(reported ? { reported } : {}) } },
       { idempotency_key: `mark:${reader}@${version}` },
     );
     // The store answers a version that moved as a conflict, not a refusal.
@@ -1231,7 +1291,7 @@ export async function keep(ctx, { reader, survey, proposals = [], promotion = nu
 export function reportFacts({ survey, findings = [], proposals = [], promotion = null, observed = [] }) {
   const by = new Map(findings.map((entry) => [entry.criterion, entry]));
   const proposed = new Map(proposals.map((entry) => [entry.criterion, entry]));
-  const kept = new Set(observed.filter((entry) => entry.handle).map((entry) => entry.criterion));
+  const kept = new Set(observed.filter((entry) => entry.handle && entry.criterion).map((entry) => entry.criterion));
   const outcome = (criterion) => {
     const proposal = proposed.get(criterion);
     if (proposal?.applied) return "a fix was proven by its case and applied";
@@ -1338,9 +1398,12 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
   const promoted = promotion?.promoted?.length ?? 0;
   const closes = closed.filter((rule) => rule.closed).length;
   const wrong = (survey.sampled ?? []).length;
+  // One observation a cause, however many of its repairs met it.
+  const kept = new Set(observed.filter((entry) => entry.handle && !entry.ended).map((entry) => entry.signature)).size;
+  const ended = observed.filter((entry) => entry.ended && entry.handle).length;
   const parts = [
     `Reflected on ${counted(survey.runs ?? 0, "run")}: ${counted((survey.resistance ?? []).length, "thing", "things")} resisted, and ${counted(wrong, "success", "successes")} checked against its skill's purpose.`,
-    `${counted(applied, "fix", "fixes")} proven by ${applied === 1 ? "its case" : "their cases"} and applied, ${declined} declined, ${counted(observed.length, "observation")} kept.`,
+    `${counted(applied, "fix", "fixes")} proven by ${applied === 1 ? "its case" : "their cases"} and applied, ${declined} declined, ${counted(kept, "observation")} kept${ended > 0 ? `, ${counted(ended, "cause")} no longer seen ended` : ""}.`,
   ];
   if (promoted > 0 || closes > 0) parts.push(`${counted(promoted, "rule")} written into ${INSTRUCTIONS}, ${closes} closed in memory.`);
   if (survey.read_to_end === false) parts.push("The window was cut short, and the next reflection goes on from where this one stopped.");
@@ -1355,5 +1418,5 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
   // The report's headline leads, what code counted under it; without a
   // report the counts are the notice.
   const text = report?.headline ? `${report.headline}\n${parts.join(" ")}` : parts.join(" ");
-  return { changed: applied + promoted + closes + observed.length > 0 || Boolean(report?.headline), notices: [{ text }] };
+  return { changed: applied + promoted + closes + kept + ended > 0 || Boolean(report?.headline), notices: [{ text }] };
 }

@@ -40,10 +40,14 @@ outside the calls.
   before you ask the person what memory may hold.
 - Keep what is worth knowing next time. What the person asks you to
   remember goes to memory's `remember`, which shows them the exact words to
-  confirm. What you found that a later turn could use goes to `observe`,
-  with its sources, and is kept as an observation, never as their words.
-  When either returns entries it may replace, call it again naming the one
-  it replaces, or `none`.
+  confirm. Keep with `observe` only what changes how a later turn acts and
+  can't be read current anywhere else: a fact about the person's world that
+  runx's record doesn't state, or insight that holds beyond one run, with its
+  sources. Never a copy of one event: the record holds what each run did. An
+  observation is kept as one, never as their words; give it a `subject` when
+  it keeps one fact current, such as `harbor/billing-terms`. When either
+  returns entries it may replace, call it again naming the one it replaces,
+  or `none`.
 - What runx did is in its record. `run.list` lists the workspace's runs, most
   recent first, by skill, state or time. `run.read` with `events: false`
   reads how one run ended and why and what it waits on; without it, its
@@ -137,7 +141,10 @@ loop's page, so it's about that loop.
 - Keep what lasts. When they say how they want something to work from now on,
   keep it with memory's `remember`, which shows them the exact words to
   confirm. To change or drop a rule they have, use `correct` or `disable`.
-  What you found that a later turn could use goes to `observe`.
+  Keep with `observe` only what changes how a later turn acts and can't be
+  read current anywhere else: a fact about the person's world that runx's
+  record doesn't state, or insight that holds beyond one run. Never a copy of
+  one event: the record holds what each run did.
 - Do what they ask, as far as this turn may. Read anything. Edit a file or run
   a command when they asked for that change: it waits for their approval.
 - runx itself is `runx/` calls, made as this run:

@@ -95,9 +95,13 @@ then can't be met, and the mark it returns moves only past what it read.
   exact file. A write that would take the file past 128 KiB, what reaches a
   turn whole, is refused, and the rule goes elsewhere. Reflection never
   commits: the person does.
-- **`observe`** keeps an observation for each repair on the
-  workspace's `observed:` stream, its evidence as its sources and its run's
-  date as its own. One memory already holds is that one.
+- **`observe`** keeps each cause a repair met as one observation on the
+  workspace's `observed:` stream, under a subject that is the cause's own, so
+  it's one entry kept current, never one a run: what it is, how often across
+  how many windows, and when it was last seen, its evidence as its sources.
+  A cause an earlier window kept that this one no longer sees is ended once,
+  good until it was last seen, so the index leaves it out; one the person
+  disabled stays disabled. The mark keeps which causes it observes.
 - **`report`** writes the reflection the person reads, in a fresh turn given
   only what code found: the causes with their counts and what earlier windows
   saw of them, what was done about each, what the person said and what came

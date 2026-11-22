@@ -289,7 +289,7 @@ methods:
         outputs:
           handle: { type: string }
   observe:
-    description: Keep what an agent found, with its date, sources and the line the index shows for it. Naming the observation it supersedes makes this that entry's next version, and the one it replaces stays in the entry's history. Never promoted into an instruction or a confirmed memory.
+    description: Keep what an agent found, with its date, sources and the line the index shows for it, only when it changes how a later turn acts and can't be read current anywhere else, a fact about the person's world that runx's record doesn't state, or insight that holds beyond one run; never a copy of one event, which the record holds. Under a subject it's that subject's entry, kept current; naming the observation it supersedes makes this that entry's next version, and the one it replaces stays in the entry's history. Never promoted into an instruction or a confirmed memory.
     inputs: 
       level: {}
       project: {}
@@ -299,7 +299,7 @@ methods:
       date: {}
       valid_until: {}
       sources: {}
-      subject: { type: string, minLength: 1, maxLength: 512, optional: true, description: "The identifier of what this observation is about, independent of where its evidence came from." }
+      subject: { type: string, minLength: 1, maxLength: 512, optional: true, description: "The one fact this entry keeps current, named as a short path such as harbor/billing-terms, never a topic many facts share: an observation under a subject memory holds is that entry's next version, and a turn reads its newest. None for a note that keeps nothing current." }
       supersedes: { type: string, pattern: "^memory:observed:[^#]+#[^#]+@[0-9]+$", maxLength: 512, optional: true, description: "The observation this one replaces, at its current version. Without it, this is a new observation." }
     result_from: [handle]
     steps:
@@ -334,7 +334,7 @@ methods:
         idempotency_key: $steps.change.idempotency_key
       - id: handle
         tool: { module: memory.mjs, export: entryHandle }
-        inputs: { entry: $steps.entry, appended: $steps.append.provider_operation.result }
+        inputs: { entry: $steps.entry, appended: $steps.append.provider_operation.result, expected_version: $steps.change.expected_version }
         outputs:
           handle: { type: string }
   index:

@@ -845,6 +845,45 @@ fn a_write_always_writes_and_the_persons_gate_shows_what_it_likely_replaces() ->
     Ok(())
 }
 
+/// An observation under a subject is that subject's one entry, kept
+/// current: written again it's the entry's next version, and the index
+/// shows its newest. Two facts about one thing take two subjects, and both
+/// are kept.
+#[test]
+fn an_observation_under_a_subject_is_that_subjects_one_entry_kept_current() -> TestResult {
+    let memory = Memory::new("runx-memory-subject")?;
+    let under = |text: &str, date: &str, subject: &str| {
+        let mut inputs = observation(text, date);
+        inputs["subject"] = subject.into();
+        inputs
+    };
+    let entry = |handle: &str| handle.rsplit_once('@').map(|(entry, _)| entry.to_owned());
+    let terms = memory.observe_with(under(
+        "Harbor pays on 30-day terms.",
+        "2026-11-09",
+        "harbor/billing-terms",
+    ))?;
+    let contact = memory.observe_with(under(
+        "Harbor's contact is Dana.",
+        "2026-11-09",
+        "harbor/contact",
+    ))?;
+    assert_ne!(entry(&terms), entry(&contact));
+    let later = memory.observe_with(under(
+        "Harbor pays on 45-day terms.",
+        "2026-11-12",
+        "harbor/billing-terms",
+    ))?;
+    assert_eq!(entry(&later), entry(&terms));
+    assert!(later.ends_with("@2"), "{later}");
+    let shown = lines(&memory.index(None)?.0).join("\n");
+    assert!(
+        shown.contains("45-day") && shown.contains("Dana") && !shown.contains("30-day"),
+        "{shown}"
+    );
+    Ok(())
+}
+
 #[test]
 fn an_observation_replay_never_resurrects_or_supersedes_a_disabled_entry() -> TestResult {
     let memory = Memory::new("runx-memory-observation-replay")?;
