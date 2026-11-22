@@ -28,9 +28,12 @@ memory, batch reuse, and follow-up rules.
 
 Write to `prospect` as `sender`. Open with one admitted fact that makes this
 offer relevant. State the useful result plainly and make one small ask.
-Write 60–120 words. The method appends the identity and opt-out footer. Keep quantities and
-qualifiers as written in the sources. Treat an unproved need as a question.
-Write a truthful subject. Avoid invented familiarity, results or urgency.
+Write 60–120 words. The method appends the identity and opt-out footer.
+Use a number, duration, price or date only when the email needs it. Copy the
+complete quantity as the source states it, including any qualifier and unit.
+Keep “roughly two weeks” in those words. Omit a quantity if you cannot quote it.
+Treat an unproved need as a question. Write a truthful subject. Avoid
+invented familiarity, results or urgency.
 
 For a follow-up, keep the first subject, add one useful point the earlier
 emails did not make, and keep it shorter than the first.
