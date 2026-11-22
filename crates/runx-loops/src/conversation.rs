@@ -194,7 +194,12 @@ impl Loops {
         let workspace = self.workspace_id.as_deref();
         let (at, listed) = crate::view::summaries(self, &host, now)?;
         let mut lines = Vec::new();
-        for summary in &listed {
+        // Every loop but the one answering: what it said before is in its
+        // exchanges, never a fact about the workspace to read back.
+        for summary in listed
+            .iter()
+            .filter(|summary| summary.name.as_str() != name.as_str())
+        {
             let value = serde_json::to_value(summary)
                 .map_err(|error| LoopError::json("a loop's summary", &error))?;
             lines.push(loop_line(&value, now));

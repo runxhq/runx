@@ -3669,6 +3669,8 @@ export type RunCallContract = {
 
 /** How a call stood when this event recorded it. */
 export type RunCallOutcomeContract = {
+  /** What it came to, in a line, as the call itself says it: a command's answer, a view read's uri, a tool's own summary. */
+  readonly line?: string;
   /** The call's output its record holds: every field but those `outputs` names. */
   readonly output?: {
     readonly [key: string]: unknown;

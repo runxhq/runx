@@ -348,6 +348,10 @@ pub enum RunCallOutcome {
         /// Why a call that ran did not succeed.
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<NonEmptyString>,
+        /// What it came to, in a line, as the call itself says it: a
+        /// command's answer, a view read's uri, a tool's own summary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<NonEmptyString>,
     },
     /// Admission refused the call; nothing ran.
     Refused {

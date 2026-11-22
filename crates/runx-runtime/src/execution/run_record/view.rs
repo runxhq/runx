@@ -340,11 +340,15 @@ const fn reads(target: &runx_contracts::CallTarget) -> bool {
 const SUBJECTS: &[&str] = &[
     "path",
     "url",
+    "uri",
     "to",
     "repository",
     "repo",
     "number",
     "id",
+    "loop",
+    "run",
+    "call",
     "skill",
     "connector",
     "name",
@@ -366,8 +370,16 @@ fn subject(
 ) -> Option<String> {
     let (step, index) = address.rsplit_once('/')?;
     let (read, _) = super::read_call(env, cwd, run_id, step, index.parse().ok()?, 0).ok()?;
+    // An operation call's arguments are its `input`; any other call's are
+    // its input itself.
+    let input = match &read.call.target {
+        runx_contracts::CallTarget::Operation { .. } => {
+            read.call.input.get("input")?.as_object()?
+        }
+        _ => &read.call.input,
+    };
     SUBJECTS.iter().find_map(|key| {
-        let text = match read.call.input.get(*key)? {
+        let text = match input.get(*key)? {
             runx_contracts::JsonValue::String(text) => text.clone(),
             runx_contracts::JsonValue::Number(number) => number.to_string(),
             runx_contracts::JsonValue::Array(items) => items
@@ -387,6 +399,9 @@ fn subject(
 /// How a call came out, in a line.
 fn result(outcome: &RunCallOutcome) -> Option<String> {
     Some(match outcome {
+        RunCallOutcome::Completed {
+            line: Some(said), ..
+        } => line(said.as_str()),
         RunCallOutcome::Completed {
             reason: Some(reason),
             ..

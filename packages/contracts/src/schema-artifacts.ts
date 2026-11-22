@@ -11261,6 +11261,11 @@ export const runxSchemaArtifacts = {
           {
             "additionalProperties": false,
             "properties": {
+              "line": {
+                "description": "What it came to, in a line, as the call itself says it: a command's answer, a view read's uri, a tool's own summary.",
+                "minLength": 1,
+                "type": "string"
+              },
               "output": {
                 "additionalProperties": {},
                 "description": "The call's output its record holds: every field but those `outputs` names.",

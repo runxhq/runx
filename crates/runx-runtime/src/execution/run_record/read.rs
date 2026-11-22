@@ -690,7 +690,7 @@ pub(crate) fn read_call_pinned(
     let call = calls.remove(&(attempt, index)).ok_or_else(unknown)?;
     let mut entry =
         |address: String, event: super::CallEvent| -> Result<CallReadEntry, RunRecordError> {
-            let (outcome, output_labels) = call_outcome(&store, event.outcome)?;
+            let (outcome, output_labels) = call_outcome(&store, &event.target, event.outcome)?;
             labels.push(output_labels);
             labels.extend(event.given);
             Ok(CallReadEntry {
@@ -1105,7 +1105,7 @@ fn project(
                 CallTarget::Load => loaded(store, paths, stream, &call.outcome)?,
                 _ => None,
             };
-            let (outcome, _) = call_outcome(store, call.outcome)?;
+            let (outcome, _) = call_outcome(store, &call.target, call.outcome)?;
             RunEventFact::Call {
                 step_id: call.step_id.into(),
                 attempt: call.attempt,
@@ -1157,9 +1157,31 @@ fn project(
     }))
 }
 
+/// What a call came to, in a line, as the call says it: a core tool's own
+/// summary of its output, or what an operation's result `said`, as runx's
+/// own commands answer.
+fn call_line(target: &CallTarget, output: &JsonObject) -> Option<String> {
+    match target {
+        CallTarget::Tool { tool } => crate::tool_catalogs::native::line(tool.as_str(), output),
+        CallTarget::Operation { .. } => match output
+            .get("provider_operation")
+            .and_then(crate::output_contract::artifact_data)
+            .and_then(JsonValue::as_object)
+            .and_then(|packet| packet.get("result"))
+            .and_then(JsonValue::as_object)
+            .and_then(|result| result.get("said"))
+        {
+            Some(JsonValue::String(said)) => Some(said.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// How a recorded call stands, as a host reads it.
 fn call_outcome(
     store: &KernelStore,
+    target: &CallTarget,
     outcome: CallOutcomeEvent,
 ) -> Result<(RunCallOutcome, ArtifactLabels), RunRecordError> {
     let mut sharing = ArtifactLabels::CONFIGURED_MODEL;
@@ -1177,6 +1199,13 @@ fn call_outcome(
             } = store.blob_json(&record)?;
             sharing = completed_labels(labels, &outputs);
             let receipt_id = store.blob_json::<ReceiptId>(&receipt)?.id.into();
+            // What it came to, as the call itself says it, from its whole
+            // output before an artifact takes any field of it.
+            let line = outcome
+                .succeeded()
+                .then(|| call_line(target, &contract))
+                .flatten()
+                .and_then(NonEmptyString::new);
             // A field an artifact holds is the artifact's alone.
             for part in &outputs {
                 contract.remove(part.output.as_str());
@@ -1188,6 +1217,7 @@ fn call_outcome(
                 outputs,
                 reason: (!outcome.succeeded())
                     .then(|| reason(outcome.failure_message().unwrap_or_default())),
+                line,
             }
         }
         CallOutcomeEvent::Refused { reason: why } => RunCallOutcome::Refused {

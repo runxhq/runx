@@ -657,7 +657,8 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         })
         .collect();
     assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(said["loops"], serde_json::json!(["acme", "runx", "tidy"]));
+    // Every loop but the conversation itself, whose words are its exchanges.
+    assert_eq!(said["loops"], serde_json::json!(["acme", "tidy"]));
 
     loops.message(&tidy, &kam(), "why so quiet?")?;
     let second = loops

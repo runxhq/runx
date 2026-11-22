@@ -29,6 +29,10 @@ pub(super) trait NativeCapability: CapabilityContract {
         &self,
         invocation: RawNativeInvocation<'_>,
     ) -> Result<Option<LocalEffect>, RuntimeError>;
+    /// What `output`, one this tool returned as its call recorded it, came
+    /// to, in a line; none when it says nothing of its own or isn't its
+    /// output.
+    fn line(&self, output: &JsonObject) -> Option<String>;
     /// Whether the tool describes the effect it has.
     #[cfg(test)]
     fn describes_effect(&self) -> bool;
@@ -163,6 +167,22 @@ where
 
     fn reads_only_inputs(&self) -> bool {
         self.reads_only_inputs
+    }
+
+    fn line(&self, output: &JsonObject) -> Option<String> {
+        // Its call's record holds the artifact it declares in that packet's
+        // envelope; its own output is what the envelope carries.
+        let data = |name: &str| crate::output_contract::artifact_data(output.get(name)?).cloned();
+        let output = match self.definition().artifacts {
+            CapabilityArtifacts::None => JsonValue::Object(output.clone()),
+            CapabilityArtifacts::Named { output: name, .. } => {
+                let mut fields = output.clone();
+                fields.insert(name.to_owned(), data(name)?);
+                JsonValue::Object(fields)
+            }
+            CapabilityArtifacts::Wrapped { output: name, .. } => data(name)?,
+        };
+        output.deserialize_into::<O>().ok()?.line()
     }
 
     #[cfg(test)]

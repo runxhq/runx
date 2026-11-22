@@ -71,6 +71,12 @@ fn core_capabilities() -> impl Iterator<Item = &'static dyn NativeCapability> {
         .flat_map(|group| group.iter().copied())
 }
 
+/// What a call to core tool `tool` came to, in the line the tool gives its
+/// own output; none for a tool runx doesn't own or that says nothing of it.
+pub(crate) fn line(tool: &str, output: &runx_contracts::JsonObject) -> Option<String> {
+    capability_index().by_id.get(tool)?.line(output)
+}
+
 struct CapabilityIndex {
     by_id: BTreeMap<&'static str, &'static dyn NativeCapability>,
     duplicate_ids: BTreeSet<&'static str>,

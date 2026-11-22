@@ -547,7 +547,7 @@ pub(crate) fn execute(
                 // authority: it waits for them.
                 Giver::Run(run) => {
                     let (from, revision) = ran_from(&loops, run)?;
-                    let id = loops
+                    loops
                         .propose_new_loop(
                             (&from, run, &revision),
                             runx_loops::NewLoop {
@@ -562,7 +562,7 @@ pub(crate) fn execute(
                         )
                         .map_err(fail)?;
                     format!(
-                        "proposed the new loop {}: it waits for the person, as proposal {id}",
+                        "proposed the new loop {}: it waits for the person to accept it",
                         name.0
                     )
                 }
@@ -595,7 +595,7 @@ pub(crate) fn execute(
                         field: Some("/on".to_owned()),
                     });
                 }
-                let id = loops
+                loops
                     .propose_change(
                         (&from, run),
                         &name,
@@ -606,7 +606,7 @@ pub(crate) fn execute(
                         now,
                     )
                     .map_err(fail)?;
-                format!("proposed a change to {name}: it waits for the person, as proposal {id}")
+                format!("proposed a change to {name}: it waits for the person to accept it")
             } else {
                 loops
                     .edit(

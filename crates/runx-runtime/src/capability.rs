@@ -90,6 +90,11 @@ pub trait CapabilityInput:
 pub trait CapabilityOutput:
     Serialize + DeserializeOwned + RunxSchema + Send + Sync + 'static
 {
+    /// What this output came to, in a line a person reads in a run's
+    /// record; none when its fields say it best.
+    fn line(&self) -> Option<String> {
+        None
+    }
 }
 
 pub trait CapabilityContract: Send + Sync {

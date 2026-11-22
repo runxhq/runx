@@ -54,7 +54,18 @@ struct RunListOutput {
     run_list: RunList,
 }
 
-impl CapabilityOutput for RunListOutput {}
+impl CapabilityOutput for RunListOutput {
+    fn line(&self) -> Option<String> {
+        let runs = match self.run_list.runs.len() {
+            1 => "1 run".to_owned(),
+            listed => format!("{listed} runs"),
+        };
+        Some(match self.run_list.unreadable.len() {
+            0 => runs,
+            unreadable => format!("{runs}, {unreadable} unreadable"),
+        })
+    }
+}
 
 const FIELDS: &[CapabilityField] = &[
     field("query", "Case-insensitive run id or skill search."),
@@ -126,7 +137,19 @@ struct RunReadOutput {
     run_read: RunRead,
 }
 
-impl CapabilityOutput for RunReadOutput {}
+impl CapabilityOutput for RunReadOutput {
+    fn line(&self) -> Option<String> {
+        let run = &self.run_read.run;
+        let ended = run.outcome.map_or_else(
+            || run.state.label().to_owned(),
+            |outcome| outcome.label().to_owned(),
+        );
+        Some(match &run.why {
+            Some(why) => format!("{} {ended}: {why}", run.run_id),
+            None => format!("{} {ended}", run.run_id),
+        })
+    }
+}
 
 const READ_FIELDS: &[CapabilityField] = &[
     field(
@@ -356,4 +379,33 @@ fn list(invocation: &NativeInvocation<'_, RunListInput>) -> Result<RunListOutput
             unreadable,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use runx_contracts::schema::BoundedVec;
+    use runx_contracts::{JsonObject, JsonValue, RunList, RunListSchema};
+
+    /// A call's record holds `run_list` in its packet's envelope, as the tool
+    /// declares it; the call's line is what the envelope carries.
+    #[test]
+    fn a_recorded_run_list_says_how_many_runs_it_listed() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let listed = JsonValue::from_serialize(&RunList {
+            schema: RunListSchema::V1,
+            runs: BoundedVec::new(Vec::new()).ok_or("no runs")?,
+            unreadable: BoundedVec::new(Vec::new()).ok_or("none unreadable")?,
+        })?;
+        let recorded = JsonObject::from([(
+            "run_list".to_owned(),
+            crate::output_contract::data_envelope(listed.clone()),
+        )]);
+        assert_eq!(
+            super::super::line("run.list", &recorded).as_deref(),
+            Some("0 runs")
+        );
+        let unwrapped = JsonObject::from([("run_list".to_owned(), listed)]);
+        assert_eq!(super::super::line("run.list", &unwrapped), None);
+        Ok(())
+    }
 }

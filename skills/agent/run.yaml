@@ -82,7 +82,7 @@ methods:
           reply:
             type: string
             minLength: 1
-            description: What you say back to the person, plainly, in paragraphs and lists, a command, path or id in `code`, and **bold** only for the word that matters most. The answer first, then what you read to find it, then what you did and what waits on them.
+            description: What you say back to the person, plainly, in paragraphs and lists, a command, path or id in `code`, several lines in a ``` block closed by ``` on its own line, and **bold** only for the word that matters most. The answer first, then what you read to find it, then what you did and what waits on them.
           heard:
             type: array
             optional: true

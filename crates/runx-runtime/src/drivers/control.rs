@@ -83,7 +83,8 @@ impl Driver for Control<'_> {
                     .host
                     .read(&by, &uri)
                     .map_err(|why| refused(why.into()))?;
-                observed(serde_json::json!({ "uri": uri, "views": views }))
+                let said = format!("read {uri}");
+                observed(serde_json::json!({ "uri": uri, "views": views, "said": said }))
             }
             ControlImplementation::Command(tool) => observed(
                 self.host

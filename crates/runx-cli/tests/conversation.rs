@@ -97,8 +97,8 @@ methods:
     Ok(())
 }
 
-fn loops(root: &std::path::Path) -> TestResult<runx_loops::Loops> {
-    let env = std::collections::BTreeMap::from([
+fn env(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([
         (
             "RUNX_HOME".to_owned(),
             root.join("home").display().to_string(),
@@ -121,9 +121,12 @@ fn loops(root: &std::path::Path) -> TestResult<runx_loops::Loops> {
         ),
         ("RUNX_AGENT_MODEL".to_owned(), "local-model".to_owned()),
         ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
-    ]);
+    ])
+}
+
+fn loops(root: &std::path::Path) -> TestResult<runx_loops::Loops> {
     Ok(runx_loops::Loops::open(
-        env,
+        env(root),
         root,
         runx_runtime::LocalOrchestrator::with_effects(runx_runtime::RuntimeEffectRegistry::local()?),
     )?)
@@ -232,6 +235,50 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         .as_ref()
         .map(|last| last.run.clone())
         .ok_or("boss ran no run")?;
+    // Its record says what each command acted on and how it came out, as the
+    // person's app shows its calls.
+    let view = runx_runtime::run_record::run_view(&env(&root), &root, &run)?;
+    let calls: Vec<(String, Option<String>, Option<String>)> = view
+        .steps
+        .iter()
+        .flat_map(|step| {
+            step.calls
+                .iter()
+                .chain(step.rounds.iter().flat_map(|round| round.calls.iter()))
+        })
+        .filter_map(|call| match &call.target {
+            runx_contracts::CallTarget::Operation { operation, .. } => Some((
+                operation.as_str().to_owned(),
+                call.subject.clone(),
+                call.result.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    // A proposal's line says it waits, and no id: the app draws it beside.
+    for (operation, subject, result) in [
+        ("view.read", "runx://loops", "read runx://loops"),
+        ("loop.run_now", "acme", "acme wakes now"),
+        (
+            "loop.edit",
+            "acme",
+            "proposed a change to acme: it waits for the person to accept it",
+        ),
+        ("loop.edit", "tidy", "edited tidy"),
+    ] {
+        let call = (
+            operation.to_owned(),
+            Some(subject.to_owned()),
+            Some(result.to_owned()),
+        );
+        assert!(calls.contains(&call), "{call:?} in {calls:?}");
+    }
+    assert!(
+        calls
+            .iter()
+            .all(|(_, subject, result)| subject.is_some() && result.is_some()),
+        "{calls:?}"
+    );
     let passed = loops.pass(&name("acme")?, runx_loops::now())?;
     let woke = passed
         .woke
