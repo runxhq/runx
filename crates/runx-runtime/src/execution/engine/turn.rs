@@ -3077,14 +3077,17 @@ where
                 })
             }
             CallTarget::Ask => {
+                // Refused saying what to send: a field it doesn't offer, or
+                // both of the two it takes, where it takes one.
+                offered_fields(&ask_schema().map_err(|error| error.to_string())?, input)?;
+                if input.contains_key("reason") && input.contains_key("questions") {
+                    return Err("an ask takes reason, for a yes or no, or questions, never both: send one of them alone".to_owned());
+                }
                 let reason = input
                     .get("reason")
                     .and_then(JsonValue::as_str)
                     .filter(|reason| !reason.trim().is_empty())
-                    .ok_or("an ask names its reason, or its questions")?;
-                if input.len() > 1 {
-                    return Err("an ask takes its reason, or its questions, alone".to_owned());
-                }
+                    .ok_or("an ask takes reason, for a yes or no, or questions, each with an id and a prompt")?;
                 StepKind::Ask(AskGate {
                     gate: step_id.clone(),
                     reason: AskReason::Text(reason.to_owned()),

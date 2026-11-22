@@ -655,11 +655,13 @@ impl From<ModelMeterError> for TurnStop {
 /// resampling up to `max_resamples` extra times. Returns the first non-empty
 /// turn, or fails closed if every attempt is empty. Each reply is asked for as
 /// [`answered`] asks. Every call counts in `model_calls`, and its usage joins
-/// `usage`, which a call that reports none leaves at none.
+/// `usage`, which a call that reports none leaves at none. `corrected` is
+/// whether the turn has told its model its reply called nothing: from then
+/// on its words answer runx, never the person, so they complete nothing.
 fn next_reply_resilient<M, T>(
     (model, executor): (&M, &mut T),
     (tools, completion): (&AgentToolNameMap, Option<&str>),
-    transcript: &[AgentTurn],
+    (transcript, corrected): (&[AgentTurn], &mut bool),
     (max_resamples, limits, wait): (u32, &DriveLimits, &Waiter),
     ask: &ModelAsk,
     (model_calls, usage): (&mut u64, &mut Option<CallUsage>),
@@ -685,7 +687,7 @@ where
         if reply.schema_response || !reply.tool_uses.is_empty() {
             return Ok(reply);
         }
-        if let Some(completion) = completed_in_words(tools, completion, &reply) {
+        if !*corrected && let Some(completion) = completed_in_words(tools, completion, &reply) {
             let mut reply = reply;
             reply.tool_uses.push(completion);
             return Ok(reply);
@@ -694,6 +696,7 @@ where
             asked
                 .to_mut()
                 .push(AgentTurn::User(no_call_correction(completion)));
+            *corrected = true;
         }
     }
     Err(TurnStop::EmptyTurns)
@@ -935,6 +938,8 @@ where
     let mut tools: Vec<String> = Vec::new();
     let mut tool_executions: Vec<AgentToolExecutionTrace> = Vec::new();
     let mut seen_tool_call_ids = BTreeSet::new();
+    // Whether the model has been told its reply called nothing.
+    let mut corrected = false;
 
     for round in 1..=config.max_rounds {
         let current_tools = executor.tools().clone();
@@ -970,7 +975,7 @@ where
         let reply = match next_reply_resilient(
             (model, executor),
             (&offered, completion.as_deref()),
-            &transcript,
+            (&transcript, &mut corrected),
             (
                 config.max_empty_turn_resamples,
                 &config.limits,
@@ -2482,6 +2487,94 @@ mod tests {
             ),
             "{result:?}"
         );
+    }
+
+    /// Once a turn has told its model that its reply called nothing, the
+    /// model's words answer runx, never the person: walk 1's qwen3:8b wrote
+    /// "I see. To proceed, I need to call one of the available tools", and it
+    /// went to the person as the reply. Such words complete nothing.
+    #[test]
+    fn words_after_runx_corrected_the_model_are_never_the_persons_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::agent_tool_definitions::AgentToolDefinition;
+        struct Finishing(AgentToolNameMap);
+        impl ToolExecutor for Finishing {
+            fn model_calling(&mut self, _: Option<u64>) -> Result<(), ModelMeterError> {
+                Ok(())
+            }
+            fn model_called(
+                &mut self,
+                _: runx_contracts::ModelCall,
+                _: Option<&ModelReply>,
+            ) -> Result<(), ModelMeterError> {
+                Ok(())
+            }
+            fn tools(&self) -> &AgentToolNameMap {
+                &self.0
+            }
+            fn admitted_tool_name(&self, tool: &str) -> Option<String> {
+                Some(tool.to_owned())
+            }
+            fn execute(
+                &mut self,
+                _tool: &str,
+                _id: &str,
+                _input: &JsonValue,
+            ) -> Result<ToolOutcome, RuntimeError> {
+                Ok(tool_result("read"))
+            }
+        }
+        /// Says nothing first, then answers runx's correction in words.
+        struct ToRunx;
+        impl ModelCaller for ToRunx {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                let told = matches!(
+                    transcript.last(),
+                    Some(AgentTurn::User(said)) if said.contains("called no tool")
+                );
+                Ok(ModelReply {
+                    text: told.then(|| {
+                        "I see. To proceed, I need to call one of the available tools.".to_owned()
+                    }),
+                    ..unmetered(Vec::new())
+                })
+            }
+        }
+        let finishing = AgentToolNameMap::new(vec![AgentToolDefinition {
+            name: FINAL.to_owned(),
+            description: String::new(),
+            input_schema: JsonValue::from_serialize(&serde_json::json!({
+                "type": "object", "required": ["reply"], "properties": {"reply": {"type": "string"}}
+            }))?,
+        }])?;
+        let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
+            pricing: None,
+            max_rounds: 2,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 2,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: None,
+            final_result_schema: None,
+        };
+        let result = run_agent_loop(
+            &config,
+            &ToRunx,
+            &mut Finishing(finishing),
+            vec![AgentTurn::User("tell me about the runs".to_owned())],
+        );
+        assert!(
+            !matches!(&result, Ok(end) if end.answer.is_some()),
+            "words to runx became the reply: {result:?}"
+        );
+        Ok(())
     }
 
     #[test]

@@ -467,9 +467,19 @@ fn an_agent_turn_records_its_calls_and_seals_them_with_its_answer() -> TestResul
         "{digest:?}"
     );
 
-    let refused = turn.call(TURN, "ask_human", None, JsonObject::new())?;
+    // qwen3:8b gave both, which an ask never takes, and was refused saying
+    // only that it takes them alone, twice.
+    let refused = turn.call(
+        TURN,
+        "ask_human",
+        None,
+        input(serde_json::json!({
+            "reason": "I need to ask the user a question to proceed.",
+            "questions": [{"id": "question1", "prompt": "Do you want to continue?"}],
+        }))?,
+    )?;
     assert!(
-        matches!(&refused.outcome, TurnCallOutcome::Refused { reason } if reason.as_str().contains("reason")),
+        matches!(&refused.outcome, TurnCallOutcome::Refused { reason } if reason.as_str() == "an ask takes reason, for a yes or no, or questions, never both: send one of them alone"),
         "{refused:?}"
     );
 
