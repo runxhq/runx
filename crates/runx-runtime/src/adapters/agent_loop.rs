@@ -998,6 +998,12 @@ fn telemetry(
     }
 }
 
+pub(super) fn opening_policy(rounds: u32) -> String {
+    format!(
+        "{CONTEXT_POLICY}\n\nYou have at most {rounds} rounds. Submit the answer in the form offered. Make any calls needed for it before the final round."
+    )
+}
+
 /// Run the bounded tool-use loop. Earlier rounds can call tools or finish.
 /// The last round accepts only the result because no round remains to use
 /// another tool's reply. A call waiting on a human pauses the pass.
@@ -1014,10 +1020,7 @@ where
     M: ModelCaller + ?Sized,
     T: ToolExecutor + ?Sized,
 {
-    let mut instructions = format!(
-        "{CONTEXT_POLICY}\n\nYou have at most {} rounds. Submit the answer in the form offered. Make any calls needed for it before the final round.",
-        config.max_rounds,
-    );
+    let mut instructions = opening_policy(config.max_rounds);
     transcript.retain(|turn| match turn {
         AgentTurn::System(guidance) => {
             instructions.push_str("\n\n");

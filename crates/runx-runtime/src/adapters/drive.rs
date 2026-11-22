@@ -13,10 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use runx_contracts::{
-    AgentContextEnvelope, CallTarget, JsonObject, JsonValue, LoadedPackage,
-    ProviderOperationPacket, TURN_READ_PAGE_CHARS, TurnCallOutcome, TurnCallResult, TurnCallView,
-    TurnCallViewOutcome, TurnContextLine, TurnLoad, TurnLocator, TurnOutput,
-    validate_output_schema_value,
+    AgentContextEnvelope, CallTarget, ContextEntry, ContextPurpose, ContextTrust, JsonObject,
+    JsonValue, LoadedPackage, ProviderOperationPacket, TURN_READ_PAGE_CHARS, TurnCallOutcome,
+    TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnLoad, TurnLocator,
+    TurnOutput, validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -25,7 +25,7 @@ use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
     AgentLoopConfig, AgentTurn, CallUsage, ModelCaller, ModelMeterError, ModelReply, PromptParts,
-    ToolExecutor, ToolOutcome, Waiter, run_agent_loop,
+    ToolExecutor, ToolOutcome, Waiter, opening_policy, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
@@ -164,7 +164,8 @@ impl Drive {
             Some(schema @ JsonValue::Object(_)) => schema.clone(),
             _ => runx_contracts::output_value_schema(envelope.output.as_ref()),
         };
-        let entries = envelope.current_context.len();
+        let single_round = self.max_rounds == 1;
+        let policy_bytes = opening_policy(self.max_rounds).len() as u64 + 2;
         let final_result_output = envelope.output.clone();
         let final_result_schema = envelope.output_schema.clone();
         let mut calls = TurnCalls {
@@ -183,7 +184,7 @@ impl Drive {
             calls.present(&TurnCallView::from(*result));
         }
         let tools = calls.visible_tools()?;
-        let mut opening = |inline: Option<&BTreeSet<usize>>| {
+        let opening = |calls: &mut TurnCalls<'_>, inline: Option<&BTreeSet<usize>>| {
             let mut given = BTreeSet::new();
             let invocation = calls.turn.invocation();
             let prompt = build_prompt(
@@ -192,6 +193,7 @@ impl Drive {
                 &earlier,
                 &mut given,
                 inline,
+                !single_round,
             )
             .map_err(&fail)?;
             calls.inline_current.clone_from(&prompt.inline_current);
@@ -200,7 +202,7 @@ impl Drive {
             if window.is_none() {
                 return Ok((prompt, 0));
             }
-            let sent = if self.max_rounds == 1 {
+            let sent = if single_round {
                 let completion = calls.offered.filtered(|name| {
                     name == TURN_COMPLETE_TOOL || calls.forward_tool() == Some(name)
                 });
@@ -208,17 +210,35 @@ impl Drive {
             } else {
                 prompt.parts.sent(&calls.offered, &prompt.turns)
             };
-            Ok::<_, RuntimeError>((prompt, sent.total()))
+            Ok::<_, RuntimeError>((prompt, sent.total().saturating_add(policy_bytes)))
         };
         let (prompt, bytes) = match window {
-            Some(window) => fit_opening(window, entries, opening)?,
-            None => opening(None)?,
+            Some(window) => {
+                let empty = BTreeSet::new();
+                let base = opening(&mut calls, Some(&empty))?;
+                let inline = select_opening(
+                    &calls.turn.invocation().envelope.current_context,
+                    base.1,
+                    |bytes| fits_first_call(window, single_round, bytes),
+                )
+                .map_err(&fail)?;
+                if inline.is_empty() {
+                    base
+                } else {
+                    opening(&mut calls, Some(&inline))?
+                }
+            }
+            None => opening(&mut calls, None)?,
         };
-        let needs = super::window::needs(bytes, None);
         if let Some(window) = window
-            && !window.fits_opening(needs)
+            && !fits_first_call(window, single_round, bytes)
         {
-            let (reason, next) = window.opening_refusal(needs);
+            let needs = super::window::needs(bytes, None);
+            let (reason, next) = if single_round {
+                window.refusal(needs)
+            } else {
+                window.opening_refusal(needs)
+            };
             return Err(fail(DriveError::sanitized(reason).next(next)));
         }
         let loop_config = AgentLoopConfig {
@@ -825,35 +845,61 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
     })
 }
 
-/// The act's instructions, the manuals of the skills its turn loaded, each
-/// once, its context as index lines with small current entries included, the calls the turn has
-/// made so far, each as its result's start and the locator that reads it whole,
-/// and how to end it. `given` gains the digest of each manual the prompt
-/// gives.
-// Always keep every locator. Try inlining whole entries in order, using the
-// same measurement as the first model call, including its actual tool menu.
-fn fit_opening(
-    window: super::window::ModelWindow,
-    entries: usize,
-    mut opening: impl FnMut(Option<&BTreeSet<usize>>) -> Result<(Prompt, u64), RuntimeError>,
-) -> Result<(Prompt, u64), RuntimeError> {
-    let mut kept = BTreeSet::new();
-    for index in 0..entries {
-        kept.insert(index);
-        let (_, bytes) = opening(Some(&kept))?;
-        if !window.fits_opening(super::window::needs(bytes, None)) {
-            kept.remove(&index);
-        }
+fn fits_first_call(window: super::window::ModelWindow, single_round: bool, bytes: u64) -> bool {
+    let tokens = super::window::needs(bytes, None);
+    if single_round {
+        window.fits(tokens)
+    } else {
+        window.fits_opening(tokens)
     }
-    opening(Some(&kept))
 }
 
+const INLINE_CONTEXT_NOTE: &str = ". Entries with data contain their full contents";
+
+/// Allocate the window in priority order, keeping original locator order in
+/// the rendered prompt. Locators in the base tool schema are an upper bound:
+/// the final menu drops those whose data is already inline.
+fn select_opening(
+    entries: &[ContextEntry],
+    base_bytes: u64,
+    fits: impl Fn(u64) -> bool,
+) -> Result<BTreeSet<usize>, DriveError> {
+    let mut inline = BTreeSet::new();
+    let mut bytes = base_bytes.saturating_add(INLINE_CONTEXT_NOTE.len() as u64);
+    for priority in 0..3 {
+        for (index, entry) in entries.iter().enumerate() {
+            if context_priority(entry) != priority {
+                continue;
+            }
+            let field_bytes = ",\"data\":".len() + context_json(&entry.data)?.len();
+            let next = bytes.saturating_add(field_bytes as u64);
+            if priority == 0 || fits(next) {
+                inline.insert(index);
+                bytes = next;
+            }
+        }
+    }
+    Ok(inline)
+}
+
+fn context_priority(entry: &ContextEntry) -> u8 {
+    match (entry.labels.trust, entry.labels.purpose) {
+        (ContextTrust::PersonConfirmed, ContextPurpose::Mandate | ContextPurpose::Procedure) => 0,
+        (ContextTrust::PersonConfirmed, ContextPurpose::ConfirmedMemory)
+        | (ContextTrust::SkillInstructions, _) => 1,
+        _ => 2,
+    }
+}
+
+/// The act's instructions, its loaded manuals, the context projections and
+/// the results already recorded in this turn.
 fn build_prompt(
     task: &runx_contracts::schema::NonEmptyString,
     envelope: &runx_contracts::AgentContextEnvelope,
     calls: &[&TurnCallResult],
     given: &mut BTreeSet<String>,
     inline: Option<&BTreeSet<usize>>,
+    can_read: bool,
 ) -> Result<Prompt, DriveError> {
     let prompt_context = AgentPromptContext::new(task, envelope, inline)?;
     let inline_current = prompt_context
@@ -862,7 +908,7 @@ fn build_prompt(
         .enumerate()
         .filter_map(|(index, entry)| entry.data.is_some().then_some(index))
         .collect::<BTreeSet<_>>();
-    let context = pretty(&prompt_context)?;
+    let context = context_json(&prompt_context)?;
     let mut manuals = String::new();
     let mut made = String::new();
     for call in calls {
@@ -879,16 +925,19 @@ fn build_prompt(
     }
     let made = if made.is_empty() {
         String::new()
-    } else {
+    } else if can_read {
         format!(
             "\n\nCalls already made in this turn, each with the start of its result; {TURN_READ_TOOL} reads one whole by its locator:{made}"
         )
+    } else {
+        format!("\n\nCalls already made in this turn, each with the start of its result:{made}")
     };
     // turn_read is offered only when the turn holds something it reads, so
     // only then is it named.
-    let readable = inline_current.len() < envelope.current_context.len()
-        || !envelope.historical_context.is_empty()
-        || !calls.is_empty();
+    let readable = can_read
+        && (inline_current.len() < envelope.current_context.len()
+            || !envelope.historical_context.is_empty()
+            || !calls.is_empty());
     let reading = if readable {
         format!(
             " Use context data already included. {TURN_READ_TOOL} reads other entries \
@@ -908,10 +957,10 @@ fn build_prompt(
         .as_ref()
         .map(|act| format!("{}\n\n", act.purpose))
         .unwrap_or_default();
-    let index = if !inline_current.is_empty() {
-        ". Entries with data contain their full contents".to_owned()
+    let index = if inline_current.is_empty() {
+        ""
     } else {
-        String::new()
+        INLINE_CONTEXT_NOTE
     };
     let data = format!("{purpose}Run context (JSON){index}:\n{context}{made}");
     let bytes = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -976,6 +1025,14 @@ fn pretty(value: &impl Serialize) -> Result<String, DriveError> {
     })
 }
 
+fn context_json(value: &impl Serialize) -> Result<String, DriveError> {
+    serde_json::to_string(value).map_err(|error| {
+        DriveError::sanitized(format!(
+            "the driven turn's context could not be serialized: {error}"
+        ))
+    })
+}
+
 /// What a driven turn's model is given of its turn, its brief: the turn's
 /// view, with its instructions given apart, as the system's, and its answer
 /// as the tool that ends it. runx drives the turn, so it is the turn's host,
@@ -1030,7 +1087,7 @@ impl<'a> AgentPromptContext<'a> {
                 if let Some(inline) = inline {
                     data = inline.contains(&index).then_some(&entry.data);
                 } else if entry.origin.size_bytes <= INLINE_ENTRY_BYTES as u64 {
-                    let size = pretty(&entry.data)?.len();
+                    let size = context_json(&entry.data)?.len();
                     if size <= INLINE_ENTRY_BYTES && size <= remaining {
                         remaining -= size;
                         data = Some(&entry.data);
@@ -1098,12 +1155,9 @@ mod tests {
             input_schema: JsonValue::Object(JsonObject::new()),
         }])?;
         let opening = |inline: Option<&BTreeSet<usize>>| {
-            let prompt = build_prompt(&task, &envelope, &[], &mut BTreeSet::new(), inline)
-                .map_err(|error| {
-                    RuntimeError::effect_state("building a fixture prompt", error.to_string())
-                })?;
+            let prompt = build_prompt(&task, &envelope, &[], &mut BTreeSet::new(), inline, true)?;
             let bytes = prompt.parts.sent(&tools, &prompt.turns).total();
-            Ok((prompt, bytes))
+            Ok::<_, DriveError>((prompt, bytes))
         };
         let window = |tokens| ModelWindow {
             tokens,
@@ -1112,8 +1166,14 @@ mod tests {
         let (legacy, legacy_bytes) = opening(None)?;
         assert_eq!(legacy.inline_current, BTreeSet::from([0, 2]));
 
+        let (_, base_bytes) = opening(Some(&BTreeSet::new()))?;
+        let select = |window| {
+            select_opening(&envelope.current_context, base_bytes, |bytes| {
+                fits_first_call(window, false, bytes)
+            })
+        };
         let small = window(4096);
-        let (bounded, bytes) = fit_opening(small, 3, opening)?;
+        let (bounded, bytes) = opening(Some(&select(small)?))?;
         assert_eq!(bounded.inline_current, legacy.inline_current);
         assert!(small.fits_opening(needs(bytes, None)));
         let [_, AgentTurn::User(open)] = bounded.turns.as_slice() else {
@@ -1122,10 +1182,58 @@ mod tests {
         assert!(open.contains("\"current:1\""), "{open}");
 
         let wide = window(65_536);
-        let (expanded, bytes) = fit_opening(wide, 3, opening)?;
+        let (expanded, bytes) = opening(Some(&select(wide)?))?;
         assert_eq!(expanded.inline_current, BTreeSet::from([0, 1, 2]));
         assert!(bytes > legacy_bytes);
         assert!(wide.fits_opening(needs(bytes, None)));
+        Ok(())
+    }
+
+    #[test]
+    fn standing_rules_take_priority_and_inline_sizes_match_the_rendered_prompt()
+    -> Result<(), DriveError> {
+        let mut observation = context_entry();
+        observation.labels.purpose = ContextPurpose::Observation;
+        observation.labels.trust = ContextTrust::UntrustedEvidence;
+        let mut rule = observation.clone();
+        rule.labels.purpose = ContextPurpose::Mandate;
+        rule.labels.trust = ContextTrust::PersonConfirmed;
+        let mut debt = rule.clone();
+        debt.labels.purpose = ContextPurpose::ConfirmedMemory;
+        debt.data.insert(
+            "commitment".to_owned(),
+            serde_json::from_value(serde_json::json!({"earlier": ["断る", "\"later\"\n"]}))
+                .map_err(|error| DriveError::sanitized(error.to_string()))?,
+        );
+        let task = non_empty("review");
+        let envelope = prompt_envelope("Review", JsonObject::new(), vec![observation, rule, debt]);
+        let count = |indices: &BTreeSet<usize>| -> Result<u64, DriveError> {
+            let prompt = build_prompt(
+                &task,
+                &envelope,
+                &[],
+                &mut BTreeSet::new(),
+                Some(indices),
+                false,
+            )?;
+            assert!(prompt.turns.iter().all(|turn| match turn {
+                AgentTurn::System(text) | AgentTurn::User(text) => !text.contains(TURN_READ_TOOL),
+                _ => true,
+            }));
+            Ok(prompt
+                .parts
+                .sent(&AgentToolNameMap::default(), &prompt.turns)
+                .total())
+        };
+        let base = count(&BTreeSet::new())?;
+        let required = BTreeSet::from([1]);
+        let wanted = BTreeSet::from([1, 2]);
+        let limit = count(&wanted)?;
+        let select =
+            |limit| select_opening(&envelope.current_context, base, |bytes| bytes <= limit);
+        assert_eq!(select(0)?, required);
+        assert_eq!(select(limit - 1)?, BTreeSet::from([0, 1]));
+        assert_eq!(select(limit)?, wanted);
         Ok(())
     }
 
@@ -1153,6 +1261,7 @@ mod tests {
             &[],
             &mut BTreeSet::new(),
             None,
+            true,
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
@@ -1165,7 +1274,7 @@ mod tests {
             "the answer schema travels only on turn_complete"
         );
         assert!(
-            prompt.contains("\"task\": \"classify\"")
+            prompt.contains("\"task\":\"classify\"")
                 && prompt.contains("issue_title")
                 && prompt.contains("bug report"),
             "prompt should carry the instructions, the final-result directive, and the inputs JSON; got: {prompt:?}"
@@ -1234,6 +1343,7 @@ mod tests {
             &[],
             &mut BTreeSet::new(),
             None,
+            true,
         )?;
 
         assert_eq!(inline, BTreeSet::from([0]));
@@ -1281,6 +1391,7 @@ mod tests {
             &[],
             &mut BTreeSet::new(),
             None,
+            true,
         )?;
         assert!(
             bare.iter().all(|turn| match turn {
@@ -1325,6 +1436,7 @@ mod tests {
             &[&call, &long],
             &mut BTreeSet::new(),
             None,
+            true,
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
@@ -1385,6 +1497,7 @@ mod tests {
             &[&load(0)?, &load(1)?],
             &mut given,
             None,
+            true,
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err("prompt roles changed".into());
