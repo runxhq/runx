@@ -6,6 +6,7 @@
 #![allow(clippy::print_stdout)]
 
 include!("../runx-runtime/source_digest.rs");
+include!("../macos_link.rs");
 
 fn main() -> std::io::Result<()> {
     let manifest = PathBuf::from(
@@ -17,6 +18,8 @@ fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=../runx-runtime/source_digest.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        println!("cargo:rerun-if-changed=../macos_link.rs");
+        use_arm64_chained_fixups("runx-js-worker");
         // Keep unused dynamic libraries off the authority-free worker's
         // startup path. Its actual system calls still link normally.
         println!("cargo:rustc-link-arg-bin=runx-js-worker=-Wl,-dead_strip_dylibs");

@@ -7,6 +7,8 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+include!("../macos_link.rs");
+
 const DELAY_TLS: &str =
     "-Wl,-dead_strip_dylibs,-delay_framework,CoreFoundation,-delay_framework,Security";
 
@@ -18,6 +20,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
+    println!("cargo:rerun-if-changed=../macos_link.rs");
+    use_arm64_chained_fixups("runx");
     // The extended LC_LOAD_DYLIB retains the legacy name and version fields.
     // Newer loaders honor the delay flag. Older loaders load it normally.
     // Keep the configured deployment target and skip unsupported linkers.
