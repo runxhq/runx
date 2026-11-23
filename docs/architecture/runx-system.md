@@ -169,9 +169,9 @@ paths in the validated bundle. Bare specifiers, `node:` modules, URLs, absolute
 paths, traversal, symlinks, native modules, and imports outside the bundle are
 rejected.
 
-The worker exposes ECMAScript and a frozen `runx` object. `runx.parseUrl(value)`
+The worker exposes ECMAScript and a frozen `Runx` object. `Runx.parseUrl(value)`
 performs deterministic absolute-URL parsing and returns `href`, `origin`,
-`protocol`, `hostname`, `username`, and `password`. `runx.parseData(source, format)`
+`protocol`, `hostname`, `username`, and `password`. `Runx.parseData(source, format)`
 decodes one JSON, YAML or TOML document from supplied Unicode text. It uses the
 pure parser owner, charges decoded JSON bytes during construction (including
 YAML aliases), and respects the invocation's input/output budgets. Duplicate or
@@ -182,12 +182,19 @@ events expose tags and plain merge keys before projection; those constructs are
 refused while quoted literal strings retain their meaning. Cached YAML anchors
 are independently bounded by the same byte budget. Parser errors contain no
 source fragments. This is syntax decoding, not lockfile
-interpretation or evidence of installed software. Browser and Node globals are
-not implied; new helpers require a reusable domain-independent need and one
-runtime-owned implementation.
+interpretation or evidence of installed software. `Runx.sha256(text)` returns
+the SHA-256 of a string's UTF-8 bytes as lowercase hex, through the digest the
+runtime itself takes (`runx_contracts::digest::sha256_hex`), within the
+invocation's input budget. An unpaired surrogate, which UTF-8 has no bytes for,
+is hashed as the three bytes of its code point (WTF-8), as a module encoding
+the string code point by code point would, so a module that carried its own
+SHA-256 takes the same digest for every string with this one. Browser and Node
+globals are not implied; new helpers require a reusable domain-independent
+need and one runtime-owned implementation.
 
 Authors declare helpers introduced after the baseline `parseUrl` API in
-`requires`, currently `requires: [parseData]`. This is an admission guard, not
+`requires`, currently `requires: [parseData]` or `requires: [sha256]`. A
+script step takes no `requires`: its package's `minimum_runx` is its guard. This is an admission guard, not
 a permission or inferred source analysis. Workflow admission rejects unsupported
 declared names before any step runs; an old parser rejects the new field.
 The worker exposes its fixed helper surface regardless of this declaration.

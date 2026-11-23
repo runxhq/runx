@@ -142,6 +142,67 @@ fn decodes_structured_data_through_the_frozen_native_api() -> Result<(), EngineE
     Ok(())
 }
 
+/// The digests the JavaScript SHA-256 memory carried before this helper
+/// took for the same strings: standard SHA-256 where the string is well
+/// formed, a Latin-1 string's (which Boa holds a byte a character) among
+/// them, and its WTF-8 bytes where a surrogate is unpaired.
+#[test]
+fn hashes_a_string_as_a_module_encoding_it_by_code_point_would() -> Result<(), EngineError> {
+    let output = evaluate(
+        "main.mjs",
+        "default",
+        &modules(
+            r#"export default () => ({
+            frozen: Object.isFrozen(Runx.sha256),
+            digests: ["", "naïve café", "東京 😀", "x".repeat(4000), "a\ud800b", "\ude00\ud83d"].map(Runx.sha256),
+        });"#,
+        ),
+        serde_json::json!({}),
+        BTreeMap::new(),
+        InvocationLimits::default(),
+    )?;
+    assert_eq!(output["frozen"], true);
+    assert_eq!(
+        output["digests"],
+        serde_json::json!([
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "28e86ad89c14d1298f1961e890fc980ac80a0288e949e02557b3bfd04a5efc02",
+            "a4d0b6b0864fdc0d68c083f3212bb00d21d0941e9991184804796b9d7e1cc14d",
+            "91c9568c40c8d8d1f7a1bd029d124994b3c2a8750c4e4b328ee9b1cf81151d85",
+            "45e334b6c74ca5db8d8f8fcd1157fb31a2ebc9953e0d8d182e37b6b67e6a1705",
+            "2c98ab61b15849506d2cf491ac58611653428b4eff6cecc75d045ad00f39e37e",
+        ])
+    );
+    for (source, refused) in [
+        ("export default () => Runx.sha256(7);", "requires a string"),
+        (
+            "export default () => Runx.sha256('x'.repeat(65));",
+            "exceeds its byte budget",
+        ),
+    ] {
+        let error = evaluate(
+            "main.mjs",
+            "default",
+            &modules(source),
+            serde_json::json!({}),
+            BTreeMap::new(),
+            InvocationLimits {
+                input_bytes: 64,
+                ..InvocationLimits::default()
+            },
+        )
+        .err()
+        .map(|error| error.to_string());
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|message| message.contains(refused)),
+            "{source}: {error:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn decoding_refuses_unsafe_integers_and_hides_parser_source() {
     for (source, reason) in [

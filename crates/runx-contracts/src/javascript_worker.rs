@@ -4,7 +4,11 @@ use std::io::{Read, Write};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-pub const PROTOCOL_VERSION: u16 = 4;
+/// What a runtime and its worker agree on when the worker starts: the wire,
+/// and the helpers a module may call. A script step names no `requires`, so
+/// a worker without a helper the runtime's modules call is refused here, at
+/// its handshake, before any step runs. 5 added `Runx.sha256`.
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -17,6 +21,7 @@ pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
 pub enum WorkerApi {
     ParseUrl,
     ParseData,
+    Sha256,
 }
 
 impl WorkerApi {
@@ -24,6 +29,7 @@ impl WorkerApi {
         match self {
             Self::ParseUrl => "parseUrl",
             Self::ParseData => "parseData",
+            Self::Sha256 => "sha256",
         }
     }
 }

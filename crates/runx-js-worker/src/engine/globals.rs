@@ -1,5 +1,6 @@
 use boa_engine::object::{FunctionObjectBuilder, IntegrityLevel, JsObject, ObjectInitializer};
 use boa_engine::property::{Attribute, PropertyDescriptor};
+use boa_engine::string::CodePoint;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue, NativeFunction, js_string};
 use runx_contracts::javascript_worker::WorkerApi;
 use url::Url;
@@ -55,6 +56,14 @@ fn install_runx_api(
     .length(2)
     .build();
     freeze(&parse_data, context)?;
+    let sha256 = FunctionObjectBuilder::new(
+        context.realm(),
+        NativeFunction::from_copy_closure_with_captures(sha256, input_bytes),
+    )
+    .name(js_string!(WorkerApi::Sha256.name()))
+    .length(1)
+    .build();
+    freeze(&sha256, context)?;
 
     let runx = ObjectInitializer::new(context)
         .property(
@@ -65,6 +74,11 @@ fn install_runx_api(
         .property(
             js_string!(WorkerApi::ParseData.name()),
             parse_data,
+            Attribute::default(),
+        )
+        .property(
+            js_string!(WorkerApi::Sha256.name()),
+            sha256,
             Attribute::default(),
         )
         .build();
@@ -107,6 +121,44 @@ fn parse_data(
     super::validation::validate_input(&value, limits.1)
         .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
     JsValue::from_json(&value, context)
+}
+
+/// SHA-256 of a string's UTF-8 bytes, as lowercase hex. A lone surrogate,
+/// which UTF-8 has no bytes for, is written as the three bytes its code point
+/// would take (WTF-8), as a module that encodes code point by code point
+/// writes it: so the digest a module took in JavaScript before this helper
+/// is the one it takes now, for every string within the invocation's input
+/// budget, past which it's refused.
+fn sha256(
+    _this: &JsValue,
+    arguments: &[JsValue],
+    input_bytes: &usize,
+    _context: &mut Context,
+) -> JsResult<JsValue> {
+    let text = arguments
+        .get_or_undefined(0)
+        .as_string()
+        .ok_or_else(|| JsNativeError::typ().with_message("Runx.sha256 requires a string"))?;
+    let mut bytes = Vec::with_capacity(text.len());
+    for point in text.code_points() {
+        match point {
+            CodePoint::Unicode(character) => {
+                bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            CodePoint::UnpairedSurrogate(unit) => bytes.extend_from_slice(&[
+                0xe0 | (unit >> 12) as u8,
+                0x80 | ((unit >> 6) & 0x3f) as u8,
+                0x80 | (unit & 0x3f) as u8,
+            ]),
+        }
+        // A string may be built by the module rather than supplied as input.
+        if bytes.len() > *input_bytes {
+            return Err(JsNativeError::range()
+                .with_message("Runx.sha256 text exceeds its byte budget")
+                .into());
+        }
+    }
+    Ok(js_string!(runx_contracts::digest::sha256_hex(&bytes)).into())
 }
 
 fn random_unavailable(
