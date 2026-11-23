@@ -256,7 +256,15 @@ pub(crate) fn serves(workspace: &WorkspaceEnv) -> Result<bool, String> {
 /// Serve `workspace` from now on: it joins the list, and the always-on runx
 /// is rung.
 pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
-    if !workspace.paths().workspace_found() {
+    // runx set up in a folder makes the folder a workspace: turning runx
+    // on there, linking it, or starting a loop is the person setting it up.
+    let paths = workspace.paths();
+    if !paths.set_up_workspace().map_err(|error| {
+        format!(
+            "making {} a workspace: {error}",
+            paths.workspace().display()
+        )
+    })? {
         return Ok(());
     }
     let dir = dir(workspace);

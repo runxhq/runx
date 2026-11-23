@@ -6,8 +6,9 @@
 //!   inspection. With neither `RUNX_HOME` nor a rooted user home it falls
 //!   back to the workspace, and then counts for nothing (D30);
 //! - the workspace (`RUNX_CWD`, else the nearest directory holding `.git`,
-//!   `skills/` or `pnpm-workspace.yaml`, else the nearest holding
-//!   `connectors/`, else the working directory) holds the project's files.
+//!   `skills/`, `loops/`, `pnpm-workspace.yaml` or runx's own
+//!   `.runx/workspace`, else the nearest holding `connectors/`, else the
+//!   working directory) holds the project's files.
 //!   The filesystem root is no one's workspace: a `/skills` a machine holds
 //!   marks nothing, and from the root itself the user's home stands in;
 //! - the project directory (`RUNX_PROJECT_DIR`, else `<workspace>/.runx`)
@@ -115,7 +116,38 @@ impl RunxPaths {
     /// workspace id.
     #[must_use]
     pub fn workspace_found(&self) -> bool {
-        self.workspace_found
+        // A folder set up since these paths were resolved is one too.
+        self.workspace_found || self.workspace.join(SETUP_MARKER).is_file()
+    }
+
+    /// Make the folder runx is set up in a workspace, when no marker makes
+    /// it one: runx leaves its own, `.runx/workspace`, so a folder of notes
+    /// with no repository in it has memory and loops of its own from the
+    /// moment runx is turned on there. A folder that is already a
+    /// workspace is left as it is, and so is one that holds the runx home,
+    /// the person's own home folder, which is no one project's.
+    ///
+    /// Returns whether the folder is a workspace now.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the marker couldn't be written.
+    pub fn set_up_workspace(&self) -> std::io::Result<bool> {
+        if self.workspace_found() {
+            return Ok(true);
+        }
+        if is_root(&self.workspace) || self.home.starts_with(&self.workspace) {
+            return Ok(false);
+        }
+        let marker = self.workspace.join(SETUP_MARKER);
+        if let Some(directory) = marker.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
+        std::fs::write(
+            &marker,
+            "runx was set up in this folder, which makes it a workspace.\n",
+        )?;
+        Ok(true)
     }
 
     /// The people this runx home knows (control.md §1).
@@ -413,12 +445,17 @@ fn find_workspace(start: &Path) -> Option<PathBuf> {
 
 /// What makes a directory a workspace, as `find_workspace` tests each: by
 /// name, and whether only a directory of that name counts.
-const WORKSPACE_MARKERS: [(&str, bool); 4] = [
+const WORKSPACE_MARKERS: [(&str, bool); 5] = [
     (".git", false),
     ("pnpm-workspace.yaml", false),
     ("skills", true),
     ("loops", true),
+    (SETUP_MARKER, false),
 ];
+
+/// What runx leaves in a folder it is set up in, which makes the folder a
+/// workspace when nothing else in it does.
+const SETUP_MARKER: &str = ".runx/workspace";
 
 /// What makes the nearest directory holding it a workspace when no other
 /// marker does: a plugin's project.
@@ -430,7 +467,7 @@ const PROJECT_MARKER: &str = "connectors";
 #[macro_export]
 macro_rules! workspace_markers {
     () => {
-        ".git, pnpm-workspace.yaml, skills/, loops/ or connectors/"
+        ".git, pnpm-workspace.yaml, skills/, loops/, .runx/workspace or connectors/"
     };
 }
 

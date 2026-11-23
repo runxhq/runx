@@ -195,6 +195,34 @@ fn the_workspace_is_the_nearest_marked_directory() -> std::io::Result<()> {
 /// project above an unmarked directory, and from the root itself the user's
 /// home stands in, so nothing is written beside the root.
 #[test]
+fn a_folder_runx_is_set_up_in_becomes_a_workspace() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = std::fs::canonicalize(temp.path())?;
+    let (home, vault) = (root.join("home"), root.join("vault"));
+    std::fs::create_dir_all(vault.join("notes"))?;
+    std::fs::create_dir_all(&home)?;
+    let env = env(&[("HOME", home.to_str().unwrap_or_default())]);
+    // A folder of notes, with nothing that marks a workspace.
+    let bare = RunxPaths::resolve(&env, &vault);
+    assert_eq!(bare.workspace(), vault);
+    assert!(!bare.workspace_found());
+    // Set up there, it is one, at once and for whatever resolves it later,
+    // from inside it too. Setting it up again changes nothing.
+    assert!(bare.set_up_workspace()?);
+    assert!(bare.workspace_found());
+    assert!(bare.set_up_workspace()?);
+    let within = RunxPaths::resolve(&env, &vault.join("notes"));
+    assert_eq!(within.workspace(), vault);
+    assert!(within.workspace_found());
+    // The person's own home folder, which holds the runx home, is no one
+    // project's, and is never made a workspace.
+    let at_home = RunxPaths::resolve(&env, &home);
+    assert!(!at_home.set_up_workspace()?);
+    assert!(!at_home.workspace_found());
+    Ok(())
+}
+
+#[test]
 fn the_filesystem_root_is_no_ones_workspace() {
     let root = Path::new("/");
     assert!(

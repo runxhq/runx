@@ -60,7 +60,7 @@ pub enum SavedAuthorityError {
     )]
     OtherWorkspace { name: String },
     #[error(
-        "{path} is no workspace, so no saved authority is for it: a workspace is a directory with {markers}, or one inside it",
+        "{path} is no workspace, so no saved authority is for it: a workspace is a directory with {markers}, or one inside it, and `runx on` there makes it one",
         markers = crate::workspace_markers!()
     )]
     NoWorkspace { path: String },
