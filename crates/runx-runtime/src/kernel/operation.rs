@@ -330,14 +330,16 @@ pub(crate) struct OperationWrite {
     /// loop's file grants, whose loop edit or new loop waits for the person
     /// to accept it unless a line they wrote lets it write.
     pub(crate) command: bool,
-    /// It keeps the person's words: an append to a `said:` stream on the
-    /// runtime's own `private`, the person's own record, which changes
-    /// nothing in the workspace or at a provider (D22).
-    pub(crate) persons_words: bool,
+    /// It writes the person's own record: an append to a `said:` stream,
+    /// their exact words, or an `observed:` one, what an agent found, on the
+    /// runtime's own `private`, which changes nothing in the workspace or at
+    /// a provider (D22).
+    pub(crate) persons_record: bool,
 }
 
-/// The stream kind that holds the person's exact words, on `private`.
-const PERSONS_WORDS: &str = "said:";
+/// The stream kinds that hold the person's own record on `private`: their
+/// exact words, and what an agent found, labelled as that.
+const PERSONS_RECORD: [&str; 2] = ["said:", "observed:"];
 
 /// The write the operation step `target` would make with `inputs`, when its
 /// operation writes. A call that names no operation its requirement resolves
@@ -388,14 +390,16 @@ pub(crate) fn declared_call(
                 || operation.approval == runx_contracts::connector::ApprovalFloor::Required,
             store: matches!(operation.implementation, Some(Implementation::Store(_))),
             command: matches!(operation.implementation, Some(Implementation::Control(_))),
-            persons_words: admission::is_private(&declared.connector)
+            persons_record: admission::is_private(&declared.connector)
                 && declared.name.as_str() == "events.append"
                 && declared
                     .call
                     .inputs
                     .get("stream")
                     .and_then(JsonValue::as_str)
-                    .is_some_and(|stream| stream.starts_with(PERSONS_WORDS)),
+                    .is_some_and(|stream| {
+                        PERSONS_RECORD.iter().any(|kind| stream.starts_with(kind))
+                    }),
         }),
     }))
 }

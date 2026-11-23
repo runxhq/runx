@@ -30,7 +30,7 @@ fn write(connector: &str, operation: &str) -> Change {
         approved: false,
         store: false,
         command: false,
-        persons_words: false,
+        persons_record: false,
     })
 }
 
@@ -298,7 +298,7 @@ fn named(connector: &str, operation: &str, approved: bool, store: bool) -> Optio
         approved,
         store,
         command: false,
-        persons_words: false,
+        persons_record: false,
     })
 }
 
@@ -340,7 +340,7 @@ fn a_write_is_named_with_whether_it_carries_its_own_approval_or_writes_store()
 }
 
 #[test]
-fn only_an_append_to_a_said_stream_on_private_keeps_the_persons_words()
+fn only_an_append_to_a_said_or_observed_stream_on_private_writes_the_persons_record()
 -> Result<(), Box<dyn std::error::Error>> {
     let plugin = Plugin::new()?;
     let append =
@@ -357,16 +357,21 @@ fn only_an_append_to_a_said_stream_on_private_keeps_the_persons_words()
                         "data": {},
                     }}),
                 )?
-                .map(|write| write.persons_words))
+                .map(|write| write.persons_record))
         };
     assert_eq!(append("private", "said:personal")?, Some(true));
     assert_eq!(append("private", "said:brand:ws_1:acme")?, Some(true));
-    // An observation, and a stream that only starts like the person's words.
-    assert_eq!(append("private", "observed:personal")?, Some(false));
+    // What an agent found is the person's record too.
+    assert_eq!(append("private", "observed:personal")?, Some(true));
+    assert_eq!(append("private", "observed:workspace:ws_1")?, Some(true));
+    // A stream that only starts like one of them, and any other stream.
     assert_eq!(append("private", "saidx:personal")?, Some(false));
     assert_eq!(append("private", "said")?, Some(false));
-    // A package's own store state is no one's words.
+    assert_eq!(append("private", "observedx:personal")?, Some(false));
+    assert_eq!(append("private", "cursors")?, Some(false));
+    // A package's own store state is no one's record.
     assert_eq!(append("store", "said:personal")?, Some(false));
+    assert_eq!(append("store", "observed:personal")?, Some(false));
     Ok(())
 }
 

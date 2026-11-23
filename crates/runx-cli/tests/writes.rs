@@ -691,14 +691,28 @@ fn a_read_turn_without_its_hosts_term_keeps_nothing() -> TestResult {
 }
 
 #[test]
-fn a_read_turn_keeps_nothing_but_said_on_private_whatever_its_term_reaches() -> TestResult {
+fn a_read_turn_keeps_only_the_persons_record_on_private_whatever_its_term_reaches() -> TestResult {
     let root = crate::support::temp_root("runx-writes-read-only-said");
     std::fs::create_dir_all(&root)?;
     keeper_project(&root)?;
     let everything = keeper_authority(Some((&["read", "write"], "")));
 
-    // An observation, and streams that only start like the person's words.
-    for stream in ["observed:personal", "saidx:personal", "said"] {
+    // What an agent found is the person's record, as their words are: a
+    // read turn that learns something keeps it, under its host's term.
+    let observed = keeper_call(
+        &root,
+        &everything,
+        "keep",
+        json!({"stream": "observed:personal", "text": "Replies land in the support inbox."}),
+    )?;
+    assert_eq!(observed["status"], "completed", "{observed}");
+    assert_eq!(
+        kept(&root, &everything, "observed:personal")?,
+        vec![json!("Replies land in the support inbox.")]
+    );
+
+    // Streams that only start like the person's words or an observation.
+    for stream in ["saidx:personal", "said", "observedx:personal", "observed"] {
         let called = keeper_call(
             &root,
             &everything,

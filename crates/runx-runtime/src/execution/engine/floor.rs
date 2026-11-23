@@ -14,11 +14,13 @@
 //! exempt. Under `none` every change is refused, a write with its own
 //! approval and a `store` write included.
 //!
-//! Keeping the person's exact words, an append to a `said:` stream on the
+//! Writing the person's own record, an append to a `said:` stream, their
+//! exact words, or to an `observed:` one, what an agent found, on the
 //! runtime's own `private`, is no change to the workspace or at a provider,
-//! so the floor never holds it, and its term decides it (D22). That isn't an
-//! exception to `none`'s wall: every `private` call needs a term the host
-//! grants, and no skill's name is in the rule.
+//! so the floor never holds it, and its term decides it (D22). A read turn
+//! that learns something keeps it. That isn't an exception to `none`'s
+//! wall: every `private` call needs a term the host grants, and no skill's
+//! name is in the rule.
 
 use std::path::Path;
 
@@ -291,7 +293,7 @@ fn change<A>(
     let Some(write) = call.write else {
         return Ok(None);
     };
-    if write.persons_words
+    if write.persons_record
         || (effects == Effects::Ask && (write.approved || write.store || write.command))
     {
         return Ok(None);
@@ -495,7 +497,7 @@ pub(crate) fn covers(
                 approved: false,
                 store: false,
                 command: false,
-                persons_words: false,
+                persons_record: false,
             };
             Ok(covering(&Change::Write(write), approvals).is_some())
         }
