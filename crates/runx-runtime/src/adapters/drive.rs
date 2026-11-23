@@ -28,7 +28,7 @@ use super::agent_loop::{
     ToolExecutor, ToolOutcome, Waiter, opening_policy, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
-use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
+use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap, written_schema};
 use crate::RuntimeError;
 use crate::config::{DriveAuthMode, DriveConfig, ModelDialect};
 use crate::execution::engine::turn::{
@@ -174,6 +174,7 @@ impl Drive {
             complete_schema,
             offered: AgentToolNameMap::default(),
             targets: BTreeMap::new(),
+            schemas: BTreeMap::new(),
             inline_current: BTreeSet::new(),
             given: BTreeSet::new(),
             replaying,
@@ -327,6 +328,8 @@ struct TurnCalls<'a> {
     offered: AgentToolNameMap,
     /// The turn's tools by name.
     targets: BTreeMap<String, CallTarget>,
+    /// Each tool's own input schema, which admits its call, by name.
+    schemas: BTreeMap<String, JsonObject>,
     /// The digests of the manuals the model has been given this pass.
     given: BTreeSet<String>,
     /// Current context already present in the model's first request.
@@ -379,6 +382,10 @@ impl TurnCalls<'_> {
             .iter()
             .map(|tool| (tool.name.as_str().to_owned(), tool.target.clone()))
             .collect();
+        self.schemas = tools
+            .iter()
+            .map(|tool| (tool.name.as_str().to_owned(), tool.input_schema.clone()))
+            .collect();
         // Each tool is also called by the name runx calls it by, which its
         // manual writes.
         let called = tools
@@ -389,11 +396,11 @@ impl TurnCalls<'_> {
             .collect::<Vec<_>>();
         self.offered = AgentToolNameMap::new(
             tools
-                .into_iter()
+                .iter()
                 .map(|tool| AgentToolDefinition {
                     name: tool.name.as_str().to_owned(),
                     description: tool.description.as_str().to_owned(),
-                    input_schema: JsonValue::Object(tool.input_schema.clone()),
+                    input_schema: JsonValue::Object(written_schema(&tool.input_schema)),
                 })
                 .chain([
                     (!locators.is_empty()).then(|| AgentToolDefinition {
@@ -581,7 +588,10 @@ impl ToolExecutor for TurnCalls<'_> {
                 format!("{tool} is not a call the turn offers"),
             )
         })?;
-        let input = input.as_object().cloned().unwrap_or_default();
+        let input = meant(
+            self.schemas.get(tool),
+            input.as_object().cloned().unwrap_or_default(),
+        );
         // Made under the id its model gave it, a call made again as a pass
         // replays its reply is the call it was: its result, or, claimed and
         // unsettled, taken further by its act's evidence.
@@ -616,6 +626,39 @@ impl ToolExecutor for TurnCalls<'_> {
             guidance,
         })
     }
+}
+
+/// A call's input as its model meant it. An optional field a model sends as
+/// an empty string, where the field's own schema takes none, is one it left
+/// out: it is how a model writes a field it has nothing for. A required
+/// field, and one that takes an empty string, go as they were sent, and the
+/// call's own schema admits or refuses them.
+fn meant(schema: Option<&JsonObject>, mut input: JsonObject) -> JsonObject {
+    let Some(schema) = schema else {
+        return input;
+    };
+    let Some(JsonValue::Object(properties)) = schema.get("properties") else {
+        return input;
+    };
+    let required = |name: &str| {
+        schema
+            .get("required")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|required| required.iter().any(|field| field.as_str() == Some(name)))
+    };
+    input.retain(|name, value| {
+        if value.as_str() != Some("") || required(name) {
+            return true;
+        }
+        let Some(declared) = properties.get(name) else {
+            return true;
+        };
+        serde_json::to_value(declared)
+            .ok()
+            .and_then(|declared| jsonschema::draft202012::options().build(&declared).ok())
+            .is_none_or(|validator| validator.is_valid(&serde_json::Value::String(String::new())))
+    });
+    input
 }
 
 /// A completed load in the driven transcript, as its agent reads it: the
@@ -1130,6 +1173,37 @@ impl<'a> AgentPromptContext<'a> {
 mod tests {
     use super::*;
     use runx_contracts::OutputField;
+
+    #[test]
+    fn an_optional_field_a_model_sends_empty_is_one_it_left_out()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schema: JsonValue = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "required": ["text", "level"],
+            "properties": {
+                "text": {"type": "string", "minLength": 1},
+                "level": {"type": "string", "enum": ["personal", "workspace"]},
+                "brand": {"type": "string", "pattern": "^[a-z]+$"},
+                "supersedes": {"type": "string", "pattern": "^memory:"},
+                "note": {"type": "string"},
+            },
+        }))?;
+        let sent: JsonValue = serde_json::from_value(serde_json::json!({
+            "text": "", "level": "workspace", "brand": "", "supersedes": "", "note": "", "other": "",
+        }))?;
+        let meant = meant(
+            schema.as_object(),
+            sent.as_object().cloned().ok_or("an object")?,
+        );
+        // A required field, one that takes an empty string, and one the
+        // schema doesn't name go as sent, for the call's schema to decide.
+        let expected: JsonValue = serde_json::from_value(serde_json::json!({
+            "text": "", "level": "workspace", "note": "", "other": "",
+        }))?;
+        assert_eq!(JsonValue::Object(meant), expected);
+        Ok(())
+    }
+
     use runx_contracts::schema::NonEmptyString;
     use runx_contracts::{
         AgentContextProfiles, ContextEntry, ContextEntrySchema, ContextOrigin, ContextProducer,
