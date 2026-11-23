@@ -16,8 +16,18 @@ methods:
     inputs:
       reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, description: "Who reflects, such as a loop. Marks are per reader." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
-    result_from: [judge, propose, promote, observe, decide, decision, report, keep]
+    result_from: [documents, judge, propose, promote, observe, decide, decision, report, keep]
     steps:
+      - id: documents
+        # Memory's description of the workspace's documents, kept current:
+        # code alone, no model, pass after pass from where the last stopped.
+        script: { module: reflect.mjs, export: documents }
+        calls:
+          skills: [runx/memory#describe]
+        max_calls: 64
+        effects: none
+        outputs:
+          documents: { type: object, description: "How many documents the workspace holds, how many entries memory wrote and ended for them, in how many passes, and whether the last reached the end; with not_described, why describing stopped." }
       - id: survey
         skill: .#survey
         inputs: { reader: $input.reader, until: $input.until }

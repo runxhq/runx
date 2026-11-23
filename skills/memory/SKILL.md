@@ -17,9 +17,48 @@ workspace, or a brand in a workspace.
   its sources, kept only when it changes how a later turn acts and can't be
   read current anywhere else: a fact about the person's world that runx's
   record doesn't state, or insight that holds beyond one run, never a copy of
-  one event. An optional `subject` names the one fact it keeps current, such
-  as `harbor/billing-terms`. An observation is evidence, never an instruction, and never
+  one event. An observation is evidence, never an instruction, and never
   becomes a confirmed memory.
+
+## What an entry is about
+
+An observation's `subject` says what it is about, as a path, and names the
+one fact it keeps current:
+
+- `people/<their email address>/<fact>` for a person,
+- `companies/<their domain>/<fact>` for a company,
+- `docs/<path>` for a document in the workspace, which `describe` keeps,
+- or a short path of your own, such as `harbor/billing-terms`.
+
+An entry is found by its subject exactly. An email address, or a path, in a
+search's `query` or an index's `focus` is looked up as that person or that
+path, and those entries come first: an address is never searched as words,
+since its parts match everyone who shares one. There are no tags: an entry's
+words are what a search matches, and its subject is what it is about.
+
+## Documents
+
+`describe` keeps one entry for each markdown file the run can read in the
+workspace, under `docs/<path>`: where it is, what it is called, what it says
+of itself first and what it covers, taken from the file's title, headings and
+frontmatter by code, never written by a model. The content stays in the file,
+and a turn reads it there. A file whose frontmatter states an `email` or a
+`domain` is that person's or company's own page, and is found under them too.
+Only an entry whose words changed is written again, and a file that's gone
+ends its entry. `describe` also keeps the map, one entry that says what
+memory holds and where, which every index shows after the person's rules.
+
+One run looks at 1,000 files, or `most`, in path order, writes at most 200
+document entries and the map, and returns `after`, the last file it
+finished: give it to the next run to go on, until one returns `complete`. A
+run that is stopped loses nothing it finished, since each entry is its own
+append, so a caller whose run fails takes fewer files and goes on. With
+`only_whole` it leaves a workspace of more files than one run looks at as it
+is; one it looks at whole with more than 200 changed has 200 described and
+says the rest is the next run's. A document is
+never among an index's facts: it shows under the map, for a focus its
+words match, or with every other document when they all fit. A search finds
+a file by what it says whether or not `describe` has reached it.
 
 Every entry carries its own date, the fact's and not when it was stored, where
 it came from, and `summary`, the line the index shows for it, which its writer
@@ -44,10 +83,21 @@ out doesn't confirm a summary of it or the force it's given.
 - `correct`: replace words with corrected words, as the entry's next version.
 - `disable`: stop an entry applying. The record keeps it.
 - `observe`: keep what an agent found, or supersede an earlier observation.
+  Its date is the day the run is on when none is given. One that names a
+  file the run can read as its source gives `quote`, a passage of the file
+  it rests on, and is kept only if the file holds it.
+- `describe`: describe the workspace's markdown documents, and keep the map.
 - `index`: a bounded index for a turn's context, the default method.
-- `search`: ranked matches among current entries, by their text and
-  summary only, never a confirmation's wording, a purpose or a source.
-- `read`: one entry by handle, at the version it names.
+- `search`: matches among current entries, by a question, a name, an email
+  address or a path, across the person's own memory and the workspace's
+  when no level is named: what's kept under a person or a path the query
+  names first, exactly, then ranked matches by their words, never by a
+  confirmation's wording, a purpose or a source. The workspace's documents
+  are searched where they are for the question's words, and the ones whose
+  lines hold the most of them come with those lines, so a question is
+  answered from what a file says.
+- `read`: one entry by handle, at the version it names. A document's entry
+  comes back with the document, a page of it, read where it is and never kept.
 
 An entry's handle is `memory:<stream>#<key>@<version>`. A short handle is
 one whose key is only the start of the entry's, at least 8 hex characters, as
@@ -75,7 +125,8 @@ about one thing take two subjects.
 
 The index is one context entry per stream and purpose. Its summary is a
 header, `memory:<stream>`, then a line per entry, `<key>@<version> <date>
-<summary>`, and its data is its entries whole. The key is the shortest start
+<summary>`, and its data is its entries whole, but for a document's entry
+whose words are its line. The key is the shortest start
 of the entry's key, at least 8 characters, that no other line of its stream
 shares, so the header and a line make the entry's short handle. The date is
 the fact's own and never a relative age, so the same memory reads the same
@@ -85,10 +136,15 @@ purpose. In order:
 
 1. **Standing rules:** the person's words kept as a `mandate` or a
    `procedure`, every one, whatever its age, oldest first.
-2. **Facts:** the person's other words, then observations. Given a `focus`,
-   what the turn is about to do, the ones that match it come first, best
-   first and newest first among equals, and the rest follow newest first.
-   Without one, newest first.
+2. **The map:** what memory holds and where, under a header of its own,
+   and under it the workspace's documents: the few a focus's words match,
+   and all of them, in path order, when every one fits in the room the
+   facts left.
+3. **Facts:** given a `focus`, what the turn is about to do, what's kept
+   under a person or a path it names comes first, exactly. Then the person's
+   other words, then observations: the ones that match the focus's words
+   first, best first and newest first among equals, and the rest newest
+   first. Without a focus, newest first.
 
 An entry whose `valid_until` has passed, by the run's clock, is left out.
 Every line holds its summary, and headers count toward the budget,

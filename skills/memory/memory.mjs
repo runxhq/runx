@@ -33,87 +33,117 @@ const KINDS = {
     trust: "untrusted_evidence",
   },
 };
+/// The levels a search reads when its caller names none: the person's own
+/// memory and this workspace's.
+const READ_LEVELS = [{ level: "personal" }, { level: "workspace" }];
+/// The most subjects one question or focus is looked up under exactly.
+const NAMED_SUBJECTS = 4;
+/// Where a document's entry is kept: `docs/<its path>`.
+const DOCS = "docs";
+/// The one entry that says what memory holds and where.
+const MAP = "memory/map";
+/// A markdown file's lines that say what it is: where its frontmatter opens
+/// and closes, what it names itself and whose page it is, and its headings.
+const DESCRIBING = "^(---\\s*$|#{1,3} |(title|name|description|aliases|tags|email|domain):)";
+/// The files at a workspace's root that already reach every turn whole.
+const INSTRUCTION_FILES = new Set(["AGENTS.md", "CLAUDE.md"]);
+/// The most files one describe reads on their own, where a folder's lines
+/// pass what one search holds. Past it a file is described by its name, and
+/// the result and the map say how many.
+const DESCRIBE_FILE_SEARCHES = 2000;
+/// The most files one describe looks at when its caller names no number,
+/// and the most document entries it writes, beside the map. Writing is what
+/// a run's time goes on: each entry is synced to the disk in full before
+/// it's answered, about 25 ms, where looking at a file that hasn't changed
+/// costs a fraction of one. A script has a fixed allowance of processor time between its calls
+/// (run-yaml.md, two seconds), and runx stops one that passes it; one pass
+/// over 5,000 unchanged documents, 1,000 in one folder, spent 0.87 s of it
+/// in all (measured 23 November). A stop can't harm what's kept, since each
+/// entry is one append, whole or not made, checked against the entry's own
+/// version: it ends the run early, the run says which file it finished, and
+/// its caller takes a smaller piece.
+const DESCRIBE_FILES = 1000;
+const DESCRIBE_WRITES = 200;
+/// The most documents an index shows for matching its focus.
+const FOCUS_DOCUMENTS = 5;
+/// The most documents a search puts first for the lines that match its
+/// question, and the most lines of each it gives.
+const MATCHED_DOCUMENTS = 3;
+const MATCHED_LINES = 3;
+/// English words that say nothing of what a question is about. They rank
+/// nothing: left in, a line matches a question by "what" and "the".
+const FUNCTION_WORDS = new Set(
+  "about after also and any are but can could did does for from had has have how into its not our out per she that the their them then there these they this was were what when where which who why will with would you your".split(" "),
+);
 
-// SHA-256 over a string's UTF-8 bytes, as hex: a worker has no crypto.
-const K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
+/// A question's words that say what it's about: three letters or more, and
+/// no function word, unless that leaves none.
+function askedWords(text) {
+  const words = [...new Set((text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 2))];
+  const about = words.filter((word) => !FUNCTION_WORDS.has(word));
+  return (about.length > 0 ? about : words).slice(0, 12);
+}
+/// The most bytes of a document a read of its entry returns with it.
+const DOCUMENT_PAGE = 16384;
+/// The most characters the map's line holds: the one line of an index that
+/// may pass a line's 120, since it stands for everything the index cut.
+const MAP_LINE = 240;
+/// The kinds of subject whose name is an address or a domain, kept in lower
+/// case, so one person or company is one path however it was written.
+const NAMED_IN_LOWER_CASE = new Set(["people", "companies"]);
 
-function utf8(text) {
-  const bytes = [];
-  for (const character of text) {
-    let point = character.codePointAt(0);
-    if (point < 0x80) {
-      bytes.push(point);
-    } else if (point < 0x800) {
-      bytes.push(0xc0 | (point >> 6), 0x80 | (point & 0x3f));
-    } else if (point < 0x10000) {
-      bytes.push(0xe0 | (point >> 12), 0x80 | ((point >> 6) & 0x3f), 0x80 | (point & 0x3f));
-    } else {
-      bytes.push(
-        0xf0 | (point >> 18),
-        0x80 | ((point >> 12) & 0x3f),
-        0x80 | ((point >> 6) & 0x3f),
-        0x80 | (point & 0x3f),
-      );
-    }
-  }
-  return bytes;
+/// An entry's subject as memory keeps it: a path whose start says what the
+/// entry is about, `people/<address>/<fact>`, `companies/<domain>/<fact>`,
+/// `docs/<path>`, or any other, as it was written.
+function subjectOf(subject) {
+  if (subject === undefined || subject === null) return undefined;
+  const parts = String(subject).split("/");
+  if (parts.length > 1 && NAMED_IN_LOWER_CASE.has(parts[0])) parts[1] = parts[1].toLowerCase();
+  return parts.join("/");
 }
 
-function sha256(text) {
-  const bytes = utf8(text);
-  const bits = bytes.length * 8;
-  bytes.push(0x80);
-  while (bytes.length % 64 !== 56) bytes.push(0);
-  for (let shift = 56; shift >= 0; shift -= 8) {
-    bytes.push(shift >= 32 ? Math.floor(bits / 2 ** shift) & 0xff : (bits >>> shift) & 0xff);
+/// The exact term a path is found by: a digest, which search reads as one
+/// word, so an address is never split into its parts, never matches another
+/// that shares them, and never sits in the store as a term.
+function pathTerm(path) {
+  return `p${Runx.sha256(`runx/memory.path.v1\n${path}`).slice(0, 31)}`;
+}
+
+/// One term for every path that begins `subject`, itself included, so an
+/// entry is found under its subject, and under each thing its subject is
+/// under: a person, and people.
+function pathTerms(subject) {
+  const parts = subject.split("/").filter((part) => part.length > 0);
+  return parts.map((_, at) => pathTerm(parts.slice(0, at + 1).join("/")));
+}
+
+/// What a question names outright, and its other words. A person, by an
+/// email address written in it, and their company, by its domain; and a
+/// path written in it, as itself and as a document's. An address is a name,
+/// never words: searched as words, its parts match everyone who shares one,
+/// so the words left are the question without it.
+function aboutOf(text) {
+  const subjects = [];
+  const words = [];
+  const name = (subject) => {
+    if (subjects.length < NAMED_SUBJECTS && !subjects.includes(subject)) subjects.push(subject);
+  };
+  for (const written of String(text ?? "").split(/\s+/u)) {
+    const word = written.replace(/^[<("'[]+|[>)"'\],;:!?.]+$/gu, "");
+    const address = /^[^\s@/]+@([^\s@/]+\.[^\s@/]+)$/u.exec(word);
+    if (address) {
+      name(`people/${word.toLowerCase()}`);
+      name(`companies/${address[1].toLowerCase()}`);
+      continue;
+    }
+    if (/^[^\s/]+(\/[^\s/]+)+$/u.test(word)) {
+      name(subjectOf(word));
+      if (!word.startsWith("docs/")) name(`docs/${word}`);
+    }
+    words.push(written);
   }
-  const hash = new Uint32Array([
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ]);
-  const words = new Uint32Array(64);
-  const rotate = (value, by) => (value >>> by) | (value << (32 - by));
-  for (let chunk = 0; chunk < bytes.length; chunk += 64) {
-    for (let index = 0; index < 16; index += 1) {
-      const at = chunk + index * 4;
-      words[index] = (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
-    }
-    for (let index = 16; index < 64; index += 1) {
-      const low = words[index - 15];
-      const high = words[index - 2];
-      const s0 = rotate(low, 7) ^ rotate(low, 18) ^ (low >>> 3);
-      const s1 = rotate(high, 17) ^ rotate(high, 19) ^ (high >>> 10);
-      words[index] = (words[index - 16] + s0 + words[index - 7] + s1) >>> 0;
-    }
-    let [a, b, c, d, e, f, g, h] = hash;
-    for (let index = 0; index < 64; index += 1) {
-      const s1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25);
-      const choose = (e & f) ^ (~e & g);
-      const first = (h + s1 + choose + K[index] + words[index]) >>> 0;
-      const s0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22);
-      const majority = (a & b) ^ (a & c) ^ (b & c);
-      const second = (s0 + majority) >>> 0;
-      h = g;
-      g = f;
-      f = e;
-      e = (d + first) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (first + second) >>> 0;
-    }
-    const next = [a, b, c, d, e, f, g, h];
-    for (let index = 0; index < 8; index += 1) hash[index] = (hash[index] + next[index]) >>> 0;
-  }
-  return Array.from(hash, (word) => word.toString(16).padStart(8, "0")).join("");
+  const rest = words.join(" ");
+  return { subjects, words: /[\p{L}\p{N}]/u.test(rest) ? rest : undefined };
 }
 
 /// The stream a level names for one kind, as memory.md's table names it.
@@ -185,8 +215,9 @@ function parsed(handle, kind, { short = false } = {}) {
 /// which its change finds. One that supersedes a handle names that entry at
 /// its version: an observation's next version, or for the person's words,
 /// the entry their correction replaces.
-export function newEntry({ kind, level, project, brand, workspace_id, text, date, sources, subject, supersedes }) {
+export function newEntry({ kind, level, project, brand, workspace_id, text, date, sources, subject: written, supersedes }) {
   const stream = streamOf(kind, { level, project, brand, workspace_id });
+  const subject = subjectOf(written);
   if (supersedes !== undefined) {
     const replaced = parsed(supersedes, kind);
     if (replaced.stream !== stream) {
@@ -195,9 +226,67 @@ export function newEntry({ kind, level, project, brand, workspace_id, text, date
     return { stream, key: replaced.key, version: replaced.version };
   }
   const key = kind === "observed" && subject !== undefined
-    ? sha256(JSON.stringify(["runx/memory.subject.v1", stream, subject]))
-    : sha256(JSON.stringify(["runx/memory.entry.v1", kind, stream, text, date, sources, ...(subject === undefined ? [] : [subject])]));
+    ? Runx.sha256(JSON.stringify(["runx/memory.subject.v1", stream, subject]))
+    : Runx.sha256(JSON.stringify(["runx/memory.entry.v1", kind, stream, text, date, sources, ...(subject === undefined ? [] : [subject])]));
   return { stream, key, version: 0 };
+}
+
+/// The fewest words a quoted passage holds: fewer says nothing a file is
+/// needed for.
+const QUOTED_WORDS = 3;
+
+/// An observation that names a file the run can read as its source rests on
+/// a passage of it, and is kept only if the file holds that passage. A turn
+/// that never read the file can't quote it, so what it kept about a file was
+/// its own guess, filed under the file's name (measured, 23 November). A
+/// source that is no file the run can read, a message or a page, is nothing
+/// to check against, and is the caller's to vouch for.
+export async function grounded(ctx, { sources, quote }) {
+  const passage = quote?.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0).sort((left, right) => right.length - left.length)[0];
+  const files = [];
+  for (const source of sources) {
+    // A locator, memory:..., mail:..., https://..., names no file.
+    if (/^[a-z][a-z0-9+.-]*:/iu.test(source)) continue;
+    try {
+      const found = await ctx.read(
+        (await ctx.tool("fs.search", { path: source, pattern: passage ?? source, regex: false, context_lines: 0, max_results: 1 })).file_search,
+      );
+      if ((found?.files_searched ?? 0) === 0) continue;
+      if (passage !== undefined && passage.split(/\s+/u).length >= QUOTED_WORDS && (found.matches ?? []).length > 0) return { grounded: source };
+      files.push(source);
+    } catch (error) {
+      if (error?.code !== "failed" && error?.code !== "refused") throw error;
+    }
+  }
+  if (files.length === 0) return { grounded: null };
+  throw new Error(
+    quote === undefined
+      ? `${files[0]} is a file, so say what in it this rests on: read it, and give quote, a passage copied from it exactly`
+      : `${files.join(" and ")} ${files.length === 1 ? "doesn't" : "don't"} hold the passage given as quote: read ${files[0]} and copy the passage this rests on, a line of at least ${QUOTED_WORDS} words`,
+  );
+}
+
+/// What an observation's event holds, and what it's searched by: its words
+/// and its line, and under a subject, the subject's own words and one exact
+/// term for every path that begins it. So an entry about a person is found
+/// by their address, whole, and by nothing that only shares its parts. Its
+/// date is the fact's own, the day the run is on when none was given.
+export async function observation(ctx, { text, summary, date, sources, subject: written, about = [], within, holds }) {
+  const subject = subjectOf(written);
+  // With no date given, it's dated the day the run is on: a turn is told no
+  // date, and one it guessed would be kept as the fact's.
+  const data = { text, summary, date: date ?? today(ctx), sources };
+  if (subject === undefined) return { data, searchable: ["text", "summary"] };
+  // A document that is someone's own page is about them too, and found
+  // under them as it is under its own path.
+  const paths = [subject, ...about.map(subjectOf)];
+  // A document is also found as one of the files directly in its folder,
+  // by that folder's own term, so a folder is read without its subfolders.
+  const terms = [...new Set([...paths.flatMap(pathTerms), ...(within ? [pathTerm(within)] : [])])];
+  return {
+    data: { ...data, subject, ...(about.length > 0 ? { about: paths.slice(1) } : {}), ...(holds ?? {}), under: terms },
+    searchable: ["text", "summary", "subject", "under"],
+  };
 }
 
 /// The current entries a person's new words most likely replace: those on
@@ -328,7 +417,7 @@ export function change({ entry, current, type, data, valid_until }) {
   return {
     reason: describe({ stream: entry.stream, handle, current, data: content }),
     expected_version: at,
-    idempotency_key: `memory:${sha256(JSON.stringify([type, entry.stream, entry.key, at, content]))}`,
+    idempotency_key: `memory:${Runx.sha256(JSON.stringify([type, entry.stream, entry.key, at, content]))}`,
     // Only the person's words have a purpose, which decides it, and are
     // searched by their words, their line and what they answer.
     ...(data.purpose === undefined ? {} : { standing, searchable: ["text", "summary", ...(data.answers ? ["answers"] : [])] }),
@@ -439,6 +528,11 @@ function entryOf({ stream, key, event, method }) {
   const kind = kindOf(stream);
   const data = dataOf({ stream, key, event });
   const { handle, text } = data;
+  // A document's entry says where the file is and what it covers. Whoever
+  // asked for it by name is told where the rest is.
+  if (data.subject?.startsWith(`${DOCS}/`) && !event.valid_until) {
+    data.next = `This entry describes a file. Its content is in the file: read the file at ${data.subject.slice(DOCS.length + 1)}.`;
+  }
   return {
     schema: SCHEMA,
     type: `memory.${kind}`,
@@ -451,8 +545,8 @@ function entryOf({ stream, key, event, method }) {
       step_id: null,
       producer: { skill: SKILL, method },
       created_at: event.committed_at,
-      digest: `sha256:${sha256(text)}`,
-      size_bytes: utf8(text).length,
+      digest: `sha256:${Runx.sha256(text)}`,
+      size_bytes: bytes(text),
     },
   };
 }
@@ -469,6 +563,28 @@ export function contextEntry({ handle, read }) {
   const event = (read?.events ?? []).find((candidate) => candidate.version === version);
   if (!event) throw new Error(`${handle} names no version that's kept`);
   return { entry: entryOf({ stream, key, event, method: "read" }) };
+}
+
+/// A document's entry, read by name, with the document. The entry says
+/// where the file is, and whoever reads it is after what the file says, so
+/// the file is read where it is, through the run's own reach: a page of it,
+/// current as it's read, and never kept. An entry that has ended, or whose
+/// file the run can't read, says so instead.
+export async function withDocument(ctx, { entry }) {
+  const subject = entry?.data?.subject;
+  if (!subject?.startsWith(`${DOCS}/`) || entry.data.valid_until) return { entry };
+  const path = subject.slice(DOCS.length + 1);
+  const said = (more) => ({ entry: { ...entry, data: { ...entry.data, ...more } } });
+  try {
+    const read = await ctx.read((await ctx.tool("fs.read", { path, max_bytes: DOCUMENT_PAGE })).file_read);
+    return said({
+      document: read.contents,
+      next: read.truncated ? `This is the start of ${path}: read the file itself for the rest.` : `This is ${path}, whole.`,
+    });
+  } catch (error) {
+    if (error?.code !== "failed" && error?.code !== "refused") throw error;
+    return said({ next: `The file at ${path} can't be read from this run.` });
+  }
 }
 
 /// The streams `levels` names, the person's words before observations, each
@@ -622,13 +738,15 @@ class Lines {
     const { at, peers } = this.neighbours(stream, key);
     const lengths = peers.map((peer) => sharedStart(key, peer.key) + 1);
     const keyLength = Math.max(SHORTEST_KEY, ...lengths);
-    let group = this.groups.find((candidate) => candidate.stream === stream && candidate.purpose === purpose);
+    let group = this.groups.find(
+      (candidate) => candidate.stream === stream && candidate.purpose === purpose && candidate.apart === item.apart,
+    );
     let characters = (group ? 0 : length(`memory:${stream}`)) + 1 + length(Lines.text({ key, event, keyLength, whole: true }));
     for (const [i, peer] of peers.entries()) characters += Math.max(0, lengths[i] - peer.keyLength);
     if (characters > room) return;
     for (const [i, peer] of peers.entries()) peer.keyLength = Math.max(peer.keyLength, lengths[i]);
     if (!group) {
-      group = { stream: item.stream, purpose: item.purpose, items: [] };
+      group = { stream: item.stream, purpose: item.purpose, apart: item.apart, items: [] };
       this.groups.push(group);
     }
     const line = { ...item, keyLength, whole: true };
@@ -654,7 +772,14 @@ class Lines {
     for (const { stream, purpose, items } of this.groups) {
       const kind = kindOf(stream);
       const header = `memory:${stream}`;
-      const data = { entries: items.map(({ key, event }) => dataOf({ stream, key, event })) };
+      // A document's entry whose words are its line is in the lines whole,
+      // so the data leaves it out: a turn would read it twice, once for
+      // each file in the workspace.
+      const data = {
+        entries: items
+          .filter(({ event }) => !(event.data?.subject?.startsWith(`${DOCS}/`) && event.data.text === event.data.summary))
+          .map(({ key, event }) => dataOf({ stream, key, event })),
+      };
       const summary = [header, ...items.map(Lines.text)].join("\n");
       entries.push({
         schema: SCHEMA,
@@ -662,7 +787,7 @@ class Lines {
         summary,
         data,
         labels: { purpose, trust: KINDS[kind].trust, sharing: "configured_model" },
-        sources: [...new Set(data.entries.flatMap(sourcesOf))],
+        sources: [...new Set(items.flatMap(({ key, event }) => sourcesOf(dataOf({ stream, key, event }))))],
         origin: {
           artifact_id: header,
           step_id: null,
@@ -677,6 +802,35 @@ class Lines {
     }
     return entries;
   }
+}
+
+/// The current observations kept under `subject` on `streams`, found by the
+/// subject's exact term, newest first. A stream the run's authority doesn't
+/// reach is passed over.
+async function kept(ctx, streams, subject, query) {
+  const found = [];
+  for (const [order, stream] of streams.entries()) {
+    try {
+      const page = await resultOf(
+        ctx,
+        await ctx.operation("private/keys.search", {
+          stream,
+          query: pathTerm(subject),
+          types: KINDS.observed.types,
+          ...query,
+        }),
+      );
+      for (const match of page?.matches ?? []) found.push({ stream, order, ...match });
+    } catch (error) {
+      if (!refused(error)) throw error;
+    }
+  }
+  return found.sort(
+    (left, right) =>
+      (left.last_event.committed_at > right.last_event.committed_at ? -1 : left.last_event.committed_at < right.last_event.committed_at ? 1 : 0) ||
+      (left.key < right.key ? -1 : left.key > right.key ? 1 : 0) ||
+      left.order - right.order,
+  );
 }
 
 /// A bounded index for a turn: one context entry per stream and purpose, its
@@ -728,6 +882,21 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
   const over_budget = shown.used > budget;
   let omitted = false;
   const seen = new Set();
+  // The map, what memory holds and where, after the rules and apart from
+  // the facts: read by its own key, and shown whatever the facts' ranking,
+  // so a turn that sees nothing else of memory knows what's there.
+  const workspace = { apart: "workspace" };
+  for (const stream of standing_only ? [] : streams.observed) {
+    try {
+      const key = Runx.sha256(JSON.stringify(["runx/memory.subject.v1", stream, MAP]));
+      const event = (await resultOf(ctx, await ctx.operation("private/key.inspect", { stream, key })))?.last_event;
+      if (event?.type !== "memory.observed" || (event.valid_until && event.valid_until < valid_at)) continue;
+      shown.add({ stream, key, event, purpose: purposeOf({ stream, event }), ...workspace });
+      seen.add(`${stream}#${key}`);
+    } catch (error) {
+      if (!refused(error)) throw error;
+    }
+  }
   const room = () => budget - shown.used;
   // A fact's line whole while it fits; the first that doesn't ends the facts.
   const fact = (stream, key, event) => {
@@ -739,15 +908,46 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
     seen.add(`${stream}#${key}`);
     return true;
   };
-  for (const kind of standing_only ? [] : Object.keys(KINDS)) {
+  // What's kept under a person or a thing the focus names outright comes
+  // first, found by its subject exactly, newest first.
+  const about = aboutOf(focus);
+  for (const subject of standing_only ? [] : about.subjects) {
+    const under = await kept(ctx, streams.observed, subject, { valid_at, limit: pageKeysFor(room()) });
+    if (under.some((match) => !seen.has(`${match.stream}#${match.key}`) && !fact(match.stream, match.key, match.last_event))) break;
+  }
+  // A document is never among the facts: its entry stands apart, so the
+  // workspace's files can't crowd out what the person said or a run
+  // learned. With a focus, the few documents its words match come here,
+  // under the map, best first.
+  const documents = { types: KINDS.observed.types, standing: true, valid_at };
+  // A document is matched by the focus's words that say what it's about.
+  const topic = askedWords(about.words).join(" ");
+  if (topic && !standing_only && !omitted) {
+    const matched = [];
+    for (const [order, stream] of streams.observed.entries()) {
+      try {
+        const page = await resultOf(ctx, await ctx.operation("private/keys.search", { stream, query: topic, ...documents, limit: FOCUS_DOCUMENTS }));
+        for (const match of page?.matches ?? []) matched.push({ stream, order, ...match });
+      } catch (error) {
+        if (!refused(error)) throw error;
+      }
+    }
+    matched.sort((left, right) => right.score - left.score || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0) || left.order - right.order);
+    for (const match of matched.slice(0, FOCUS_DOCUMENTS)) {
+      if (seen.has(`${match.stream}#${match.key}`)) continue;
+      if (!shown.add({ stream: match.stream, key: match.key, event: match.last_event, purpose: purposeOf({ stream: match.stream, event: match.last_event }), ...workspace }, room())) break;
+      seen.add(`${match.stream}#${match.key}`);
+    }
+  }
+  for (const kind of standing_only || omitted ? [] : Object.keys(KINDS)) {
     const query = { types: KINDS[kind].types, standing: false, valid_at };
-    if (focus) {
+    if (about.words) {
       const matched = [];
       for (const [order, stream] of streams[kind].entries()) {
         try {
           const page = await resultOf(
             ctx,
-            await ctx.operation("private/keys.search", { stream, query: focus, ...query, limit: pageKeysFor(room()) }),
+            await ctx.operation("private/keys.search", { stream, query: about.words, ...query, limit: pageKeysFor(room()) }),
           );
           for (const match of page?.matches ?? []) matched.push({ stream, order, ...match });
         } catch (error) {
@@ -762,6 +962,7 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
           left.order - right.order,
       );
       for (const match of matched) {
+        if (seen.has(`${match.stream}#${match.key}`)) continue;
         if (!fact(match.stream, match.key, match.last_event)) break;
       }
     }
@@ -772,25 +973,58 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
     );
     if (omitted) break;
   }
+  // The workspace's documents as a table of contents, under the map, when
+  // every one of them fits in the room the facts left. A part of them would
+  // be whichever files changed last, so past that room the map stands for
+  // them all, and search and the focus reach each.
+  for (const stream of standing_only || omitted ? [] : streams.observed) {
+    try {
+      const most = pageKeysFor(room());
+      const page = await resultOf(ctx, await ctx.operation("private/keys.list", { stream, ...documents, limit: Math.min(MAX_PAGE_KEYS, most + 1) }));
+      const listed = (page?.keys ?? [])
+        .filter((item) => !seen.has(`${stream}#${item.key}`) && item.last_event.data?.subject?.startsWith(`${DOCS}/`))
+        .sort((left, right) => (left.last_event.data.subject < right.last_event.data.subject ? -1 : 1));
+      const needed = listed.reduce((sum, item) => sum + 1 + length(Lines.text({ key: item.key, event: item.last_event, keyLength: SHORTEST_KEY + 2, whole: true })), 0);
+      if (page?.next_cursor || listed.length === 0 || needed > room()) continue;
+      for (const item of listed) {
+        if (!shown.add({ stream, key: item.key, event: item.last_event, purpose: purposeOf({ stream, event: item.last_event }), ...workspace }, room())) break;
+        seen.add(`${stream}#${item.key}`);
+      }
+    } catch (error) {
+      if (!refused(error)) throw error;
+    }
+  }
   // Rules past the budget lose their summaries newest first.
   for (let at = ruleLines.length - 1; at >= 0 && shown.used > budget; at -= 1) shown.bare(ruleLines[at]);
   return { entries: await shown.entries(ctx), entries_omitted: omitted, over_budget };
 }
 
-/// Ranked matches among the current entries of the streams the run may
-/// read: one search of each stream, merged by score, a person's words before
-/// an observation, then newest first, then by key.
-export async function search(ctx, { levels, query, limit = 10, workspace_id }) {
+/// Matches among the current entries of the streams the run may read, the
+/// person's own memory and the workspace's when no level is named. What's
+/// kept under a person or a thing the question names outright comes first,
+/// exactly. Then one search of each stream by the question's words, merged
+/// by score, a person's words before an observation, then newest first,
+/// then by key.
+export async function search(ctx, { levels = READ_LEVELS, query, limit = 10, workspace_id }) {
   const streams = streamsOf(levels, workspace_id);
+  // What's kept under a person or a thing the question names outright,
+  // found by its subject exactly, before anything its words only match.
+  const about = aboutOf(query);
+  const exact = [];
+  for (const subject of about.subjects) {
+    for (const match of await kept(ctx, streams.observed, subject, { limit })) {
+      if (!exact.some((held) => held.stream === match.stream && held.key === match.key)) exact.push(match);
+    }
+  }
   const found = [];
-  for (const kind of Object.keys(KINDS)) {
+  for (const kind of about.words ? Object.keys(KINDS) : []) {
     for (const stream of streams[kind]) {
       try {
         const result = await resultOf(
           ctx,
           await ctx.operation("private/keys.search", {
             stream,
-            query,
+            query: about.words,
             types: KINDS[kind].types,
             limit,
           }),
@@ -814,9 +1048,407 @@ export async function search(ctx, { levels, query, limit = 10, workspace_id }) {
       (left.key < right.key ? -1 : left.key > right.key ? 1 : 0) ||
       (left.stream < right.stream ? -1 : left.stream > right.stream ? 1 : 0),
   );
+  // The workspace's documents are searched where they are, for the
+  // question's own words: the files whose lines hold the most of them come
+  // first, each with those lines beside its entry. So a question is
+  // answered from what a file says, not only from what its description
+  // says, the answer is in what search returns, and nothing of a file is
+  // kept.
+  const documents = [];
+  const asked = askedWords(about.words);
+  // A workspace's documents are the workspace's: a search that reads its
+  // level reads them, and one of the person's own memory alone doesn't.
+  const reads_workspace = workspace_id !== null && workspace_id !== undefined && levels.some((level) => level.level === "workspace");
+  if (asked.length > 0 && reads_workspace) {
+    try {
+      const read = await ctx.read(
+        (await ctx.tool("fs.search", { path: ".", glob: "**/*.{md,markdown}", pattern: asked.join("|"), regex: true, case_sensitive: false, context_lines: 0, max_results: 1000 })).file_search,
+      );
+      const files = new Map();
+      for (const match of read?.matches ?? []) {
+        const holds = asked.filter((word) => match.text.toLowerCase().includes(word)).length;
+        if (holds < Math.min(2, asked.length)) continue;
+        if (!files.has(match.path)) files.set(match.path, []);
+        files.get(match.path).push({ holds, line: match.line, text: match.text.trim() });
+      }
+      const best = [...files]
+        .map(([path, lines]) => ({ path, lines: lines.sort((left, right) => right.holds - left.holds || left.line - right.line) }))
+        .sort((left, right) => right.lines[0].holds - left.lines[0].holds || right.lines.length - left.lines.length || (left.path < right.path ? -1 : 1))
+        .slice(0, MATCHED_DOCUMENTS);
+      for (const { path, lines } of best) {
+        const held = (await kept(ctx, streams.observed, `${DOCS}/${path}`, { limit: 1 })).find((match) => match.last_event.data?.subject === `${DOCS}/${path}`);
+        const matching = lines.slice(0, MATCHED_LINES).map((line) => line.text);
+        // A file describe hasn't reached is found all the same: what a
+        // file says never waits on its description.
+        if (!held || held.last_event.valid_until) documents.push({ file: path, lines: matching });
+        else documents.push({ ...held, lines: matching });
+      }
+    } catch (error) {
+      if (error?.code !== "failed" && error?.code !== "refused") throw error;
+    }
+  }
+  const alike = (left, right) => left.key !== undefined && left.stream === right.stream && left.key === right.key;
+  const first = [...exact, ...documents.filter((match) => !exact.some((held) => alike(held, match)))];
+  const ranked = found.filter((match) => !first.some((held) => alike(held, match)));
   return {
-    entries: found
-      .slice(0, limit)
-      .map(({ stream, key, last_event }) => entryOf({ stream, key, event: last_event, method: "search" })),
+    entries: [...first, ...ranked].slice(0, limit).map(({ stream, key, last_event, lines, file }) => {
+      if (file !== undefined) return fileEntry(ctx, file, lines);
+      const entry = entryOf({ stream, key, event: last_event, method: "search" });
+      if (lines) entry.data.matching_lines = lines;
+      return entry;
+    }),
+  };
+}
+
+/// A file in the workspace that answers a search and has no entry yet, as
+/// the entry it would have: where it is, the lines of it that matched, and
+/// where the rest is. Nothing of it is kept.
+function fileEntry(ctx, path, lines) {
+  const text = `${path}: a file in the workspace.`;
+  return {
+    schema: SCHEMA,
+    type: "memory.observed",
+    summary: `${path}: ${lines[0] ?? "a file in the workspace"}`,
+    data: {
+      kind: "observed",
+      subject: `${DOCS}/${path}`,
+      text,
+      sources: [path],
+      matching_lines: lines,
+      next: `This is a file memory hasn't described yet. Its content is in the file: read the file at ${path}.`,
+    },
+    labels: { purpose: "observation", trust: KINDS.observed.trust, sharing: "configured_model" },
+    sources: [path],
+    origin: {
+      artifact_id: `file:${path}`,
+      step_id: null,
+      producer: { skill: SKILL, method: "search" },
+      created_at: new Date(ctx.now()).toISOString(),
+      digest: `sha256:${Runx.sha256(text)}`,
+      size_bytes: bytes(text),
+    },
+  };
+}
+
+/// `text` cut to `most` characters at a word's end.
+function clipped(text, most) {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (length(flat) <= most) return flat;
+  const cut = [...flat].slice(0, most - 1).join("");
+  const at = cut.lastIndexOf(" ");
+  return `${(at > most / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:.]+$/u, "")}…`;
+}
+
+/// What a markdown file says it is, from its describing lines alone: its
+/// title, what it says it's about, its headings, its other names and tags,
+/// and whose page it is. A key is read only inside frontmatter that opens
+/// on the file's first line, and a heading only outside it.
+function described(path, lines) {
+  const sorted = [...lines].sort((left, right) => left.line - right.line);
+  const fenced = sorted.filter((line) => /^---\s*$/u.test(line.text));
+  const closes = fenced[0]?.line === 1 ? (fenced[1]?.line ?? Infinity) : 0;
+  const front = {};
+  const headings = [];
+  for (const { line, text } of sorted) {
+    if (line < closes) {
+      const pair = /^([a-z]+):\s*(.*)$/u.exec(text);
+      const value = pair?.[2].replace(/^\[|\]$/gu, "").replace(/^["']|["']$/gu, "").trim();
+      if (pair && value) front[pair[1]] = value;
+    } else if (line > closes && text.startsWith("#")) {
+      headings.push({ depth: text.indexOf(" "), text: text.replace(/^#+\s+/u, "").replace(/\s+#*$/u, "").trim() });
+    }
+  }
+  const first = headings.find((heading) => heading.depth === 1);
+  // What the file says of itself first: the line under its title, or under
+  // its frontmatter when it has no title.
+  const opens = sorted.find((line) => (first ? line.text.startsWith("# ") && line.line > closes : line.line === closes));
+  const lede = (opens?.after ?? []).map((line) => line.trim()).find((line) => line.length > 0 && !/^(#|---|[-*+] |\d+\. |>|```|\|)/u.test(line));
+  const name = path.split("/").pop().replace(/\.(md|markdown)$/iu, "");
+  const title = front.title ?? first?.text ?? front.name ?? name;
+  const others = headings.filter((heading) => heading !== first && heading.text.length > 0).map((heading) => heading.text);
+  const address = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/u.test(front.email ?? "") ? front.email.toLowerCase() : undefined;
+  const domain = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/iu.test(front.domain ?? "") ? front.domain.toLowerCase() : undefined;
+  return { path, title, about: front.description ?? lede, headings: others, aliases: front.aliases, tags: front.tags, address, domain };
+}
+
+/// A sentence's end, added where the words lack one.
+function sentence(text) {
+  return /[.!?…]$/u.test(text) ? text : `${text}.`;
+}
+
+/// A document's entry: where it is, what it's called, what it says of
+/// itself first and what it covers, which tells a turn what the file holds
+/// and where to read it. A person's or a company's own page is kept about
+/// them too, so a lookup by address or domain returns the page with what
+/// use taught. Its line is those words cut to a line, and its
+/// words are them whole, with the file's other names and tags, so a search
+/// matches it by any of them. The content stays in the file.
+function documentEntry({ path, title, about, headings, aliases, tags, address, domain }) {
+  // Whose page it is goes beside its title, so a turn can name them.
+  const whose = address ? ` <${address}>` : domain ? ` (${domain})` : "";
+  const says = [
+    `${path}: ${sentence(`${title}${whose}`)}`,
+    ...(about ? [sentence(about)] : []),
+    ...(headings.length > 0 ? [`Covers ${headings.join(", ")}.`] : []),
+  ].join(" ");
+  return {
+    subject: `${DOCS}/${path}`,
+    summary: clipped(says, 120),
+    text: [says, ...(aliases ? [`Also called ${aliases}.`] : []), ...(tags ? [`Tags: ${tags}.`] : [])].join(" ").slice(0, 4000),
+    sources: [path],
+    // Whose own page it is, by the address or domain its frontmatter states.
+    about: [...(address ? [`people/${address}`] : []), ...(domain ? [`companies/${domain}`] : [])],
+    within: directly(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "."),
+  };
+}
+
+/// The path a folder's own files are found under, apart from its subfolders'.
+function directly(folder) {
+  return `${DOCS}/${folder === "." ? "" : `${folder}/`}.`;
+}
+
+/// Every current observation kept under `subject` on `stream`, by its
+/// subject, read a page at a time.
+async function allKept(ctx, stream, subject) {
+  const held = new Map();
+  let cursor;
+  do {
+    const page = await resultOf(
+      ctx,
+      await ctx.operation("private/keys.search", {
+        stream,
+        query: pathTerm(subject),
+        types: KINDS.observed.types,
+        limit: MAX_PAGE_KEYS,
+        ...(cursor ? { cursor } : {}),
+      }),
+    );
+    for (const { key, last_event } of page?.matches ?? []) {
+      if (last_event.data?.subject !== undefined) held.set(last_event.data.subject, { key, event: last_event });
+    }
+    cursor = page?.next_cursor ?? undefined;
+  } while (cursor);
+  return held;
+}
+
+/// Describe the workspace's markdown documents in memory (memory.md): one
+/// entry a file under `docs/<path>`, derived from its title, headings and
+/// frontmatter, never from a model; a pointer under a person or a company
+/// whose own page a file is; and one entry, the map, that says what memory
+/// holds and where. An entry is written only when what it says changed, a
+/// file that's gone ends its entry, and one the person disabled stays so.
+export async function describe(ctx, { path = ".", after, most = DESCRIBE_FILES, only_whole = false, workspace_id }) {
+  const stream = streamOf("observed", { level: "workspace", workspace_id });
+  const date = today(ctx);
+  // The folders memory already holds documents of, and how many documents
+  // the workspace held, as the map keeps them.
+  const kept_map = (await allKept(ctx, stream, MAP)).get(MAP);
+  const described_folders = new Set(kept_map?.event.data?.folders ?? []);
+  // Asked only for a workspace one run covers, a larger one is left to the
+  // runs that go on from where each stopped: nothing is listed or written.
+  const left_whole = (documents) => ({
+    documents, looked_at: 0, written: 0, ended: 0, unchanged: 0, disabled: 0, left: 0,
+    described_by_name: 0, folders_past_a_listing: 0, after: null, complete: false,
+  });
+  if (only_whole && (kept_map?.event.data?.documents ?? 0) > most) return left_whole(kept_map.event.data.documents);
+  // Every markdown file under `path`: one listing where it holds the whole,
+  // else a folder at a time, so a large workspace is walked complete.
+  const list = async (under, depth) =>
+    ctx.read((await ctx.tool("fs.list", { path: under, depth, max_entries: 5000 })).file_list);
+  const entries = [];
+  let unlisted = 0;
+  const whole = await list(path, 16);
+  if (!whole?.truncated) entries.push(...(whole?.entries ?? []));
+  else {
+    for (const queue = [path]; queue.length > 0; ) {
+      const listed = await list(queue.shift(), 1);
+      if (listed?.truncated) unlisted += 1;
+      for (const entry of listed?.entries ?? []) {
+        entries.push(entry);
+        if (entry.kind === "directory") queue.push(entry.path);
+      }
+    }
+  }
+  const parent = (file) => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".");
+  // The files in path order, which is the order runs take them in, and
+  // each folder's own files.
+  const files = entries
+    .filter((entry) => entry.kind === "file" && /\.(md|markdown)$/iu.test(entry.path) && !INSTRUCTION_FILES.has(entry.path))
+    .map((entry) => entry.path)
+    .sort();
+  const folders = new Map();
+  for (const file of files) {
+    if (!folders.has(parent(file))) folders.set(parent(file), []);
+    folders.get(parent(file)).push(file);
+  }
+  if (only_whole && files.length > most) return left_whole(files.length);
+
+  const counts = { written: 0, ended: 0, unchanged: 0, disabled: 0, left: 0 };
+  const full = () => counts.written + counts.ended >= Math.min(DESCRIBE_WRITES, most);
+  const write = async (entry, { valid_until, standing = false, always = false } = {}) => {
+    if (!always && full()) {
+      counts.left += 1;
+      return;
+    }
+    const { data, searchable } = await observation(ctx, { ...entry, date });
+    const key = Runx.sha256(JSON.stringify(["runx/memory.subject.v1", stream, data.subject]));
+    const inspected = await resultOf(ctx, await ctx.operation("private/key.inspect", { stream, key }));
+    if (inspected?.last_event?.type === "memory.disabled") {
+      counts.disabled += 1;
+      return;
+    }
+    const at = { stream, key, version: inspected?.version ?? 0 };
+    const { expected_version, idempotency_key } = change({ entry: at, current: inspected, type: "memory.observed", data, valid_until });
+    await ctx.operation(
+      "private/events.append",
+      { stream, key, expected_version, type: "memory.observed", data, searchable, ...(valid_until ? { valid_until } : {}), ...(standing ? { standing: true } : {}) },
+      { idempotency_key },
+    );
+    counts[valid_until ? "ended" : "written"] += 1;
+  };
+  const same = (held, entry) =>
+    !held.event.valid_until &&
+    held.event.data?.text === entry.text &&
+    held.event.data?.summary === entry.summary &&
+    JSON.stringify(held.event.data?.about ?? []) === JSON.stringify((entry.about ?? []).map(subjectOf));
+  const search = async (inputs) =>
+    ctx.read((await ctx.tool("fs.search", { pattern: DESCRIBING, regex: true, context_lines: 2, max_results: 1000, ...inputs })).file_search);
+
+  // The next files after `after`, in path order, as many as this run may
+  // look at, a folder's at a time. A file is finished when its entry says
+  // what the file says, and the run names the last one it finished, so the
+  // next starts at the file after it: no folder is too large to get
+  // through, and a run stopped early loses nothing it finished. One search
+  // reads a folder's lines where they fit. Where they don't, each file is
+  // read on its own, so none is described from part of its lines.
+  const waiting = files.filter((file) => after === undefined || file > after);
+  const taken = waiting.slice(0, Math.max(1, most));
+  let looked = 0;
+  let alone = 0;
+  let by_name = 0;
+  let reached = after;
+  let stopped = taken.length < waiting.length;
+  const groups = new Map();
+  for (const file of taken) {
+    if (!groups.has(parent(file))) groups.set(parent(file), []);
+    groups.get(parent(file)).push(file);
+  }
+  groups: for (const [folder, own] of groups) {
+    const lines = new Map(own.map((file) => [file, []]));
+    const take = (matches) => {
+      for (const match of matches ?? []) lines.get(match.path)?.push({ line: match.line, text: match.text, after: match.after });
+    };
+    const found = await search({ path: folder, glob: "**/*.{md,markdown}" });
+    if (!found?.truncated) take(found?.matches);
+    else {
+      for (const file of own) {
+        if (alone === DESCRIBE_FILE_SEARCHES) by_name += 1;
+        else {
+          alone += 1;
+          take((await search({ path: file }))?.matches);
+        }
+      }
+    }
+    const current = await allKept(ctx, stream, directly(folder));
+    // A document's entry stands, the store's own flag, so it's listed apart
+    // from the facts and never visited by their walk.
+    for (const file of own) {
+      const entry = documentEntry(described(file, lines.get(file)));
+      const held = current.get(entry.subject);
+      if (held && same(held, entry)) counts.unchanged += 1;
+      else if (full()) {
+        // This file is where the next run starts.
+        stopped = true;
+        break groups;
+      } else await write(entry, { standing: true });
+      looked += 1;
+      reached = file;
+    }
+    // With the folder's last file finished, what memory holds for it that
+    // is no file any more is ended.
+    if (own.at(-1) === folders.get(folder).at(-1)) {
+      const holds = new Set(folders.get(folder).map((file) => `${DOCS}/${file}`));
+      for (const [subject, held] of current) {
+        if (holds.has(subject) || held.event.valid_until) continue;
+        const gone = held.event.data.sources?.[0] ?? subject;
+        await write(
+          { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${gone} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
+          { valid_until: date, standing: true },
+        );
+      }
+      described_folders.add(folder);
+    }
+  }
+  // A folder memory described that holds no document now, emptied or gone:
+  // each entry it left is ended, and the map forgets the folder.
+  for (const folder of [...described_folders].filter((folder) => !folders.has(folder))) {
+    for (const [subject, held] of await allKept(ctx, stream, directly(folder))) {
+      if (held.event.valid_until) continue;
+      const gone = held.event.data.sources?.[0] ?? subject;
+      await write(
+        { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${gone} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
+        { valid_until: date, standing: true },
+      );
+    }
+    if (counts.left === 0) described_folders.delete(folder);
+  }
+
+  // The map: what memory holds and where, from what was just counted.
+  const tops = new Map();
+  for (const file of files) {
+    const top = file.includes("/") ? file.slice(0, file.indexOf("/")) : ".";
+    tops.set(top, (tops.get(top) ?? 0) + 1);
+  }
+  // How many people and companies memory holds anything about: each one a
+  // fact is kept under, or a page is about, counted from one page of them.
+  const named = async (kind) => {
+    const page = await resultOf(
+      ctx,
+      await ctx.operation("private/keys.search", { stream, query: pathTerm(kind), types: KINDS.observed.types, limit: MAX_PAGE_KEYS }),
+    );
+    const names = new Set(
+      (page?.matches ?? []).flatMap(({ last_event }) =>
+        [last_event.data?.subject, ...(last_event.data?.about ?? [])].filter((held) => held?.startsWith(`${kind}/`)).map((held) => held.split("/")[1]),
+      ),
+    );
+    return { count: names.size, more: Boolean(page?.next_cursor) };
+  };
+  const counted = (held, one, many) => (held.count === 0 ? "" : `${held.more ? "more than " : ""}${held.count} ${held.count === 1 && !held.more ? one : many}`);
+  const about = { people: await named("people"), companies: await named("companies") };
+  const places = [...tops].sort(([, left], [, right]) => right - left).slice(0, 8).map(([top, count]) => `${top === "." ? "top folder" : `${top}/`} ${count}`);
+  const facts = [counted(about.people, "person", "people"), counted(about.companies, "company", "companies")].filter(Boolean);
+  const map = {
+    subject: MAP,
+    summary: clipped(
+      `Map: ${files.length} ${files.length === 1 ? "document" : "documents"}${places.length > 0 ? ` (${places.join(", ")})` : ""}${facts.length > 0 ? `; facts about ${facts.join(" and ")}` : ""}. Search memory by a name, an email address or a path; read a document at its path.`,
+      MAP_LINE,
+    ),
+    text: [
+      `Memory holds a line for each of the workspace's ${files.length} markdown documents${places.length > 0 ? `: ${places.join(", ")}` : ""}. A line starts with its file's path from the workspace root, and the file holds the content.`,
+      facts.length > 0 ? `It holds facts about ${facts.join(" and ")}, under people/<email address> and companies/<domain>, found by that address or domain exactly.` : "It holds no facts about a person or a company yet.",
+      ...(stopped ? ["Not every document is described yet: describe goes on from where it stopped."] : []),
+      ...(by_name > 0 ? [`${by_name} documents are described by their names alone: their folder holds more than one run reads file by file.`] : []),
+      ...(unlisted > 0 ? [`${unlisted} ${unlisted === 1 ? "folder holds" : "folders hold"} more files than one listing reads, and the rest of each isn't described.`] : []),
+    ].join("\n"),
+    sources: [path],
+    holds: { folders: [...described_folders].sort(), documents: files.length },
+  };
+  // The map is one entry, written past any run's count.
+  if (
+    kept_map && same(kept_map, map) &&
+    kept_map.event.data?.documents === map.holds.documents &&
+    JSON.stringify(kept_map.event.data?.folders ?? []) === JSON.stringify(map.holds.folders)
+  ) counts.unchanged += 1;
+  else await write(map, { standing: true, always: true });
+  return {
+    documents: files.length,
+    looked_at: looked,
+    ...counts,
+    described_by_name: by_name,
+    folders_past_a_listing: unlisted,
+    // The last file this run finished, where the next starts, when this
+    // one didn't reach the end.
+    after: stopped ? (reached ?? null) : null,
+    complete: !stopped,
   };
 }

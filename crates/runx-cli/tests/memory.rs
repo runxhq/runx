@@ -919,6 +919,351 @@ fn an_observation_under_a_subject_is_that_subjects_one_entry_kept_current() -> T
 }
 
 #[test]
+fn a_person_is_found_by_their_address_and_never_by_its_parts() -> TestResult {
+    let memory = Memory::new("runx-memory-identity")?;
+    let under = |text: &str, subject: &str| {
+        let mut inputs = observation(text, "2026-11-09");
+        inputs["subject"] = subject.into();
+        inputs
+    };
+    let lee = memory.observe_with(under(
+        "Lee wants a quote on wholesale ordering only.",
+        "people/Lee@NorthPier.example/wants",
+    ))?;
+    let leo = memory.observe_with(under(
+        "Leo asked for a catalogue.",
+        "people/leo@northgate.example/wants",
+    ))?;
+    let terms = memory.observe_with(under(
+        "North Pier pays on 30 day terms.",
+        "companies/northpier.example/terms",
+    ))?;
+    memory.observe(
+        "A note on lee side moorings at the north pier, for example.",
+        "2026-11-10",
+    )?;
+    // An address names a person, however it's written, and their company.
+    assert_eq!(
+        handles(&memory.search("LEE@northpier.example")?),
+        [lee.as_str(), terms.as_str()]
+    );
+    // One memory holds nothing under returns no one who shares its parts.
+    assert_eq!(
+        handles(&memory.search("lea@northpier.example")?),
+        [terms.as_str()]
+    );
+    // In a question, what's kept under the address comes first, and the
+    // question's other words find the rest.
+    let asked = memory.search("what did lee@northpier.example say about a catalogue?")?;
+    let found = handles(&asked);
+    assert_eq!(&found[..2], [lee.as_str(), terms.as_str()], "{found:?}");
+    assert!(found.contains(&leo.as_str()), "{found:?}");
+    // A focus that names them puts them first in the index.
+    let (focused, _, _) =
+        memory.index_with(json!({"focus": "Write to lee@northpier.example"}), None)?;
+    assert_eq!(
+        &handles(&focused)[..2],
+        [lee.as_str(), terms.as_str()],
+        "{focused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn describe_a_few_files_at_a_time_ends_where_one_run_ends() -> TestResult {
+    let vault = |memory: &Memory| -> TestResult {
+        for (folder, count) in [("notes", 5), ("People", 3), ("plans/2027", 2)] {
+            fs::create_dir_all(memory.root.join(folder))?;
+            for n in 0..count {
+                fs::write(
+                    memory.root.join(format!("{folder}/item-{n}.md")),
+                    format!("# Item {n} of {folder}\n\nWhat {folder} keeps about item {n}.\n"),
+                )?;
+            }
+        }
+        Ok(())
+    };
+    let held = |memory: &Memory| -> TestResult<Vec<String>> {
+        let index = memory.completed("index", json!({"levels": [{"level": "workspace"}]}))?;
+        // Each line without its key, which is the same in both homes.
+        Ok(lines(&entries(&index["entries"])?)
+            .join("\n")
+            .lines()
+            .filter(|line| line.contains(".md: "))
+            .map(|line| {
+                line.split_once(' ')
+                    .map_or(line, |(_, rest)| rest)
+                    .to_owned()
+            })
+            .collect())
+    };
+    // One home describes the vault two files a run, each run from the file
+    // the last finished.
+    let pieces = Memory::new("runx-memory-describe-pieces")?;
+    vault(&pieces)?;
+    let mut after: Option<String> = None;
+    let mut runs = 0;
+    loop {
+        let mut inputs = json!({"most": 2});
+        if let Some(after) = &after {
+            inputs["after"] = after.as_str().into();
+        }
+        let pass = pieces.completed("describe", inputs)?;
+        runs += 1;
+        assert!(
+            pass["looked_at"].as_u64().is_some_and(|looked| looked <= 2),
+            "{pass}"
+        );
+        if pass["complete"] == true {
+            break;
+        }
+        // A run that didn't reach the end names a file, later each time.
+        let next = pass["after"]
+            .as_str()
+            .ok_or("no file to go on from")?
+            .to_owned();
+        assert!(after.as_ref().is_none_or(|before| next > *before), "{pass}");
+        after = Some(next);
+        assert!(runs < 40, "describe never reached the end");
+    }
+    assert!(runs > 4, "{runs} runs");
+    // The other describes it in one.
+    let whole = Memory::new("runx-memory-describe-whole")?;
+    vault(&whole)?;
+    let once = whole.completed("describe", json!({}))?;
+    assert_eq!(once["complete"], true, "{once}");
+    // Both hold a line for every file, and the same lines.
+    let (in_pieces, at_once) = (held(&pieces)?, held(&whole)?);
+    assert_eq!(in_pieces, at_once);
+    assert!(
+        at_once
+            .iter()
+            .filter(|line| line.contains("/item-"))
+            .count()
+            == 10,
+        "{at_once:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn documents_never_crowd_out_what_memory_learned() -> TestResult {
+    let memory = Memory::new("runx-memory-documents-apart")?;
+    fs::create_dir_all(memory.root.join("notes"))?;
+    for n in 0..80 {
+        fs::write(
+            memory.root.join(format!("notes/note-{n:02}.md")),
+            format!("# Note {n}\n\nWhat the studio keeps about item {n}.\n"),
+        )?;
+    }
+    fs::write(
+        memory.root.join("notes/prices.md"),
+        "# Prices\n\nCurrent price list.\n\nStudio plan: $49 per month.\n",
+    )?;
+    let mut learned = observation("North Pier pays on 30 day terms.", "2026-11-09");
+    learned["level"] = "workspace".into();
+    memory.observe_with(learned)?;
+    memory.completed("describe", json!({}))?;
+    let workspace = |focus: Option<&str>| -> TestResult<String> {
+        let mut inputs = json!({"levels": [{"level": "workspace"}]});
+        if let Some(focus) = focus {
+            inputs["focus"] = focus.into();
+        }
+        let index = memory.completed("index", inputs)?;
+        Ok(lines(&entries(&index["entries"])?).join("\n"))
+    };
+    // More documents than fit: the map stands for them, none is listed,
+    // and what a run learned is still there, however many files changed
+    // after it.
+    let plain = workspace(None)?;
+    assert!(plain.contains(" Map: 8"), "{plain}");
+    assert!(
+        plain.contains("North Pier pays on 30 day terms."),
+        "{plain}"
+    );
+    assert!(!plain.contains("notes/note-"), "{plain}");
+    // A focus brings the documents its words match, and no others.
+    let focused = workspace(Some("the current price list"))?;
+    assert!(focused.contains("notes/prices.md: Prices."), "{focused}");
+    assert!(
+        focused.contains("North Pier pays on 30 day terms."),
+        "{focused}"
+    );
+    assert!(focused.matches("notes/note-").count() <= 4, "{focused}");
+    // A search finds a file describe hasn't reached, by what it says.
+    fs::write(
+        memory.root.join("notes/late-fees.md"),
+        "# Late fees\n\nInvoices fourteen days late take a two percent fee.\n",
+    )?;
+    let found = memory.completed("search", json!({"query": "late invoices fee"}))?;
+    let found = entries(&found["entries"])?;
+    assert_eq!(
+        found[0]["data"]["subject"], "docs/notes/late-fees.md",
+        "{found:?}"
+    );
+    assert_eq!(
+        found[0]["data"]["matching_lines"][0],
+        "Invoices fourteen days late take a two percent fee.",
+        "{found:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_observation_about_a_file_rests_on_a_passage_the_file_holds() -> TestResult {
+    let memory = Memory::new("runx-memory-grounded")?;
+    fs::create_dir_all(memory.root.join("People"))?;
+    fs::write(
+        memory.root.join("People/Lee Chen.md"),
+        "# Lee Chen\n\nPrefers a phone call on Tuesday mornings.\n",
+    )?;
+    let about = |text: &str, quote: Option<&str>| {
+        let mut inputs = observation(text, "2026-11-09");
+        inputs["sources"] = json!(["People/Lee Chen.md"]);
+        inputs["subject"] = "people/lee@northpier.example/contact".into();
+        if let Some(quote) = quote {
+            inputs["quote"] = quote.into();
+        }
+        inputs
+    };
+    let refused = |inputs: Value| -> TestResult<String> {
+        let ran = memory.run("observe", inputs, EVERY_STREAM)?;
+        assert_eq!(ran["outcome"], "failed", "{ran}");
+        Ok(ran.to_string())
+    };
+    // A turn that never read the file can't quote it, so its guess isn't kept.
+    let unquoted = refused(about("Lee prefers email.", None))?;
+    assert!(
+        unquoted.contains("say what in it this rests on"),
+        "{unquoted}"
+    );
+    let guessed = refused(about(
+        "Lee prefers email.",
+        Some("Prefers to be contacted by email."),
+    ))?;
+    assert!(
+        guessed.contains("hold the passage given as quote"),
+        "{guessed}"
+    );
+    assert!(memory.search("Lee prefers")?.is_empty());
+    // What the file holds is kept.
+    let kept = memory.observe_with(about(
+        "Lee prefers a phone call on Tuesday mornings.",
+        Some("Prefers a phone call on Tuesday mornings."),
+    ))?;
+    assert_eq!(
+        handles(&memory.search("lee@northpier.example")?),
+        [kept.as_str()]
+    );
+    // A source that is no file the run can read is the caller's to vouch for.
+    let mut said = observation("Lee asked for foil samples.", "2026-11-10");
+    said["sources"] = json!(["mail:thread-18", "notes/missing.md"]);
+    memory.observe_with(said)?;
+    Ok(())
+}
+
+#[test]
+fn describe_keeps_a_line_a_document_and_the_map_and_writes_only_what_changed() -> TestResult {
+    let memory = Memory::new("runx-memory-describe")?;
+    let prices = memory.root.join("notes/prices.md");
+    let lee = memory.root.join("People/Lee Chen.md");
+    fs::create_dir_all(memory.root.join("notes"))?;
+    fs::create_dir_all(memory.root.join("People"))?;
+    fs::write(
+        &prices,
+        "# Prices\n\nCurrent price list.\n\n## Plans\n\nStudio plan: $49 per month.\n",
+    )?;
+    fs::write(
+        &lee,
+        "---\nemail: Lee@NorthPier.example\n---\n# Lee Chen\n\nWholesale buyer at North Pier.\n",
+    )?;
+    let workspace = json!({"levels": [{"level": "workspace"}]});
+    let shown = |memory: &Memory| -> TestResult<(String, String)> {
+        let index = memory.completed("index", workspace.clone())?;
+        Ok((
+            lines(&entries(&index["entries"])?).join("\n"),
+            index.to_string(),
+        ))
+    };
+
+    let first = memory.completed("describe", json!({}))?;
+    assert_eq!(first["ended"], 0, "{first}");
+    let (index, whole) = shown(&memory)?;
+    // The map first, under a header of its own, then a line a file: where
+    // it is, what it's called, what it says first and what it covers.
+    let map = index.lines().nth(1).ok_or("no map")?;
+    assert!(
+        map.contains(" Map: ") && map.contains("1 person"),
+        "{index}"
+    );
+    assert!(
+        index.contains("notes/prices.md: Prices. Current price list. Covers Plans."),
+        "{index}"
+    );
+    assert!(
+        index.contains(
+            "People/Lee Chen.md: Lee Chen <lee@northpier.example>. Wholesale buyer at North Pier."
+        ),
+        "{index}"
+    );
+    // The file's content stays in the file.
+    assert!(!whole.contains("$49"), "{whole}");
+    // A person's own page is found under them.
+    let found = memory.completed("search", json!({"query": "lee@northpier.example"}))?;
+    let found = entries(&found["entries"])?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["data"]["subject"], "docs/People/Lee Chen.md");
+
+    // A document's entry, read by name, comes back with the document,
+    // read where it is, and a search of it never holds the content.
+    let named = memory.completed("search", json!({"query": "notes/prices.md"}))?;
+    let named = entries(&named["entries"])?;
+    assert_eq!(
+        named[0]["data"]["subject"], "docs/notes/prices.md",
+        "{named:?}"
+    );
+    assert!(!named[0].to_string().contains("$49"), "{named:?}");
+    let read = memory.completed("read", json!({"handle": named[0]["data"]["handle"]}))?;
+    assert!(
+        read["entry"]["data"]["document"]
+            .as_str()
+            .is_some_and(|document| document.contains("Studio plan: $49 per month.")),
+        "{read}"
+    );
+
+    // Nothing changed: nothing is written.
+    let again = memory.completed("describe", json!({}))?;
+    assert_eq!(
+        (&again["written"], &again["ended"]),
+        (&json!(0), &json!(0)),
+        "{again}"
+    );
+    assert_eq!(again["unchanged"], first["written"], "{again}");
+
+    // A file that says something new is its entry's next version, a file
+    // that's gone ends its entry, and the map says what memory holds now.
+    fs::write(&prices, "# Prices\n\nPrice list for 2027.\n")?;
+    fs::remove_file(&lee)?;
+    let third = memory.completed("describe", json!({}))?;
+    assert_eq!(
+        (&third["written"], &third["ended"]),
+        (&json!(2), &json!(1)),
+        "{third}"
+    );
+    let (index, _) = shown(&memory)?;
+    assert!(
+        index.contains("notes/prices.md: Prices. Price list for 2027."),
+        "{index}"
+    );
+    assert!(index.contains("gone: People/Lee Chen.md"), "{index}");
+    assert!(
+        !index.lines().nth(1).ok_or("no map")?.contains("person"),
+        "{index}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_observation_replay_never_resurrects_or_supersedes_a_disabled_entry() -> TestResult {
     let memory = Memory::new("runx-memory-observation-replay")?;
     let inputs = observation("The build runs on Node 26.", "2026-11-09");

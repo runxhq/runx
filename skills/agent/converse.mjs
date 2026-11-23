@@ -110,6 +110,17 @@ const FOCUS = 512;
 /** Their memory for this turn: the index of what the run may read, the
  * entries that match what they said now first. */
 export async function recall(ctx) {
+  // Memory's description of the workspace's documents is current before the
+  // turn reads it: one pass, where one pass covers the workspace, which
+  // takes under a second for one that hasn't changed. A larger workspace is
+  // reflection's to keep current, and search reads its files where they are
+  // either way. A run with no workspace, or no memory to write, describes
+  // nothing, and the turn reads what memory holds.
+  try {
+    await ctx.skill("runx/memory#describe", { only_whole: true });
+  } catch (error) {
+    if (error?.code !== "failed" && error?.code !== "refused") throw error;
+  }
   // What they said, with the loop each thing was said about.
   const focus = said(ctx).map((message) => (message.about ? `${message.text} (about ${message.about})` : message.text)).join(" / ").replace(/\s+/g, " ").trim().slice(0, FOCUS);
   const index = await ctx.skill("runx/memory#index", {

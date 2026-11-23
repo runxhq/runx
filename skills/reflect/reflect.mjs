@@ -1138,6 +1138,52 @@ export async function promote(ctx, { survey }) {
 /** How many causes a reader's mark keeps an observation of, the latest seen kept. */
 const OBSERVED = 100;
 
+/** The most passes of memory's describe one reflection makes, and the most
+ * files its first pass looks at. */
+const DESCRIBE_PASSES = 64;
+const DESCRIBE_FILES = 1000;
+
+/**
+ * Keep memory's description of the workspace's documents current: pass
+ * after pass, each from the file the last finished, until one reaches the
+ * end or this window's passes are spent. What's left is the next window's.
+ *
+ * A pass that fails is taken again at half the size, down to one file: a
+ * script has a fixed allowance of processor time, and how many files fit
+ * in it is the machine's to say, never a number written here. A stopped
+ * pass loses nothing it finished, since each entry is its own append, so
+ * the smaller pass goes on from there. One file that still fails, or a
+ * reflection with no term to keep observations, is said in the result.
+ */
+export async function documents(ctx) {
+  const kept = { passes: 0, documents: 0, written: 0, ended: 0, complete: false };
+  let most = DESCRIBE_FILES;
+  let after;
+  while (kept.passes < DESCRIBE_PASSES) {
+    kept.passes += 1;
+    let pass;
+    try {
+      pass = await ctx.skill("runx/memory#describe", { most, ...(after === undefined ? {} : { after }) });
+    } catch (rejection) {
+      if (rejection?.code !== "failed" && rejection?.code !== "refused") throw rejection;
+      if (rejection.code === "failed" && most > 1) {
+        most = Math.floor(most / 2);
+        continue;
+      }
+      return { documents: { ...kept, not_described: rejection.message ?? "memory's describe was refused" } };
+    }
+    kept.documents = pass.documents;
+    kept.written += pass.written;
+    kept.ended += pass.ended;
+    if (pass.complete) {
+      kept.complete = true;
+      break;
+    }
+    after = pass.after ?? after;
+  }
+  return { documents: kept };
+}
+
 /**
  * Keep each cause a repair met as one observation on the workspace's
  * observed stream, under a subject that is the cause's own (its signature's

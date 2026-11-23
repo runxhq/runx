@@ -93,7 +93,7 @@ shared_inputs:
   date:
     type: string
     format: date
-    description: The fact's own date, never when it was stored, so a date from a model or a page can't reorder anything (D35).
+    description: The fact's own date, YYYY-MM-DD, never when it was stored.
   sources:
     type: array
     minItems: 1
@@ -107,7 +107,7 @@ shared_inputs:
     description: One entry at one version, memory:<stream>#<key>@<version>.
 methods:
   remember:
-    description: Keep the person's exact words, with the line the index shows for them and their purpose, once the person confirms them. The confirmation shows the current entries on their stream the words most likely match, so the person can decline and correct one instead. Naming the entry it supersedes makes it a correction of that entry, with the correction's own gate. Nothing is recorded without the confirmation.
+    description: Keep the person's exact words, something they said to you, with the line the index shows for them and their purpose, once the person confirms them. What you found yourself, in a file, a page or a run, goes to observe. The confirmation shows the current entries the words most likely match, so the person can decline and correct one instead. Naming the entry it supersedes makes it a correction of that entry, with the correction's own gate. Nothing is recorded without the confirmation.
     inputs:
       level: {}
       project: {}
@@ -289,30 +289,49 @@ methods:
         outputs:
           handle: { type: string }
   observe:
-    description: Keep what an agent found, with its date, sources and the line the index shows for it, only when it changes how a later turn acts and can't be read current anywhere else, a fact about the person's world that runx's record doesn't state, or insight that holds beyond one run; never a copy of one event, which the record holds. Under a subject it's that subject's entry, kept current; naming the observation it supersedes makes this that entry's next version, and the one it replaces stays in the entry's history. Never promoted into an instruction or a confirmed memory.
+    description: "Keep what you found, so a later turn knows it: a fact about the person's world that runx's record doesn't state, or what a run taught that holds beyond it. Never a copy of one event, which the record holds, and never the person's own words, which remember keeps. Give it a subject so it's found again; writing under a subject memory holds replaces that entry, and the old one stays in its history. It's kept as an observation: evidence for a later turn, never an instruction."
     inputs: 
       level: {}
       project: {}
       brand: {}
-      text: {}
+      text: { description: "What you found, in full." }
       summary: {}
-      date: {}
+      date: { optional: true, description: "The fact's own date, YYYY-MM-DD. Left out, the day the run is on." }
       valid_until: {}
-      sources: {}
-      subject: { type: string, minLength: 1, maxLength: 512, optional: true, description: "The one fact this entry keeps current, named as a short path such as harbor/billing-terms, never a topic many facts share: an observation under a subject memory holds is that entry's next version, and a turn reads its newest. None for a note that keeps nothing current." }
-      supersedes: { type: string, pattern: "^memory:observed:[^#]+#[^#]+@[0-9]+$", maxLength: 512, optional: true, description: "The observation this one replaces, at its current version. Without it, this is a new observation." }
+      sources: { description: "Where it came from: the file's path, the page's address, or the run or message it was learned from." }
+      subject: { type: string, minLength: 1, maxLength: 512, optional: true, description: "What the entry is about, as a path: people/<their email address>/<fact>, companies/<their domain>/<fact>, or a short path of your own such as harbor/billing-terms. One subject is one fact, kept current, and search finds a person's entries by their address." }
+      quote: { type: string, minLength: 1, maxLength: 1000, optional: true, description: "When a source is a file in the workspace: the passage of it this rests on, copied exactly. The observation is kept only if the file holds it." }
+      supersedes: { type: string, pattern: "^memory:observed:[^#]+#[^#]+@[0-9]+$", maxLength: 512, optional: true, description: "The observation this one replaces, by its handle at its current version, for one kept under no subject." }
     result_from: [handle]
     steps:
+      - id: grounded
+        # What's kept about a file the run can read rests on a passage of it.
+        script: { module: memory.mjs, export: grounded }
+        inputs: { sources: $input.sources, quote: $input.quote }
+        calls:
+          tools: [fs.search]
+        max_calls: 16
+        effects: none
+        outputs:
+          grounded: { type: [string, "null"], description: "The file that holds the quoted passage, or null when no source is a file the run can read." }
+      - id: observed
+        script: { module: memory.mjs, export: observation }
+        inputs: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources, subject: $input.subject }
+        max_calls: 1
+        effects: none
+        outputs:
+          data: { type: object, description: "The event's data, dated the day the run is on when no date was given: under a subject, with the subject and one exact term for every path that begins it." }
+          searchable: { type: array, items: { type: string }, description: "The fields of the data a search matches the entry by." }
       - id: entry
         tool: { module: memory.mjs, export: newEntry }
-        inputs: { kind: observed, level: $input.level, project: $input.project, brand: $input.brand, workspace_id: $run.workspace_id, text: $input.text, date: $input.date, sources: $input.sources, subject: $input.subject, supersedes: $input.supersedes }
+        inputs: { kind: observed, level: $input.level, project: $input.project, brand: $input.brand, workspace_id: $run.workspace_id, text: $input.text, date: $steps.observed.data.date, sources: $input.sources, subject: $input.subject, supersedes: $input.supersedes }
         outputs:
           stream: { type: string }
           key: { type: string }
           version: { type: integer }
       - id: change
         script: { module: memory.mjs, export: observationChange }
-        inputs: { entry: $steps.entry, data: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources, subject: $input.subject }, valid_until: $input.valid_until }
+        inputs: { entry: $steps.entry, data: $steps.observed.data, valid_until: $input.valid_until }
         calls:
           operations: [private/key.inspect]
         max_calls: 1
@@ -328,8 +347,8 @@ methods:
           key: $steps.entry.key
           expected_version: $steps.change.expected_version
           type: memory.observed
-          data: { text: $input.text, summary: $input.summary, date: $input.date, sources: $input.sources, subject: $input.subject }
-          searchable: [text, summary]
+          data: $steps.observed.data
+          searchable: $steps.observed.searchable
           valid_until: $input.valid_until
         idempotency_key: $steps.change.idempotency_key
       - id: handle
@@ -337,6 +356,36 @@ methods:
         inputs: { entry: $steps.entry, appended: $steps.append.provider_operation.result, expected_version: $steps.change.expected_version }
         outputs:
           handle: { type: string }
+  describe:
+    description: "Describe the workspace's markdown documents in memory, so a turn knows what each covers and where it is: one entry a file under docs/<path>, from its title, headings and frontmatter, with its content left in the file; a pointer under a person or a company whose own page a file is; and the map, one entry that says what memory holds and where. Only what changed is written, and a file that's gone ends its entry."
+    inputs:
+      path: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The folder to describe, from the workspace root. Left out, the whole workspace." }
+      after: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The file an earlier run finished last, as it returned it, so a large workspace is described over several runs. Left out, from the start." }
+      most: { type: integer, minimum: 1, maximum: 5000, optional: true, description: "The most files this run looks at, 1,000 when none is given. It writes at most 200 document entries, and the map, whatever this says. A caller whose run was stopped for its processor time takes fewer." }
+      only_whole: { type: boolean, optional: true, description: "Describe only a workspace one run covers. A larger one is left as it is, for the runs that go on from where each stopped." }
+    examples:
+      - {}
+    steps:
+      - id: describe
+        script: { module: memory.mjs, export: describe }
+        inputs: { path: $input.path, after: $input.after, most: $input.most, only_whole: $input.only_whole, workspace_id: $run.workspace_id }
+        calls:
+          tools: [fs.list, fs.search]
+          operations: [private/keys.search, private/key.inspect, private/events.append]
+        max_calls: 8192
+        effects: none
+        outputs:
+          documents: { type: integer, description: "The markdown files found." }
+          written: { type: integer, description: "Entries written: new, or saying something new." }
+          ended: { type: integer, description: "Entries ended, their file gone." }
+          unchanged: { type: integer, description: "Entries that already said what their file says." }
+          disabled: { type: integer, description: "Entries the person disabled, left so." }
+          looked_at: { type: integer, description: "The files this run looked at." }
+          left: { type: integer, description: "Entries this run left for the next, past the most one run writes." }
+          after: { type: [string, "null"], description: "The last file this run finished, for the next run to start after, when this one didn't reach the end; null when it did." }
+          complete: { type: boolean, description: "This run reached the last file." }
+          described_by_name: { type: integer, description: "Files described by their names alone, their folder past what one search reads." }
+          folders_past_a_listing: { type: integer, description: "Folders that hold more files than one listing reads, the rest of each not described." }
   index:
     description: A bounded index of the entries the run may read, for a turn's context, as one entry per stream and purpose, its lines under a header, memory:<stream>. Each line is <key>@<version> <date> <summary>, its key the shortest start of the entry's key, at least 8 characters, that no other line of its stream shares, which read takes with the header as a short handle. The person's standing rules first, every one, oldest first, then facts, the person's words before observations, newest first or the ones that match the focus first. Every line shows its summary, facts fill the room the rules leave whole and the first that doesn't fit ends them, and a rule's line never goes, only its summary, when the rules alone pass the limit. An entry whose end date has passed is left out.
     inputs:
@@ -351,19 +400,19 @@ methods:
         script: { module: memory.mjs, export: index }
         inputs: { levels: $input.levels, max_characters: $input.max_characters, focus: $input.focus, standing_only: $input.standing_only, workspace_id: $run.workspace_id }
         calls:
-          operations: [private/keys.list, private/keys.search]
+          operations: [private/keys.list, private/keys.search, private/key.inspect]
           tools: [data.digest]
-        max_calls: 96
+        max_calls: 192
         effects: none
         outputs:
           entries: { type: array, packet: runx/memory.entries.v1, description: "runx.context_entry.v1 values, one per stream and purpose: its header and lines as its summary, its entries whole as its data." }
           entries_omitted: { type: boolean, description: "Some entries didn't fit, and search and read reach them." }
           over_budget: { type: boolean, description: "The standing rules alone pass max_characters whole, so no fact shows and the rules' summaries go, newest first, until the index fits or none is left: every rule's line shows, because a rule the turn can't see is one it can't follow." }
   search:
-    description: Ranked matches among the current entries of the streams the run may read. Reading history is explicit, with read.
+    description: Find what memory holds by a question, a name, or an email address. What's kept about a person whose address the query holds comes first, exactly. The workspace's documents are searched too, and one whose lines answer the question comes with those lines. Reading an entry's history is explicit, with read.
     inputs:
-      levels: {}
-      query: { type: string, minLength: 1, maxLength: 512 }
+      levels: { optional: true, description: "The levels to search. Left out, the person's own memory and this workspace's." }
+      query: { type: string, minLength: 1, maxLength: 512, description: "The question, or the name, email address or path to look up." }
       limit: { type: integer, minimum: 1, maximum: 50, default: 10, optional: true }
     steps:
       - id: search
@@ -371,12 +420,13 @@ methods:
         inputs: { levels: $input.levels, query: $input.query, limit: $input.limit, workspace_id: $run.workspace_id }
         calls:
           operations: [private/keys.search]
-        max_calls: 16
+          tools: [fs.search]
+        max_calls: 48
         effects: none
         outputs:
           entries: { type: array, packet: runx/memory.entries.v1, description: "runx.context_entry.v1 values, best match first." }
   read:
-    description: One entry by handle, at the version the handle names, whether or not it's still current. A short handle, an index line's header and key, is resolved within its stream, and one whose key begins no entry's, or more than one, is refused with the full handles it could mean.
+    description: One entry by handle, at the version the handle names, whether or not it's still current. A document's entry comes back with the document itself, read where it is. A short handle, an index line's header and key, is resolved within its stream, and one whose key begins no entry's, or more than one, is refused with the full handles it could mean.
     inputs: { handle: {} }
     steps:
       - id: entry
@@ -405,5 +455,15 @@ methods:
       - id: context
         tool: { module: memory.mjs, export: contextEntry }
         inputs: { handle: $steps.resolved.handle, read: $steps.read.provider_operation.result }
+        outputs:
+          entry: { type: object, packet: runx.context_entry.v1 }
+      - id: document
+        # A document's entry comes back with the document, read where it is.
+        script: { module: memory.mjs, export: withDocument }
+        inputs: { entry: $steps.context.entry }
+        calls:
+          tools: [fs.read]
+        max_calls: 1
+        effects: none
         outputs:
           entry: { type: object, packet: runx.context_entry.v1 }

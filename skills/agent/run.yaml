@@ -79,8 +79,8 @@ methods:
         # Their memory, what bears on what they said now first.
         script: {module: converse.mjs, export: recall}
         calls:
-          skills: [runx/memory#index]
-        max_calls: 1
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
         effects: none
         outputs:
           entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values, its facts that match what the person said now first."}
