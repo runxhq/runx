@@ -601,13 +601,14 @@ fn an_input_cannot_take_the_name_of_the_invokers_act() -> Result<(), String> {
 #[test]
 fn a_script_step_names_its_module_calls_and_hard_stop() -> Result<(), String> {
     let parsed = method(
-        "      - id: prepare\n        script: {module: batch.mjs, export: prepare}\n        inputs: {leads: $input.leads}\n        calls:\n          skills: [lead-enrichment#enrich, .#draft]\n          tools: [fs.read]\n          operations: [github/issues.list]\n        max_calls: 120\n        concurrency: 4\n",
+        "      - id: prepare\n        script: {module: batch.mjs, export: prepare, cpu_seconds: 30}\n        inputs: {leads: $input.leads}\n        calls:\n          skills: [lead-enrichment#enrich, .#draft]\n          tools: [fs.read]\n          operations: [github/issues.list]\n        max_calls: 120\n        concurrency: 4\n",
     )?;
     let StepKind::Script(script) = &only_step(&parsed).kind else {
         return Err("expected a script step".to_owned());
     };
     assert_eq!(script.module, "batch.mjs");
     assert_eq!(script.export.as_deref(), Some("prepare"));
+    assert_eq!(script.cpu_seconds, Some(30));
     assert_eq!(script.max_calls, 120);
     assert_eq!(script.concurrency, 4);
     assert_eq!(script.allowance.tools.len(), 1);
@@ -619,6 +620,7 @@ fn a_script_step_names_its_module_calls_and_hard_stop() -> Result<(), String> {
         return Err("expected a script step".to_owned());
     };
     assert_eq!(script.export, None);
+    assert_eq!(script.cpu_seconds, None);
     assert_eq!(script.concurrency, 1);
     Ok(())
 }
@@ -650,6 +652,14 @@ fn a_script_step_refuses_what_a_script_cannot_do() {
         (
             "script: {module: batch.mjs, timeout_seconds: 3}\n        max_calls: 2\n",
             "timeout_seconds is not a field here",
+        ),
+        (
+            "script: {module: batch.mjs, cpu_seconds: 0}\n        max_calls: 2\n",
+            "script.cpu_seconds must be between 1 and 30",
+        ),
+        (
+            "script: {module: batch.mjs, cpu_seconds: 31}\n        max_calls: 2\n",
+            "script.cpu_seconds must be between 1 and 30",
         ),
         (
             "script: {module: batch.mjs}\n        max_calls: 2\n        context: {skills: [release]}\n",

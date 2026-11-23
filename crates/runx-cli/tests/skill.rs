@@ -1177,6 +1177,56 @@ wait
     Ok(())
 }
 
+#[test]
+fn a_script_cpu_budget_applies_after_a_call_settles() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::support::temp_root("runx-script-cpu-budget");
+    let skill_dir = root.join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: script-cpu-fixture\ndescription: Script CPU limit fixture.\n---\n# Script CPU fixture\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  default:
+    steps:
+      - id: compute
+        script: {module: main.mjs, cpu_seconds: 1}
+        max_calls: 1
+        calls:
+          tools: [data.digest]
+        outputs:
+          completed: {type: boolean}
+"#,
+    )?;
+    fs::write(
+        skill_dir.join("main.mjs"),
+        r#"function work() {
+  for (let index = 0; index < 1000; index += 1) {}
+}
+export default async function (ctx) {
+  await ctx.tool("data.digest", {value: "start"});
+  for (;;) work();
+}
+"#,
+    )?;
+    let output = crate::support::unsigned_runx_command_at(&root)
+        .arg("skill")
+        .arg(&skill_dir)
+        .arg("--json")
+        .output()?;
+    let failed = assert_json(&output, Some(1))?;
+    assert!(
+        failed["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("1000 ms CPU time limit")),
+        "{failed}"
+    );
+    Ok(())
+}
+
 /// The interrupt kills the active JavaScript worker itself, rather than
 /// leaving it to the two-second watchdog, which ends runx and nothing it
 /// started. The worker here blocks on its protocol pipe without answering,

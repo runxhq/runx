@@ -74,15 +74,8 @@ pub fn validate_process_tool(
 
 fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, ValidationError> {
     reject_unknown(tool, field, WORKER_FIELDS)?;
-    let cpu_seconds = optional_u64(tool.get("cpu_seconds"), &format!("{field}.cpu_seconds"))?;
-    if let Some(cpu_seconds) = cpu_seconds {
-        let maximum = MAX_CPU_MILLISECONDS / 1_000;
-        if cpu_seconds == 0 || cpu_seconds > maximum {
-            return Err(validation_error(format!(
-                "{field}.cpu_seconds must be between 1 and {maximum}."
-            )));
-        }
-    }
+    let cpu_seconds =
+        validate_cpu_seconds(tool.get("cpu_seconds"), &format!("{field}.cpu_seconds"))?;
     let requires = optional_string_array(tool.get("requires"), &format!("{field}.requires"))?
         .unwrap_or_default()
         .into_iter()
@@ -105,6 +98,20 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
         )?,
         environment: validate_environment_requirements(tool.get("environment"))?,
     })
+}
+
+pub(super) fn validate_cpu_seconds(
+    value: Option<&JsonValue>,
+    field: &str,
+) -> Result<Option<u64>, ValidationError> {
+    let seconds = optional_u64(value, field)?;
+    let maximum = MAX_CPU_MILLISECONDS / 1_000;
+    if seconds.is_some_and(|seconds| !(1..=maximum).contains(&seconds)) {
+        return Err(validation_error(format!(
+            "{field} must be between 1 and {maximum}."
+        )));
+    }
+    Ok(seconds)
 }
 
 fn validate_process(tool: &JsonObject, field: &str) -> Result<ProcessTool, ValidationError> {

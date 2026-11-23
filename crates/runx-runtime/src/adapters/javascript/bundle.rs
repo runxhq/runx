@@ -17,20 +17,7 @@ pub(super) fn validated_module(
         &worker.module,
     );
     let modules = reachable_modules(&loaded.package, &entry_module)?;
-    let mut limits = InvocationLimits::default();
-    if let Some(cpu_seconds) = worker.cpu_seconds {
-        limits.cpu_milliseconds =
-            cpu_seconds
-                .checked_mul(1_000)
-                .ok_or_else(|| RuntimeError::JavaScriptWorker {
-                    message: "JavaScript CPU limit overflowed milliseconds".to_owned(),
-                })?;
-    }
-    let limits = limits
-        .validate()
-        .map_err(|error| RuntimeError::JavaScriptWorker {
-            message: format!("JavaScript invocation limits are invalid: {error}"),
-        })?;
+    let limits = invocation_limits(worker.cpu_seconds)?;
     Ok(PreparedJavaScriptInvocation {
         entry_module,
         export_name: worker
@@ -68,9 +55,26 @@ pub(super) fn validated_script(
             .unwrap_or_else(|| "default".to_owned()),
         modules,
         worker_path,
-        limits: InvocationLimits::default(),
+        limits: invocation_limits(script.cpu_seconds)?,
         max_calls: script.max_calls,
     })
+}
+
+fn invocation_limits(cpu_seconds: Option<u64>) -> Result<InvocationLimits, RuntimeError> {
+    let mut limits = InvocationLimits::default();
+    if let Some(cpu_seconds) = cpu_seconds {
+        limits.cpu_milliseconds =
+            cpu_seconds
+                .checked_mul(1_000)
+                .ok_or_else(|| RuntimeError::JavaScriptWorker {
+                    message: "JavaScript CPU limit overflowed milliseconds".to_owned(),
+                })?;
+    }
+    limits
+        .validate()
+        .map_err(|error| RuntimeError::JavaScriptWorker {
+            message: format!("JavaScript invocation limits are invalid: {error}"),
+        })
 }
 
 fn reachable_modules(

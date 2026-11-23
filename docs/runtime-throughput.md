@@ -341,7 +341,7 @@ changes.
 
 The hostile-module suite remains a separate release gate. It exercises the
 runtime-owned 4 MiB source/input/output ceilings, 64 MiB aggregate JavaScript
-heap, 4 MiB JavaScript stack, two-second default and 30-second maximum wall
+heap, 4 MiB JavaScript stack, two-second default and 30-second maximum CPU
 limit, 4,096-job limit, and each platform's process-tree lifecycle controls. Linux
 additionally permits 1 GiB of virtual
 address space so glibc's uncommitted per-thread arenas do not consume the real

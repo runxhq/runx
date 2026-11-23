@@ -48,7 +48,7 @@ pub enum StepKind {
     Script(ScriptStep),
 }
 
-/// A script step: `script: { module, export }`, called as `(ctx, inputs)`.
+/// A script step: `script: { module, export, cpu_seconds }`, called as `(ctx, inputs)`.
 /// It reaches only what its `calls` list, and replays from its run's record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +58,9 @@ pub struct ScriptStep {
     /// Named export; the module's default export when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<String>,
+    /// CPU time per worker exchange in seconds: 1 to 30, 2 when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_seconds: Option<u64>,
     /// What the script may call: the step's `calls`, its tools, operations
     /// and skills. Writing them grants nothing.
     #[serde(default, skip_serializing_if = "TurnAllowance::is_empty")]

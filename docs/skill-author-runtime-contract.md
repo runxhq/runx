@@ -65,6 +65,12 @@ short. It defaults to two seconds and may be declared from 1 through 30. A
 worker that spends no CPU and answers nothing for 60 seconds is discarded as
 unresponsive.
 
+A script step can declare the same option with
+`script: { module: batch.mjs, export: prepare, cpu_seconds: 10 }`.
+The limit applies each time the worker executes JavaScript, including on
+replay and when Runx delivers results from a call. Waiting for a model,
+connector, or approval does not consume the worker's CPU budget.
+
 ## Volume and artifact pages
 
 Volume changes transport, not execution authority. `runx skill --inputs` may
