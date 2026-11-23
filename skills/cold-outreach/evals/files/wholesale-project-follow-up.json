@@ -1,0 +1,44 @@
+{
+  "sender": {
+    "name": "Mae",
+    "from_address": "mae@example.com",
+    "reply_to": "mae@example.com"
+  },
+  "prospect": {
+    "email": "mara@example.org",
+    "name": "Mara",
+    "company": "Aster Studio"
+  },
+  "audience": "independent Shopify developers",
+  "purpose": "Find out if Mara has room for the North Pier Shopify job in January.",
+  "offer": "A paid Shopify wholesale job for my client North Pier Coffee in January. I have the project brief and budget and can make the introduction.",
+  "required_footer": "Mae",
+  "contact_policy": {
+    "recipient": "mara@example.org",
+    "status": "eligible",
+    "suppressed": false,
+    "policy_id": "fixture:outreach",
+    "evidence_ids": [
+      "fixture:eligible"
+    ]
+  },
+  "facts": [
+    "I handle email for my client North Pier Coffee. They currently take wholesale caf\u00e9 orders in a shared inbox.",
+    "North Pier asked me to find a Shopify developer for a paid January project. I can share the brief and budget with Mara.",
+    "North Pier wants caf\u00e9s to order by the case and on payment terms, using the same stock as its retail store.",
+    "Mara built the wholesale ordering side of Morrow Coffee's Shopify store around the same stock as retail.",
+    "Since the first email, the client has decided to keep the retail theme exactly as it is and ask for a quote only for the wholesale ordering work."
+  ],
+  "follows": {
+    "earlier": [
+      {
+        "subject": "Shopify wholesale project for North Pier Coffee",
+        "body": "Mara,\n\nI handle email for North Pier Coffee. They need a Shopify developer for a paid project in January.\n\nNorth Pier wants caf\u00e9s to order by the case and on payment terms, using the same stock as its retail store. You built the wholesale ordering side of Morrow Coffee's Shopify store around the same stock as retail.\n\nI have the project brief and budget and can make the introduction.\n\nAre you available in January?\n\nMae",
+        "sent_at": "2026-11-20T00:00:00Z"
+      }
+    ],
+    "since": [],
+    "number": 1,
+    "limit": 1
+  }
+}

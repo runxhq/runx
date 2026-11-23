@@ -42,7 +42,7 @@ shared_inputs:
     maxLength: 2000
   required_footer:
     type: string
-    description: Exact policy-required sender identity and opt-out wording, included unchanged in the draft.
+    description: Exact sender sign-off and any notice required by the sending policy, appended unchanged.
     minLength: 1
     maxLength: 3000
 methods:
@@ -129,29 +129,31 @@ methods:
           number: {type: integer, minimum: 1, maximum: 10}
           limit: {type: integer, minimum: 0, maximum: 10}
         optional: true
-    result_from: [hold, review]
+    result_from: [hold, hold-plan, hold-draft, hold-quality, review]
     examples:
     - sender:
-        name: Sam at Acme
-        from_address: sam@acme.example
-        reply_to: sam@acme.example
+        name: "Jo"
+        from_address: "jo@example.com"
+        reply_to: "jo@example.com"
       prospect:
-        email: priya@northwind.example
-        name: Priya
-        company: Northwind
-      audience: engineering leads at mid-size SaaS companies
-      purpose: Offer a short review of their release process.
-      offer: A free review of one release pipeline.
-      required_footer: Acme Inc, 1 Main St, Hobart. Reply to opt out.
+        email: "lee@example.org"
+        name: "Lee"
+        company: "Common Thread"
+      audience: "production leads"
+      purpose: "Respond to a production lead looking for a foil finisher for already printed cartons."
+      offer: "Foil-stamp the cartons this Thursday on Jo's press. Pull a proof on one of Lee's cartons before doing the full run."
+      required_footer: "Jo"
       contact_policy:
-        recipient: priya@northwind.example
-        status: eligible
+        recipient: "lee@example.org"
+        status: "eligible"
         suppressed: false
-        policy_id: acme-outreach-policy
-        evidence_ids:
-        - crm:northwind-opted-in
+        policy_id: "fixture:outreach"
+        evidence_ids: ["fixture:eligible"]
       facts:
-      - Northwind publishes release notes every two weeks.
+      - "Lee handles packaging for Common Thread and has publicly asked for a foil finisher for cartons that have already been printed and are still flat."
+      - "Jo runs a print shop with a foil press available on Thursday. Jo can foil-stamp cartons that are already printed and still flat."
+      - "Jo can pull a proof on one supplied carton for Lee to approve before running the rest."
+      - "If Lee already has a foil die, Jo can check whether it fits the press from its dimensions."
     steps:
     - id: admit-evidence
       skill: ../ghostwrite#admit
@@ -179,6 +181,8 @@ methods:
         follows: $input.follows
       outputs:
         writing_evidence: {type: object}
+        previous_subject: {type: [string, 'null']}
+        first_offer: {type: [string, 'null']}
         memory_recall:
           type: object
           additionalProperties: false
@@ -237,8 +241,48 @@ methods:
         levels: $steps.admit.memory_recall.levels
         focus: $steps.admit.memory_recall.focus
         standing_only: $steps.admit.memory_recall.standing_only
-    - id: draft
+    - id: plan
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
+      agent: cold-outreach-plan
+      calls: {script: false}
+      context:
+        inherit: false
+        entries: [$steps.memory.entries]
+      outputs:
+        angle:
+          type: object
+          additionalProperties: false
+          required: [decision, reason, reply, update]
+          properties:
+            decision: {enum: [ready, needs_more_evidence]}
+            reason: {type: string, minLength: 1, maxLength: 800}
+            reply:
+              type: string
+              maxLength: 400
+              description: A noun phrase naming the one answer or item the sender needs next. An empty string when the plan is held or the email needs no reply.
+            update:
+              type: string
+              maxLength: 800
+              description: The supported new information for a follow-up, or an empty string for first contact or a hold.
+      inputs:
+        sender: $steps.admit.contact_brief.sender
+        prospect: $steps.admit.contact_brief.prospect
+        purpose: $steps.admit.contact_brief.purpose
+        offer: $steps.admit.contact_brief.offer
+        follows: $steps.admit.contact_brief.follows
+        evidence_context: $steps.admit.writing_evidence
+    - id: hold-plan
+      when: {value: $steps.plan.angle.decision, equals: needs_more_evidence}
+      tool: {module: cold-outreach.mjs, export: finalizeReview}
+      inputs:
+        contact_brief: $steps.admit.contact_brief
+        content_draft_packet:
+          decision: needs_more_evidence
+          review_checklist: [$steps.plan.angle.reason]
+      outputs:
+        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
+    - id: draft
+      when: {value: $steps.plan.angle.decision, equals: ready}
       agent: cold-outreach-draft
       calls: {script: false}
       context:
@@ -259,7 +303,8 @@ methods:
                   type: string
                 body:
                   type: string
-                  description: The plain-text email, before the identity and opt-out footer, which the method supplies. Use only admitted facts; do not invent prior customers, results, or familiarity.
+                  pattern: '^[^\u2013\u2014]*$'
+                  description: The email in first person as the sender, speaking directly to the recipient. Use plain text and admitted facts. The method supplies the sign-off and footer.
                 claims:
                   type: array
                   items:
@@ -288,16 +333,77 @@ methods:
           - draft
           - context_binding
       inputs:
+        next_step: $steps.plan.angle.reply
+        update: $steps.plan.angle.update
         sender: $steps.admit.contact_brief.sender
         prospect: $steps.admit.contact_brief.prospect
-        purpose: $steps.admit.contact_brief.purpose
-        offer: $steps.admit.contact_brief.offer
+        offer: $steps.admit.first_offer
+        previous_subject: $steps.admit.previous_subject
         follows: $steps.admit.contact_brief.follows
         evidence_context: $steps.admit.writing_evidence
+    - id: hold-draft
+      when: {value: $steps.draft.content_draft.decision, equals: needs_more_evidence}
+      tool: {module: cold-outreach.mjs, export: finalizeReview}
+      inputs:
+        contact_brief: $steps.admit.contact_brief
+        content_draft_packet: $steps.draft.content_draft
+      outputs:
+        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
+    - id: quality
+      when: {value: $steps.draft.content_draft.decision, equals: ready}
+      agent: cold-outreach-review
+      calls: {script: false}
+      context:
+        inherit: false
+        entries: [$steps.memory.entries]
+      inputs:
+        subject: $steps.draft.content_draft.draft.title
+        body: $steps.draft.content_draft.draft.body
+        sender: $steps.admit.contact_brief.sender
+        prospect: $steps.admit.contact_brief.prospect
+        offer: $steps.admit.contact_brief.offer
+        next_step: $steps.plan.angle.reply
+        follows: $steps.admit.contact_brief.follows
+        evidence_context: $steps.admit.writing_evidence
+      outputs:
+        quality:
+          type: object
+          additionalProperties: false
+          required: [decision, reason, contact]
+          properties:
+            decision: {enum: [ready, hold]}
+            reason: {type: string, maxLength: 800}
+            contact:
+              type: array
+              maxItems: 16
+              description: Every phrase of the body that refers to earlier contact between the sender and the recipient, each quoted exactly as the body has it, with what the phrase says happened. Empty when the body refers to none.
+              items:
+                type: object
+                additionalProperties: false
+                required: [quote, says]
+                properties:
+                  quote: {type: string, minLength: 1, maxLength: 400}
+                  says:
+                    enum: [sender_wrote, recipient_replied, they_spoke, they_met]
+                    description: "What the phrase says happened: the sender wrote before, the recipient answered, the two spoke, or the two met."
+    - id: hold-quality
+      when: {value: $steps.quality.quality.decision, equals: hold}
+      tool: {module: cold-outreach.mjs, export: finalizeReview}
+      inputs:
+        contact_brief: $steps.admit.contact_brief
+        content_draft_packet:
+          decision: needs_more_evidence
+          review_checklist: [$steps.quality.quality.reason]
+      outputs:
+        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
     - id: assemble
-      when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
+      when: {value: $steps.quality.quality.decision, equals: ready}
       tool: {module: cold-outreach.mjs, export: assembleEmail}
-      inputs: {content_draft: $steps.draft.content_draft, required_footer: $steps.admit.contact_brief.required_footer}
+      inputs:
+        content_draft: $steps.draft.content_draft
+        required_footer: $steps.admit.contact_brief.required_footer
+        sender_name: $steps.admit.contact_brief.sender.name
+        previous_subject: $steps.admit.previous_subject
       outputs:
         content_draft: {type: object, additionalProperties: true}
     - id: verify
@@ -318,6 +424,7 @@ methods:
         contact_brief: $steps.admit.contact_brief
         content_draft_packet: $steps.verify.content_draft_packet
         draft_packet_digest: $steps.digest-draft.digest_result.digest
+        contact: $steps.quality.quality.contact
       outputs:
         outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
   batch:
@@ -406,46 +513,48 @@ methods:
               items: {type: string, minLength: 1, maxLength: 4000}
     result_from: [batch]
     examples:
-    - campaign: release-review-2026-11
+    - campaign: carton-finishing
       sender:
-        name: Sam at Acme
-        from_address: sam@acme.example
-        reply_to: sam@acme.example
-      audience: engineering leads at mid-size SaaS companies
-      purpose: Offer a short review of their release process.
-      offer: A free review of one release pipeline.
-      required_footer: Acme Inc, 1 Main St, Hobart. Reply to opt out.
+        name: Jo
+        from_address: jo@example.com
+        reply_to: jo@example.com
+      audience: "production leads"
+      purpose: "Respond to a production lead looking for a foil finisher for already printed cartons."
+      offer: "Foil-stamp the cartons this Thursday on Jo's press. Pull a proof on one of Lee's cartons before doing the full run."
+      required_footer: "Jo"
       criteria:
-      - id: industry
-        description: Sells B2B software.
+      - id: packaging
+        description: Manages production or packaging.
         required: true
-      requested_fields: [person.name, company.industry]
-      as_of: '2026-11-01T00:00:00Z'
+      requested_fields: [person.name, person.title]
+      as_of: '2026-11-23T00:00:00Z'
       leads:
-      - id: priya
-        subject: {id: 'person:priya', kind: person}
+      - id: common-thread
+        subject: {id: 'person:lee', kind: person}
         sources:
-        - source_id: crm:priya
+        - source_id: fixture:common-thread
           source_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-          subject_id: person:priya
-          observed_at: '2026-10-30T00:00:00Z'
+          subject_id: person:lee
+          observed_at: '2026-11-21T00:00:00Z'
           match_confidence: high
           facts:
-          - {field: person.name, value: Priya}
-          - {field: company.industry, value: B2B software}
+          - {field: person.name, value: Lee}
+          - {field: person.title, value: Packaging Production Lead}
         prospect:
-          email: priya@northwind.example
-          name: Priya
-          company: Northwind
+          email: lee@example.org
+          name: Lee
+          company: Common Thread
         contact_policy:
-          recipient: priya@northwind.example
+          recipient: lee@example.org
           status: eligible
           suppressed: false
-          policy_id: acme-outreach-policy
-          evidence_ids:
-          - crm:northwind-opted-in
+          policy_id: fixture:outreach
+          evidence_ids: [fixture:eligible]
         facts:
-        - Northwind publishes release notes every two weeks.
+        - "Lee handles packaging for Common Thread and has publicly asked for a foil finisher for cartons that have already been printed and are still flat."
+        - "Jo runs a print shop with a foil press available on Thursday. Jo can foil-stamp cartons that are already printed and still flat."
+        - "Jo can pull a proof on one supplied carton for Lee to approve before running the rest."
+        - "If Lee already has a foil die, Jo can check whether it fits the press from its dimensions."
     steps:
     - id: batch
       script: {module: batch.mjs}

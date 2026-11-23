@@ -24,26 +24,79 @@ export function sequenceBlockers(follows) {
   return [...new Set(blockers)];
 }
 
-/** The fewest words a sentence has to carry something a reader would notice repeated. */
+/** The fewest words in a row a reader would notice said twice. */
 const SUBSTANTIVE_WORDS = 8;
 
-/** A body's sentences, the footer left out, each with its words as compared. */
-function sentences(body, footer) {
-  return body
-    .replace(footer, "")
-    .split(/(?<=[.!?])\s+|\n+/u)
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence.split(/\s+/u).length >= SUBSTANTIVE_WORDS)
-    .map((sentence) => ({ sentence, compared: sentence.toLowerCase().replace(/\s+/gu, " ") }));
+/** A text's words as compared: lower case, with no punctuation around them. */
+function wordsOf(text) {
+  return text
+    .toLowerCase()
+    .split(/\s+/u)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((word) => word.length > 0);
 }
 
 /**
- * The first sentence of `body` an earlier email of the sequence already
- * said, word for word: a follow-up says something the sequence hasn't.
+ * The longest run of words `body` shares with an earlier email of the
+ * sequence, when it's long enough for a reader to notice: a follow-up says
+ * something the sequence hasn't. A sentence reworded around the same clause
+ * still repeats the clause, so runs of words are compared, never whole
+ * sentences. The footer is the sender's own, and never a repeat.
  */
 export function repeated(body, earlier, footer) {
-  const said = earlier.map((email) => email.body.toLowerCase().replace(/\s+/gu, " "));
-  return sentences(body, footer).find(({ compared }) => said.some((text) => text.includes(compared)))?.sentence ?? null;
+  const said = earlier.map((email) => ` ${wordsOf(email.body.replace(footer, "")).join(" ")} `);
+  const words = wordsOf(body.replace(footer, ""));
+  let longest = [];
+  for (let from = 0; from + SUBSTANTIVE_WORDS <= words.length; from += 1) {
+    let to = from + SUBSTANTIVE_WORDS;
+    if (!said.some((text) => text.includes(` ${words.slice(from, to).join(" ")} `))) continue;
+    while (to < words.length && said.some((text) => text.includes(` ${words.slice(from, to + 1).join(" ")} `))) to += 1;
+    if (to - from > longest.length) longest = words.slice(from, to);
+    from = to - SUBSTANTIVE_WORDS;
+  }
+  return longest.length > 0 ? longest.join(" ") : null;
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** A day as an email says it, 20 November 2026, in UTC: a worker has no locale. */
+function day(at) {
+  const date = new Date(at);
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+}
+
+/**
+ * What has passed between the sender and the recipient, said plainly, from
+ * the sequence itself: what was sent and when, and that nothing came back.
+ * A follow-up is only prepared while the recipient hasn't answered, since a
+ * reply ends the sequence, so its writer is told so in words.
+ */
+export function history(follows, prospect) {
+  const them = prospect.name ?? "the recipient";
+  const sent = follows.earlier.map((email) => day(email.sent_at));
+  const away = follows.since.some((event) => event.kind === "auto_reply");
+  return [
+    `You have sent ${them} ${sent.length === 1 ? "one email" : `${sent.length} emails`}, on ${sent.join(" and ")}.`,
+    `${prospect.name ? `${them} has` : "They have"} not replied${away ? ": an automatic reply came back, which is no answer" : ""}.`,
+    "You have not spoken or met, and nothing else has passed between you.",
+  ].join(" ");
+}
+
+/**
+ * The first phrase of `body` that says the recipient answered, or that the
+ * two spoke or met, among the phrases its reviewer quoted from it. A cold
+ * follow-up goes to someone who hasn't answered, so the sequence supports
+ * neither. A phrase the body doesn't hold is the reviewer's own, and counts
+ * for nothing.
+ */
+export function inventedContact(body, contact = []) {
+  const written = ` ${wordsOf(body).join(" ")} `;
+  return (
+    contact.find(({ quote, says }) => {
+      const quoted = wordsOf(quote ?? "").join(" ");
+      return says !== "sender_wrote" && quoted.length > 0 && written.includes(` ${quoted} `);
+    })?.quote ?? null
+  );
 }
 
 export function admitContact({
@@ -62,12 +115,14 @@ export function admitContact({
   if (!contact_policy.policy_id.trim() || contact_policy.evidence_ids.length === 0) {
     blockers.push("contact eligibility has no policy evidence");
   }
-  if (!required_footer.trim()) blockers.push("required identity/opt-out footer is empty");
+  if (!required_footer.trim()) blockers.push("the sender sign-off is empty");
   blockers.push(...sequenceBlockers(follows));
   blockers.push(...evidence_context.blockers);
   const eligible = blockers.length === 0 && evidence_context.decision === "ready";
   return {
     writing_evidence: writingEvidence(evidence_context),
+    previous_subject: follows?.earlier[0]?.subject ?? null,
+    first_offer: follows ? null : offer,
     // Recall standing rules, and what memory holds about the recipient
     // unless the caller admits its own evidence of them, only for a draft,
     // at the levels the caller names.
@@ -84,7 +139,7 @@ export function admitContact({
       policy_id: contact_policy.policy_id,
       policy_evidence_ids: contact_policy.evidence_ids,
       blockers,
-      follows: follows ?? null,
+      follows: follows ? { ...follows, history: history(follows, prospect) } : null,
     },
   };
 }
@@ -108,15 +163,25 @@ function writingEvidence(evidence) {
 }
 
 /** Finish the supported draft before its evidence is verified and its bytes digested. */
-export function assembleEmail({ content_draft: candidate, required_footer }) {
+export function assembleEmail({ content_draft: candidate, required_footer, sender_name, previous_subject }) {
   const body = candidate.draft?.body;
-  if (candidate.decision !== "ready" || typeof body !== "string" || !body.trim() || body.trimEnd().endsWith(required_footer)) {
+  if (candidate.decision !== "ready" || typeof body !== "string" || !body.trim()) {
     return { content_draft: candidate };
   }
-  return { content_draft: { ...candidate, draft: { ...candidate.draft, body: `${body.trimEnd()}\n\n${required_footer}` } } };
+  const draft = { ...candidate.draft, title: previous_subject ?? candidate.draft.title };
+  if (body.trimEnd().endsWith(required_footer)) return { content_draft: { ...candidate, draft } };
+  const text = body.trimEnd();
+  const lastParagraph = text.match(/(?:\r?\n[ \t]*){2}([^\r\n]*(?:\r?\n[^\r\n]*)?)$/u);
+  const signOff = lastParagraph?.[1].split(/\r?\n/u).map((line) => line.trim()) ?? [];
+  const repeatsSender = signOff.at(-1) === sender_name && (
+    signOff.length === 1 || /^(?:best|thanks|thank you|cheers|regards|kind regards)[,.]?$/iu.test(signOff[0])
+  );
+  const message = repeatsSender ? text.slice(0, lastParagraph.index) : text;
+  draft.body = `${message}\n\n${required_footer}`;
+  return { content_draft: { ...candidate, draft } };
 }
 
-export function finalizeReview({ contact_brief: brief, content_draft_packet: draft, draft_packet_digest }) {
+export function finalizeReview({ contact_brief: brief, content_draft_packet: draft, draft_packet_digest, contact }) {
   const blockers = [...brief.blockers];
   if (brief.decision === "eligible_for_draft") {
     if (draft?.decision !== "ready" || draft?.validation?.status !== "pass") {
@@ -134,6 +199,8 @@ export function finalizeReview({ contact_brief: brief, content_draft_packet: dra
     } else if (brief.follows) {
       const again = repeated(draft.draft.body, brief.follows.earlier, brief.required_footer);
       if (again) blockers.push(`a follow-up says what the sequence hasn't, and this repeats: "${again}"`);
+      const invented = inventedContact(draft.draft.body, contact ?? []);
+      if (invented) blockers.push(`a follow-up goes to someone who hasn't answered, and this says otherwise: "${invented}"`);
     }
   }
   const ready = blockers.length === 0;

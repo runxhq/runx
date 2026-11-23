@@ -156,7 +156,8 @@ When `replying_to` is given, it's the message you answer, admitted as
 what's true and never of what the sender agreed. A claim that reports what
 they said, such as "You quoted A$900", sets `said_by: them`, cites only
 `their_message.digest`, and says in the draft that it's theirs. Every other
-claim is made for the sender and cites the sender's evidence alone: never
+claim can use `said_by: sender` or omit `said_by`. It cites the sender's
+evidence alone. Never
 agree to, confirm or promise anything only their message says, whether a
 price, a discount, a date or a term.
 List only material claims the reply itself makes. Use the recipient's

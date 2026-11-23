@@ -5,7 +5,7 @@ inputs:
   audience: engineering maintainers
   purpose: Offer a relevant release-automation review using the supplied fictional fixture facts.
   offer: A source-bound build notification workflow.
-  required_footer: Example Ops - reply to opt out.
+  required_footer: Example Ops
   contact_policy: {recipient: morgan@example.org, status: eligible, suppressed: false, policy_id: fixture:demo, evidence_ids: [fixture:explicit-demo-consent]}
   facts: [The fictional prospect is evaluating release automation., The fictional product supports source-bound build notifications.]
 expect:

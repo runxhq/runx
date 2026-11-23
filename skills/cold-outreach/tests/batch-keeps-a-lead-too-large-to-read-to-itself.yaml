@@ -8,7 +8,7 @@ inputs:
   audience: engineering maintainers
   purpose: Offer a relevant release-automation review using the supplied fictional fixture facts.
   offer: A source-bound build notification workflow.
-  required_footer: Example Ops - reply to opt out.
+  required_footer: Example Ops
   criteria:
   - {id: industry, description: Works for a B2B software company., required: true}
   requested_fields: [person.name, company.industry]
@@ -1247,6 +1247,12 @@ host:
       assessment_draft:
         assessments:
         - {criterion_id: industry, status: met, rationale: The admitted company industry is B2B software., fact_fields: [company.industry]}
+    plan:
+      angle:
+        decision: ready
+        reason: The sender can show build notifications to an operator evaluating release automation.
+        reply: ""
+        update: ""
     draft:
       content_draft:
         decision: ready
@@ -1255,12 +1261,14 @@ host:
           body: 'Morgan, you are evaluating release automation. Our workflow sends build notifications bound to their source. Would a short walkthrough help?
 
 
-            Example Ops - reply to opt out.'
+            Example Ops'
           claims:
           - claim: The prospect is evaluating release automation, and the product supports source-bound build notifications.
             source_digests: ['sha256:b181b461c20de4db9d9d93be512dfe728eae6ce10521808bc880f2a6a51a8fba']
         review_checklist: [Confirm current contact eligibility before any send.]
         context_binding: {applied: []}
+    quality:
+      quality: {decision: ready, reason: "", contact: []}
 expect:
   status: sealed
   steps: [batch]

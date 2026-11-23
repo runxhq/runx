@@ -2,13 +2,12 @@ name: cold-outreach-composes-in-workflow
 package: fixtures/composed
 host:
   answers:
-    draft:
-      content_draft:
+    plan:
+      angle:
         decision: needs_more_evidence
-        draft: {title: "", body: "", claims: []}
-        context_binding: {applied: []}
-        review_checklist:
-          - The brand voice is scoped to platform engineers on Reddit; applicability to an email for documentation maintainers has not been established.
+        reason: The brand voice is scoped to platform engineers on Reddit; applicability to an email for documentation maintainers has not been established.
+        reply: ""
+        update: ""
 expect:
   status: sealed
   steps: [cold-outreach, digest]

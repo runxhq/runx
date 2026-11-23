@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { admitContact, finalizeReview, sequenceBlockers } from "./cold-outreach.mjs";
+import { admitContact, assembleEmail, finalizeReview, sequenceBlockers } from "./cold-outreach.mjs";
 
 function inputs() {
   return {
     sender: { name: "Example team", from_address: "hello@example.com", reply_to: "hello@example.com" },
     prospect: { email: "operator@example.org", company: "Example" },
     purpose: "Offer a useful documentation review", offer: "A bounded review of public docs",
-    required_footer: "Example team. Reply to opt out.",
+    required_footer: "Example team",
     contact_policy: { recipient: "operator@example.org", status: "eligible", suppressed: false, policy_id: "policy:outreach", evidence_ids: ["decision:recipient-1"] },
     evidence_context: { decision: "ready", blockers: [] },
   };
@@ -56,7 +56,7 @@ test("withheld evidence or writing context holds an otherwise eligible contact w
 
 test("requires a supported draft and the exact footer before review readiness", () => {
   const { contact_brief } = admitContact(inputs());
-  const valid = { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body: "Useful offer.\nExample team. Reply to opt out." } };
+  const valid = { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body: "Useful offer.\nExample team" } };
   const draft_packet_digest = `sha256:${"a".repeat(64)}`;
   const review = (content_draft_packet) => finalizeReview({ contact_brief, content_draft_packet, draft_packet_digest }).outreach_review;
   assert.equal(review(valid).decision, "ready_for_review");
@@ -103,7 +103,7 @@ test("a withheld draft stays held when its recorded reasons exceed the review pa
 });
 
 test("a follow-up holds past the limit or after a reply, opt-out, complaint or bounce, and never repeats", () => {
-  const earlier = [{ subject: "A useful review", body: "Useful offer.\nExample team. Reply to opt out.", sent_at: "2026-11-17T00:00:00Z" }];
+  const earlier = [{ subject: "A useful review", body: "Useful offer.\nExample team", sent_at: "2026-11-17T00:00:00Z" }];
   const follows = (since, number = 1, limit = 2) => ({ earlier, since, number, limit });
   const at = (kind) => ({ kind, received_at: "2026-11-18T00:00:00Z" });
   assert.deepEqual(sequenceBlockers(follows([at("auto_reply")])), [], "an away message is no answer");
@@ -111,14 +111,36 @@ test("a follow-up holds past the limit or after a reply, opt-out, complaint or b
   assert.deepEqual(sequenceBlockers(follows([at("reply")])), ["a reply ends the cold sequence"]);
   assert.deepEqual(sequenceBlockers(follows([at("unsubscribed"), at("bounce")])), ["an opt-out stops the sequence", "an invalid address stops the sequence"]);
   const value = { ...inputs(), follows: follows([]) };
-  const { contact_brief } = admitContact(value);
+  const { contact_brief, previous_subject } = admitContact(value);
   assert.equal(contact_brief.decision, "eligible_for_draft");
+  const { content_draft } = assembleEmail({
+    content_draft: {
+      decision: "ready",
+      draft: { title: "A differently worded title", body: "The review can now cover two repositories.\n\nExample team" },
+    },
+    required_footer: value.required_footer,
+    sender_name: value.sender.name,
+    previous_subject,
+  });
+  assert.equal(content_draft.draft.title, earlier[0].subject);
   // A sentence the sequence already said, word for word, withholds it; a
   // greeting or the footer doesn't.
   const said = "We will review one release pipeline for free and show you where the risk hides.";
-  const first = { subject: "A useful review", body: `Hi Ana,\n\n${said}\n\nExample team. Reply to opt out.`, sent_at: "2026-11-17T00:00:00Z" };
+  const first = { subject: "A useful review", body: `Hi Ana,\n\n${said}\n\nExample team`, sent_at: "2026-11-17T00:00:00Z" };
   const brief = admitContact({ ...inputs(), follows: { earlier: [first], since: [], number: 1, limit: 2 } }).contact_brief;
   const review = (body) => finalizeReview({ contact_brief: brief, content_draft_packet: { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body } }, draft_packet_digest: `sha256:${"a".repeat(64)}` }).outreach_review;
-  assert.deepEqual(review(`Hi Ana,\n\nOne more thing.  ${said}\n\nExample team. Reply to opt out.`).blockers, [`a follow-up says what the sequence hasn't, and this repeats: "${said}"`]);
-  assert.equal(review("Hi Ana,\n\nTeams that ship weekly usually find their rollback steps were never rehearsed.\n\nExample team. Reply to opt out.").decision, "ready_for_review");
+  const run = "we will review one release pipeline for free and show you where the risk hides";
+  assert.deepEqual(review(`Hi Ana,\n\nOne more thing.  ${said}\n\nExample team`).blockers, [`a follow-up says what the sequence hasn't, and this repeats: "${run}"`]);
+  // The same clause inside a reworded sentence is still said twice.
+  assert.deepEqual(review("Hi Ana,\n\nAs I said, we will review one release pipeline for free, and that still stands.\n\nExample team").blockers, [`a follow-up says what the sequence hasn't, and this repeats: "we will review one release pipeline for free and"`]);
+  assert.equal(review("Hi Ana,\n\nTeams that ship weekly usually find their rollback steps were never rehearsed.\n\nExample team").decision, "ready_for_review");
+  // A follow-up goes to someone who hasn't answered: a phrase its reviewer
+  // quoted from it that says they did, or that the two spoke, withholds it.
+  // A phrase the body doesn't hold, and one about the sender's own email,
+  // count for nothing.
+  const fresh = "Hi Ana,\n\nSince we last spoke, the team has added a rollback rehearsal to the review.\n\nExample team";
+  const quoted = (contact) => finalizeReview({ contact_brief: brief, content_draft_packet: { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body: fresh } }, draft_packet_digest: `sha256:${"a".repeat(64)}`, contact }).outreach_review;
+  assert.deepEqual(quoted([{ quote: "Since we last spoke", says: "they_spoke" }]).blockers, [`a follow-up goes to someone who hasn't answered, and this says otherwise: "Since we last spoke"`]);
+  assert.equal(quoted([{ quote: "thanks for your reply", says: "recipient_replied" }, { quote: "the team has added", says: "sender_wrote" }]).decision, "ready_for_review");
+  assert.equal(brief.follows.history, "You have sent the recipient one email, on 17 November 2026. They have not replied. You have not spoken or met, and nothing else has passed between you.");
 });

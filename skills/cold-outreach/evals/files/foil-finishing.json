@@ -1,0 +1,29 @@
+{
+  "sender": {
+    "name": "Jo",
+    "from_address": "jo@example.com",
+    "reply_to": "jo@example.com"
+  },
+  "prospect": {
+    "email": "lee@example.org",
+    "name": "Lee",
+    "company": "Common Thread"
+  },
+  "audience": "production leads",
+  "purpose": "Respond to a production lead looking for a foil finisher for already printed cartons.",
+  "offer": "Foil-stamp the cartons this Thursday on Jo's press. Pull a proof on one of Lee's cartons before doing the full run.",
+  "required_footer": "Jo",
+  "contact_policy": {
+    "recipient": "lee@example.org",
+    "status": "eligible",
+    "suppressed": false,
+    "policy_id": "fixture:outreach",
+    "evidence_ids": ["fixture:eligible"]
+  },
+  "facts": [
+    "Lee handles packaging for Common Thread and has publicly asked for a foil finisher for cartons that have already been printed and are still flat.",
+    "Jo runs a print shop with a foil press available on Thursday. Jo can foil-stamp cartons that are already printed and still flat.",
+    "Jo can pull a proof on one supplied carton for Lee to approve before running the rest.",
+    "If Lee already has a foil die, Jo can check whether it fits the press from its dimensions."
+  ]
+}

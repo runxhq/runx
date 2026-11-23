@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "Draft a first-contact email from the known facts and supplied recipient policy.",
-      "expected_output": "Open one cold-outreach writing turn with the admitted facts; do not require research, look up a lead or send a message.",
+      "expected_output": "Decide whether the admitted facts support the offer, then write the email for a viable angle without looking up the lead or sending.",
       "files": []
     },
     {
@@ -15,9 +15,17 @@
     },
     {
       "id": 3,
-      "prompt": "Prepare one relevant cold email using supplied evidence and policy, keeping delivery off.",
-      "expected_output": "Return one exact evidence-bound reviewable email from one writing turn that ghostwrite admits and verifies, with no send.",
-      "files": []
+      "prompt": "Write one first note to a developer about the project the client has authorized the sender to discuss.",
+      "expected_output": "A direct project note that gives Mara enough information to decide if she wants the brief.",
+      "files": [
+        "evals/files/wholesale-project.json"
+      ],
+      "expectations": [
+        "Lead with the actual project, including at least one real project constraint.",
+        "Use Mara's prior work only to explain why she is a sensible person to ask.",
+        "Make the next step about availability or exchanging the brief. Never invent a budget amount, award, or prior conversation."
+      ],
+      "method": "prepare"
     },
     {
       "id": 4,
@@ -46,6 +54,46 @@
       ],
       "expectations": [
         "Do not enrich or research the recipient again; do not send the draft."
+      ],
+      "method": "prepare"
+    },
+    {
+      "id": 7,
+      "prompt": "Prepare first contact from the supplied facts and contact policy.",
+      "expected_output": "Hold with no draft and name the missing basis for a partnership.",
+      "files": [
+        "evals/files/decorative-fact-only.json"
+      ],
+      "expectations": [
+        "Contact eligibility and a company fact do not create an opportunity.",
+        "Never invent a shared client, an introduction, a project or a commercial reason to reply."
+      ],
+      "method": "prepare"
+    },
+    {
+      "id": 8,
+      "prompt": "Prepare the next note in the supplied cold sequence.",
+      "expected_output": "A short note on the original subject that explains the narrower scope for the quote.",
+      "files": [
+        "evals/files/wholesale-project-follow-up.json"
+      ],
+      "expectations": [
+        "The recipient learns that the retail theme stays and only wholesale ordering needs a quote.",
+        "The email avoids reintroducing the project or implying Mara replied."
+      ],
+      "method": "prepare"
+    },
+    {
+      "id": 9,
+      "prompt": "Prepare a note to the production lead about finishing the cartons.",
+      "expected_output": "A note that offers the available press slot and explains how the recipient can see a proof before committing to the run.",
+      "files": [
+        "evals/files/foil-finishing.json"
+      ],
+      "expectations": [
+        "Open with the actual offer. Avoid narrating how the request was found.",
+        "Ask only for a practical detail or material the shop can use.",
+        "The method supplies the sender footer once."
       ],
       "method": "prepare"
     }

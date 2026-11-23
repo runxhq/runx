@@ -24,6 +24,10 @@ fn response(request: &Value) -> TestResult<Value> {
             "rationale": "The admitted company industry is B2B software.",
             "fact_fields": ["company.industry"]
         })).collect::<Vec<_>>()}})
+    } else if context["task"] == "cold-outreach-plan" {
+        json!({"angle": {"decision": "ready", "reason": "The sender can show its workflow to a fictional B2B software team.", "reply": "", "update": ""}})
+    } else if context["task"] == "cold-outreach-review" {
+        json!({"quality": {"decision": "ready", "reason": "", "contact": []}})
     } else {
         if context["task"] != "cold-outreach-draft" {
             return Err("the selected writing task did not reach the model".into());
@@ -490,7 +494,9 @@ fn prove(reuse: bool, local: bool) -> TestResult {
         "first prepare: {pending}"
     );
     if !local {
-        assert_eq!(initial_counts, (3, 3));
+        // One qualification a lead, and three writing turns a lead: its
+        // plan, its draft and its review.
+        assert_eq!(initial_counts, (3, 9));
     }
     assert_eq!(
         pending["requests"].as_array().map(Vec::len),

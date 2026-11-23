@@ -272,8 +272,8 @@ methods:
                             type: string
                         said_by:
                           type: string
-                          enum: [them]
-                          description: Set when the claim reports what the message it answers says, citing that message's digest alone.
+                          enum: [sender, them]
+                          description: Sender claims cite approved sender evidence. Claims reporting what the recipient wrote use them and cite only that message.
                       required:
                         - claim
                         - source_digests
