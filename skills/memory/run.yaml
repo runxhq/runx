@@ -360,8 +360,8 @@ methods:
     description: "Describe the workspace's markdown documents in memory, so a turn knows what each covers and where it is: one entry a file under docs/<path>, from its title, headings and frontmatter, with its content left in the file; a pointer under a person or a company whose own page a file is; and the map, one entry that says what memory holds and where. Only what changed is written, and a file that's gone ends its entry."
     inputs:
       path: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The folder to describe, from the workspace root. Left out, the whole workspace." }
-      after: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The file an earlier run finished last, as it returned it, so a large workspace is described over several runs. Left out, from the start." }
-      most: { type: integer, minimum: 1, maximum: 5000, optional: true, description: "The most files this run looks at, 1,000 when none is given. It writes at most 200 document entries, and the map, whatever this says. A caller whose run was stopped for its processor time takes fewer." }
+      after: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The file an earlier run finished last, as it returned it, so a large workspace is described over several runs. Left out, from the start. Null, as a run returns it when the next starts at the first file, is the same as left out." }
+      most: { type: integer, minimum: 1, maximum: 1000, optional: true, description: "The most files this run looks at, and the most document entries it writes beside the map: up to 1,000, and 1,000 when none is given. A caller whose run was stopped for its processor time takes fewer." }
       only_whole: { type: boolean, optional: true, description: "Describe only a workspace one run covers. A larger one is left as it is, for the runs that go on from where each stopped." }
     examples:
       - {}
@@ -382,7 +382,7 @@ methods:
           disabled: { type: integer, description: "Entries the person disabled, left so." }
           looked_at: { type: integer, description: "The files this run looked at." }
           left: { type: integer, description: "Entries this run left for the next, past the most one run writes." }
-          after: { type: [string, "null"], description: "The last file this run finished, for the next run to start after, when this one didn't reach the end; null when it did." }
+          after: { type: [string, "null"], description: "The last file this run finished, for the next run to start after: null when this one reached the end, or when the next starts again at the first file." }
           complete: { type: boolean, description: "This run reached the last file." }
           described_by_name: { type: integer, description: "Files described by their names alone, their folder past what one search reads." }
           folders_past_a_listing: { type: integer, description: "Folders that hold more files than one listing reads, the rest of each not described." }

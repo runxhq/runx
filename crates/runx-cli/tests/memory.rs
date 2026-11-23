@@ -1005,6 +1005,94 @@ fn a_write_the_store_lost_is_written_again_under_its_key() -> TestResult {
     Ok(())
 }
 
+/// A folder's writes go to the store as one append. An entry the person
+/// disabled carries no subject the folder's search finds, so a batch naming
+/// its key is refused by its version, and the folder's entries are then
+/// written one at a time: the disabled one stays so, the rest are written.
+#[test]
+fn describe_writes_a_folder_at_once_and_a_disabled_entry_stays_disabled() -> TestResult {
+    let memory = Memory::new("runx-memory-describe-batch")?;
+    fs::create_dir_all(memory.root.join("notes"))?;
+    let note = |name: &str, says: &str| {
+        fs::write(
+            memory.root.join(format!("notes/{name}.md")),
+            format!("# Note {name}\n\n{says}\n"),
+        )
+    };
+    for name in ["a", "b", "c"] {
+        note(name, &format!("What {name} says."))?;
+    }
+    let first = memory.completed("describe", json!({}))?;
+    // Every document, the package's own beside the three notes, and the map.
+    assert_eq!(
+        first["written"].as_u64(),
+        first["documents"].as_u64().map(|documents| documents + 1),
+        "{first}"
+    );
+    let found = memory.completed("search", json!({"query": "notes/b.md"}))?;
+    let b = entries(&found["entries"])?[0]["data"]["handle"].clone();
+    memory.approved(
+        "disable",
+        "memory.disable",
+        json!({"handle": b, "reason": "Not this one."}),
+    )?;
+    for name in ["a", "b", "c"] {
+        note(name, &format!("What {name} says now."))?;
+    }
+    let again = memory.completed("describe", json!({}))?;
+    assert_eq!(
+        (&again["written"], &again["disabled"]),
+        (&json!(2), &json!(1)),
+        "{again}"
+    );
+    let shown = memory.completed(
+        "index",
+        json!({"levels": [{"level": "workspace"}], "focus": "notes"}),
+    )?;
+    let shown = lines(&entries(&shown["entries"])?).join("\n");
+    assert!(shown.contains("What a says now."), "{shown}");
+    assert!(!shown.contains("What b says"), "{shown}");
+    Ok(())
+}
+
+/// A file that's gone is ended once its folder's last file is finished. A
+/// run whose writes are spent before then isn't complete: it hands the
+/// folder to the next run, which ends the entry, never passing the folder
+/// with an entry for a file that's gone.
+#[test]
+fn a_gone_file_past_a_runs_writes_is_ended_by_the_next() -> TestResult {
+    let memory = Memory::new("runx-memory-describe-gone")?;
+    fs::create_dir_all(memory.root.join("notes"))?;
+    let note = |name: &str, says: &str| {
+        fs::write(
+            memory.root.join(format!("notes/{name}.md")),
+            format!("# Note {name}\n\n{says}\n"),
+        )
+    };
+    for name in ["a", "b", "c"] {
+        note(name, "As it was.")?;
+    }
+    memory.completed("describe", json!({}))?;
+    fs::remove_file(memory.root.join("notes/b.md"))?;
+    note("a", "Changed.")?;
+    note("c", "Changed.")?;
+    // Two writes spend the run before b's entry can end: a, c and the map,
+    // which says not every document is described yet.
+    let first = memory.completed("describe", json!({"most": 2}))?;
+    assert_eq!(
+        (&first["written"], &first["ended"], &first["complete"]),
+        (&json!(3), &json!(0), &json!(false)),
+        "{first}"
+    );
+    assert_eq!(first["after"], "notes/a.md", "{first}");
+    let next = memory.completed("describe", json!({"most": 2, "after": first["after"]}))?;
+    assert_eq!(next["ended"], 1, "{next}");
+    // A cursor of null, as a run returns when the next starts at the first
+    // file, is taken back as it was given.
+    memory.completed("describe", json!({"most": 2, "after": null}))?;
+    Ok(())
+}
+
 #[test]
 fn describe_a_few_files_at_a_time_ends_where_one_run_ends() -> TestResult {
     let vault = |memory: &Memory| -> TestResult {

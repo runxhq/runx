@@ -52,18 +52,23 @@ const INSTRUCTION_FILES = new Set(["AGENTS.md", "CLAUDE.md"]);
 /// the result and the map say how many.
 const DESCRIBE_FILE_SEARCHES = 2000;
 /// The most files one describe looks at when its caller names no number,
-/// and the most document entries it writes, beside the map. Writing is what
-/// a run's time goes on: each entry is synced to the disk in full before
-/// it's answered, about 25 ms, where looking at a file that hasn't changed
-/// costs a fraction of one. A script has a fixed allowance of processor time between its calls
+/// and the most document entries it writes, beside the map: a workspace one
+/// run looks at whole is described whole. A folder's entries go to the store
+/// in appends of up to `MAX_BATCH_EVENTS`, each synced once for all of them
+/// (store.md), so a run of 1,000 writes takes about two seconds where an
+/// append an entry took 25 ms each. A script has a fixed allowance of processor time between its calls
 /// (run-yaml.md, two seconds), and runx stops one that passes it; one pass
 /// over 5,000 unchanged documents, 1,000 in one folder, spent 0.87 s of it
 /// in all (measured 23 November). A stop can't harm what's kept, since each
-/// entry is one append, whole or not made, checked against the entry's own
-/// version: it ends the run early, the run says which file it finished, and
-/// its caller takes a smaller piece.
+/// append is whole or not made, checked against each entry's own version:
+/// it ends the run early, the run says which file it finished, and its
+/// caller takes a smaller piece.
 const DESCRIBE_FILES = 1000;
-const DESCRIBE_WRITES = 200;
+const DESCRIBE_WRITES = 1000;
+/// The most events one append takes (store.md), and the most bytes of
+/// their JSON one append sends, well inside what the worker hashes.
+const MAX_BATCH_EVENTS = 200;
+const MAX_BATCH_BYTES = 1024 * 1024;
 /// The most documents an index shows for matching its focus.
 const FOCUS_DOCUMENTS = 5;
 /// The most documents a search puts first for the lines that match its
@@ -1237,7 +1242,10 @@ async function allKept(ctx, stream, subject) {
 /// whose own page a file is; and one entry, the map, that says what memory
 /// holds and where. An entry is written only when what it says changed, a
 /// file that's gone ends its entry, and one the person disabled stays so.
-export async function describe(ctx, { path = ".", after, most = DESCRIBE_FILES, only_whole = false, workspace_id }) {
+export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_FILES, only_whole = false, workspace_id }) {
+  // `after` as a run returned it: a file, or null when there was no file
+  // before, which admission reads as left out.
+  const after = given ?? undefined;
   const stream = streamOf("observed", { level: "workspace", workspace_id });
   const date = today(ctx);
   // The folders memory already holds documents of, and how many documents
@@ -1284,7 +1292,14 @@ export async function describe(ctx, { path = ".", after, most = DESCRIBE_FILES, 
   if (only_whole && files.length > most) return left_whole(files.length);
 
   const counts = { written: 0, ended: 0, unchanged: 0, disabled: 0, left: 0 };
-  const full = () => counts.written + counts.ended >= Math.min(DESCRIBE_WRITES, most);
+  // The entries a folder writes, sent together when it's done.
+  let pending = [];
+  const full = () => counts.written + counts.ended + pending.length >= Math.min(DESCRIBE_WRITES, most);
+  // One entry, its key read first, so one the person disabled stays so. It
+  // counts once the store says it landed. A key another writer moved since
+  // is read again: one that already says this is unchanged, and one that
+  // says otherwise may hold a fresher reading of the file, so the run fails
+  // rather than write an older one over it, and the next run reads anew.
   const write = async (entry, { valid_until, standing = false, always = false } = {}) => {
     if (!always && full()) {
       counts.left += 1;
@@ -1292,19 +1307,100 @@ export async function describe(ctx, { path = ".", after, most = DESCRIBE_FILES, 
     }
     const { data, searchable } = await observation(ctx, { ...entry, date });
     const key = Runx.sha256(JSON.stringify(["runx/memory.subject.v1", stream, data.subject]));
-    const inspected = await resultOf(ctx, await ctx.operation("private/key.inspect", { stream, key }));
+    const inspect = async () => resultOf(ctx, await ctx.operation("private/key.inspect", { stream, key }));
+    const says = (inspected) =>
+      inspected?.last_event?.type === "memory.observed" &&
+      inspected.last_event.data?.text === data.text &&
+      inspected.last_event.data?.summary === data.summary &&
+      (inspected.last_event.valid_until ?? undefined) === valid_until;
+    const inspected = await inspect();
     if (inspected?.last_event?.type === "memory.disabled") {
       counts.disabled += 1;
       return;
     }
+    if (says(inspected)) {
+      counts.unchanged += 1;
+      return;
+    }
     const at = { stream, key, version: inspected?.version ?? 0 };
     const { expected_version, idempotency_key } = change({ entry: at, current: inspected, type: "memory.observed", data, valid_until });
-    await ctx.operation(
-      "private/events.append",
-      { stream, key, expected_version, type: "memory.observed", data, searchable, ...(valid_until ? { valid_until } : {}), ...(standing ? { standing: true } : {}) },
-      { idempotency_key },
+    const appended = await resultOf(
+      ctx,
+      await ctx.operation(
+        "private/events.append",
+        { stream, key, expected_version, type: "memory.observed", data, searchable, ...(valid_until ? { valid_until } : {}), ...(standing ? { standing: true } : {}) },
+        { idempotency_key },
+      ),
     );
-    counts[valid_until ? "ended" : "written"] += 1;
+    if (appended?.status === "committed" || appended?.status === "replayed") {
+      counts[valid_until ? "ended" : "written"] += 1;
+      return;
+    }
+    const now = await inspect();
+    if (says(now)) {
+      counts.unchanged += 1;
+      return;
+    }
+    throw new Error(`${data.subject} changed while describe wrote it; describe it again`);
+  };
+  // A folder's writes go to the store as one append, one claim and one
+  // commit for all of them, at the versions its current entries hold
+  // (store.md). One refused, a key moved since or an entry the person
+  // disabled among them, which carries no subject the folder's search
+  // finds, its entries are written one at a time, each key read first.
+  const pend = (entry, options) => {
+    if (full()) counts.left += 1;
+    else pending.push({ entry, options });
+  };
+  const flush = async (current) => {
+    const batch = pending;
+    pending = [];
+    if (batch.length === 0) return;
+    const events = [];
+    for (const { entry, options } of batch) {
+      const { data, searchable } = await observation(ctx, { ...entry, date });
+      events.push({
+        key: Runx.sha256(JSON.stringify(["runx/memory.subject.v1", stream, data.subject])),
+        expected_version: current.get(data.subject)?.event.version ?? 0,
+        type: "memory.observed",
+        data,
+        searchable,
+        ...(options.valid_until ? { valid_until: options.valid_until } : {}),
+        ...(options.standing ? { standing: true } : {}),
+      });
+    }
+    // Appends of up to MAX_BATCH_EVENTS, and of MAX_BATCH_BYTES of JSON.
+    const parts = [];
+    let size = 0;
+    for (const [at, event] of events.entries()) {
+      // An event's JSON and the comma between it and the next.
+      const weight = bytes(JSON.stringify(event)) + 1;
+      const last = parts.at(-1);
+      if (!last || last.length === MAX_BATCH_EVENTS || size + weight > MAX_BATCH_BYTES) {
+        parts.push([at]);
+        size = weight;
+      } else {
+        last.push(at);
+        size += weight;
+      }
+    }
+    for (const positions of parts) {
+      const sent = positions.map((at) => events[at]);
+      const appended = await resultOf(
+        ctx,
+        await ctx.operation(
+          "private/events.append",
+          { stream, events: sent },
+          { idempotency_key: `memory:${Runx.sha256(JSON.stringify(["memory.batch", stream, sent]))}` },
+        ),
+      );
+      const part = positions.map((at) => batch[at]);
+      if (appended?.status === "committed" || appended?.status === "replayed") {
+        for (const { options } of part) counts[options.valid_until ? "ended" : "written"] += 1;
+      } else {
+        for (const { entry, options } of part) await write(entry, { ...options, always: true });
+      }
+    }
   };
   const same = (held, entry) =>
     !held.event.valid_until &&
@@ -1359,8 +1455,9 @@ export async function describe(ctx, { path = ".", after, most = DESCRIBE_FILES, 
       else if (full()) {
         // This file is where the next run starts.
         stopped = true;
+        await flush(current);
         break groups;
-      } else await write(entry, { standing: true });
+      } else pend(entry, { standing: true });
       looked += 1;
       reached = file;
     }
@@ -1368,29 +1465,46 @@ export async function describe(ctx, { path = ".", after, most = DESCRIBE_FILES, 
     // is no file any more is ended.
     if (own.at(-1) === folders.get(folder).at(-1)) {
       const holds = new Set(folders.get(folder).map((file) => `${DOCS}/${file}`));
-      for (const [subject, held] of current) {
-        if (holds.has(subject) || held.event.valid_until) continue;
-        const gone = held.event.data.sources?.[0] ?? subject;
-        await write(
-          { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${gone} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
+      const gone = [...current].filter(([subject, held]) => !holds.has(subject) && !held.event.valid_until);
+      const room = Math.min(DESCRIBE_WRITES, most) - (counts.written + counts.ended + pending.length);
+      for (const [subject, held] of gone.slice(0, Math.max(0, room))) {
+        const path = held.event.data.sources?.[0] ?? subject;
+        pend(
+          { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${path} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
           { valid_until: date, standing: true },
         );
       }
+      if (gone.length > room) {
+        // What didn't fit ends in the next run, which starts again at the
+        // folder's last file, so the folder is never passed with entries
+        // for files that are gone.
+        stopped = true;
+        const last = files.indexOf(own.at(-1));
+        reached = last > 0 ? files[last - 1] : undefined;
+        await flush(current);
+        break groups;
+      }
       described_folders.add(folder);
     }
+    await flush(current);
   }
   // A folder memory described that holds no document now, emptied or gone:
   // each entry it left is ended, and the map forgets the folder.
   for (const folder of [...described_folders].filter((folder) => !folders.has(folder))) {
-    for (const [subject, held] of await allKept(ctx, stream, directly(folder))) {
+    const left = await allKept(ctx, stream, directly(folder));
+    const unended = counts.left;
+    for (const [subject, held] of left) {
       if (held.event.valid_until) continue;
       const gone = held.event.data.sources?.[0] ?? subject;
-      await write(
+      pend(
         { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${gone} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
         { valid_until: date, standing: true },
       );
     }
-    if (counts.left === 0) described_folders.delete(folder);
+    await flush(left);
+    // Forgotten only once all it left is ended; else the next run goes on.
+    if (counts.left === unended) described_folders.delete(folder);
+    else stopped = true;
   }
 
   // The map: what memory holds and where, from what was just counted.

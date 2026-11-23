@@ -48,14 +48,13 @@ Only an entry whose words changed is written again, and a file that's gone
 ends its entry. `describe` also keeps the map, one entry that says what
 memory holds and where, which every index shows after the person's rules.
 
-One run looks at 1,000 files, or `most`, in path order, writes at most 200
-document entries and the map, and returns `after`, the last file it
-finished: give it to the next run to go on, until one returns `complete`. A
-run that is stopped loses nothing it finished, since each entry is its own
-append, so a caller whose run fails takes fewer files and goes on. With
-`only_whole` it leaves a workspace of more files than one run looks at as it
-is; one it looks at whole with more than 200 changed has 200 described and
-says the rest is the next run's. A document is
+One run looks at 1,000 files, or `most`, in path order, writes what changed
+of them and the map, a folder's entries in one append, and returns `after`,
+the last file it finished: give it to the next run to go on, until one
+returns `complete`. A run that is stopped loses nothing it finished, since
+each append is whole or not made, so a caller whose run fails takes fewer
+files and goes on. With `only_whole` it leaves a workspace of more files than
+one run looks at as it is. A document is
 never among an index's facts: it shows under the map, for a focus its
 words match, or with every other document when they all fit. A search finds
 a file by what it says whether or not `describe` has reached it.
