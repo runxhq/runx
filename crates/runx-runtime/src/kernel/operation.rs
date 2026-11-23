@@ -801,8 +801,99 @@ impl OperationEffect {
             clock: request.clock,
             reconciliation: request.reconciliation,
             claim: request.claim,
+            lost_by_store: Vec::new(),
         }
     }
+}
+
+/// The most finalizations of one act a call sets aside as lost by its store
+/// before refusing: each is another run's, made between two admissions.
+const LOST_FINALIZATIONS: usize = 4;
+
+/// The finalized act this call repeats under its key (D34) whose write
+/// runx's own store has lost, by its receipt: the store's file was put back
+/// to an older copy, or replaced, since. The act's record then answers for
+/// a file that is no longer the one the call writes to, so the act is done
+/// again, under the same key, where the store decides it as any append.
+/// Only the same act counts, the intent, instance binding and
+/// implementation it finalized under, so a changed write under the key, or
+/// a store bound elsewhere, keeps the record's answer and its refusals.
+fn lost_by_store(
+    admitted: &Admitted,
+    call: &OperationCall,
+    shape: &ResultShape,
+    env: &BTreeMap<String, String>,
+    chain: &[crate::identity::ChainLink],
+) -> Result<Option<String>, RuntimeEffectError> {
+    let Some(done) = &admitted.done else {
+        return Ok(None);
+    };
+    let Some(readback) = &done.readback else {
+        return Ok(None);
+    };
+    let operation = admitted.operation();
+    let binding = admitted
+        .instance
+        .binding_digest()
+        .map_err(|error| state(format!("digesting the instance binding: {error}")))?;
+    let same_act = matches!(operation.implementation, Some(Implementation::Store(_)))
+        && operation.access() == OperationAccess::Mutate
+        && done.intent_digest == admitted.intent_digest().as_str()
+        && done.instance_binding == binding.as_str()
+        && done.implementation_digest
+            == operation_implementation_digest(
+                &admitted.connector,
+                operation,
+                admitted.instance.placement,
+            );
+    if !same_act {
+        return Ok(None);
+    }
+    let holds = file_store_holds(admitted, call, shape, env, chain.last(), &readback.result)
+        .map_err(|error| {
+            state(format!(
+                "reading runx's own store for what the act's key holds: {error}"
+            ))
+        })?;
+    Ok((holds == Some(false)).then(|| done.receipt_id.clone()))
+}
+
+/// Whether runx's own store, kept in a SQLite file, holds under the call's
+/// key what the recorded answer `recorded` left there; nothing to say for a
+/// store on a server (`drivers/store.rs`, `file_holds`).
+fn file_store_holds(
+    admitted: &Admitted,
+    call: &OperationCall,
+    shape: &ResultShape,
+    env: &BTreeMap<String, String>,
+    writer: Option<&crate::identity::ChainLink>,
+    recorded: &JsonValue,
+) -> Result<Option<bool>, crate::drivers::store::StoreError> {
+    let operation = admitted.operation();
+    let arguments = JsonValue::Object(call.inputs.clone());
+    let provider_key = provider_key(
+        operation,
+        admitted.intent(),
+        admitted.intent_digest().as_str(),
+    );
+    let made = AdmittedCall {
+        connector: admitted.connector.manifest.name.as_str(),
+        operation: admitted.operation.as_str(),
+        implementation: "store",
+        target: &admitted.target,
+        arguments: &arguments,
+        parameters: &admitted.instance.parameters,
+        idempotency_key: provider_key.as_deref(),
+        credential: None,
+        session_principal: None,
+        env,
+        held: Vec::new(),
+        writer,
+        withheld: &shape.ephemeral,
+        access: OperationAccess::Mutate,
+        _sealed: Sealed,
+    };
+    crate::drivers::store::file_holds(&made, recorded)
 }
 
 impl RuntimeEffect for OperationEffect {
@@ -1027,8 +1118,21 @@ impl RuntimeEffect for OperationEffect {
         let call = OperationCall::decode(request.inputs).map_err(invalid)?;
         let shape = call.shape().map_err(invalid)?;
         let grounds = Grounds::of(request, target)?;
-        let admitted = admission::admit(&self.evaluation(request, target, &call, &grounds))
-            .map_err(refused)?;
+        let mut evaluation = self.evaluation(request, target, &call, &grounds);
+        let mut admitted = admission::admit(&evaluation).map_err(refused)?;
+        // A finalization the store has lost is set aside and the call
+        // admitted again; one another run made meanwhile is checked in turn.
+        while let Some(receipt) =
+            lost_by_store(&admitted, &call, &shape, request.env, request.chain)?
+        {
+            if evaluation.lost_by_store.len() == LOST_FINALIZATIONS {
+                return Err(state(
+                    "runx's own store keeps losing what this act writes under its key, so it isn't written again",
+                ));
+            }
+            evaluation.lost_by_store.push(receipt);
+            admitted = admission::admit(&evaluation).map_err(refused)?;
+        }
         if call.claim.is_some() && admitted.operation().access() != OperationAccess::Mutate {
             return Err(invalid("only a write claims a record before it acts"));
         }
@@ -1670,7 +1774,12 @@ pub(crate) fn execute(
     if let Some(pending) = &context.admitted.pending {
         // Readback is provider evidence, not permission to settle under a
         // different implementation or authority than the attempted call.
-        if let Some(readback) = pending.readback.clone() {
+        // An append to runx's own store settles by being sent again under
+        // its key instead, which the store answers from what it holds now: a
+        // file put back since the readback holds otherwise (store.md).
+        if let Some(readback) = pending.readback.clone()
+            && !context.replays_by_key()
+        {
             let produced = effects(context, &readback.result).map_err(unknown)?;
             return finish(
                 context,
@@ -1688,8 +1797,11 @@ pub(crate) fn execute(
     }
     // A write's claim is made last before its attempt, and only on a first
     // one: an attempt custody holds was claimed before it was recorded, and a
-    // claim that landed before a crash replays under its key.
-    if context.admitted.pending.is_none()
+    // claim that landed before a crash replays under its key. A write to
+    // runx's own store is sent again on recovery, so its claim is too: the
+    // store holds the claim, or the file put back since doesn't and it's
+    // written again.
+    if (context.admitted.pending.is_none() || context.replays_by_key())
         && let Some(claim) = &context.claim
     {
         claim::make(claim, step_id, env, cwd, tools).map_err(|refusal| match refusal {
@@ -1777,6 +1889,9 @@ pub(crate) fn execute(
                     RuntimeError::effect_state("recording the readback", error.to_string())
                 })?;
             }
+            // The readback is durable and the act isn't finalized yet.
+            #[cfg(feature = "crash-points")]
+            crate::crash::at("after_readback", step_id);
             finish(
                 context,
                 readback,
@@ -2112,10 +2227,13 @@ fn dispatch(
         access: operation.access(),
         _sealed: Sealed,
     };
+    // runx's own store's answer is read again by sending the append under
+    // its key, never taken from what the attempt recorded of it.
     let acknowledged = context
         .admitted
         .pending
         .as_ref()
+        .filter(|_| !context.replays_by_key())
         .and_then(|pending| pending.acknowledgement.clone());
     let unacknowledged = context.admitted.pending.is_some() && acknowledged.is_none();
     let recovery = confirm::Recovery {

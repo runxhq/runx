@@ -969,6 +969,42 @@ fn a_person_is_found_by_their_address_and_never_by_its_parts() -> TestResult {
     Ok(())
 }
 
+/// A store put back to an older copy holds none of what was written to it
+/// since, though the kernel's record says it was written. The same write
+/// made again, under the same key, is written again, never answered from
+/// that record: what memory holds is what its store holds.
+#[test]
+fn a_write_the_store_lost_is_written_again_under_its_key() -> TestResult {
+    let memory = Memory::new("runx-memory-restored")?;
+    let store = memory.root.join("home/private.sqlite");
+    memory.observe("Harbor pays on 45 day terms.", "2026-11-09")?;
+    let older = memory.root.join("private-older.sqlite");
+    fs::copy(&store, &older)?;
+    let mut lee = observation(
+        "Lee wants a quote on wholesale ordering only.",
+        "2026-11-10",
+    );
+    lee["subject"] = "people/lee@northpier.example/wants".into();
+    let kept = memory.observe_with(lee.clone())?;
+    assert_eq!(
+        handles(&memory.search("lee@northpier.example")?),
+        [kept.as_str()]
+    );
+    // The file goes back to how it was before the write.
+    fs::copy(&older, &store)?;
+    for log in ["private.sqlite-wal", "private.sqlite-shm"] {
+        let _ = fs::remove_file(memory.root.join("home").join(log));
+    }
+    assert!(memory.search("lee@northpier.example")?.is_empty());
+    let again = memory.observe_with(lee)?;
+    assert_eq!(again, kept, "the same write, at the same version");
+    assert_eq!(
+        handles(&memory.search("lee@northpier.example")?),
+        [kept.as_str()]
+    );
+    Ok(())
+}
+
 #[test]
 fn describe_a_few_files_at_a_time_ends_where_one_run_ends() -> TestResult {
     let vault = |memory: &Memory| -> TestResult {

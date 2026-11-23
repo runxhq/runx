@@ -303,6 +303,182 @@ fn delegated(
     })
 }
 
+/// The project's store file, put back to `older` as a copy restored over it
+/// would leave it, with no log of the file it replaced.
+fn put_back(project: &Project, older: &Path) -> TestResult {
+    let store = project.root.join(".runx/store.sqlite");
+    std::fs::copy(older, &store)?;
+    for log in ["store.sqlite-wal", "store.sqlite-shm"] {
+        let _ = std::fs::remove_file(project.root.join(".runx").join(log));
+    }
+    Ok(())
+}
+
+/// How many events the store holds for `key` in the counter's stream.
+fn counted(project: &Project, key: &str) -> TestResult<usize> {
+    let read = project.result("skills/counter#read", &[("key", key)], None)?;
+    Ok(read["events"].as_array().map_or(0, Vec::len))
+}
+
+// A finalized append is answered from its record only while the store holds
+// what it wrote (store.md).
+
+#[test]
+fn a_finalized_append_the_store_lost_is_written_again_and_no_other_is() -> TestResult {
+    let project = Project::new("runx-store-put-back")?;
+    project.skill("counter", COUNTER)?;
+    project.result(
+        "skills/counter#bump",
+        &[("key", "k"), ("attempt", "one")],
+        None,
+    )?;
+    let older = project.root.join("store-older.sqlite");
+    std::fs::copy(project.root.join(".runx/store.sqlite"), &older)?;
+    let second = project.result(
+        "skills/counter#bump",
+        &[("key", "k"), ("attempt", "two")],
+        None,
+    )?;
+    assert_eq!(second["status"], "committed", "{second}");
+    // Under its key again, the store holding it: the record answers, and the
+    // changed append (the key has moved on since) writes nothing.
+    project.result(
+        "skills/counter#bump",
+        &[("key", "k"), ("attempt", "two")],
+        None,
+    )?;
+    assert_eq!(counted(&project, "k")?, 2);
+    put_back(&project, &older)?;
+    assert_eq!(counted(&project, "k")?, 1);
+    // The same append under its key, the store not holding it: written again.
+    let again = project.result(
+        "skills/counter#bump",
+        &[("key", "k"), ("attempt", "two")],
+        None,
+    )?;
+    assert_eq!(again["status"], "committed", "{again}");
+    assert_eq!(again["version"], 2, "{again}");
+    assert_eq!(counted(&project, "k")?, 2);
+    // Another append under that key is another intent: the record answers,
+    // and nothing is written to the other entry.
+    put_back(&project, &older)?;
+    project.result(
+        "skills/counter#bump",
+        &[("key", "other"), ("attempt", "two")],
+        None,
+    )?;
+    assert_eq!(counted(&project, "other")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_recovered_append_the_store_lost_since_its_readback_is_sent_again() -> TestResult {
+    let project = Project::new("runx-store-recover-put-back")?;
+    project.skill("counter", COUNTER)?;
+    project.result(
+        "skills/counter#bump",
+        &[("key", "k"), ("attempt", "one")],
+        None,
+    )?;
+    let older = project.root.join("store-older.sqlite");
+    std::fs::copy(project.root.join(".runx/store.sqlite"), &older)?;
+    let bump = |crash: Option<&str>| -> TestResult<Output> {
+        let mut command = project.runx()?;
+        command.args([
+            "skill",
+            "skills/counter#bump",
+            "-i",
+            "key=k",
+            "-i",
+            "attempt=two",
+        ]);
+        command.args(["--run-id", "put_back_run", "--json"]);
+        if let Some(crash) = crash {
+            command.env("RUNX_CRASH_AT", crash);
+        }
+        Ok(command.output()?)
+    };
+    // Killed with the append read back and not yet finalized.
+    let crashed = bump(Some("after_readback@append"))?;
+    assert!(!crashed.status.success(), "{}", printed(&crashed));
+    assert_eq!(counted(&project, "k")?, 2);
+    put_back(&project, &older)?;
+    let recovered = json(&bump(None)?, 0)?;
+    assert_eq!(recovered["status"], "sealed", "{recovered}");
+    assert_eq!(counted(&project, "k")?, 2);
+    Ok(())
+}
+
+/// A write to the package's own store that claims a record first, so a
+/// recovery resends both.
+const CLAIMED: &str = r#"minimum_runx: 0.12.0
+methods:
+  bump:
+    inputs:
+      attempt: {type: string}
+    steps:
+      - id: append
+        operation: store/events.append
+        idempotency_key: $input.attempt
+        claim: {stream: claims, key: c, expected_version: 0, type: counter.claimed, data: {}}
+        inputs:
+          stream: counts
+          key: k
+          expected_version: 0
+          type: counter.bumped
+          data:
+            attempt: $input.attempt
+  read:
+    inputs:
+      stream: {type: string}
+      key: {type: string}
+    steps:
+      - id: events
+        operation: store/events.read
+        inputs:
+          stream: $input.stream
+          key: $input.key
+"#;
+
+#[test]
+fn a_recovered_claimed_append_the_store_lost_writes_its_claim_again() -> TestResult {
+    let project = Project::new("runx-store-recover-claim")?;
+    project.skill("claimed", CLAIMED)?;
+    project.result(
+        "skills/claimed#read",
+        &[("stream", "counts"), ("key", "k")],
+        None,
+    )?;
+    let older = project.root.join("store-older.sqlite");
+    std::fs::copy(project.root.join(".runx/store.sqlite"), &older)?;
+    let held = |stream: &str, key: &str| -> TestResult<usize> {
+        let read = project.result(
+            "skills/claimed#read",
+            &[("stream", stream), ("key", key)],
+            None,
+        )?;
+        Ok(read["events"].as_array().map_or(0, Vec::len))
+    };
+    let bump = |crash: Option<&str>| -> TestResult<Output> {
+        let mut command = project.runx()?;
+        command.args(["skill", "skills/claimed#bump", "-i", "attempt=one"]);
+        command.args(["--run-id", "claim_put_back_run", "--json"]);
+        if let Some(crash) = crash {
+            command.env("RUNX_CRASH_AT", crash);
+        }
+        Ok(command.output()?)
+    };
+    let crashed = bump(Some("after_readback@append"))?;
+    assert!(!crashed.status.success(), "{}", printed(&crashed));
+    assert_eq!((held("claims", "c")?, held("counts", "k")?), (1, 1));
+    put_back(&project, &older)?;
+    assert_eq!((held("claims", "c")?, held("counts", "k")?), (0, 0));
+    let recovered = json(&bump(None)?, 0)?;
+    assert_eq!(recovered["status"], "sealed", "{recovered}");
+    assert_eq!((held("claims", "c")?, held("counts", "k")?), (1, 1));
+    Ok(())
+}
+
 // A package reads and writes its own streams with no naming.
 
 #[test]

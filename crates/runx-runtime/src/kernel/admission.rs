@@ -84,6 +84,11 @@ pub(crate) struct Evaluation<'a> {
     /// The run's claim the call is made under, and its role there, whose
     /// link recovery reads before anything else.
     pub claim: Option<(&'a ClaimId, Role)>,
+    /// The receipts of the finalizations of the act whose writes runx's own
+    /// store no longer holds under its key, its file put back to an older
+    /// copy or replaced, so the act is done again rather than answered from
+    /// them. Only those: one another run made since is checked in its turn.
+    pub lost_by_store: Vec<String>,
 }
 
 /// Whether an admitted call runs now or waits on an approval. A call that
@@ -821,8 +826,13 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
                 }
             }
             // A key means one intent (D34): an act its key finalized is done,
-            // and a call of it under that key acts no further.
-            let done = stands.done.filter(|_| intent.request_key_digest.is_some());
+            // and a call of it under that key acts no further, unless runx's
+            // own store has lost what it wrote, when it opens a new sequence
+            // as a repeated act does.
+            let done = stands.done.filter(|done| {
+                intent.request_key_digest.is_some()
+                    && !evaluation.lost_by_store.contains(&done.receipt_id)
+            });
             // An unsettled attempt is recovered with the use it recorded,
             // never one this runx would derive.
             let use_key = stands

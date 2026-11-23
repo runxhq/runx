@@ -644,6 +644,7 @@ impl Fixture {
             clock: &crate::RunClock::System,
             reconciliation: None,
             claim: None,
+            lost_by_store: Vec::new(),
         })
     }
 

@@ -122,6 +122,84 @@ impl Test {
             operation_id,
         })
     }
+
+    /// Whether the store's file holds what an append answered with
+    /// `recorded`, the call made again with `arguments` (`file_holds`).
+    fn holds(&self, mut arguments: serde_json::Value, recorded: &JsonValue) -> Option<bool> {
+        let key = arguments
+            .as_object_mut()
+            .and_then(|object| object.remove("idempotency_key"))
+            .and_then(|key| key.as_str().map(str::to_owned));
+        let target = format!(
+            "{}/{}",
+            self.writer.owner,
+            arguments["stream"].as_str().unwrap_or_default()
+        );
+        let arguments: JsonValue = serde_json::from_value(arguments).unwrap();
+        let mut call = AdmittedCall::for_tests(
+            &arguments,
+            &self.parameters,
+            &self.env,
+            OperationAccess::Mutate,
+        );
+        call.connector = self.connector;
+        call.operation = "events.append";
+        call.implementation = "store";
+        call.target = &target;
+        call.idempotency_key = key.as_deref();
+        call.writer = Some(&self.writer);
+        super::file_holds(&call, recorded).unwrap()
+    }
+}
+
+/// A store's file holds a recorded append only as the event that append
+/// wrote, by its id, which says its version, and its digest: the same event
+/// at another version, in a file that replaced it, isn't it. The file is
+/// read without being written: one that isn't there, or isn't a store,
+/// holds nothing and stays as it was.
+#[test]
+fn a_store_file_holds_a_recorded_append_only_as_its_own_event() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Test::workspace(root.path());
+    let file = root.path().join(".runx/store.sqlite");
+    let first = store
+        .call("events.append", append("x", "k", 0, "one"))
+        .unwrap();
+    assert_eq!(first.text("status"), "committed");
+    assert_eq!(
+        store.holds(append("x", "k", 0, "one"), &first.result),
+        Some(true)
+    );
+    // Another file in its place holds the same event under the same key, a
+    // version later.
+    std::fs::remove_file(&file).unwrap();
+    store
+        .call("events.append", append("y", "k", 0, "zero"))
+        .unwrap();
+    let later = store
+        .call("events.append", append("x", "k", 1, "one"))
+        .unwrap();
+    let event =
+        |outcome: &Outcome, name: &str| outcome.field("event").as_object().unwrap()[name].clone();
+    assert_eq!(event(&later, "digest"), event(&first, "digest"));
+    assert_ne!(event(&later, "id"), event(&first, "id"));
+    assert_eq!(
+        store.holds(append("x", "k", 0, "one"), &first.result),
+        Some(false)
+    );
+    // No file, and an empty one: nothing held, nothing made.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        store.holds(append("x", "k", 0, "one"), &first.result),
+        Some(false)
+    );
+    assert!(!file.exists());
+    std::fs::write(&file, b"").unwrap();
+    assert_eq!(
+        store.holds(append("x", "k", 0, "one"), &first.result),
+        Some(false)
+    );
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
 }
 
 /// Every answer is one shape of `runx.store.result.v1`, as its generated

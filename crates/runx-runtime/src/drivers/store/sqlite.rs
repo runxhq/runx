@@ -152,6 +152,39 @@ impl Sqlite {
         Ok(store)
     }
 
+    /// The id and digest of the event the store file at `path` holds under
+    /// `idempotency_key` at `at`, read without writing anything: the file
+    /// opened read only, no permission, setting or schema touched, and a file
+    /// that isn't a store of `kind` at this schema holding nothing.
+    pub(super) fn held(
+        path: &Path,
+        kind: Kind,
+        at: Key<'_>,
+        idempotency_key: &str,
+    ) -> Result<Option<(String, String)>, StoreError> {
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| StoreError::unavailable(format!("opening {}: {error}", path.display())))?;
+        connection
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(|error| database("setting the busy timeout", &error))?;
+        let pragma = |name: &str| -> Result<i64, StoreError> {
+            connection
+                .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+                .map_err(|error| database(&format!("reading {name}"), &error))
+        };
+        let own = match kind {
+            Kind::Store => STORE_APPLICATION_ID,
+            Kind::Private => PRIVATE_APPLICATION_ID,
+        };
+        if pragma("application_id")? != own || pragma("user_version")? != SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Ok(existing(&connection, at, idempotency_key)?.map(|record| (record.id, record.digest)))
+    }
+
     /// Remove every stream that names `part` as one of its `:`-separated
     /// parts, whole: its events, its keys and their search rows, in one
     /// transaction. What's removed is overwritten and the log checkpointed,

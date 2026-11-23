@@ -67,6 +67,59 @@ pub(crate) fn readback_matches() -> Vec<ReadbackMatch> {
 /// Nothing is held under the key.
 const NOTHING_LANDED: &str = "none";
 
+/// Whether a store kept in a SQLite file holds under the call's key what an
+/// append it answered with `recorded` left there: the event a committed or
+/// replayed append names, by its id, which says its version, and its
+/// digest; another event after an idempotency conflict; and nothing after a
+/// version conflict. A file put back to an older copy, or
+/// replaced, since holds something else, so the kernel's record of the
+/// append no longer answers for it. The file is only read, opened read only
+/// (`Sqlite::held`): one that isn't there, or isn't a store of this kind,
+/// holds nothing. A store on a
+/// server, whose copy no file put back can change, says nothing here.
+pub(crate) fn file_holds(
+    call: &AdmittedCall<'_>,
+    recorded: &JsonValue,
+) -> Result<Option<bool>, StoreError> {
+    let kind = Kind::of(call.connector);
+    match Location::of(kind, call.parameters, call.env)? {
+        Location::Sqlite(path) => {
+            let store = Store { call };
+            let input = Input::decode(call.operation, call.arguments)?;
+            let writer = store.writer();
+            let Request::Append(append) =
+                input.request(call.target, call.idempotency_key, writer.as_ref())?
+            else {
+                return Err(StoreError::invalid("only an append is read back"));
+            };
+            let held = if path.is_file() {
+                sqlite::Sqlite::held(&path, kind, append.at, append.idempotency_key)?
+            } else {
+                None
+            };
+            let field = |value: &JsonValue, name: &str| {
+                value
+                    .as_object()
+                    .and_then(|object| object.get(name))
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_owned)
+            };
+            let event = recorded
+                .as_object()
+                .and_then(|object| object.get("event"))
+                .cloned()
+                .unwrap_or(JsonValue::Null);
+            let wrote = field(&event, "id").zip(field(&event, "digest"));
+            Ok(Some(match field(recorded, "status").as_deref() {
+                Some("idempotency_conflict") => held.is_some(),
+                _ => held == wrote,
+            }))
+        }
+        #[cfg(feature = "store")]
+        Location::Postgres(_) | Location::Redis(_) => Ok(None),
+    }
+}
+
 /// The runtime's connector for the person's own data: the store's driver
 /// and tables in its own file in the runx home, every call under a term.
 pub(crate) const PRIVATE: &str = "private";
