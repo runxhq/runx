@@ -33,6 +33,8 @@ pub type StoreDataField = BoundedString<128>;
 pub enum StoreResult {
     Appended(StoreAppended),
     Conflicted(StoreConflicted),
+    AppliedBatch(StoreBatchApplied),
+    ConflictedBatch(StoreBatchConflicted),
     Read(StoreRead),
     Inspected(StoreInspected),
     Listed(StoreListed),
@@ -195,6 +197,78 @@ pub struct StoreConflicted {
     pub status: StoreConflictStatus,
     pub before_version: StoreVersion,
     pub version: StoreVersion,
+    pub chain_digest: Digest,
+}
+
+/// The most events one append takes as `events`.
+pub const MAX_BATCH_EVENTS: usize = 200;
+
+/// Several events appended to one stream in one transaction (`events`),
+/// every one committed, or every one replayed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreBatchApplied {
+    pub schema: StoreResultSchema,
+    pub operation: StoreAppendOperation,
+    pub stream: StoreStream,
+    pub backend: StoreBackend,
+    pub result_digest: Digest,
+    pub status: StoreAppliedStatus,
+    /// Each event's answer, in the order the call gave them.
+    pub events: BoundedVec<StoreBatchAppliedEvent, 1, MAX_BATCH_EVENTS>,
+}
+
+/// One event of an applied batch, committed or replayed as the batch was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreBatchAppliedEvent {
+    pub key: StoreKey,
+    pub status: StoreAppliedStatus,
+    pub before_version: StoreVersion,
+    pub version: StoreVersion,
+    pub event: StoreEventRef,
+    pub chain_digest: Digest,
+}
+
+/// A batch that appended nothing: `version_conflict`, a key not at its
+/// expected version, or `idempotency_conflict`, the call's key naming
+/// another batch, with what each of its keys held.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreBatchConflicted {
+    pub schema: StoreResultSchema,
+    pub operation: StoreAppendOperation,
+    pub stream: StoreStream,
+    pub backend: StoreBackend,
+    pub result_digest: Digest,
+    pub status: StoreConflictStatus,
+    pub events: BoundedVec<StoreBatchConflictedEvent, 1, MAX_BATCH_EVENTS>,
+}
+
+/// One event of a batch that appended nothing: `replayed`, its key holding
+/// it already; `idempotency_conflict`, its key holding another; or
+/// `version_conflict`, its key elsewhere; or `unwritten`, decided against
+/// with the batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreBatchConflictedEventStatus {
+    Replayed,
+    IdempotencyConflict,
+    VersionConflict,
+    Unwritten,
+}
+
+/// One event of a batch that appended nothing, with the event its key holds
+/// under the batch's key, when it holds one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreBatchConflictedEvent {
+    pub key: StoreKey,
+    pub status: StoreBatchConflictedEventStatus,
+    pub before_version: StoreVersion,
+    pub version: StoreVersion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<StoreEventRef>,
     pub chain_digest: Digest,
 }
 

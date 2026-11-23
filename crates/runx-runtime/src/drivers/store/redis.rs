@@ -257,7 +257,7 @@ impl Backend for Redis {
                 .key(&keys.standing)
                 .arg(current.version)
                 .arg(request.expected_version)
-                .arg(request.idempotency_key)
+                .arg(request.idempotency_key.as_ref())
                 .arg(&record)
                 .arg(state_json(&next)?)
                 .arg(&record)

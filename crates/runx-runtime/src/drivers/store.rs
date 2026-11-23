@@ -50,8 +50,8 @@ mod redis;
 mod request;
 mod sqlite;
 
-use model::{Appended, EventRecord, KeyState, Listed, Matched, Writer};
-use request::{Append, Input, Key, ListKeys, ReadEvents, Request, SearchKeys};
+use model::{Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer};
+use request::{Append, Batch, Input, Key, ListKeys, ReadEvents, Request, SearchKeys};
 
 /// What confirms a store append: the store holds the reported event under
 /// the call's key, or nothing after a conflict.
@@ -87,32 +87,55 @@ pub(crate) fn file_holds(
             let store = Store { call };
             let input = Input::decode(call.operation, call.arguments)?;
             let writer = store.writer();
-            let Request::Append(append) =
-                input.request(call.target, call.idempotency_key, writer.as_ref())?
-            else {
-                return Err(StoreError::invalid("only an append is read back"));
+            let request = input.request(call.target, call.idempotency_key, writer.as_ref())?;
+            let appends = match &request {
+                Request::Append(append) => std::slice::from_ref(append),
+                Request::AppendBatch(batch) => batch.events.as_slice(),
+                _ => return Err(StoreError::invalid("only an append is read back")),
             };
+            let keys = appends
+                .iter()
+                .map(|append| (append.at, append.idempotency_key.as_ref()))
+                .collect::<Vec<_>>();
             let held = if path.is_file() {
-                sqlite::Sqlite::held(&path, kind, append.at, append.idempotency_key)?
+                sqlite::Sqlite::held(&path, kind, &keys)?
             } else {
-                None
+                vec![None; keys.len()]
             };
             let field = |value: &JsonValue, name: &str| {
                 value
                     .as_object()
                     .and_then(|object| object.get(name))
+                    .cloned()
+            };
+            let text = |value: Option<JsonValue>| {
+                value
+                    .as_ref()
                     .and_then(JsonValue::as_str)
                     .map(str::to_owned)
             };
-            let event = recorded
-                .as_object()
-                .and_then(|object| object.get("event"))
-                .cloned()
-                .unwrap_or(JsonValue::Null);
-            let wrote = field(&event, "id").zip(field(&event, "digest"));
-            Ok(Some(match field(recorded, "status").as_deref() {
-                Some("idempotency_conflict") => held.is_some(),
-                _ => held == wrote,
+            let wrote = |answer: &JsonValue| {
+                let event = field(answer, "event").unwrap_or(JsonValue::Null);
+                text(field(&event, "id")).zip(text(field(&event, "digest")))
+            };
+            let status = text(field(recorded, "status"));
+            Ok(Some(match &request {
+                // Each key holds exactly what the batch's answer says it
+                // held: its event, another's after a conflict, or none.
+                Request::AppendBatch(_) => match field(recorded, "events") {
+                    Some(JsonValue::Array(answers)) => {
+                        answers.len() == held.len()
+                            && answers
+                                .iter()
+                                .zip(&held)
+                                .all(|(answer, held)| *held == wrote(answer))
+                    }
+                    _ => false,
+                },
+                _ => match status.as_deref() {
+                    Some("idempotency_conflict") => held.iter().any(Option::is_some),
+                    _ => held.first().cloned().flatten() == wrote(recorded),
+                },
             }))
         }
         #[cfg(feature = "store")]
@@ -327,6 +350,25 @@ trait Backend {
     }
     /// The digest of the event held under `idempotency_key`.
     fn landed(&mut self, at: Key<'_>, idempotency_key: &str) -> Result<Option<String>, StoreError>;
+    /// The digests held under each of `keys`, read at one moment: a batch's
+    /// readback reads all its keys from one state of the store.
+    fn landed_all(&mut self, keys: &[(Key<'_>, &str)]) -> Result<Vec<Option<String>>, StoreError> {
+        keys.iter()
+            .map(|(at, idempotency_key)| self.landed(*at, idempotency_key))
+            .collect()
+    }
+    /// Several events decided together in one transaction. Only `private`
+    /// sends one, and only SQLite keeps `private` (store.md).
+    fn append_batch(
+        &mut self,
+        _batch: &Batch<'_>,
+        _committed_at: &str,
+    ) -> Result<BatchAppended, StoreError> {
+        Err(StoreError::invalid(format!(
+            "{} decides no batch: events is private's, which SQLite keeps",
+            self.name()
+        )))
+    }
 }
 
 /// One transaction's view of a SQL store's keys, for the shared append.
@@ -360,7 +402,7 @@ fn append_in(
         .checked_add(1)
         .ok_or_else(|| StoreError::invalid("the key's version exceeds the supported range"))?;
     let proposed = proposed(request, next, committed_at)?;
-    if let Some(existing) = streams.existing(request.at, request.idempotency_key)? {
+    if let Some(existing) = streams.existing(request.at, &request.idempotency_key)? {
         return Ok(if existing.digest == proposed.digest {
             Appended::Replayed { current, existing }
         } else {
@@ -379,6 +421,147 @@ fn append_in(
         before: current.version,
         record: proposed,
         state,
+    })
+}
+
+/// A batch, decided inside one transaction (store.md): every event held
+/// under its key as proposed is a replay of the whole; any held otherwise,
+/// a batch held only in part, or the call's key holding an event this batch
+/// didn't make (`named_elsewhere`, which the backend reads in the same
+/// transaction), is the call's key naming another batch; else every key
+/// must be at its expected version, and only then does every event commit.
+/// Nothing is appended unless all are.
+fn append_batch_in(
+    streams: &mut dyn Streams,
+    batch: &Batch<'_>,
+    committed_at: &str,
+    named_elsewhere: bool,
+) -> Result<BatchAppended, StoreError> {
+    let mut decided = Vec::with_capacity(batch.events.len());
+    for request in &batch.events {
+        let current = streams.state(request.at)?;
+        let next = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StoreError::invalid("the key's version exceeds the supported range"))?;
+        let proposed = proposed(request, next, committed_at)?;
+        let existing = streams.existing(request.at, &request.idempotency_key)?;
+        decided.push((request, current, proposed, existing));
+    }
+    let same = |proposed: &EventRecord, existing: &Option<EventRecord>| {
+        existing
+            .as_ref()
+            .is_some_and(|existing| existing.digest == proposed.digest)
+    };
+    let event = |request: &Append<'_>,
+                 status: &'static str,
+                 before: u64,
+                 version: u64,
+                 chain: &str,
+                 record: Option<&EventRecord>,
+                 held: Option<String>| model::BatchEvent {
+        key: request.at.key.to_owned(),
+        status,
+        before_version: before,
+        version,
+        event: record.map(|record| (record.id.clone(), record.digest.clone())),
+        chain_digest: chain.to_owned(),
+        held,
+    };
+    if decided
+        .iter()
+        .all(|(_, _, proposed, existing)| same(proposed, existing))
+    {
+        return Ok(BatchAppended {
+            status: "replayed",
+            events: decided
+                .iter()
+                .filter_map(|(request, current, _, existing)| {
+                    existing.as_ref().map(|existing| {
+                        event(
+                            request,
+                            "replayed",
+                            existing.version.saturating_sub(1),
+                            existing.version,
+                            &current.chain_digest,
+                            Some(existing),
+                            Some(existing.digest.clone()),
+                        )
+                    })
+                })
+                .collect(),
+        });
+    }
+    // The call's key names another batch, or another single append, on this
+    // stream: held under it on a key this batch doesn't hold it on.
+    if named_elsewhere || decided.iter().any(|(_, _, _, existing)| existing.is_some()) {
+        return Ok(BatchAppended {
+            status: "idempotency_conflict",
+            events: decided
+                .iter()
+                .map(|(request, current, proposed, existing)| {
+                    let status = match existing {
+                        Some(_) if same(proposed, existing) => "replayed",
+                        Some(_) => "idempotency_conflict",
+                        None => "unwritten",
+                    };
+                    event(
+                        request,
+                        status,
+                        current.version,
+                        current.version,
+                        &current.chain_digest,
+                        existing.as_ref(),
+                        existing.as_ref().map(|existing| existing.digest.clone()),
+                    )
+                })
+                .collect(),
+        });
+    }
+    if decided
+        .iter()
+        .any(|(request, current, _, _)| current.version != request.expected_version)
+    {
+        return Ok(BatchAppended {
+            status: "version_conflict",
+            events: decided
+                .iter()
+                .map(|(request, current, _, _)| {
+                    let status = if current.version == request.expected_version {
+                        "unwritten"
+                    } else {
+                        "version_conflict"
+                    };
+                    event(
+                        request,
+                        status,
+                        current.version,
+                        current.version,
+                        &current.chain_digest,
+                        None,
+                        None,
+                    )
+                })
+                .collect(),
+        });
+    }
+    let mut events = Vec::with_capacity(decided.len());
+    for (request, current, proposed, _) in &decided {
+        let state = model::advance(current, proposed)?;
+        streams.commit_event(request.at, proposed, &state)?;
+        events.push(event(
+            request,
+            "committed",
+            current.version,
+            proposed.version,
+            &state.chain_digest,
+            Some(proposed),
+            Some(proposed.digest.clone()),
+        ));
+    }
+    Ok(BatchAppended {
+        status: "committed",
+        events,
     })
 }
 
@@ -530,7 +713,7 @@ pub(crate) fn lay_down_private_history(
                         key: &event.key,
                     },
                     expected_version,
-                    idempotency_key,
+                    idempotency_key: idempotency_key.as_str().into(),
                     event_type: &event.event_type,
                     data: &event.data,
                     writer: Writer {
@@ -589,6 +772,15 @@ impl Store<'_> {
                 }
                 Ok(result)
             }
+            Request::AppendBatch(batch) => {
+                let committed_at = crate::time::now_iso8601();
+                let appended = backend.append_batch(&batch, &committed_at)?;
+                let mut result = model::batch_result(name, batch.stream, &appended)?;
+                if let JsonValue::Object(object) = &mut result {
+                    object.insert("landed".to_owned(), model::text(&appended.landed()));
+                }
+                Ok(result)
+            }
             Request::Read(read) => {
                 let state = backend.state(read.at)?;
                 let (events, has_more) = backend.events(&read)?;
@@ -617,15 +809,25 @@ impl Store<'_> {
     fn landed(&self) -> Result<JsonValue, StoreError> {
         let input = Input::decode(self.call.operation, self.call.arguments)?;
         let writer = self.writer();
-        let Request::Append(append) =
-            input.request(self.call.target, self.call.idempotency_key, writer.as_ref())?
-        else {
-            return Err(StoreError::invalid("only an append is read back"));
-        };
-        let landed = open(self.call)?.landed(append.at, append.idempotency_key)?;
+        let landed =
+            match input.request(self.call.target, self.call.idempotency_key, writer.as_ref())? {
+                Request::Append(append) => open(self.call)?
+                    .landed(append.at, &append.idempotency_key)?
+                    .unwrap_or_else(|| NOTHING_LANDED.to_owned()),
+                Request::AppendBatch(batch) => {
+                    let keys = batch
+                        .events
+                        .iter()
+                        .map(|append| (append.at, append.idempotency_key.as_ref()))
+                        .collect::<Vec<_>>();
+                    let held = open(self.call)?.landed_all(&keys)?;
+                    model::batch_landed(held.iter().map(Option::as_deref))
+                }
+                _ => return Err(StoreError::invalid("only an append is read back")),
+            };
         Ok(JsonValue::Object(JsonObject::from([(
             "landed".to_owned(),
-            model::text(landed.as_deref().unwrap_or(NOTHING_LANDED)),
+            model::text(&landed),
         )])))
     }
 }
@@ -667,27 +869,43 @@ impl Driver for Store<'_> {
             object.remove("landed");
         }
         // The event the call landed on, or for a conflict the key's position
-        // it was decided against, in the event id's encoding either way.
+        // it was decided against, in the event id's encoding either way; for
+        // a batch, the digest of its events' ids so, in order.
         let object = result.as_object();
         let field = |name: &str| object.and_then(|object| object.get(name));
-        let operation_id = match field("event")
-            .and_then(JsonValue::as_object)
-            .and_then(|event| event.get("id"))
-            .and_then(JsonValue::as_str)
-        {
-            Some(id) => Some(id.to_owned()),
-            None => match (
-                field("stream").and_then(JsonValue::as_str),
-                field("key").and_then(JsonValue::as_str),
-                field("version").and_then(model::unsigned),
+        let stream = field("stream").and_then(JsonValue::as_str);
+        let landed_on = |answer: &JsonObject, key: Option<&str>| {
+            let event = answer
+                .get("event")
+                .and_then(JsonValue::as_object)
+                .and_then(|event| event.get("id"))
+                .and_then(JsonValue::as_str);
+            match (
+                event,
+                stream,
+                key,
+                answer.get("version").and_then(model::unsigned),
             ) {
-                (Some(stream), Some(key), Some(version))
+                (Some(id), ..) => Some(id.to_owned()),
+                (None, Some(stream), Some(key), Some(version))
                     if self.call.operation == "events.append" =>
                 {
                     Some(model::event_id(stream, key, version))
                 }
                 _ => None,
-            },
+            }
+        };
+        let operation_id = match (object, field("events")) {
+            (_, Some(JsonValue::Array(events))) => events
+                .iter()
+                .map(|event| {
+                    let answer = event.as_object()?;
+                    landed_on(answer, answer.get("key").and_then(JsonValue::as_str))
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|ids| sha256_prefixed(ids.join("\n").as_bytes())),
+            (Some(answer), _) => landed_on(answer, field("key").and_then(JsonValue::as_str)),
+            (None, _) => None,
         };
         Ok((result, operation_id))
     }

@@ -13979,6 +13979,195 @@ export const runxSchemaArtifacts = {
         "title": "StoreBackend",
         "type": "string"
       },
+      "StoreBatchApplied": {
+        "additionalProperties": false,
+        "description": "Several events appended to one stream in one transaction (`events`), every one committed, or every one replayed.",
+        "properties": {
+          "backend": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBackend"
+          },
+          "events": {
+            "description": "Each event's answer, in the order the call gave them.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchAppliedEvent"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          },
+          "operation": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreAppendOperation"
+          },
+          "result_digest": {
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "schema": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreResultSchema"
+          },
+          "status": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreAppliedStatus"
+          },
+          "stream": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "operation",
+          "stream",
+          "backend",
+          "result_digest",
+          "status",
+          "events"
+        ],
+        "title": "StoreBatchApplied",
+        "type": "object"
+      },
+      "StoreBatchAppliedEvent": {
+        "additionalProperties": false,
+        "description": "One event of an applied batch, committed or replayed as the batch was.",
+        "properties": {
+          "before_version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "chain_digest": {
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "event": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreEventRef"
+          },
+          "key": {
+            "maxLength": 192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreAppliedStatus"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "status",
+          "before_version",
+          "version",
+          "event",
+          "chain_digest"
+        ],
+        "title": "StoreBatchAppliedEvent",
+        "type": "object"
+      },
+      "StoreBatchConflicted": {
+        "additionalProperties": false,
+        "description": "A batch that appended nothing: `version_conflict`, a key not at its expected version, or `idempotency_conflict`, the call's key naming another batch, with what each of its keys held.",
+        "properties": {
+          "backend": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBackend"
+          },
+          "events": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchConflictedEvent"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          },
+          "operation": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreAppendOperation"
+          },
+          "result_digest": {
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "schema": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreResultSchema"
+          },
+          "status": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreConflictStatus"
+          },
+          "stream": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "operation",
+          "stream",
+          "backend",
+          "result_digest",
+          "status",
+          "events"
+        ],
+        "title": "StoreBatchConflicted",
+        "type": "object"
+      },
+      "StoreBatchConflictedEvent": {
+        "additionalProperties": false,
+        "description": "One event of a batch that appended nothing, with the event its key holds under the batch's key, when it holds one.",
+        "properties": {
+          "before_version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "chain_digest": {
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "event": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreEventRef"
+          },
+          "key": {
+            "maxLength": 192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchConflictedEventStatus"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "status",
+          "before_version",
+          "version",
+          "chain_digest"
+        ],
+        "title": "StoreBatchConflictedEvent",
+        "type": "object"
+      },
+      "StoreBatchConflictedEventStatus": {
+        "description": "One event of a batch that appended nothing: `replayed`, its key holding it already; `idempotency_conflict`, its key holding another; or `version_conflict`, its key elsewhere; or `unwritten`, decided against with the batch.",
+        "enum": [
+          "replayed",
+          "idempotency_conflict",
+          "version_conflict",
+          "unwritten"
+        ],
+        "title": "StoreBatchConflictedEventStatus",
+        "type": "string"
+      },
       "StoreConflictStatus": {
         "description": "An append that appended nothing: `version_conflict`, the key wasn't at the expected version, retried after a read; or `idempotency_conflict`, the idempotency key was used for a different event, checked first and never retried.",
         "enum": [
@@ -20340,6 +20529,12 @@ export const runxSchemaArtifacts = {
       },
       {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreConflicted"
+      },
+      {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchApplied"
+      },
+      {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchConflicted"
       },
       {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreRead"

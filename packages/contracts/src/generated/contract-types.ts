@@ -4791,6 +4791,52 @@ export type StoreAppliedStatusContract = "committed" | "replayed";
 /** The backend that served an answer. */
 export type StoreBackendContract = "sqlite" | "postgres" | "redis";
 
+/** Several events appended to one stream in one transaction (`events`), every one committed, or every one replayed. */
+export type StoreBatchAppliedContract = {
+  readonly backend: StoreBackendContract;
+  /** Each event's answer, in the order the call gave them. */
+  readonly events: readonly StoreBatchAppliedEventContract[];
+  readonly operation: StoreAppendOperationContract;
+  readonly result_digest: string;
+  readonly schema: StoreResultSchemaContract;
+  readonly status: StoreAppliedStatusContract;
+  readonly stream: string;
+};
+
+/** One event of an applied batch, committed or replayed as the batch was. */
+export type StoreBatchAppliedEventContract = {
+  readonly before_version: number;
+  readonly chain_digest: string;
+  readonly event: StoreEventRefContract;
+  readonly key: string;
+  readonly status: StoreAppliedStatusContract;
+  readonly version: number;
+};
+
+/** A batch that appended nothing: `version_conflict`, a key not at its expected version, or `idempotency_conflict`, the call's key naming another batch, with what each of its keys held. */
+export type StoreBatchConflictedContract = {
+  readonly backend: StoreBackendContract;
+  readonly events: readonly StoreBatchConflictedEventContract[];
+  readonly operation: StoreAppendOperationContract;
+  readonly result_digest: string;
+  readonly schema: StoreResultSchemaContract;
+  readonly status: StoreConflictStatusContract;
+  readonly stream: string;
+};
+
+/** One event of a batch that appended nothing, with the event its key holds under the batch's key, when it holds one. */
+export type StoreBatchConflictedEventContract = {
+  readonly before_version: number;
+  readonly chain_digest: string;
+  readonly event?: StoreEventRefContract;
+  readonly key: string;
+  readonly status: StoreBatchConflictedEventStatusContract;
+  readonly version: number;
+};
+
+/** One event of a batch that appended nothing: `replayed`, its key holding it already; `idempotency_conflict`, its key holding another; or `version_conflict`, its key elsewhere; or `unwritten`, decided against with the batch. */
+export type StoreBatchConflictedEventStatusContract = "replayed" | "idempotency_conflict" | "version_conflict" | "unwritten";
+
 /** An append that conflicted, appending nothing. */
 export type StoreConflictedContract = {
   readonly backend: StoreBackendContract;
@@ -4907,7 +4953,7 @@ export type StoreReadContract = {
 export type StoreReadOperationContract = "events.read";
 
 /** One shape per operation, so an answer says only what its operation does. */
-export type StoreResultContract = StoreAppendedContract | StoreConflictedContract | StoreReadContract | StoreInspectedContract | StoreListedContract | StoreSearchedContract;
+export type StoreResultContract = StoreAppendedContract | StoreConflictedContract | StoreBatchAppliedContract | StoreBatchConflictedContract | StoreReadContract | StoreInspectedContract | StoreListedContract | StoreSearchedContract;
 
 /** Every answer's schema. */
 export type StoreResultSchemaContract = "runx.store.result.v1";

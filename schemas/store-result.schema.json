@@ -9,6 +9,12 @@
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreConflicted"
     },
     {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchApplied"
+    },
+    {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBatchConflicted"
+    },
+    {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreRead"
     },
     {

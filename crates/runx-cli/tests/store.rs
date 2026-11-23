@@ -1132,6 +1132,70 @@ methods:
         inputs: {stream: counts, key: k}
 "#;
 
+/// A package that appends two notes to `private` in one call, the pair its
+/// caller names, under its caller's key.
+const BATCHED: &str = r#"minimum_runx: 0.12.0
+methods:
+  keep:
+    inputs:
+      first: {type: string}
+      second: {type: string}
+      attempt: {type: string}
+    steps:
+      - id: append
+        operation: private/events.append
+        idempotency_key: $input.attempt
+        inputs:
+          stream: "said:personal"
+          events:
+            - {key: $input.first, expected_version: 0, type: notes.kept, data: {text: kept}}
+            - {key: $input.second, expected_version: 0, type: notes.kept, data: {text: kept}}
+  recall:
+    inputs:
+      key: {type: string}
+    steps:
+      - id: events
+        operation: private/events.read
+        inputs: {stream: "said:personal", key: $input.key}
+"#;
+
+/// A batch is one act under its key: another batch sent under the same key,
+/// on other keys entirely, is answered as the first was and writes nothing,
+/// as another single append under one key would be (D34, store.md).
+#[test]
+fn another_batch_under_one_key_is_answered_as_the_first_and_writes_nothing() -> TestResult {
+    let project = Project::new("runx-store-batch-one-act")?;
+    project.skill("notes", BATCHED)?;
+    let term = delegated(
+        "private",
+        &["read", "write"],
+        &["private/*"],
+        &["store.read", "store.append"],
+        &["project:notes/said:personal"],
+    );
+    let keep = |first: &str, second: &str| {
+        project.result(
+            "skills/notes#keep",
+            &[("first", first), ("second", second), ("attempt", "one")],
+            Some(&term),
+        )
+    };
+    let held = |key: &str| -> TestResult<usize> {
+        let read = project.result("skills/notes#recall", &[("key", key)], Some(&term))?;
+        Ok(read["events"].as_array().map_or(0, Vec::len))
+    };
+    let first = keep("a", "b")?;
+    assert_eq!(first["status"], "committed", "{first}");
+    let other = keep("c", "d")?;
+    assert_eq!(other["status"], "committed", "{other}");
+    assert_eq!(other["events"], first["events"], "the first batch's answer");
+    assert_eq!(
+        (held("a")?, held("b")?, held("c")?, held("d")?),
+        (1, 1, 0, 0)
+    );
+    Ok(())
+}
+
 /// A term on the private instance for every operation on the notes stream.
 fn private_term() -> Value {
     delegated(

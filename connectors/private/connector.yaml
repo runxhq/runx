@@ -26,7 +26,7 @@ placements:
     auth: [none, credentials]
 operations:
   events.append:
-    description: Append one event to a key when the key is at the expected version. The call's idempotency key makes a repeat with the same event a replay; the same key with a different event, or the key at another version, is a conflict, and nothing is appended. An event can be standing, can state the last date it's valid, and names the fields of its data a search matches it by.
+    description: Append one event to a key when the key is at the expected version, or, as events, up to 200 on the stream's keys, each on a key of its own, committed together or not at all. The call's idempotency key makes a repeat with the same events a replay; the same key with a different event, or a key at another version, is a conflict, and nothing is appended. An event can be standing, can state the last date it's valid, and names the fields of its data a search matches it by.
     verb: write
     scopes: [store.append]
     # Runs in runx itself, so nothing charges for it.
@@ -36,7 +36,7 @@ operations:
     input_schema:
       type: object
       additionalProperties: false
-      required: [stream, key, expected_version, type, data]
+      oneOf: [{required: [stream, key, expected_version, type, data]}, {required: [stream, events]}]
       properties:
         stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as said:personal, stored under the calling package. No / and no #."}
         key: {type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$", description: "One entity in its stream, with its own order and version. No #."}
@@ -52,7 +52,24 @@ operations:
           uniqueItems: true
           items: {type: string, minLength: 1, maxLength: 128}
           description: "The fields of data a search matches the key by while this is its newest event, each one data holds. Without it, the key is in no search."
-    result_fields: [schema, operation, stream, key, backend, result_digest, status, before_version, version, event, chain_digest]
+        events:
+          type: array
+          minItems: 1
+          maxItems: 200
+          description: "Several events on the stream, each on a key of its own, appended together or not at all, in place of key, expected_version, type and data."
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, expected_version, type, data]
+            properties:
+              key: {type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$"}
+              expected_version: {type: integer, minimum: 0, maximum: 9007199254740990}
+              type: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"}
+              data: {type: object}
+              standing: {type: boolean}
+              valid_until: {type: string, format: date}
+              searchable: {type: array, minItems: 1, maxItems: 16, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 128}}
+    result_fields: [schema, operation, stream, key, backend, result_digest, status, before_version, version, event, events, chain_digest]
     implementation:
       store: {}
   events.read:

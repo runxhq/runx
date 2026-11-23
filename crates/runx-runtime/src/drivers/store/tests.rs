@@ -152,6 +152,175 @@ impl Test {
     }
 }
 
+/// A batch of `labels`, one event a key `k0`, `k1`, ... at `expected`, on
+/// `private`'s stream, under `idempotency`.
+fn batch(idempotency: &str, labels: &[&str], expected: u64) -> serde_json::Value {
+    serde_json::json!({
+        "stream": "items",
+        "idempotency_key": idempotency,
+        "events": labels
+            .iter()
+            .enumerate()
+            .map(|(at, label)| serde_json::json!({
+                "key": format!("k{at}"),
+                "expected_version": expected,
+                "type": "item.labelled",
+                "data": {"label": label},
+                "searchable": ["label"],
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn statuses(outcome: &Outcome) -> Vec<String> {
+    outcome
+        .field("events")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            event.as_object().unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Several events on one stream commit together or not at all, each under
+/// the call's key and its position, and a retry under the key is the same
+/// batch or none (store.md).
+#[test]
+fn a_batch_commits_whole_replays_whole_or_appends_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Test::private(root.path());
+    let first = store
+        .call("events.append", batch("b", &["one", "two", "three"], 0))
+        .unwrap();
+    assert_eq!(first.text("status"), "committed");
+    assert_eq!(statuses(&first), ["committed", "committed", "committed"]);
+    assert!(first.confirmed(), "the readback finds what the batch left");
+    // The call landed on its events, named together.
+    assert!(
+        first
+            .operation_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("sha256:"))
+    );
+    // The same batch again is a replay of the whole, landed on the same.
+    let again = store
+        .call("events.append", batch("b", &["one", "two", "three"], 0))
+        .unwrap();
+    assert_eq!(again.text("status"), "replayed");
+    assert!(again.confirmed());
+    assert_eq!(again.operation_id, first.operation_id);
+    // Under the same key, a changed event, one more, one fewer, or a batch
+    // on other keys entirely is another batch, and nothing is appended.
+    let elsewhere = serde_json::json!({
+        "stream": "items",
+        "idempotency_key": "b",
+        "events": [
+            {"key": "x0", "expected_version": 0, "type": "item.labelled", "data": {"label": "x"}},
+            {"key": "x1", "expected_version": 0, "type": "item.labelled", "data": {"label": "y"}},
+            {"key": "x2", "expected_version": 0, "type": "item.labelled", "data": {"label": "z"}},
+        ],
+    });
+    for other in [
+        batch("b", &["one", "changed", "three"], 0),
+        batch("b", &["one", "two", "three", "four"], 0),
+        batch("b", &["one", "two"], 0),
+        elsewhere,
+    ] {
+        let refused = store.call("events.append", other).unwrap();
+        assert_eq!(
+            refused.text("status"),
+            "idempotency_conflict",
+            "{:?}",
+            refused.result
+        );
+        assert!(refused.confirmed());
+    }
+    let read = |key: &str| {
+        store
+            .call(
+                "events.read",
+                serde_json::json!({"stream": "items", "key": key}),
+            )
+            .unwrap()
+            .versions()
+            .len()
+    };
+    assert_eq!(
+        (read("k0"), read("k1"), read("k2"), read("k3")),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(read("x0"), 0);
+    // A single append's key names it alone: a batch under it is another act.
+    store
+        .call("events.append", append("single", "s", 0, "one"))
+        .unwrap();
+    let after_single = store
+        .call("events.append", batch("single", &["a", "b"], 0))
+        .unwrap();
+    assert_eq!(after_single.text("status"), "idempotency_conflict");
+    // A key elsewhere refuses the whole batch, saying which.
+    let stale = store
+        .call("events.append", batch("c", &["a", "b", "c"], 0))
+        .unwrap();
+    assert_eq!(stale.text("status"), "version_conflict");
+    assert_eq!(
+        statuses(&stale),
+        ["version_conflict", "version_conflict", "version_conflict"]
+    );
+    let mixed = serde_json::json!({
+        "stream": "items",
+        "idempotency_key": "d",
+        "events": [
+            {"key": "k0", "expected_version": 1, "type": "item.labelled", "data": {"label": "next"}},
+            {"key": "k9", "expected_version": 3, "type": "item.labelled", "data": {"label": "never"}},
+        ],
+    });
+    let refused = store.call("events.append", mixed).unwrap();
+    assert_eq!(statuses(&refused), ["unwritten", "version_conflict"]);
+    assert_eq!((read("k0"), read("k9")), (1, 0));
+    // One key twice, none at all, or the package store: refused.
+    let twice = serde_json::json!({
+        "stream": "items",
+        "idempotency_key": "e",
+        "events": [
+            {"key": "k5", "expected_version": 0, "type": "item.labelled", "data": {}},
+            {"key": "k5", "expected_version": 0, "type": "item.labelled", "data": {}},
+        ],
+    });
+    assert!(
+        store
+            .call("events.append", twice)
+            .err()
+            .unwrap()
+            .contains("twice")
+    );
+    let none = serde_json::json!({"stream": "items", "idempotency_key": "f", "events": []});
+    assert!(store.call("events.append", none).is_err());
+    let package = Test::workspace(root.path());
+    assert!(
+        package
+            .call("events.append", batch("g", &["x"], 0))
+            .err()
+            .unwrap()
+            .contains("private")
+    );
+    // A batch put back in its file holds only as its own events.
+    assert_eq!(
+        store.holds(batch("b", &["one", "two", "three"], 0), &first.result),
+        Some(true)
+    );
+    std::fs::remove_file(root.path().join("home/private.sqlite")).unwrap();
+    assert_eq!(
+        store.holds(batch("b", &["one", "two", "three"], 0), &first.result),
+        Some(false)
+    );
+}
+
 /// A store's file holds a recorded append only as the event that append
 /// wrote, by its id, which says its version, and its digest: the same event
 /// at another version, in a file that replaced it, isn't it. The file is
@@ -802,7 +971,7 @@ fn keep_at(
             key,
         },
         expected_version,
-        idempotency_key: &idempotency_key,
+        idempotency_key: idempotency_key.as_str().into(),
         event_type: "item.labelled",
         data: &data,
         writer: super::model::Writer {
@@ -1657,7 +1826,7 @@ fn forgetting_a_workspace_removes_the_streams_that_name_it_and_no_others() {
             let append = super::request::Append {
                 at: super::request::Key { stream, key: "k" },
                 expected_version: 0,
-                idempotency_key: "k:0",
+                idempotency_key: "k:0".into(),
                 event_type: "memory.kept",
                 data: &data,
                 writer: super::model::Writer {

@@ -64,8 +64,10 @@ pub use registry::{
 };
 pub use runs::{RUN_LIST_MAX_RUNS, RunList, RunListEntry, RunListSchema, UnreadableRun};
 pub use store::{
-    StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend, StoreConflictStatus,
-    StoreConflicted, StoreEvent, StoreEventRef, StoreInspectOperation, StoreInspected,
-    StoreListOperation, StoreListed, StoreListedKey, StoreMatch, StoreRead, StoreReadOperation,
-    StoreResult, StoreResultSchema, StoreSearchOperation, StoreSearched, StoreWriter,
+    MAX_BATCH_EVENTS, StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend,
+    StoreBatchApplied, StoreBatchAppliedEvent, StoreBatchConflicted, StoreBatchConflictedEvent,
+    StoreBatchConflictedEventStatus, StoreConflictStatus, StoreConflicted, StoreEvent,
+    StoreEventRef, StoreInspectOperation, StoreInspected, StoreListOperation, StoreListed,
+    StoreListedKey, StoreMatch, StoreRead, StoreReadOperation, StoreResult, StoreResultSchema,
+    StoreSearchOperation, StoreSearched, StoreWriter,
 };

@@ -116,7 +116,7 @@ pub(super) fn record(
         event_type: append.event_type.to_owned(),
         data: append.data.clone(),
         digest: String::new(),
-        idempotency_key: append.idempotency_key.to_owned(),
+        idempotency_key: append.idempotency_key.clone().into_owned(),
         committed_at: normalize_time(committed_at)?,
         writer: append.writer.clone(),
         standing: append.standing,
@@ -394,6 +394,85 @@ pub(super) fn appended_result(
         );
     }
     result.insert("chain_digest".to_owned(), text(chain_digest));
+    sealed(result)
+}
+
+/// One event of a batch, as the batch decided it: its status, its key's
+/// versions before and after, the event committed or replayed, its key's
+/// chain, and the digest the store holds under the event's own key after
+/// the batch, if any.
+pub(super) struct BatchEvent {
+    pub key: String,
+    pub status: &'static str,
+    pub before_version: u64,
+    pub version: u64,
+    pub event: Option<(String, String)>,
+    pub chain_digest: String,
+    pub held: Option<String>,
+}
+
+/// What a batch came to: `committed` or `replayed` whole, or a conflict
+/// that appended nothing, and each event's part in it.
+pub(super) struct BatchAppended {
+    pub status: &'static str,
+    pub events: Vec<BatchEvent>,
+}
+
+impl BatchAppended {
+    /// What the store holds under the batch's keys (`batch_landed`).
+    pub(super) fn landed(&self) -> String {
+        batch_landed(self.events.iter().map(|event| event.held.as_deref()))
+    }
+}
+
+/// What a store holds under a batch's keys, as one value a readback finds
+/// again: `none` when it holds nothing under any, else the digest of the
+/// ordered digests it holds, `none` standing in for a key that holds none.
+pub(super) fn batch_landed<'a>(held: impl Iterator<Item = Option<&'a str>>) -> String {
+    let held = held.collect::<Vec<_>>();
+    if held.iter().all(Option::is_none) {
+        return "none".to_owned();
+    }
+    let listed = held
+        .iter()
+        .map(|digest| digest.unwrap_or("none"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    runx_contracts::sha256_prefixed(listed.as_bytes())
+}
+
+/// The answer to a batch: its status, and each event's answer in order.
+pub(super) fn batch_result(
+    backend: &str,
+    stream: &str,
+    appended: &BatchAppended,
+) -> Result<JsonValue, StoreError> {
+    let mut result = answer(backend, "events.append", stream);
+    result.insert("status".to_owned(), text(appended.status));
+    let events = appended
+        .events
+        .iter()
+        .map(|event| {
+            let mut answer = JsonObject::from([
+                ("key".to_owned(), text(&event.key)),
+                ("status".to_owned(), text(event.status)),
+                ("before_version".to_owned(), number(event.before_version)),
+                ("version".to_owned(), number(event.version)),
+                ("chain_digest".to_owned(), text(&event.chain_digest)),
+            ]);
+            if let Some((id, digest)) = &event.event {
+                answer.insert(
+                    "event".to_owned(),
+                    JsonValue::Object(JsonObject::from([
+                        ("id".to_owned(), text(id)),
+                        ("digest".to_owned(), text(digest)),
+                    ])),
+                );
+            }
+            JsonValue::Object(answer)
+        })
+        .collect();
+    result.insert("events".to_owned(), JsonValue::Array(events));
     sealed(result)
 }
 

@@ -155,10 +155,12 @@ pub use native_packets::{
     RuntimeSealPending, RunxProcess, TerminalSize, TextEdit, TextReplacement, UnreadableRun,
 };
 pub use native_packets::{
-    StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend, StoreConflictStatus,
-    StoreConflicted, StoreEvent, StoreEventRef, StoreInspectOperation, StoreInspected,
-    StoreListOperation, StoreListed, StoreListedKey, StoreMatch, StoreRead, StoreReadOperation,
-    StoreResult, StoreResultSchema, StoreSearchOperation, StoreSearched, StoreWriter,
+    MAX_BATCH_EVENTS, StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend,
+    StoreBatchApplied, StoreBatchAppliedEvent, StoreBatchConflicted, StoreBatchConflictedEvent,
+    StoreBatchConflictedEventStatus, StoreConflictStatus, StoreConflicted, StoreEvent,
+    StoreEventRef, StoreInspectOperation, StoreInspected, StoreListOperation, StoreListed,
+    StoreListedKey, StoreMatch, StoreRead, StoreReadOperation, StoreResult, StoreResultSchema,
+    StoreSearchOperation, StoreSearched, StoreWriter,
 };
 pub use operational_policy::{
     OperationalPolicy, OperationalPolicyAction, OperationalPolicyAutomationPermissions,

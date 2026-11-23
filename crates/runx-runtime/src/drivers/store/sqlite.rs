@@ -18,9 +18,9 @@ use runx_contracts::JsonObject;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::model::{self, Appended, EventRecord, KeyState, Listed, Matched, Writer};
-use super::request::{Append, Key, ListKeys, ReadEvents, SearchKeys};
-use super::{Backend, Kind, StoreError, Streams, append_in};
+use super::model::{self, Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer};
+use super::request::{Append, Batch, Key, ListKeys, ReadEvents, SearchKeys};
+use super::{Backend, Kind, StoreError, Streams, append_batch_in, append_in};
 
 /// "RUNS": a `store` file, distinct from the kernel store's "RUNK".
 const STORE_APPLICATION_ID: i64 = 0x5255_4e53;
@@ -153,16 +153,16 @@ impl Sqlite {
     }
 
     /// The id and digest of the event the store file at `path` holds under
-    /// `idempotency_key` at `at`, read without writing anything: the file
-    /// opened read only, no permission, setting or schema touched, and a file
-    /// that isn't a store of `kind` at this schema holding nothing.
+    /// each of `keys`, read at one moment and without writing anything: the
+    /// file opened read only, no permission, setting or schema touched, all
+    /// keys read in one transaction, and a file that isn't a store of `kind`
+    /// at this schema holding nothing.
     pub(super) fn held(
         path: &Path,
         kind: Kind,
-        at: Key<'_>,
-        idempotency_key: &str,
-    ) -> Result<Option<(String, String)>, StoreError> {
-        let connection = Connection::open_with_flags(
+        keys: &[(Key<'_>, &str)],
+    ) -> Result<Vec<Option<(String, String)>>, StoreError> {
+        let mut connection = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
@@ -170,9 +170,11 @@ impl Sqlite {
         connection
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(|error| database("setting the busy timeout", &error))?;
+        let read = connection
+            .transaction()
+            .map_err(|error| database("starting a read", &error))?;
         let pragma = |name: &str| -> Result<i64, StoreError> {
-            connection
-                .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            read.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
                 .map_err(|error| database(&format!("reading {name}"), &error))
         };
         let own = match kind {
@@ -180,9 +182,13 @@ impl Sqlite {
             Kind::Private => PRIVATE_APPLICATION_ID,
         };
         if pragma("application_id")? != own || pragma("user_version")? != SCHEMA_VERSION {
-            return Ok(None);
+            return Ok(vec![None; keys.len()]);
         }
-        Ok(existing(&connection, at, idempotency_key)?.map(|record| (record.id, record.digest)))
+        keys.iter()
+            .map(|(at, idempotency_key)| {
+                Ok(existing(&read, *at, idempotency_key)?.map(|record| (record.id, record.digest)))
+            })
+            .collect()
     }
 
     /// Remove every stream that names `part` as one of its `:`-separated
@@ -402,6 +408,57 @@ impl Backend for Sqlite {
         Ok(appended)
     }
 
+    fn append_batch(
+        &mut self,
+        batch: &Batch<'_>,
+        committed_at: &str,
+    ) -> Result<BatchAppended, StoreError> {
+        let kind = self.kind;
+        let _open = crate::work_counts::OpenTransaction::begin();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| database("starting the batch", &error))?;
+        // What the call's key already holds on the stream, under itself or a
+        // batch's keys made from it, that isn't this batch's own.
+        let ours = batch
+            .events
+            .iter()
+            .map(|append| (append.at.key, append.idempotency_key.as_ref()))
+            .collect::<std::collections::BTreeSet<_>>();
+        let named_elsewhere = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT key, idempotency_key FROM store_events WHERE stream = ?1 AND (idempotency_key = ?2 OR (idempotency_key >= ?3 AND idempotency_key < ?4))",
+                )
+                .map_err(|error| database("reading the call's key", &error))?;
+            let held = statement
+                .query_map(
+                    params![
+                        batch.stream,
+                        batch.call_key,
+                        format!("{}/", batch.call_key),
+                        format!("{}0", batch.call_key),
+                    ],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                .map_err(|error| database("reading the call's key", &error))?;
+            held.iter().any(|(key, idempotency_key)| {
+                !ours.contains(&(key.as_str(), idempotency_key.as_str()))
+            })
+        };
+        let mut streams = SqliteStreams(transaction, kind);
+        // An error partway drops the transaction, so nothing is appended.
+        let appended = append_batch_in(&mut streams, batch, committed_at, named_elsewhere)?;
+        streams
+            .0
+            .commit()
+            .map_err(|error| database("committing the batch", &error))?;
+        synced(&self.path);
+        Ok(appended)
+    }
+
     fn state(&mut self, at: Key<'_>) -> Result<KeyState, StoreError> {
         state(&self.connection, at)
     }
@@ -588,6 +645,18 @@ impl Backend for Sqlite {
 
     fn landed(&mut self, at: Key<'_>, idempotency_key: &str) -> Result<Option<String>, StoreError> {
         Ok(existing(&self.connection, at, idempotency_key)?.map(|record| record.digest))
+    }
+
+    fn landed_all(&mut self, keys: &[(Key<'_>, &str)]) -> Result<Vec<Option<String>>, StoreError> {
+        let read = self
+            .connection
+            .transaction()
+            .map_err(|error| database("starting a read", &error))?;
+        keys.iter()
+            .map(|(at, idempotency_key)| {
+                Ok(existing(&read, *at, idempotency_key)?.map(|record| record.digest))
+            })
+            .collect()
     }
 }
 

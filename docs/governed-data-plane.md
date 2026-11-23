@@ -101,7 +101,7 @@ connector opens the other's file.
 
 | Operation | What it does |
 |---|---|
-| `events.append` | Append one event, its `type` declared beside its `data`, when its key is at `expected_version` |
+| `events.append` | Append one event, its `type` declared beside its `data`, when its key is at `expected_version`; or on `private`, as `events`, up to 200 on one stream's keys, committed together or not at all |
 | `events.read` | Read one page of a key's events in version order: the latest page, or the page after `after_version` |
 | `key.inspect` | Read a key's version, its newest event whole, and the digest that chains its events |
 | `keys.list` | List one page of a stream's keys, newest commit first, each with its newest event, optionally by type and by `standing`, each walked by an index of its own, and on `private` by `valid_at` and `prefix` |
@@ -115,6 +115,13 @@ retrying; a key at another version answers `version_conflict` with its current
 version, retried after a read. Nothing is appended on either conflict, and a
 conflict is the append's answer, not a refusal, so a workflow can read again
 and decide.
+
+A batch's events are each keyed by the call's key, their position and the
+batch's count. Every event already held as sent replays the whole; an event
+held otherwise, or a batch held only in part, is an `idempotency_conflict`;
+else every key must be at its expected version, and only then do all commit.
+The answer gives each event's own status, and what a conflicted batch's keys
+held.
 
 Every append is confirmed. The kernel reads what the store holds under the
 call's key, which must be the event the append reported, or nothing after a

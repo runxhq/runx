@@ -6,9 +6,10 @@
 //! names (§4.8). The driver reads only that target, so a call never chooses
 //! another package's stream itself.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use runx_contracts::{JsonObject, JsonValue, MAX_PORTABLE_INTEGER};
+use runx_contracts::{JsonObject, JsonValue, MAX_BATCH_EVENTS, MAX_PORTABLE_INTEGER};
 use serde::Deserialize;
 
 use super::StoreError;
@@ -24,6 +25,7 @@ pub(super) struct Key<'a> {
 /// One store operation, by the operation name the connector declares.
 pub(super) enum Request<'a> {
     Append(Append<'a>),
+    AppendBatch(Batch<'a>),
     Read(ReadEvents<'a>),
     Inspect(Key<'a>),
     List(ListKeys<'a>),
@@ -33,7 +35,10 @@ pub(super) enum Request<'a> {
 pub(super) struct Append<'a> {
     pub at: Key<'a>,
     pub expected_version: u64,
-    pub idempotency_key: &'a str,
+    /// The call's key, or for an event of a batch, the call's key, its
+    /// position and the batch's count: `<key>/<position>/<count>`, so a
+    /// batch with an event added or left out holds none of another's keys.
+    pub idempotency_key: Cow<'a, str>,
     pub event_type: &'a str,
     pub data: &'a JsonObject,
     pub writer: Writer,
@@ -44,6 +49,15 @@ pub(super) struct Append<'a> {
     /// On `private`, the fields of `data` a search matches the key by while
     /// the event is its newest.
     pub searchable: Option<Vec<&'a str>>,
+}
+
+/// Several appends to one stream, decided together in one transaction
+/// (`append_batch_in`), each on a key of its own.
+pub(super) struct Batch<'a> {
+    pub stream: &'a str,
+    /// The call's own key, which names this one batch on its stream.
+    pub call_key: &'a str,
+    pub events: Vec<Append<'a>>,
 }
 
 pub(super) struct ReadEvents<'a> {
@@ -99,6 +113,8 @@ impl Request<'_> {
     pub(super) fn is_private(&self) -> bool {
         match self {
             Self::Append(append) => append.valid_until.is_some() || append.searchable.is_some(),
+            // Only `private` decides several events at once.
+            Self::AppendBatch(_) => true,
             Self::List(list) => list.selection.valid_at.is_some() || list.prefix.is_some(),
             Self::Search(search) => search.selection.valid_at.is_some(),
             Self::Read(_) | Self::Inspect(_) => false,
@@ -110,6 +126,31 @@ impl Request<'_> {
 #[serde(deny_unknown_fields)]
 pub(super) struct AppendInput {
     stream: String,
+    key: String,
+    expected_version: u64,
+    #[serde(rename = "type")]
+    event_type: String,
+    data: JsonObject,
+    #[serde(default)]
+    standing: bool,
+    #[serde(default)]
+    valid_until: Option<String>,
+    #[serde(default)]
+    searchable: Option<Vec<String>>,
+}
+
+/// `events.append`'s arguments for several events on one stream.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchInput {
+    stream: String,
+    events: Vec<BatchEventInput>,
+}
+
+/// One event of a batch: an append's own fields, on the batch's stream.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchEventInput {
     key: String,
     expected_version: u64,
     #[serde(rename = "type")]
@@ -197,6 +238,7 @@ fn search_limit() -> u64 {
 /// The decoded arguments of one call, owned so a request can borrow them.
 pub(super) enum Input {
     Append(AppendInput),
+    AppendBatch(BatchInput),
     Read(ReadInput),
     Inspect(InspectInput),
     List(ListInput),
@@ -212,6 +254,13 @@ impl Input {
                 .map_err(|error| StoreError::invalid(error.to_string()))
         }
         Ok(match operation {
+            "events.append"
+                if arguments
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("events")) =>
+            {
+                Self::AppendBatch(decode(arguments)?)
+            }
             "events.append" => Self::Append(decode(arguments)?),
             "events.read" => Self::Read(decode(arguments)?),
             "key.inspect" => Self::Inspect(decode(arguments)?),
@@ -236,31 +285,60 @@ impl Input {
     ) -> Result<Request<'a>, StoreError> {
         Ok(match self {
             Self::Append(input) => {
-                let at = key(stream, &input.stream, None, &input.key)?;
                 let idempotency_key = idempotency_key
                     .ok_or_else(|| StoreError::invalid("an append needs an idempotency key"))?;
-                token("idempotency_key", idempotency_key, 256)?;
-                if input.expected_version >= MAX_PORTABLE_INTEGER {
+                Request::Append(append(
+                    key(stream, &input.stream, None, &input.key)?,
+                    Fields {
+                        expected_version: input.expected_version,
+                        event_type: &input.event_type,
+                        data: &input.data,
+                        standing: input.standing,
+                        valid_until: input.valid_until.as_deref(),
+                        searchable: input.searchable.as_deref(),
+                    },
+                    Cow::Borrowed(idempotency_key),
+                    writer,
+                )?)
+            }
+            Self::AppendBatch(input) => {
+                let idempotency_key = idempotency_key
+                    .ok_or_else(|| StoreError::invalid("an append needs an idempotency key"))?;
+                if input.events.is_empty() || input.events.len() > MAX_BATCH_EVENTS {
                     return Err(StoreError::invalid(format!(
-                        "expected_version must be less than {MAX_PORTABLE_INTEGER}"
+                        "events holds 1 to {MAX_BATCH_EVENTS} events"
                     )));
                 }
-                validate_type(&input.event_type)?;
-                let writer = writer.cloned().ok_or_else(|| {
-                    StoreError::invalid(
-                        "an append is made from a package's step, and this one is made from none",
-                    )
-                })?;
-                Request::Append(Append {
-                    at,
-                    expected_version: input.expected_version,
-                    idempotency_key,
-                    event_type: &input.event_type,
-                    data: &input.data,
-                    writer,
-                    standing: input.standing,
-                    valid_until: date("valid_until", input.valid_until.as_deref())?,
-                    searchable: searchable(input.searchable.as_deref(), &input.data)?,
+                let mut keys = BTreeSet::new();
+                let mut events = Vec::with_capacity(input.events.len());
+                for (position, event) in input.events.iter().enumerate() {
+                    if !keys.insert(event.key.as_str()) {
+                        return Err(StoreError::invalid(format!(
+                            "events names key {} twice: each event of one append is on a key of its own",
+                            event.key
+                        )));
+                    }
+                    events.push(append(
+                        key(stream, &input.stream, None, &event.key)?,
+                        Fields {
+                            expected_version: event.expected_version,
+                            event_type: &event.event_type,
+                            data: &event.data,
+                            standing: event.standing,
+                            valid_until: event.valid_until.as_deref(),
+                            searchable: event.searchable.as_deref(),
+                        },
+                        Cow::Owned(format!(
+                            "{idempotency_key}/{position}/{}",
+                            input.events.len()
+                        )),
+                        writer,
+                    )?);
+                }
+                Request::AppendBatch(Batch {
+                    stream: full_stream(stream, &input.stream, None)?,
+                    call_key: idempotency_key,
+                    events,
                 })
             }
             Self::Read(input) => {
@@ -318,6 +396,48 @@ impl Input {
 /// The full stream admission rendered, checked against what the call names:
 /// it ends in the call's own stream, under the package it names when it
 /// names one.
+/// An append's fields, as one call or one event of a batch gives them.
+struct Fields<'a> {
+    expected_version: u64,
+    event_type: &'a str,
+    data: &'a JsonObject,
+    standing: bool,
+    valid_until: Option<&'a str>,
+    searchable: Option<&'a [String]>,
+}
+
+/// One append at `at` under `idempotency_key`, its fields checked.
+fn append<'a>(
+    at: Key<'a>,
+    fields: Fields<'a>,
+    idempotency_key: Cow<'a, str>,
+    writer: Option<&Writer>,
+) -> Result<Append<'a>, StoreError> {
+    token("idempotency_key", &idempotency_key, 256)?;
+    if fields.expected_version >= MAX_PORTABLE_INTEGER {
+        return Err(StoreError::invalid(format!(
+            "expected_version must be less than {MAX_PORTABLE_INTEGER}"
+        )));
+    }
+    validate_type(fields.event_type)?;
+    let writer = writer.cloned().ok_or_else(|| {
+        StoreError::invalid(
+            "an append is made from a package's step, and this one is made from none",
+        )
+    })?;
+    Ok(Append {
+        at,
+        expected_version: fields.expected_version,
+        idempotency_key,
+        event_type: fields.event_type,
+        data: fields.data,
+        writer,
+        standing: fields.standing,
+        valid_until: date("valid_until", fields.valid_until)?,
+        searchable: searchable(fields.searchable, fields.data)?,
+    })
+}
+
 fn full_stream<'a>(
     rendered: &'a str,
     named: &str,
