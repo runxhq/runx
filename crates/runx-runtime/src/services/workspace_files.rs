@@ -271,12 +271,6 @@ pub fn read_workspace_text(
     requested: &Path,
     max_bytes: u64,
 ) -> Result<String, WorkspaceFileError> {
-    admit_non_secret(root)?;
-    admit_non_secret(
-        &root
-            .canonicalize()
-            .map_err(WorkspaceFileError::RootUnavailable)?,
-    )?;
     let source = WorkspaceFile::resolve(root, requested, Reach::Inputs)?;
     if source.bytes > max_bytes {
         return Err(WorkspaceFileError::TooLarge {
@@ -559,6 +553,14 @@ fn outside(reach: Reach, path: PathBuf) -> WorkspaceFileError {
     }
 }
 
+/// What a run may not reach is judged below its workspace, the base runx
+/// gave it, so a workspace that itself lies under runx's own state, as a
+/// test case's does, is still the run's. A path outside the workspace, which
+/// only a run input can name, is judged whole.
+fn admit_below(workspace: &Path, path: &Path) -> Result<(), WorkspaceFileError> {
+    admit_non_secret(path.strip_prefix(workspace).unwrap_or(path))
+}
+
 fn resolve_root(
     requested: &str,
     env: &std::collections::BTreeMap<String, String>,
@@ -577,23 +579,18 @@ fn resolve_root(
     let bound = base
         .canonicalize()
         .map_err(WorkspaceFileError::RootUnavailable)?;
-    if package.is_some() {
-        admit_non_secret(path)?;
-    } else {
-        admit_non_secret(&base)?;
-        admit_non_secret(&bound)?;
-    }
     let named = bound.join(path);
-    if package.is_none() {
-        admit_non_secret(&named)?;
-    }
     let root = named
         .canonicalize()
         .map_err(WorkspaceFileError::RootUnavailable)?;
-    if let Some(relative) = package.and_then(|_| root.strip_prefix(&bound).ok()) {
-        admit_non_secret(relative)?;
-    } else if package.is_none() {
-        admit_non_secret(&root)?;
+    if package.is_some() {
+        admit_non_secret(path)?;
+        if let Ok(relative) = root.strip_prefix(&bound) {
+            admit_non_secret(relative)?;
+        }
+    } else {
+        admit_below(&bound, &named)?;
+        admit_below(&bound, &root)?;
     }
     if !root.is_dir() {
         return Err(WorkspaceFileError::RootNotDirectory);
@@ -936,6 +933,31 @@ mod tests {
         );
         assert!(
             read_workspace_text(root.path(), std::path::Path::new("inputs/value.json"), 4).is_err()
+        );
+        Ok(())
+    }
+
+    /// A workspace under runx's own state, as each `runx test` case's is,
+    /// is still the run's own to read, and what it protects stays protected.
+    #[test]
+    fn a_workspace_under_runx_state_is_judged_below_itself()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let home = tempfile::tempdir()?;
+        let workspace = home.path().join(".runx/test/run-1/workspace");
+        std::fs::create_dir_all(workspace.join("skill"))?;
+        std::fs::create_dir_all(workspace.join(".runx"))?;
+        std::fs::write(workspace.join("skill/SKILL.md"), "# skill")?;
+        let env = std::collections::BTreeMap::from([(
+            "RUNX_CWD".to_owned(),
+            workspace.display().to_string(),
+        )]);
+        let inputs = InputPaths::default();
+        assert!(resolve_scoped_root(".", &env, &workspace, Reach::Workspace, &inputs).is_ok());
+        assert!(resolve_scoped_root("skill", &env, &workspace, Reach::Workspace, &inputs).is_ok());
+        assert!(resolve_scoped_root(".runx", &env, &workspace, Reach::Workspace, &inputs).is_err());
+        assert_eq!(
+            read_workspace_text(&workspace, Path::new("skill/SKILL.md"), 64)?,
+            "# skill"
         );
         Ok(())
     }
