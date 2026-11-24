@@ -30,6 +30,7 @@ mod memory_loop;
 mod native_no_ts;
 mod operator_journeys;
 mod process;
+mod proof;
 mod registry;
 #[path = "../../runx-runtime/tests/registry_fixture.rs"]
 mod registry_fixture;

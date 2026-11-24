@@ -10,7 +10,7 @@
 //! RUNX_PROOF_BIN=<a shipping build of runx> \
 //! RUNX_PROOF_ENTRY=process|local|claude|codex \
 //! RUNX_PROOF_MODEL=qwen3-8b-40k RUNX_PROOF_TRIALS=10 RUNX_PROOF_TASKS=T1,T2 \
-//!   cargo test -p runx-cli --test proof -- --ignored --nocapture
+//!   cargo test -p runx-cli --test integration -- --ignored --nocapture proof::matrix
 //! ```
 //!
 //! `process` is runx's own driver working the session's turn in process;
@@ -20,9 +20,6 @@
 //! (`plans/evidence/harness-probe-2026-11-07.md`). Each trial's workspace,
 //! home and host log are kept under `RUNX_PROOF_OUT`, with the cell's
 //! `report.json` beside them.
-
-#[path = "../../../runx-runtime/tests/registry_fixture.rs"]
-mod registry_fixture;
 
 mod hosts;
 mod record;
@@ -138,17 +135,17 @@ impl Cell {
 /// The registry every trial of a cell reaches: one verified skill,
 /// `acme/fingerprint`, which a trial finds, fetches and calls (T3).
 pub struct Registry {
-    served: registry_fixture::LoopbackRegistry,
+    served: crate::registry_fixture::LoopbackRegistry,
 }
 
 impl Registry {
     fn serve() -> Result<Self, Error> {
-        let served = registry_fixture::LoopbackRegistry::serve()?;
+        let served = crate::registry_fixture::LoopbackRegistry::serve()?;
         let fixtures = fixtures().join("registry/fingerprint");
-        served.publish(registry_fixture::Publication {
+        served.publish(crate::registry_fixture::Publication {
             trust_tier: runx_contracts::TrustTier::Verified,
-            ..registry_fixture::Publication::new(
-                registry_fixture::PUBLISHER,
+            ..crate::registry_fixture::Publication::new(
+                crate::registry_fixture::PUBLISHER,
                 "1.0.0",
                 &fs::read_to_string(fixtures.join("SKILL.md"))?,
                 Some(&fs::read_to_string(fixtures.join("run.yaml"))?),
@@ -179,7 +176,6 @@ pub struct Trial {
     pub task: tasks::Task,
     pub dir: PathBuf,
     pub ws: PathBuf,
-    pub home: PathBuf,
     pub values: tasks::Values,
     pub env: BTreeMap<String, String>,
     pub bin: PathBuf,
@@ -226,7 +222,6 @@ impl Trial {
             values,
             dir,
             ws,
-            home,
             env,
             bin: cell.bin.clone(),
         })
@@ -248,7 +243,6 @@ impl Trial {
             values: tasks::Values::from_json(&values)?,
             dir,
             ws,
-            home,
             env,
             bin: cell.bin.clone(),
         })

@@ -6,9 +6,9 @@ use std::fs;
 
 use runx_contracts::sha256_prefixed;
 
-use crate::hosts;
-use crate::record::Record;
-use crate::{Cell, Entry, Error, Ran, Trial};
+use super::hosts;
+use super::record::Record;
+use super::{Cell, Entry, Error, Ran, Trial};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Task {
@@ -348,7 +348,7 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
             .filter(|child| child.skill == skill)
             .collect::<Vec<_>>()
     };
-    let output_has = |child: &crate::record::Child, text: &str| {
+    let output_has = |child: &super::record::Child, text: &str| {
         child
             .outputs
             .iter()

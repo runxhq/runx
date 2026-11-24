@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::{Error, Trial};
+use super::{Error, Trial};
 
 /// One session run's record.
 pub struct Record {

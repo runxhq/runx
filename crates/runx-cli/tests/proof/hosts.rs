@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::record::Record;
-use crate::tasks::{self, Task};
-use crate::{Cell, Entry, Error, Ran, Trial};
+use super::record::Record;
+use super::tasks::{self, Task};
+use super::{Cell, Entry, Error, Ran, Trial};
 
 /// The most model calls a local host makes in one session.
 const MOST_MODEL_CALLS: usize = 30;
