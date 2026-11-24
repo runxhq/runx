@@ -1,7 +1,7 @@
 name: github-issue-to-pr-composes-in-workflow
 package: fixtures/composed
 env:
-  PATH: fixtures/bin:/usr/bin:/bin
+  PATH: ../bin:/usr/bin:/bin
 expect:
   status: sealed
   receipt:
