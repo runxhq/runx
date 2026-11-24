@@ -35,8 +35,8 @@ use crate::kernel::connectors::{ConnectorScope, LoadedConnector};
 use crate::paths::RunxPaths;
 use crate::receipts::StepSeal;
 use crate::registry::resolve::{
-    AbsentPins, Holder, ResolvedSkillRef, SkillResolverOptions, install_connector,
-    resolve_registry_target, resolve_skill_ref_details,
+    AbsentPins, Holder, ResolvedSkillRef, SkillResolverOptions, find_skill_ref, install_connector,
+    resolve_registry_target, unfound,
 };
 
 /// What the rules make of a package.
@@ -207,7 +207,7 @@ pub(crate) fn resolve_loaded(
     paths: &RunxPaths,
     env: &BTreeMap<String, String>,
 ) -> Result<ResolvedSkillRef, String> {
-    resolve_skill_ref_details(
+    find_skill_ref(
         Path::new(reference),
         paths.workspace(),
         SkillResolverOptions {
@@ -217,7 +217,8 @@ pub(crate) fn resolve_loaded(
             absent_pins: AbsentPins::Fail,
             holder: Holder::Project,
         },
-    )
+    )?
+    .ok_or_else(|| unfound(reference))
 }
 
 /// The skill `reference` names, with `method` bound, or the skill's only

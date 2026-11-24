@@ -20,7 +20,7 @@ use super::capability::{NativeCapability, TypedNativeCapability};
 use crate::RuntimeError;
 use crate::paths::RunxPaths;
 use crate::registry::resolve::{
-    AbsentPins, Holder, SkillResolverOptions, resolve_registry_target, resolve_skill_ref_details,
+    AbsentPins, Holder, SkillResolverOptions, find_skill_ref, resolve_registry_target, unfound,
 };
 use crate::{
     CapabilityApproval, CapabilityArtifacts, CapabilityDefinition, CapabilityEffect,
@@ -375,7 +375,7 @@ fn inspect(
     let env = invocation.env;
     let paths = RunxPaths::resolve(env, invocation.skill_directory);
     let workspace = paths.workspace();
-    let resolved = resolve_skill_ref_details(
+    let resolved = find_skill_ref(
         Path::new(&inputs.package),
         workspace,
         SkillResolverOptions {
@@ -386,6 +386,7 @@ fn inspect(
             holder: Holder::Cache,
         },
     )
+    .and_then(|resolved| resolved.ok_or_else(|| unfound(&inputs.package)))
     .map_err(|message| super::invalid_input(INSPECT, message))?;
     crate::inspect_skill_readiness(
         &resolved.runnable_path,

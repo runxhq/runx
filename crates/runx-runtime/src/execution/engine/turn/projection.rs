@@ -262,6 +262,13 @@ pub(crate) fn skill_call(
             "skill_call names the skill it calls: skill, as skill_search gave its package.",
         );
     };
+    // A model may take a tool it was offered for a skill, since skill_call's
+    // own words name one.
+    if let Some(tool) = offered.map.real_name(&skill) {
+        return Ok(SkillCalled::Unasked(format!(
+            "{tool} is a tool here, not a skill: call {tool} itself, with these inputs as its own."
+        )));
+    }
     // A method that takes nothing is called with no inputs at all.
     let inputs = match input.get("inputs") {
         None | Some(JsonValue::Null) => JsonObject::new(),
@@ -783,6 +790,72 @@ mod tests {
         );
         let session = Offered::new(&[read], None, false, None)?;
         assert_eq!(names(&session), ["fs_read", "turn_read"]);
+        Ok(())
+    }
+
+    /// A caller no call reaches.
+    struct Uncalled;
+
+    impl TurnCaller for Uncalled {
+        fn call(
+            &mut self,
+            id: String,
+            _: &TurnTool,
+            _: JsonObject,
+        ) -> Result<TurnCallResult, RuntimeError> {
+            Err(RuntimeError::effect_state("a test's call", id))
+        }
+
+        fn read(
+            &mut self,
+            locator: &str,
+            _: u64,
+            _: Option<u64>,
+        ) -> Result<TurnReadPage, RuntimeError> {
+            Err(RuntimeError::effect_state(
+                "a test's read",
+                locator.to_owned(),
+            ))
+        }
+    }
+
+    /// A skill_call naming a tool the turn offers, by any of its spellings,
+    /// loads nothing and says to call that tool itself (surface.md, M7).
+    #[test]
+    fn a_skill_call_naming_an_offered_tool_says_to_call_it_and_loads_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tools: Vec<TurnTool> = serde_json::from_value(serde_json::json!([
+            {
+                "name": "skill_search",
+                "description": "Find a skill.",
+                "target": {"kind": "tool", "tool": "skill.search"},
+                "input_schema": {"type": "object"},
+            },
+            {
+                "name": "load",
+                "description": "Load a skill.",
+                "target": {"kind": "load"},
+                "input_schema": {"type": "object"},
+            },
+        ]))?;
+        let offered = Offered::new(&tools, None, false, None)?;
+        for named in ["skill_search", "skill.search"] {
+            let called = skill_call(
+                &offered,
+                &mut Uncalled,
+                "session-1",
+                &serde_json::from_value(
+                    serde_json::json!({"skill": named, "inputs": {"query": "send an email"}}),
+                )?,
+            )?;
+            let SkillCalled::Unasked(why) = called else {
+                return Err(format!("{named} was called as a skill").into());
+            };
+            assert_eq!(
+                why,
+                "skill_search is a tool here, not a skill: call skill_search itself, with these inputs as its own."
+            );
+        }
         Ok(())
     }
 }

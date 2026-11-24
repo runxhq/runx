@@ -122,9 +122,28 @@ pub fn resolve_skill_ref_details(
     cwd: &Path,
     options: SkillResolverOptions<'_>,
 ) -> Result<ResolvedSkillRef, String> {
-    let resolved = resolve_skill_ref(skill_ref, cwd, options, false)?;
+    find_skill_ref(skill_ref, cwd, options)?.ok_or_else(|| unresolved(skill_ref, cwd, options.env))
+}
+
+/// The package `skill_ref` names, as [`resolve_skill_ref_details`] resolves
+/// it, or None where it is a bare name nothing goes by: no skill the
+/// workspace holds, none runx bundles, and no root name of the registry's.
+/// A caller whose reader isn't at a terminal says so in its own words.
+///
+/// # Errors
+///
+/// Returns why the ref, or a registry skill its package names, did not
+/// resolve, other than that.
+pub fn find_skill_ref(
+    skill_ref: &Path,
+    cwd: &Path,
+    options: SkillResolverOptions<'_>,
+) -> Result<Option<ResolvedSkillRef>, String> {
+    let Some(resolved) = resolve_skill_ref(skill_ref, cwd, options, false)? else {
+        return Ok(None);
+    };
     fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
-    Ok(resolved)
+    Ok(Some(resolved))
 }
 
 /// Resolve a workspace command's callable package. A versioned registry
@@ -142,7 +161,8 @@ pub fn resolve_skill_path(
         absent_pins: AbsentPins::Fail,
         holder: Holder::Project,
     };
-    let resolved = resolve_skill_ref(skill_ref, cwd, options, true)?;
+    let resolved = resolve_skill_ref(skill_ref, cwd, options, true)?
+        .ok_or_else(|| unresolved(skill_ref, cwd, options.env))?;
     fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
     Ok(resolved.runnable_path)
 }
@@ -212,10 +232,10 @@ fn resolve_skill_ref(
     cwd: &Path,
     options: SkillResolverOptions<'_>,
     use_installed: bool,
-) -> Result<ResolvedSkillRef, String> {
+) -> Result<Option<ResolvedSkillRef>, String> {
     let local_path = crate::RunxPaths::resolve(options.env, cwd).existing_input(skill_ref);
     if local_path.exists() {
-        return Ok(local_resolved(SkillRefKind::ExplicitPath, local_path));
+        return Ok(Some(local_resolved(SkillRefKind::ExplicitPath, local_path)));
     }
 
     let raw_ref = skill_ref.to_string_lossy();
@@ -226,6 +246,7 @@ fn resolve_skill_ref(
         && crate::registry::is_bundled_reference(&parsed.skill_id)
     {
         return resolve_bundled_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, &options)?
+            .map(Some)
             .ok_or_else(|| {
                 format!(
                     "{raw_ref} names a skill runx {} bundles, and it bundles none by that name; a published skill is run as registry:<publisher>/<name>@<version>",
@@ -236,7 +257,7 @@ fn resolve_skill_ref(
     // The user's own copy takes precedence over what runx adds, whatever
     // version the ref names (core-shape §6.5).
     if let Some(resolved) = resolve_workspace_skill(&parsed.skill_id, cwd, &options)? {
-        return Ok(resolved);
+        return Ok(Some(resolved));
     }
     if runx_parser::registry_ref(&raw_ref).is_some() {
         if split_skill_id(&parsed.skill_id).is_err() {
@@ -251,69 +272,90 @@ fn resolve_skill_ref(
                 crate::execution::workflow::installed_registry_skill(&raw_ref, &paths)
                     .map_err(|error| error.to_string())?
             {
-                return Ok(local_resolved(SkillRefKind::Installed, directory));
+                return Ok(Some(local_resolved(SkillRefKind::Installed, directory)));
             }
         }
         return resolve_registry_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, options)
+            .map(Some)
             .map_err(String::from);
     }
 
     if is_bare_skill_ref(skill_ref) {
-        return resolve_bare_skill_ref(skill_ref, &raw_ref, cwd, options);
+        return resolve_bare_skill_ref(&raw_ref, cwd, options);
     }
 
     if is_explicit_registry_ref(&raw_ref, &parsed.skill_id) {
         if let Some(resolved) =
             resolve_bundled_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, &options)?
         {
-            return Ok(resolved);
+            return Ok(Some(resolved));
         }
         return resolve_registry_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, options)
+            .map(Some)
             .map_err(String::from);
     }
 
-    Ok(local_resolved(
+    Ok(Some(local_resolved(
         SkillRefKind::ExplicitPath,
         skill_ref.to_path_buf(),
-    ))
+    )))
 }
 
 fn resolve_bare_skill_ref(
-    skill_ref: &Path,
     raw_ref: &str,
     cwd: &Path,
     options: SkillResolverOptions<'_>,
-) -> Result<ResolvedSkillRef, String> {
+) -> Result<Option<ResolvedSkillRef>, String> {
     let parsed = parse_registry_ref(raw_ref);
     if let Some(resolved) =
         resolve_bundled_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, &options)?
     {
-        return Ok(resolved);
+        return Ok(Some(resolved));
     }
     // Then the registry, which a bare name reaches only as a root name.
-    if let Some(skill_id) = super::resolve_root_name(
+    let Some(skill_id) = super::resolve_root_name(
         &parsed.skill_id,
         parsed.version.as_deref(),
         options.registry,
         options.env,
     )
     .map_err(ResolveError::into_message)?
-    {
-        return resolve_registry_skill(&skill_id, parsed.version.as_deref(), cwd, options)
-            .map_err(String::from);
+    else {
+        return Ok(None);
+    };
+    resolve_registry_skill(&skill_id, parsed.version.as_deref(), cwd, options)
+        .map(Some)
+        .map_err(String::from)
+}
+
+/// A skill `reference` a model named that nothing goes by, as a turn's model
+/// is told it: it can't run a command, and searches by what a skill does.
+pub fn unfound(reference: &str) -> String {
+    format!(
+        "no skill is named {reference}: not this workspace's, runx's, or a root name of the registry's. skill_search finds a skill by what it does."
+    )
+}
+
+/// A bare `skill_ref` nothing goes by, as a person at a terminal is told it:
+/// where it was looked for, and the commands that find or run one.
+fn unresolved(skill_ref: &Path, cwd: &Path, env: &BTreeMap<String, String>) -> String {
+    let mut tried = vec![cwd.join("skills").join(skill_ref)];
+    let held = crate::RunxPaths::resolve(env, cwd)
+        .workspace()
+        .join("skills")
+        .join(skill_ref);
+    if !tried.contains(&held) {
+        tried.push(held);
     }
-    Err(format!(
-        "could not resolve skill ref '{}'; tried {}, {} and the registry's root names. Search with `runx registry search {}` or run a registry ref directly with `runx skill <publisher>/<name>@<version>`.",
-        skill_ref.display(),
-        cwd.join("skills").join(skill_ref).display(),
-        crate::RunxPaths::resolve(options.env, cwd)
-            .workspace()
-            .to_path_buf()
-            .join("skills")
-            .join(skill_ref)
-            .display(),
-        raw_ref
-    ))
+    let tried = tried
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "could not resolve skill ref '{shown}'; tried {tried} and the registry's root names. Search with `runx registry search {shown}` or run a registry ref directly with `runx skill <publisher>/<name>@<version>`.",
+        shown = skill_ref.display(),
+    )
 }
 
 fn resolve_bundled_skill(
@@ -573,7 +615,8 @@ mod tests {
                     holder: Holder::Project,
                 },
                 false,
-            )?;
+            )?
+            .ok_or("the user's own copy resolves")?;
             assert!(
                 resolved.runnable_path.ends_with("skills/acme/echo"),
                 "{reference}: {}",
@@ -603,6 +646,22 @@ mod tests {
 
         assert!(error.contains("runx registry search missing-skill"));
         assert!(error.contains("runx skill <publisher>/<name>@<version>"));
+        // Each place it was looked for is named once.
+        let tried = "/tmp/runx-cli-resolver-test/skills/missing-skill";
+        assert_eq!(error.matches(tried).count(), 1, "{error}");
+        // A reader that isn't at a terminal is told in its own words.
+        let found = find_skill_ref(
+            Path::new("missing-skill"),
+            Path::new("/tmp/runx-cli-resolver-test"),
+            SkillResolverOptions {
+                env: &env,
+                registry: None,
+                expected_digest: None,
+                absent_pins: AbsentPins::Fail,
+                holder: Holder::Project,
+            },
+        )?;
+        assert!(found.is_none());
         Ok(())
     }
 }
