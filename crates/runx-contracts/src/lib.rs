@@ -14,6 +14,7 @@ pub mod canonical_json;
 pub mod connector;
 pub mod connector_instance;
 pub mod content;
+pub mod control;
 pub mod conversation_source;
 pub mod copyable_command;
 pub mod decision;

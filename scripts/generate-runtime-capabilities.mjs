@@ -108,7 +108,13 @@ function renderNames(embedded) {
   ].join("\n");
 }
 
-const outputs = [[outputPath, render(embedded)], [namesPath, renderNames(embedded)]];
+// runx's own connector is rendered from its commands in runx-contracts, and
+// the runtime takes it from there, so the table holds every other one.
+const RENDERED_IN_RUST = ["runx"];
+const outputs = [
+  [outputPath, render(embedded.filter((id) => !RENDERED_IN_RUST.includes(id)))],
+  [namesPath, renderNames(embedded)],
+];
 for (const [file, output] of outputs) {
   if (!check) {
     writeFileSync(file, output);

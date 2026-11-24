@@ -186,7 +186,7 @@ fn load_runtime_capabilities() -> Result<RuntimeCapabilities, ConnectorRegistryE
         message,
     };
     let mut connectors = BTreeMap::new();
-    for (id, source) in runtime_capabilities::CONNECTORS {
+    for (id, source) in embedded_sources() {
         let manifest =
             parse_connector_manifest(source).map_err(|error| invalid(id, error.to_string()))?;
         let validated = validate_connector_manifest(manifest)
@@ -1220,10 +1220,21 @@ fn load_directory(
 }
 
 pub(crate) fn embedded_manifest(connector: &LoadedConnector) -> Option<&'static str> {
+    embedded_sources()
+        .find(|(id, _)| *id == connector.manifest.name.as_str())
+        .map(|(_, document)| document)
+}
+
+/// Every runtime capability's manifest, by name: the generated table of the
+/// ones written as files, and runx's own connector, rendered from its
+/// commands where they're defined so the runtime's can't lag them.
+fn embedded_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
+    static RUNX: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(runx_contracts::control::connector_manifest);
     runtime_capabilities::CONNECTORS
         .iter()
-        .find(|(id, _)| *id == connector.manifest.name.as_str())
-        .map(|(_, document)| *document)
+        .copied()
+        .chain(std::iter::once(("runx", RUNX.as_str())))
 }
 
 pub(crate) fn embedded_asset(connector: &LoadedConnector, path: &str) -> Option<&'static [u8]> {

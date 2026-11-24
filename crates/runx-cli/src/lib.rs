@@ -28,8 +28,6 @@ pub mod registry;
 pub mod resume;
 pub mod router;
 pub mod runtime;
-#[cfg(test)]
-mod runx_connector;
 pub mod secret;
 mod seen;
 mod settings;

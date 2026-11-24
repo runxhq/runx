@@ -83,7 +83,7 @@ impl Host {
             None if tool == "seen" => {
                 let (mut said, mut at) = (Vec::new(), Position::new());
                 for (_, workspace) in home.served()? {
-                    let command = commands::from_tool(tool, arguments.clone())?;
+                    let command = runx_contracts::control::from_tool(tool, arguments.clone())?;
                     let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
                     said.push(executed.answer());
                     at.extend(executed.at);
@@ -97,7 +97,7 @@ impl Host {
                 });
             }
         };
-        let command = commands::from_tool(tool, arguments)?;
+        let command = runx_contracts::control::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
         let mut answer = serde_json::json!({ "said": executed.answer(), "at": executed.at });
         if let Some(run) = &executed.run {
@@ -140,7 +140,7 @@ impl ControlHost for RunHost {
         arguments: Map<String, Value>,
     ) -> Result<Value, ControlRefusal> {
         let workspace = self.workspace()?;
-        let command = commands::from_tool(tool, arguments)?;
+        let command = runx_contracts::control::from_tool(tool, arguments)?;
         let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
         let mut answer = serde_json::json!({ "said": executed.answer(), "at": executed.at });
         if let Some(run) = &executed.run {
@@ -265,7 +265,7 @@ pub(crate) fn catalog() -> ControlCatalog {
             .map(listed)
             .collect(),
         templates: runx_loops::home::TEMPLATES.iter().map(listed).collect(),
-        commands: commands::tools()
+        commands: runx_contracts::control::tools()
             .into_iter()
             .map(|(name, description, schema)| ControlCommand {
                 name,

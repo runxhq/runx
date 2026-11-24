@@ -1,6 +1,6 @@
-# Rendered from runx-cli's commands (src/runx_connector.rs); a test holds
+# Rendered from runx's commands (runx-contracts, src/control.rs); a test holds
 # this file to them. Regenerate with RUNX_WRITE_RUNX_CONNECTOR=1 cargo test
-# -p runx-cli runx_connector.
+# -p runx-contracts runx_connector.
 schema: runx.connector.v1
 name: runx
 title: runx

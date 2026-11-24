@@ -243,7 +243,9 @@ fn name(text: &str) -> Result<LoopName, String> {
 }
 
 fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
-    use crate::commands::{AcceptArgs, Command, DeclineArgs, LoopArgs, MessageArgs, StopArgs};
+    use runx_contracts::control::{
+        AcceptArgs, Command, DeclineArgs, LoopArgs, MessageArgs, StopArgs,
+    };
     let loops = open(workspace)?;
     let now = runx_loops::now();
     let command = match &plan.action {

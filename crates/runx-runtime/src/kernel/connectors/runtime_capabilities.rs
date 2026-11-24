@@ -212,7 +212,6 @@ operations:
       store: {}
 "###,
     ),
-    ("runx", include_str!("runx.yaml")),
     (
         "store",
         r###"schema: runx.connector.v1

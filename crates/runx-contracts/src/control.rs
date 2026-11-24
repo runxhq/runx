@@ -1,0 +1,625 @@
+//! The commands a person, an agent or a run gives runx (control.md §7), as
+//! every carrier takes them: one set, given by the CLI's words, an MCP tool,
+//! the app's buttons or a run's call to runx's own connector alike. Each is
+//! defined here once, its tool, what it does, its arguments and whether a run
+//! gives it, so no carrier holds a definition of its own (surface.md). Who
+//! gives one is the channel's to say, and what it then does is its host's.
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::loops::{CallsText, LoopNameText, WakeText};
+use crate::schema::{NonEmptyString, RunxSchema};
+use crate::{JsonObject, ResumeDocument};
+
+/// One command, as its tool takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    LoopNew(NewArgs),
+    LoopEdit(EditArgs),
+    LoopRemove(LoopArgs),
+    LoopStart(LoopArgs),
+    LoopStop(StopArgs),
+    LoopRunNow(LoopArgs),
+    LoopRun(RunArgs),
+    LoopMessage(MessageArgs),
+    LoopRetry(LoopArgs),
+    LoopSkip(LoopArgs),
+    ProposalAccept(AcceptArgs),
+    ProposalDecline(DeclineArgs),
+    Answer(AnswerArgs),
+    RunClose(CloseArgs),
+    Seen(SeenArgs),
+    SkillRun(SkillRunArgs),
+    SkillInstall(InstallArgs),
+    SkillRemove(SkillArgs),
+}
+
+/// A one-off run of the exact package and method a person selected.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRunArgs {
+    pub skill: NonEmptyString,
+    pub method: NonEmptyString,
+    pub package_digest: crate::Digest,
+    /// One client-generated UUID per submission, kept across retries.
+    pub submission: NonEmptyString,
+    #[serde(default)]
+    pub inputs: JsonObject,
+    /// The operator's brief for this run, carried as run context.
+    #[serde(default)]
+    pub brief: Option<NonEmptyString>,
+    /// Most the submitted run and its children may spend, in integer micro-USD.
+    #[serde(default)]
+    pub max_spend_micro_usd: Option<u64>,
+}
+
+/// A loop, by its name in its workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+}
+
+/// A method of a loop's skill, run on the loop with inputs.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// The method to run: one of its skill's that a person starts, as
+    /// runx://skills lists each.
+    pub method: NonEmptyString,
+    /// The method's inputs, over the loop's own.
+    #[serde(default)]
+    pub inputs: JsonObject,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// Why, in the person's words.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// What the person tells it; it wakes on it.
+    pub text: NonEmptyString,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// The proposal's id, as the loop view gives it.
+    pub proposal: NonEmptyString,
+    /// The saved authority a new loop runs under.
+    #[serde(default)]
+    pub authority: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeclineArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// The proposal's id, as the loop view gives it.
+    pub proposal: NonEmptyString,
+    /// Why, in the person's words.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// A new loop: its name, the method it calls, its brief, its inputs, and
+/// what wakes it, each as a loop file writes it.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewArgs {
+    /// The new loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// The method it calls.
+    pub calls: CallsText,
+    /// What it's for, in a sentence or two: it's given to every run.
+    pub brief: NonEmptyString,
+    /// The method's inputs, as runx://skills gives each method's.
+    #[serde(default)]
+    pub inputs: JsonObject,
+    /// What wakes it, besides the person's messages and running it now.
+    pub on: Vec<WakeText>,
+    /// Why, in the person's terms: a run's new loop waits for them with it.
+    #[serde(default)]
+    pub why: Option<NonEmptyString>,
+}
+
+/// An edit of a loop's file as the person read it.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    /// The file's revision as the loop view's `written` showed it: an edit of
+    /// a file that changed since is refused.
+    pub revision: NonEmptyString,
+    /// What it's for, in a sentence or two: it's given to every run.
+    #[serde(default)]
+    pub brief: Option<NonEmptyString>,
+    /// The method's inputs, as runx://skills gives each method's.
+    #[serde(default)]
+    pub inputs: Option<JsonObject>,
+    /// What wakes it, besides the person's messages and running it now.
+    #[serde(default)]
+    pub on: Option<Vec<WakeText>>,
+    /// The saved authority to use. An empty name uses the workspace's standing authority.
+    #[serde(default)]
+    pub authority: Option<String>,
+    /// The daily spending limit in USD. Zero forbids spending.
+    #[serde(default)]
+    pub per_day_usd: Option<f64>,
+    /// Why, in the person's terms: a run's change waits for them with it.
+    #[serde(default)]
+    pub why: Option<NonEmptyString>,
+}
+
+/// Answers to what a paused run waits on, as a resume document holds them:
+/// each bound to the digest of the request it answers.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerArgs {
+    pub run: String,
+    pub answers: ResumeDocument,
+}
+
+/// A run the person ends where it stands.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloseArgs {
+    /// The run, as runx://today or a loop's view names it.
+    pub run: NonEmptyString,
+}
+
+/// The person has seen everything up to `through`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SeenArgs {
+    /// An RFC 3339 time.
+    pub through: String,
+}
+
+/// A registry skill, `<publisher>/<name>`, and the version to install when
+/// it isn't the newest this runx reads.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallArgs {
+    /// The skill's package, `<publisher>/<name>`, as runx://registry gives it.
+    pub skill: NonEmptyString,
+    /// Its version; the newest this runx reads when none is given.
+    #[serde(default)]
+    pub version: Option<NonEmptyString>,
+}
+
+/// A registry skill a workspace holds, `<publisher>/<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillArgs {
+    /// The skill's package, `<publisher>/<name>`.
+    pub skill: NonEmptyString,
+}
+
+/// Each command apart from its arguments, in the order its tools are
+/// listed: one list makes both the kinds and that order, and every kind
+/// decides below what its tool is, what it does, what it takes and whether
+/// a run gives it, so a new command can't leave one out.
+macro_rules! kinds {
+    ($($kind:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Kind {
+            $($kind),+
+        }
+
+        impl Kind {
+            /// Every command's kind, in its tools' order.
+            pub const ALL: &'static [Self] = &[$(Self::$kind),+];
+        }
+    };
+}
+
+kinds!(
+    LoopNew,
+    LoopEdit,
+    LoopRemove,
+    LoopStart,
+    LoopStop,
+    LoopRunNow,
+    LoopRun,
+    LoopMessage,
+    LoopRetry,
+    LoopSkip,
+    ProposalAccept,
+    ProposalDecline,
+    Answer,
+    RunClose,
+    Seen,
+    SkillRun,
+    SkillInstall,
+    SkillRemove,
+);
+
+impl Kind {
+    /// The tool that gives it.
+    pub const fn tool(self) -> &'static str {
+        match self {
+            Self::LoopNew => "loop_new",
+            Self::LoopEdit => "loop_edit",
+            Self::LoopRemove => "loop_remove",
+            Self::LoopStart => "loop_start",
+            Self::LoopStop => "loop_stop",
+            Self::LoopRunNow => "loop_run_now",
+            Self::LoopRun => "loop_run",
+            Self::LoopMessage => "loop_message",
+            Self::LoopRetry => "loop_retry",
+            Self::LoopSkip => "loop_skip",
+            Self::ProposalAccept => "proposal_accept",
+            Self::ProposalDecline => "proposal_decline",
+            Self::Answer => "answer",
+            Self::RunClose => "run_close",
+            Self::Seen => "seen",
+            Self::SkillRun => "skill_run",
+            Self::SkillInstall => "skill_install",
+            Self::SkillRemove => "skill_remove",
+        }
+    }
+
+    /// How a run gives it, as an operation of runx's own connector; none for
+    /// a person's command, which a run never gives (control.md §7).
+    pub const fn run_gives(self) -> Option<ByRun> {
+        const fn by_run(operation: &'static str, note: &'static str, asks: bool) -> Option<ByRun> {
+            Some(ByRun {
+                operation,
+                note,
+                asks,
+            })
+        }
+        match self {
+            Self::LoopNew => by_run(
+                "loop.new",
+                "From a run it waits for the person to accept it, choosing its authority.",
+                false,
+            ),
+            Self::LoopEdit => by_run(
+                "loop.edit",
+                "From a run it's the loop's brief and inputs, and it waits for the person to accept it; what wakes a loop stays theirs, unless the run's own loop file lets it write that loop.",
+                false,
+            ),
+            Self::LoopStart => by_run(
+                "loop.start",
+                "From a run it starts a loop again only on the revision it already runs.",
+                false,
+            ),
+            Self::LoopStop => by_run("loop.stop", "", false),
+            Self::LoopRunNow => by_run("loop.run_now", "", false),
+            Self::LoopRun => by_run(
+                "loop.run",
+                "From a run it never runs that run's own loop, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
+                false,
+            ),
+            Self::LoopMessage => by_run(
+                "loop.message",
+                "From a run it tells only a loop that answers messages, never its own.",
+                false,
+            ),
+            Self::LoopRetry => by_run("loop.retry", "", false),
+            Self::LoopSkip => by_run("loop.skip", "", false),
+            // A skill's code reaches the workspace: each install, removal and
+            // run waits for the person's approval, as a save through
+            // skill-lab does.
+            Self::SkillRun => by_run("skill.run", "", true),
+            Self::SkillInstall => by_run("skill.install", "", true),
+            Self::SkillRemove => by_run("skill.remove", "", true),
+            Self::LoopRemove
+            | Self::ProposalAccept
+            | Self::ProposalDecline
+            | Self::Answer
+            | Self::RunClose
+            | Self::Seen => None,
+        }
+    }
+
+    /// What it does.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::LoopNew => "Make a loop: its file written, not started.",
+            Self::LoopEdit => {
+                "Edit a loop as its file was read. Only the person sets authority and daily spend."
+            }
+            Self::LoopRemove => "Remove a loop: stopped, and its file deleted. Its record stays.",
+            Self::LoopStart => "Start a loop, on its file as written now.",
+            Self::LoopStop => "Stop a loop.",
+            Self::LoopRunNow => "Wake a loop now.",
+            Self::LoopRun => {
+                "Run a method on a loop, with its inputs: started now, for runx to drive."
+            }
+            Self::LoopMessage => "Send a loop a message; it wakes on it.",
+            Self::LoopRetry => "Try a paused loop's failed batch again.",
+            Self::LoopSkip => "Move a paused loop past its failed batch.",
+            Self::ProposalAccept => "Accept a change or a new loop a run proposed.",
+            Self::ProposalDecline => "Decline a change or a new loop a run proposed.",
+            Self::Answer => {
+                "Answer what a paused run waits on: approvals and questions are a person's, turns an agent's."
+            }
+            Self::RunClose => {
+                "End an open run where it stands, as the person: one an earlier runx started with an act under way, which only that runx goes on with, or any other they're done with. What it already changed stays changed, and its loop wakes again."
+            }
+            Self::Seen => "Mark everything up to a time as seen.",
+            Self::SkillRun => "Submit one standalone run of the selected skill and method.",
+            Self::SkillInstall => {
+                "Install a registry skill in a workspace, verified as it's written."
+            }
+            Self::SkillRemove => {
+                "Remove a registry skill from a workspace; refused while a loop calls it."
+            }
+        }
+    }
+
+    /// The schema of its arguments.
+    pub fn arguments(self) -> Value {
+        match self {
+            Self::LoopNew => NewArgs::accepted_schema(),
+            Self::LoopEdit => EditArgs::accepted_schema(),
+            Self::LoopRemove => LoopArgs::accepted_schema(),
+            Self::LoopStart => LoopArgs::accepted_schema(),
+            Self::LoopStop => StopArgs::accepted_schema(),
+            Self::LoopRunNow => LoopArgs::accepted_schema(),
+            Self::LoopRun => RunArgs::accepted_schema(),
+            Self::LoopMessage => MessageArgs::accepted_schema(),
+            Self::LoopRetry => LoopArgs::accepted_schema(),
+            Self::LoopSkip => LoopArgs::accepted_schema(),
+            Self::ProposalAccept => AcceptArgs::accepted_schema(),
+            Self::ProposalDecline => DeclineArgs::accepted_schema(),
+            Self::Answer => AnswerArgs::accepted_schema(),
+            Self::RunClose => CloseArgs::accepted_schema(),
+            Self::Seen => SeenArgs::accepted_schema(),
+            Self::SkillRun => SkillRunArgs::accepted_schema(),
+            Self::SkillInstall => InstallArgs::accepted_schema(),
+            Self::SkillRemove => SkillArgs::accepted_schema(),
+        }
+    }
+}
+
+/// How a run gives a command: the operation of runx's own connector it's
+/// given by, what a run is told of it beyond what it does, and whether each
+/// call waits for the person's approval of its exact intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByRun {
+    pub operation: &'static str,
+    pub note: &'static str,
+    pub asks: bool,
+}
+
+/// Each tool: its name, what it does, and the schema of its arguments.
+pub fn tools() -> Vec<(&'static str, &'static str, Value)> {
+    Kind::ALL
+        .iter()
+        .map(|kind| (kind.tool(), kind.description(), kind.arguments()))
+        .collect()
+}
+
+impl Command {
+    /// What it is, apart from its arguments.
+    pub const fn kind(&self) -> Kind {
+        match self {
+            Self::LoopNew(_) => Kind::LoopNew,
+            Self::LoopEdit(_) => Kind::LoopEdit,
+            Self::LoopRemove(_) => Kind::LoopRemove,
+            Self::LoopStart(_) => Kind::LoopStart,
+            Self::LoopStop(_) => Kind::LoopStop,
+            Self::LoopRunNow(_) => Kind::LoopRunNow,
+            Self::LoopRun(_) => Kind::LoopRun,
+            Self::LoopMessage(_) => Kind::LoopMessage,
+            Self::LoopRetry(_) => Kind::LoopRetry,
+            Self::LoopSkip(_) => Kind::LoopSkip,
+            Self::ProposalAccept(_) => Kind::ProposalAccept,
+            Self::ProposalDecline(_) => Kind::ProposalDecline,
+            Self::Answer(_) => Kind::Answer,
+            Self::RunClose(_) => Kind::RunClose,
+            Self::Seen(_) => Kind::Seen,
+            Self::SkillRun(_) => Kind::SkillRun,
+            Self::SkillInstall(_) => Kind::SkillInstall,
+            Self::SkillRemove(_) => Kind::SkillRemove,
+        }
+    }
+}
+
+/// A tool's arguments as the command it names.
+///
+/// # Errors
+///
+/// Returns why the arguments don't make that command.
+pub fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Command, String> {
+    fn args<T: serde::de::DeserializeOwned>(
+        tool: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<T, String> {
+        serde_json::from_value(Value::Object(arguments)).map_err(|error| format!("{tool}: {error}"))
+    }
+    let kind = Kind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.tool() == tool)
+        .ok_or_else(|| format!("runx has no tool {tool}"))?;
+    Ok(match kind {
+        Kind::LoopNew => Command::LoopNew(args(tool, arguments)?),
+        Kind::LoopEdit => Command::LoopEdit(args(tool, arguments)?),
+        Kind::LoopRemove => Command::LoopRemove(args(tool, arguments)?),
+        Kind::LoopStart => Command::LoopStart(args(tool, arguments)?),
+        Kind::LoopStop => Command::LoopStop(args(tool, arguments)?),
+        Kind::LoopRunNow => Command::LoopRunNow(args(tool, arguments)?),
+        Kind::LoopRun => Command::LoopRun(args(tool, arguments)?),
+        Kind::LoopMessage => Command::LoopMessage(args(tool, arguments)?),
+        Kind::LoopRetry => Command::LoopRetry(args(tool, arguments)?),
+        Kind::LoopSkip => Command::LoopSkip(args(tool, arguments)?),
+        Kind::ProposalAccept => Command::ProposalAccept(args(tool, arguments)?),
+        Kind::ProposalDecline => Command::ProposalDecline(args(tool, arguments)?),
+        Kind::Answer => Command::Answer(args(tool, arguments)?),
+        Kind::RunClose => Command::RunClose(args(tool, arguments)?),
+        Kind::Seen => Command::Seen(args(tool, arguments)?),
+        Kind::SkillRun => Command::SkillRun(args(tool, arguments)?),
+        Kind::SkillInstall => Command::SkillInstall(args(tool, arguments)?),
+        Kind::SkillRemove => Command::SkillRemove(args(tool, arguments)?),
+    })
+}
+
+/// runx's own connector: the commands a run may give and its host's views
+/// read, as operations, each a run gives taking its tool's arguments from the
+/// same type and naming its tool, which the `control` implementation gives to
+/// its host's one execute as the run. The runtime embeds what this renders,
+/// and `connectors/runx/connector.yaml` is that text, held to it by a test.
+pub fn connector_manifest() -> String {
+    let mut lines = vec![
+        "# Rendered from runx's commands (runx-contracts, src/control.rs); a test holds".to_owned(),
+        "# this file to them. Regenerate with RUNX_WRITE_RUNX_CONNECTOR=1 cargo test".to_owned(),
+        "# -p runx-contracts runx_connector.".to_owned(),
+        "schema: runx.connector.v1".to_owned(),
+        "name: runx".to_owned(),
+        "title: runx".to_owned(),
+        "description: The workspace's own runx, as the run that calls it. Read the views its person's app draws, and give the commands its authority grants, each as the run, through the one execute the person's channels use. A loop edit or a new loop from a run waits for the person, unless its loop's file lets it write that loop.".to_owned(),
+        "category: agent-tools".to_owned(),
+        "auth:".to_owned(),
+        "  none: {}".to_owned(),
+        "placements:".to_owned(),
+        "  local:".to_owned(),
+        "    auth: [none]".to_owned(),
+        "operations:".to_owned(),
+    ];
+    let mut operation = |name: &str, description: &str, schema: &Value, does: Does<'_>| {
+        let write = matches!(does, Does::Command { .. });
+        lines.push(format!("  {name}:"));
+        lines.push(format!("    description: {}", yaml_text(description)));
+        lines.push(format!(
+            "    verb: {}",
+            if write { "write" } else { "read" }
+        ));
+        lines.push(format!("    scopes: [runx.{name}]"));
+        lines.push("    # Runs in runx itself, so nothing charges for it.".to_owned());
+        lines.push("    cost: {usd_micro: 0, per: request, source: observed}".to_owned());
+        lines.push(format!(
+            "    target:\n      template: {{\"$argument\": \"{}\"}}",
+            target_of(schema)
+        ));
+        if write {
+            // Its host's answer confirms it: it commits and says where.
+            lines.push("    guarantees: {readback: unavailable}".to_owned());
+        }
+        if let Does::Command { asks: true, .. } = does {
+            lines.push("    approval: required".to_owned());
+        }
+        lines.push(format!("    input_schema: {schema}"));
+        lines.push(match does {
+            Does::View => "    implementation:\n      control: {view: {}}".to_owned(),
+            Does::Command { tool, .. } => {
+                format!("    implementation:\n      control: {{command: {tool}}}")
+            }
+        });
+    };
+    operation(
+        "view.read",
+        "Read one of runx's views, as the person's app draws it: the loops, one loop, the day, a run, the skills.",
+        &json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["uri"],
+            "properties": {"uri": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^runx://",
+                "description": "The view, such as runx://loops, runx://loops/{workspace}/{loop}, runx://today or runx://runs/{workspace}/{run}.",
+            }},
+        }),
+        Does::View,
+    );
+    for kind in Kind::ALL {
+        let Some(by_run) = kind.run_gives() else {
+            continue;
+        };
+        let description = match by_run.note {
+            "" => kind.description().to_owned(),
+            note => format!("{} {note}", kind.description()),
+        };
+        operation(
+            by_run.operation,
+            &description,
+            &kind.arguments(),
+            Does::Command {
+                tool: kind.tool(),
+                asks: by_run.asks,
+            },
+        );
+    }
+    let mut manifest = lines.join("\n");
+    manifest.push('\n');
+    manifest
+}
+
+/// What an operation does: reads a view, or gives a command by its tool.
+#[derive(Clone, Copy)]
+enum Does<'a> {
+    View,
+    Command { tool: &'a str, asks: bool },
+}
+
+/// The argument an operation's target is, as its schema names it: the view's
+/// uri, the skill, or the loop it acts on.
+fn target_of(schema: &Value) -> &'static str {
+    let names = |field: &str| schema["properties"].get(field).is_some();
+    if names("uri") {
+        "/uri"
+    } else if names("skill") {
+        "/skill"
+    } else {
+        "/loop"
+    }
+}
+
+/// Text as a YAML scalar: JSON's quoting is YAML's.
+fn yaml_text(text: &str) -> String {
+    Value::String(text.to_owned()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The published manifest is the one the commands render: each command
+    /// a run may give is an operation taking its tool's arguments.
+    #[test]
+    fn runx_connector_is_the_commands_a_run_may_give() -> Result<(), Box<dyn std::error::Error>> {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let rendered = connector_manifest();
+        let path = crate_dir.join("../../connectors/runx/connector.yaml");
+        if std::env::var_os("RUNX_WRITE_RUNX_CONNECTOR").is_some() {
+            std::fs::write(&path, &rendered)?;
+        }
+        assert!(
+            std::fs::read_to_string(&path)? == rendered,
+            "{} is stale: RUNX_WRITE_RUNX_CONNECTOR=1 cargo test -p runx-contracts runx_connector",
+            path.display()
+        );
+        Ok(())
+    }
+}
