@@ -376,27 +376,16 @@ async fn execute_rmcp_tool_call(
                     )?,
                 })
             });
-            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let watch = tokio::spawn({
-                let stop = Arc::clone(&stop);
-                async move {
-                    context.ct.cancelled().await;
-                    stop.store(true, std::sync::atomic::Ordering::Release);
-                }
-            });
-            let result = off_runtime(move || {
-                crate::interrupt::while_working(&stop, || {
-                    super::server_turn::execute_mcp_turn_tool(
-                        &tool,
-                        arguments,
-                        &served,
-                        client.as_ref(),
-                    )
-                })
+            let result = off_runtime_until_stopped(context, move || {
+                super::server_turn::execute_mcp_turn_tool(
+                    &tool,
+                    arguments,
+                    &served,
+                    client.as_ref(),
+                )
             })
-            .await;
-            watch.abort();
-            rmcp_call_tool_result(result?).map(Into::into)
+            .await?;
+            rmcp_call_tool_result(result).map(Into::into)
         }
         PreparedMcpToolCall::Skill {
             run_id,
@@ -405,7 +394,7 @@ async fn execute_rmcp_tool_call(
             javascript,
             effects,
         } => {
-            let result = off_runtime(move || {
+            let result = off_runtime_until_stopped(context, move || {
                 execute_mcp_server_skill(&run_id, *execution, arguments, javascript, effects)
             })
             .await?;
@@ -461,6 +450,25 @@ fn runx_json_object(value: rmcp::model::JsonObject) -> Result<JsonObject, serde_
 
 fn rmcp_invalid_params(error: impl std::fmt::Display) -> rmcp::ErrorData {
     rmcp::ErrorData::invalid_params(error.to_string(), None)
+}
+
+/// An MCP cancellation can drop its response future while the kernel
+/// is still recording the work. Keep the stop watcher independent of it.
+async fn off_runtime_until_stopped<T: Send + 'static>(
+    context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, rmcp::ErrorData> {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch = tokio::spawn({
+        let stop = Arc::clone(&stop);
+        async move {
+            context.ct.cancelled().await;
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+    let result = off_runtime(move || crate::interrupt::while_working(&stop, work)).await;
+    watch.abort();
+    result
 }
 
 /// Run a tool call's kernel work on a thread of its own. The kernel blocks on
