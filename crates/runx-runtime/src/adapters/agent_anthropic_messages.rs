@@ -17,9 +17,9 @@ use super::agent_loop::{
     AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, model_transport_failed,
     offered_name, provider_response_failed, reply_cut,
 };
-use crate::execution::engine::turn::projection::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
 use crate::credentials::SecretString;
+use crate::execution::engine::turn::projection::{AgentToolNameMap, wire_tool_name};
 use crate::http::{HttpMethod, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpTransport};
 
 const MESSAGES_VERSION: &str = "2023-06-01";

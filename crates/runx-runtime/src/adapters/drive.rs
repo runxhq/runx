@@ -724,9 +724,7 @@ fn build_prompt(
             manuals.push_str(&manual);
         }
         made.push_str("\n- ");
-        made.push_str(
-            &call_line(&view).map_err(|error| DriveError::sanitized(error.to_string()))?,
-        );
+        made.push_str(&call_line(&view).map_err(|error| DriveError::sanitized(error.to_string()))?);
     }
     let made = if made.is_empty() {
         String::new()

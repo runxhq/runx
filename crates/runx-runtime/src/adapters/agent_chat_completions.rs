@@ -8,9 +8,9 @@ use super::agent_loop::{
     AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, model_transport_failed,
     offered_name, provider_failed, provider_response_failed, reply_cut,
 };
-use crate::execution::engine::turn::projection::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
 use crate::credentials::SecretString;
+use crate::execution::engine::turn::projection::{AgentToolNameMap, wire_tool_name};
 use crate::http::{HttpMethod, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpTransport};
 
 pub struct ChatCompletionsCaller<T> {
@@ -405,8 +405,8 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::execution::engine::turn::projection::AgentToolDefinition;
     use super::*;
+    use crate::execution::engine::turn::projection::AgentToolDefinition;
 
     #[test]
     fn compatible_usage_includes_reasoning_even_when_the_reply_is_cut()

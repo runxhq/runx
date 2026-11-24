@@ -12,6 +12,10 @@
 //! window and what it selects to fit, its transcript, its retries and its
 //! last round's rules.
 
+// Its callers are runx's own driver and a turn served over MCP, each behind
+// its feature.
+#![cfg_attr(not(any(feature = "agent", feature = "mcp")), allow(dead_code))]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::{
@@ -104,8 +108,9 @@ impl Offered {
                 })
                 .chain(
                     [
-                        load.is_some()
-                            .then(|| definition(SKILL_CALL_TOOL, SKILL_CALL_SAYS, skill_call_schema())),
+                        load.is_some().then(|| {
+                            definition(SKILL_CALL_TOOL, SKILL_CALL_SAYS, skill_call_schema())
+                        }),
                         (works || unread)
                             .then(|| definition(TURN_READ_TOOL, TURN_READ_SAYS, read_schema())),
                         Some(definition(
@@ -337,11 +342,11 @@ pub(crate) fn turn_read(
     }
     let field = |name: &str| input.as_object().and_then(|input| input.get(name));
     let read = (|| {
-        let locator = field("locator").and_then(JsonValue::as_str).ok_or_else(|| {
-            RuntimeError::ContinuationRejected {
+        let locator = field("locator")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| RuntimeError::ContinuationRejected {
                 reason: "turn_read takes the locator to read".to_owned(),
-            }
-        })?;
+            })?;
         let count = |name: &str| {
             field(name)
                 .map(|value| {
@@ -593,7 +598,10 @@ fn object_schema(properties: JsonObject, required: &[&str]) -> JsonValue {
 
 /// `turn_forward`'s input: the completed call whose result answers the turn.
 fn forward_schema() -> JsonValue {
-    object_schema(JsonObject::from([("from".to_owned(), text_schema())]), &["from"])
+    object_schema(
+        JsonObject::from([("from".to_owned(), text_schema())]),
+        &["from"],
+    )
 }
 
 /// `turn_read`'s input: the locator, and where and how much to read.
