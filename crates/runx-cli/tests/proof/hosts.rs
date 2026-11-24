@@ -377,7 +377,10 @@ fn local(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
                     })
                     .unwrap_or_default(),
             };
-            if lose && name == "skill_call" {
+            // The reply lost is the first of a call that ran: a refusal's
+            // reply lost would only be sent again, never made twice.
+            let ran_it = answer.get("error").is_none() && answer["result"]["isError"] != true;
+            if lose && name == "skill_call" && ran_it {
                 lose = false;
                 ran.lost = true;
                 text = LOST.to_owned();
@@ -423,30 +426,37 @@ fn chat(trial: &Trial, endpoint: &str, request: &[u8]) -> Result<Value, Error> {
 }
 
 /// A relay between a host and `runx mcp` that logs each call by name and,
-/// told to, loses the reply to the host's first `skill_call`.
+/// told to, loses the reply to the host's first `skill_call` that ran: a
+/// refusal's reply lost would only be sent again, never made twice.
 const RELAY: &str = r#"import json, subprocess, sys, threading
 runx, log, lose = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 server = subprocess.Popen([runx, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
-swallowed, lock = set(), threading.Lock()
+calling, lock = set(), threading.Lock()
+lost = False
 def out(line):
     with lock:
         sys.stdout.write(line if line.endswith("\n") else line + "\n")
         sys.stdout.flush()
 def replies():
+    global lost
     for line in server.stdout:
         try:
             message = json.loads(line)
         except ValueError:
             out(line)
             continue
-        if "method" not in message and message.get("id") in swallowed:
-            swallowed.discard(message.get("id"))
-            out(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "Connection closed: the reply to this call was lost"}}))
-            continue
+        if "method" not in message and message.get("id") in calling:
+            calling.discard(message.get("id"))
+            ran = "error" not in message and not message.get("result", {}).get("isError")
+            if lose and not lost and ran:
+                lost = True
+                with open(log, "a") as calls:
+                    calls.write("lost\n")
+                out(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "Connection closed: the reply to this call was lost"}}))
+                continue
         out(line)
 reader = threading.Thread(target=replies, daemon=True)
 reader.start()
-lost = False
 with open(log, "a") as calls:
     for line in sys.stdin:
         try:
@@ -455,11 +465,8 @@ with open(log, "a") as calls:
                 name = message.get("params", {}).get("name", "")
                 calls.write(name + "\n")
                 calls.flush()
-                if lose and not lost and name.endswith("skill_call"):
-                    lost = True
-                    swallowed.add(message.get("id"))
-                    calls.write("lost\n")
-                    calls.flush()
+                if name.endswith("skill_call"):
+                    calling.add(message.get("id"))
         except ValueError:
             pass
         server.stdin.write(line)
