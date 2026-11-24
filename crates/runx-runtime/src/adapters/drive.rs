@@ -368,6 +368,10 @@ impl TurnCalls<'_> {
 struct InTurn<'a> {
     turn: &'a mut dyn Turn,
     host: &'a mut dyn Host,
+    /// The latest call this pass's transcript holds. A read sees no call
+    /// after it, so a reply a pass replays reads what it read when it was
+    /// made, never a call made after it.
+    shown: Option<u32>,
 }
 
 impl TurnCaller for InTurn<'_> {
@@ -390,6 +394,20 @@ impl TurnCaller for InTurn<'_> {
         offset: u64,
         limit: Option<u64>,
     ) -> Result<runx_contracts::TurnReadPage, RuntimeError> {
+        let later = match runx_contracts::TurnLocator::parse(locator) {
+            Some(runx_contracts::TurnLocator::Call(index)) => {
+                self.shown.is_none_or(|shown| index > shown)
+            }
+            _ => false,
+        };
+        if later {
+            return Err(RuntimeError::ContinuationRejected {
+                reason: format!(
+                    "turn {} holds no {locator}: read a locator its status lists, an input of its act as input:<name>, or one of its calls as call:<index>",
+                    self.turn.invocation().id
+                ),
+            });
+        }
         self.turn.read(locator, offset, limit)
     }
 }
@@ -446,8 +464,25 @@ impl ToolExecutor for TurnCalls<'_> {
             .clone()
             .deserialize_into::<TurnOutput>()
             .map_err(|_| "turn_forward takes only from, a completed call locator.".to_owned())?;
-        if !matches!(completion, TurnOutput::Call { .. }) {
+        let TurnOutput::Call { from } = &completion else {
             return Err("turn_forward takes only from, a completed call locator.".to_owned());
+        };
+        // A completed call whose result isn't this turn's answer is refused
+        // as that, so its model makes the call whose result is.
+        if let Some(runx_contracts::TurnLocator::Call(index)) =
+            runx_contracts::TurnLocator::parse(from.as_str())
+            && self.visible_results.get(&index) == Some(&false)
+            && matches!(
+                self.turn
+                    .call_at(index)
+                    .map_err(|error| error.to_string())?
+                    .map(|call| call.outcome),
+                Some(runx_contracts::TurnCallOutcome::Completed { .. })
+            )
+        {
+            return Err(format!(
+                "{from} completed, but its result isn't this turn's answer: it doesn't meet the answer's schema. Make a call whose result does, or answer with turn_complete."
+            ));
         }
         crate::execution::engine::turn::completion_output(completion, |index| {
             if self.visible_results.get(&index) != Some(&true) {
@@ -480,6 +515,7 @@ impl ToolExecutor for TurnCalls<'_> {
         let mut through = InTurn {
             turn: &mut *self.turn,
             host: &mut *self.host,
+            shown: self.visible_results.keys().next_back().copied(),
         };
         if tool == TURN_READ_TOOL {
             return projection::turn_read(&self.offered, &mut through, input).map(outcome);

@@ -560,7 +560,7 @@ fn a_driven_turn_meets_a_fresh_context_and_refuses_what_it_cannot()
 }
 
 #[test]
-fn a_driven_turn_calls_the_method_it_loads_and_reads_its_manual_as_guidance()
+fn a_driven_turn_calls_a_found_skills_method_through_skill_call()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let child_dir = temp.path().join("skills").join("child");
@@ -589,8 +589,7 @@ fn a_driven_turn_calls_the_method_it_loads_and_reads_its_manual_as_guidance()
         serve_responses(
             listener,
             [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-load","type":"function","function":{"name":"load","arguments":"{\"skill\":\"skills/child\",\"method\":\"digest\"}"}}]}}]}),
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-digest","type":"function","function":{"name":"skill__child__digest","arguments":"{\"value\":\"proof\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-skill","type":"function","function":{"name":"skill_call","arguments":"{\"skill\":\"skills/child\",\"method\":\"digest\",\"inputs\":{\"value\":\"proof\"}}"}}]}}]}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
             ],
         )
@@ -632,7 +631,7 @@ fn a_driven_turn_calls_the_method_it_loads_and_reads_its_manual_as_guidance()
     let output = serde_json::to_value(&result.output)?;
     assert_eq!(output["status"], "sealed", "{output}");
     let requests = finish_server(server)?;
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 2);
     let tools = |request: &Value| -> Vec<String> {
         request["tools"]
             .as_array()
@@ -644,12 +643,19 @@ fn a_driven_turn_calls_the_method_it_loads_and_reads_its_manual_as_guidance()
             })
             .unwrap_or_default()
     };
-    assert!(!tools(&requests[0]).contains(&"skill__child__digest".to_owned()));
+    // The turn's tools are fixed when it opens: a found skill is called
+    // through skill_call, never bound as a tool of its own.
+    assert!(tools(&requests[0]).contains(&"skill_call".to_owned()));
     assert!(
-        tools(&requests[1]).contains(&"skill__child__digest".to_owned()),
-        "the method the load bound is offered on the next round"
+        !tools(&requests[0])
+            .iter()
+            .any(|name| name == "load" || name.starts_with("skill__"))
     );
-    assert!(!tools(&requests[1]).contains(&"skill__child__other".to_owned()));
+    assert_eq!(
+        tools(&requests[0]),
+        tools(&requests[1]),
+        "the list is the same on every round"
+    );
     let locators = |request: &Value| {
         request["tools"]
             .as_array()
@@ -658,66 +664,32 @@ fn a_driven_turn_calls_the_method_it_loads_and_reads_its_manual_as_guidance()
             .find(|tool| tool["function"]["name"] == "turn_read")
             .map(|tool| tool["function"]["parameters"]["properties"]["locator"]["enum"].clone())
     };
-    assert!(
-        locators(&requests[0]).is_none(),
-        "the empty turn offers no nonexistent locator"
-    );
-    assert_eq!(locators(&requests[1]), Some(json!(["call:0"])));
-    assert_eq!(locators(&requests[2]), Some(json!(["call:0", "call:1"])));
+    // A locator is one a result gave, so the fixed list lists none.
+    assert_eq!(locators(&requests[0]), Some(Value::Null));
+    assert_eq!(locators(&requests[1]), Some(Value::Null));
     let messages = requests[1]["messages"]
         .as_array()
         .ok_or("the second request carries the transcript")?;
-    let (_, load_result) = messages
+    let called = messages
         .iter()
-        .enumerate()
-        .find(|(_, message)| message["tool_call_id"] == "call-load")
-        .ok_or("the load's result is replayed")?;
-    let load_result = load_result["content"].as_str().unwrap_or_default();
+        .find(|message| message["tool_call_id"] == "call-skill")
+        .and_then(|message| message["content"].as_str())
+        .ok_or("the skill_call's result is replayed")?;
+    let called: Value = serde_json::from_str(called)?;
+    assert_eq!(called["outcome"]["status"], "completed", "{called}");
     assert!(
-        !load_result.contains("Digest the exact value"),
-        "the manual is never a result's data: {load_result}"
-    );
-    assert!(load_result.contains("Digest one value."), "{load_result}");
-    let projected: Value = serde_json::from_str(load_result)?;
-    assert!(
-        projected["outcome"]["output"].get("tools").is_none(),
-        "callable schemas are not repeated in the load result"
-    );
-    let callable = requests[1]["tools"]
-        .as_array()
-        .and_then(|tools| {
-            tools
-                .iter()
-                .find(|tool| tool["function"]["name"] == "skill__child__digest")
-        })
-        .ok_or("the loaded method remains callable")?;
-    assert_eq!(
-        callable["function"]["parameters"]["properties"]["value"]["type"],
-        "string"
-    );
-    let guidance = &messages[0];
-    assert_eq!(guidance["role"], "system");
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| message["role"] == "system")
-            .count(),
-        1
-    );
-    assert!(
-        messages
-            .iter()
-            .filter(|message| message["role"] != "system")
-            .all(|message| !message["content"]
-                .as_str()
-                .is_some_and(|text| text.contains("Digest the exact value the person gave.")))
-    );
-    assert!(
-        guidance["content"]
+        called["outcome"]["output"]["digest_result"]["digest"]
             .as_str()
-            .is_some_and(|text| text.contains("operating guidance")
-                && text.contains("Digest the exact value the person gave.")),
-        "{guidance}"
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "the method's result comes back in its call: {called}"
+    );
+    // The found skill's manual is registry_inspect's to give: a call never
+    // carries it, as data or as guidance.
+    assert!(
+        messages.iter().all(|message| !message["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("Digest the exact value the person gave."))),
+        "{messages:?}"
     );
     Ok(())
 }
@@ -759,7 +731,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         serve_responses(
             listener,
             [
-                json!({"model":"fixture-model-0301","choices":[{"finish_reason":"tool_calls","message":{"content":"I'll load the child first.","reasoning_content":"The task says to load the child.","tool_calls":[{"id":"call-load","type":"function","function":{"name":"load","arguments":"{\"skill\":\"skills/child\"}"}}]}}],"usage":{"prompt_tokens":1400,"completion_tokens":20}}),
+                json!({"model":"fixture-model-0301","choices":[{"finish_reason":"tool_calls","message":{"content":"I'll call the child first.","reasoning_content":"The task says to load the child.","tool_calls":[{"id":"call-skill","type":"function","function":{"name":"skill_call","arguments":"{\"skill\":\"skills/child\",\"method\":\"digest\",\"inputs\":{\"value\":\"proof\"}}"}}]}}],"usage":{"prompt_tokens":1400,"completion_tokens":20}}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}],"usage":{"prompt_tokens":1700,"completion_tokens":9}}),
             ],
         )
@@ -869,7 +841,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
             "input_tokens": 3100,
             "output_tokens": 29,
             "rounds": 2,
-            "calls": [{"tool": "load", "status": "success"}],
+            "calls": [{"tool": "skill_call", "status": "success"}],
         }),
         "{step}"
     );
@@ -903,12 +875,12 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     assert_eq!(first["model"], "fixture-model", "{first}");
     assert_eq!(first["served_by"], "fixture-model-0301", "{first}");
     assert_eq!(first["outcome"], json!({"as": "replied"}), "{first}");
-    assert_eq!(first["text"], "I'll load the child first.", "{first}");
+    assert_eq!(first["text"], "I'll call the child first.", "{first}");
     assert_eq!(
         first["reasoning"], "The task says to load the child.",
         "{first}"
     );
-    assert_eq!(first["tools"], json!(["load"]), "{first}");
+    assert_eq!(first["tools"], json!(["skill_call"]), "{first}");
     assert_eq!(
         first["usage"],
         json!({"input_tokens": 1400, "output_tokens": 20}),
@@ -922,9 +894,9 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     assert_eq!(second["round"], 2, "{second}");
     assert_eq!(second["tools"], json!(["turn_complete"]), "{second}");
     assert!(second.get("text").is_none(), "{second}");
-    // What each call sent is kept by part. The first holds no manual and no
-    // round before it; the second holds the manual its load brought and the
-    // round that loaded it.
+    // What each call sent is kept by part. The first holds no round before
+    // it; the second holds the round that called the child. Neither holds a
+    // manual: a call never brings one, registry_inspect does.
     let part = |call: &serde_json::Value, part: &str| call["sent"][part].as_u64();
     for held in ["policy", "instructions", "context", "tools"] {
         assert!(part(first, held) > Some(0), "{held}: {first}");
@@ -934,10 +906,8 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
         (Some(0), Some(0)),
         "{first}"
     );
-    assert!(
-        part(second, "manuals") > Some(0) && part(second, "transcript") > Some(0),
-        "{second}"
-    );
+    assert_eq!(part(second, "manuals"), Some(0), "{second}");
+    assert!(part(second, "transcript") > Some(0), "{second}");
     // Where it ran is recorded as it started, and read from the record.
     let started = events
         .iter()
@@ -959,8 +929,9 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     assert_eq!(own["run"]["run_id"], run_id, "{own}");
 
     // A person reads the same run as its steps: the turn's two rounds, the
-    // load its first reply asked for in the first, timed from the reply that
-    // asked for it, and the tool step after.
+    // load and the call its first reply's skill_call made in the first, the
+    // load timed from the reply that asked for it, the called method's own
+    // step, and the tool step after.
     let view = runx_runtime::run_record::run_view(&env, temp.path(), run_id)?;
     let steps: Vec<_> = view
         .steps
@@ -973,15 +944,30 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
             )
         })
         .collect();
-    assert_eq!(steps, [("work", 2, Some(true)), ("record", 0, Some(true))]);
+    assert_eq!(
+        steps,
+        [
+            ("work", 2, Some(true)),
+            ("digest", 0, Some(true)),
+            ("record", 0, Some(true))
+        ]
+    );
     let rounds = &view.steps[0].rounds;
     assert_eq!(
         rounds.iter().map(|round| round.round).collect::<Vec<_>>(),
         [1, 2]
     );
-    let [load_call] = rounds[0].calls.as_slice() else {
-        return Err(format!("the first round holds the load: {:?}", rounds[0].calls).into());
+    let [load_call, method_call] = rounds[0].calls.as_slice() else {
+        return Err(format!(
+            "the first round holds the load and the call: {:?}",
+            rounds[0].calls
+        )
+        .into());
     };
+    assert!(matches!(
+        &method_call.target,
+        runx_contracts::CallTarget::Skill { method: Some(method), .. } if method.as_str() == "digest"
+    ));
     assert!(matches!(load_call.target, runx_contracts::CallTarget::Load));
     assert!(!load_call.claimed);
     assert_eq!(
@@ -1147,10 +1133,13 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
                 .find(|tool| tool["function"]["name"] == "turn_read")
         })
         .ok_or("the large local-only memory can be read")?;
-    assert_eq!(
-        read_tool["function"]["parameters"]["properties"]["locator"]["enum"],
-        json!(["current:2"])
+    // A locator is named where the model is given what it reads, never listed.
+    assert!(
+        read_tool["function"]["parameters"]["properties"]["locator"]
+            .get("enum")
+            .is_none()
     );
+    assert!(serde_json::to_string(&requests[0]["messages"])?.contains("current:2"));
     let sent = serde_json::to_string(&requests)?;
     assert!(!sent.contains("Ambient memory runx never reads."), "{sent}");
     let prompt = requests[0]["messages"]
@@ -1214,7 +1203,6 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
             json!({"locator": "current:0", "offest": 32000}),
         ),
         ("turn_read", json!({"locator": "current:0", "limit": null})),
-        ("turn_read", json!({"locator": "input:question"})),
     ];
     let mut responses = invalid
         .iter()
@@ -1292,10 +1280,12 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
     let tools = requests[0]["tools"].as_array().ok_or("missing tools")?;
     assert_eq!(tools.len(), 2, "{tools:?}");
     assert_eq!(tools[0]["function"]["name"], "turn_read");
-    assert_eq!(
-        tools[0]["function"]["parameters"]["properties"]["locator"]["enum"],
-        json!(["current:0"]),
+    assert!(
+        tools[0]["function"]["parameters"]["properties"]["locator"]
+            .get("enum")
+            .is_none()
     );
+    assert!(requests[0]["messages"].to_string().contains("current:0"));
     assert_eq!(tools[1]["function"]["name"], "turn_complete");
     assert!(
         requests[0]["messages"]
@@ -2030,13 +2020,14 @@ fn a_turn_completes_from_a_bound_script_result_after_checking_its_schema()
                 "turn_forward",
                 &json!({"from": "call:0"}),
             ),
-            // turn_forward is offered only with calls whose results already
-            // meet the answer's schema, so with none it isn't offered at all.
+            // turn_forward takes a call's result only when it meets the
+            // answer's schema: one that completed but doesn't is refused as
+            // that, so the model makes the call whose result does.
             3 => {
                 assert!(
                     request
                         .to_string()
-                        .contains("This turn offers no tool named turn_forward."),
+                        .contains("call:0 completed, but its result isn't this turn's answer"),
                     "{}",
                     request["messages"]
                         .as_array()
