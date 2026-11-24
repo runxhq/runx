@@ -4,13 +4,11 @@
 //! reachable in every client; a turn's own tools arrive with its status, and
 //! its act's context as an index each entry of which `turn_read` reads.
 //! `call_cancel` takes a call's address instead, a turn's call or a
-//! script's, and cancels it while it executes.
-//! `runx mcp --run` serves
-//! one run's turns; a skill server serves the same tools over the runs its own
-//! skill calls opened, so a turn one of them opened is worked on the same
-//! connection. Every call is made through the run: admitted against the
-//! turn's allowance and recorded in the run's stream. An action on a turn that
-//! is no longer open is refused.
+//! script's, and cancels it while it executes. `runx mcp --run` serves one
+//! run's turns, for a host program that brings its own agent. Every call is
+//! made through the run: admitted against the turn's allowance and recorded
+//! in the run's stream. An action on a turn that is no longer open is
+//! refused.
 use std::sync::Arc;
 
 use runx_contracts::{JsonObject, JsonValue, ResolutionRequest, TurnCallOutcome};
@@ -18,7 +16,7 @@ use serde::Serialize;
 
 use super::types::{
     McpContent, McpServerOptions, McpServerTool, McpServerToolBehavior, McpToolResult,
-    McpTurnAction, McpTurnRuns, McpTurnTool,
+    McpTurnAction, McpTurnTool,
 };
 use crate::effects::RuntimeEffectRegistry;
 use crate::execution::skill_front::TurnSession;
@@ -52,7 +50,7 @@ impl McpServerOptions {
             package_version: package_version.into(),
             instructions: Some(instructions),
             effects: RuntimeEffectRegistry::default(),
-            tools: turn_tools(&McpTurnRuns::Bound(Arc::new(session))),
+            tools: turn_tools(&Arc::new(session)),
         }
     }
 }
@@ -75,15 +73,10 @@ impl McpServerOptions {
     }
 }
 
-/// The fixed turn tools over `runs`. Tools that work any run the call names
-/// take that run's id beside the turn's address.
-pub(super) fn turn_tools(runs: &McpTurnRuns) -> Vec<McpServerTool> {
-    let named = matches!(runs, McpTurnRuns::Named(_));
+/// The fixed turn tools over `session`'s run.
+fn turn_tools(session: &Arc<TurnSession>) -> Vec<McpServerTool> {
     let fields = |extra: &[(&str, JsonValue)], optional: &[(&str, JsonValue)]| {
         let mut fields = Vec::new();
-        if named {
-            fields.push(("run", string_schema()));
-        }
         fields.extend(extra.iter().cloned());
         let required = fields.iter().map(|(name, _)| *name).collect::<Vec<_>>();
         fields.extend(optional.iter().cloned());
@@ -161,67 +154,21 @@ pub(super) fn turn_tools(runs: &McpTurnRuns) -> Vec<McpServerTool> {
         description: description.to_owned(),
         input_schema,
         result: McpServerToolBehavior::Turn(McpTurnTool {
-            runs: runs.clone(),
+            session: Arc::clone(session),
             action,
         }),
     })
     .collect()
 }
 
-/// The session a turn tool call works: the bound run, or the one it names,
-/// which this server's own calls must have opened (`served` is their run-id
-/// prefix). A skill server never works another host's run.
-fn session(
-    runs: &McpTurnRuns,
-    arguments: &JsonObject,
-    served: &str,
-) -> Result<Arc<TurnSession>, String> {
-    match runs {
-        McpTurnRuns::Bound(session) => Ok(Arc::clone(session)),
-        McpTurnRuns::Named(runs) => {
-            let run_id = text(arguments, "run")?;
-            if !run_id.starts_with(served) {
-                return Err(format!(
-                    "run {run_id} was not opened by this server, which works only the turns its own skill calls opened. To continue a run from an earlier session, attach `runx mcp --run {run_id}`"
-                ));
-            }
-            // One session drives a run, whichever calls work it at once.
-            let mut sessions = runs
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(session) = sessions.get(run_id) {
-                return Ok(Arc::clone(session));
-            }
-            let execution = &runs.execution;
-            let workspace = crate::WorkspaceEnv::from_admitted(execution.env.clone())
-                .map_err(|error| error.to_string())?;
-            let session = crate::execution::orchestrator::LocalOrchestrator::with_effects(
-                execution.effects.clone(),
-            )
-            .open_turns(&crate::execution::orchestrator::TurnRequest {
-                run_id: run_id.to_owned(),
-                by: runx_contracts::Actor::mcp_agent(),
-                receipt_dir: execution.receipt_dir.clone(),
-                env: execution.env.clone(),
-                cwd: workspace.cwd().to_path_buf(),
-            })
-            .map(Arc::new)
-            .map_err(|error| error.to_string())?;
-            sessions.insert(run_id.to_owned(), Arc::clone(&session));
-            Ok(session)
-        }
-    }
-}
-
 /// Do what one turn tool does, through the run.
 pub(super) fn execute_mcp_turn_tool(
     tool: &McpTurnTool,
     arguments: JsonObject,
-    served: &str,
     client: Option<&runx_contracts::TurnHost>,
 ) -> McpToolResult {
-    let result = session(&tool.runs, &arguments, served).and_then(|session| match tool.action {
+    let session = &tool.session;
+    let result = (|| match tool.action {
         McpTurnAction::List => session
             .waiting()
             .map(|requests| structured(&Waiting::of(requests), false))
@@ -324,20 +271,11 @@ pub(super) fn execute_mcp_turn_tool(
             };
             ended
                 .map(|result| {
-                    // A run that no longer waits on a turn is no longer driven.
-                    if result.status != crate::execution::orchestrator::RunStatus::NeedsAgent
-                        && let McpTurnRuns::Named(runs) = &tool.runs
-                    {
-                        runs.sessions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .remove(session.run_id());
-                    }
                     super::server::mcp_tool_result_from_run_result(result, session.receipt_dir())
                 })
                 .map_err(|error| error.to_string())
         }),
-    });
+    })();
     result.unwrap_or_else(|error| McpToolResult {
         content: vec![McpContent { text: error }],
         structured_content: None,

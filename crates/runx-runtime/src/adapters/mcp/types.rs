@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use runx_contracts::JsonObject;
@@ -18,18 +16,6 @@ pub struct McpServerOptions {
     pub tools: Vec<McpServerTool>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct McpServerExecutionOptions {
-    pub method: Option<String>,
-    pub receipt_dir: Option<PathBuf>,
-    pub env: BTreeMap<String, String>,
-    pub effects: RuntimeEffectRegistry,
-    /// The authority the server was started with, which every run its
-    /// skill calls start holds: a saved authority it named, never one it
-    /// assumed (authority.md).
-    pub run_authority: Option<crate::RunAuthority>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct McpServerTool {
     pub name: String,
@@ -41,48 +27,17 @@ pub struct McpServerTool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum McpServerToolBehavior {
     Fixed(McpToolResult),
-    Skill(Box<McpServerSkillExecution>),
     Turn(McpTurnTool),
     /// A tool of an attached host's session.
     Session(super::server_session::McpSessionTool),
 }
 
-/// A tool of a run's open turns: what calling it does, on which runs.
+/// A tool of a run's open turns: what calling it does, on the run
+/// `runx mcp --run` serves.
 #[derive(Clone, Debug)]
 pub struct McpTurnTool {
-    pub runs: McpTurnRuns,
+    pub session: Arc<TurnSession>,
     pub action: McpTurnAction,
-}
-
-/// Which runs' turns a turn tool works.
-#[derive(Clone, Debug)]
-pub enum McpTurnRuns {
-    /// The one run `runx mcp --run` serves.
-    Bound(Arc<TurnSession>),
-    /// A run the call names, among those the skill server's own calls
-    /// opened: a turn its own skill call opened is worked on the same
-    /// connection.
-    Named(Arc<NamedRuns>),
-}
-
-/// The runs a skill server's own calls opened. Each is worked through one
-/// session, its one driver, however many calls work it at once. The server
-/// drives a run for as long as it waits on a turn: its session is held until
-/// the run seals.
-#[derive(Debug)]
-pub struct NamedRuns {
-    pub(super) execution: McpServerExecutionOptions,
-    pub(super) sessions: std::sync::Mutex<BTreeMap<String, Arc<TurnSession>>>,
-}
-
-impl NamedRuns {
-    #[must_use]
-    pub fn new(execution: McpServerExecutionOptions) -> Self {
-        Self {
-            execution,
-            sessions: std::sync::Mutex::new(BTreeMap::new()),
-        }
-    }
 }
 
 /// The fixed tools a turn session serves; each takes a turn's address, but
@@ -99,26 +54,8 @@ pub enum McpTurnAction {
 
 impl PartialEq for McpTurnTool {
     fn eq(&self, other: &Self) -> bool {
-        let same_runs = match (&self.runs, &other.runs) {
-            (McpTurnRuns::Bound(left), McpTurnRuns::Bound(right)) => Arc::ptr_eq(left, right),
-            (McpTurnRuns::Named(left), McpTurnRuns::Named(right)) => Arc::ptr_eq(left, right),
-            _ => false,
-        };
-        same_runs && self.action == other.action
+        Arc::ptr_eq(&self.session, &other.session) && self.action == other.action
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct McpServerSkillExecution {
-    pub skill_path: PathBuf,
-    pub skill_name: String,
-    pub method: String,
-    pub package_digest: String,
-    pub closure_digest: String,
-    pub receipt_dir: Option<PathBuf>,
-    pub env: BTreeMap<String, String>,
-    /// The authority the server was started with.
-    pub run_authority: Option<crate::RunAuthority>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

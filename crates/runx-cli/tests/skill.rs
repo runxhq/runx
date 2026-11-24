@@ -653,48 +653,6 @@ methods:
 }
 
 #[test]
-fn native_skill_exported_shim_resolves_to_source_skill() -> Result<(), Box<dyn std::error::Error>> {
-    let root = crate::support::temp_root("runx-skill-exported-shim");
-    let source_dir = crate::support::write_agent_task_skill(&root.join("source with spaces"))?;
-    let package_digest = runx_runtime::load_validated_skill_package(&source_dir)?
-        .package
-        .package_digest;
-    let shim_dir = root.join("claude").join("code-intake");
-    fs::create_dir_all(&shim_dir)?;
-    fs::write(
-        shim_dir.join("SKILL.md"),
-        format!(
-            "---\nname: code-intake\ndescription: code-intake fixture.\n---\n# code-intake\n<!-- runx-export:claude source={} package-digest={} - generated, do not edit -->\n",
-            source_dir.display(),
-            package_digest
-        ),
-    )?;
-
-    let output = runx_command()
-        .args([
-            "skill",
-            shim_dir.to_str().ok_or("non-utf8 shim dir")?,
-            "-i",
-            "thread_title=Docs bug",
-            "--json",
-        ])
-        .output()?;
-    let output_json = assert_json(&output, Some(2))?;
-    let request = pending_request_artifact(&output_json)?;
-    let actual_source_dir = PathBuf::from(
-        request["invocation"]["envelope"]["execution_location"]["skill_directory"]
-            .as_str()
-            .ok_or("missing skill directory")?,
-    );
-    assert_eq!(
-        actual_source_dir.canonicalize()?,
-        source_dir.canonicalize()?
-    );
-
-    Ok(())
-}
-
-#[test]
 fn native_skill_resolves_trusted_registry_ref() -> Result<(), Box<dyn std::error::Error>> {
     let root = crate::support::temp_root("runx-skill-registry-ref");
     let registry = publish_echo(&[("1.0.0", "# Echo\n")])?;

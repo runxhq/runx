@@ -328,32 +328,6 @@ impl LocalOrchestrator {
         )?)
     }
 
-    #[cfg(feature = "mcp")]
-    pub(crate) fn run_skill_with_services(
-        &self,
-        request: &SkillRunRequest,
-        method: &str,
-        javascript: crate::adapters::javascript::JavaScriptAdapter,
-        package_digest: &str,
-        closure_digest: &str,
-    ) -> Result<RunResult, OrchestratorError> {
-        Ok(super::skill_front::execute_bound_skill_run_with_overrides(
-            request,
-            &super::skill_front::SkillRunOverrides {
-                method: Some(method.to_owned()),
-                javascript: Some(javascript),
-                purchase: None,
-                run_log: None,
-                host_events: None,
-                stream_scope: None,
-                bundled: None,
-            },
-            &self.effects,
-            Some(package_digest),
-            Some(closure_digest),
-        )?)
-    }
-
     /// Read one page of a connector's feed (the loop contract's E4) with no
     /// run around it, through the kernel's one path and these effects.
     pub fn read_feed(

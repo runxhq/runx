@@ -9,7 +9,7 @@ use runx_cli::router::{
     DoctorMode, DoctorPlan, FilterMode, HistoryPlan, ListKind, ListPlan, RouterAction, TestPlan,
     ToolAction, ToolPlan, command_help_text, help_text, route_args,
 };
-use runx_cli::skill::{MethodRef, SavedAuthority, SkillAction, SkillPlan};
+use runx_cli::skill::{SavedAuthority, SkillAction, SkillPlan};
 use runx_runtime::HostedApiCredentialPurpose;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -204,20 +204,6 @@ fn filesystem_paths_do_not_require_utf8() {
     let path_buf = PathBuf::from(path.clone());
 
     assert_eq!(
-        route_args(vec!["mcp".into(), path.clone()]),
-        RouterAction::RunMcp(McpPlan {
-            run: None,
-            authority: None,
-            refs: vec![MethodRef {
-                skill_path: path_buf.clone(),
-                method: None,
-            }],
-            receipt_dir: None,
-            http_listen: None,
-            http_allow_non_loopback: false,
-        })
-    );
-    assert_eq!(
         route_args(vec!["resume".into(), "gx_test".into(), path.clone(),]),
         RouterAction::RunResume(ResumePlan {
             run_id: "gx_test".to_owned(),
@@ -378,53 +364,24 @@ fn routes_doctor_registry_to_native_plan() {
 #[test]
 fn routes_mcp_serve_to_native_plan() {
     assert_eq!(
-        plan(&[
-            "mcp",
-            "fixtures/skills/echo#default",
-            "skills/research",
-            "--receipt-dir=receipts",
-        ]),
+        plan(&["mcp", "--receipt-dir=receipts"]),
         RouterAction::RunMcp(McpPlan {
             run: None,
             authority: None,
-            refs: vec![
-                MethodRef {
-                    skill_path: PathBuf::from("fixtures/skills/echo"),
-                    method: Some("default".to_owned()),
-                },
-                bare_ref("skills/research"),
-            ],
             receipt_dir: Some(PathBuf::from("receipts")),
             http_listen: None,
             http_allow_non_loopback: false,
         })
     );
-    // A method is named one way, `<ref>#<method>`.
-    assert_eq!(
-        plan(&["mcp", "fixtures/skills/echo", "--runner", "default"]),
-        RouterAction::Error("unknown mcp flag --runner".to_owned())
-    );
-    assert!(matches!(
-        plan(&["mcp", "fixtures/skills/echo#"]),
-        RouterAction::Error(message) if message.contains("<ref>#<method>")
-    ));
-}
-
-fn bare_ref(path: &str) -> MethodRef {
-    MethodRef {
-        skill_path: PathBuf::from(path),
-        method: None,
-    }
 }
 
 #[test]
 fn mcp_http_listen_defaults_to_loopback_and_requires_explicit_non_loopback_opt_in() {
     assert_eq!(
-        plan(&["mcp", "fixtures/skills/echo", "--http-listen"]),
+        plan(&["mcp", "--http-listen"]),
         RouterAction::RunMcp(McpPlan {
             run: None,
             authority: None,
-            refs: vec![bare_ref("fixtures/skills/echo")],
             receipt_dir: None,
             http_listen: Some("127.0.0.1:8080".to_owned()),
             http_allow_non_loopback: false,
@@ -433,14 +390,12 @@ fn mcp_http_listen_defaults_to_loopback_and_requires_explicit_non_loopback_opt_i
     assert_eq!(
         plan(&[
             "mcp",
-            "fixtures/skills/echo",
             "--http-listen=0.0.0.0:8080",
             "--http-allow-non-loopback",
         ]),
         RouterAction::RunMcp(McpPlan {
             run: None,
             authority: None,
-            refs: vec![bare_ref("fixtures/skills/echo")],
             receipt_dir: None,
             http_listen: Some("0.0.0.0:8080".to_owned()),
             http_allow_non_loopback: true,
@@ -451,31 +406,30 @@ fn mcp_http_listen_defaults_to_loopback_and_requires_explicit_non_loopback_opt_i
 #[test]
 fn mcp_rejects_unknown_shapes_without_delegating() {
     assert_eq!(
-        plan(&["mcp", "fixtures/skills/echo", "--legacy-js-only"]),
+        plan(&["mcp", "--legacy-js-only"]),
         RouterAction::Error("unknown mcp flag --legacy-js-only".to_owned())
     );
+    // A skill is called through the session, never served as a tool.
+    assert!(matches!(
+        plan(&["mcp", "fixtures/skills/echo"]),
+        RouterAction::Error(message) if message.contains("takes no skill")
+    ));
     // With nothing named, it serves an attached host's session.
     assert_eq!(
         plan(&["mcp", "--authority", "agent"]),
         RouterAction::RunMcp(McpPlan {
             run: None,
             authority: Some("agent".to_owned()),
-            refs: Vec::new(),
             receipt_dir: None,
             http_listen: None,
             http_allow_non_loopback: false,
         })
     );
-    assert!(matches!(
-        plan(&["mcp", "fixtures/skills/echo", "--run", "rx_1"]),
-        RouterAction::Error(message) if message.contains("not both")
-    ));
     assert_eq!(
         plan(&["mcp", "--run", "rx_1", "--receipt-dir", "receipts"]),
         RouterAction::RunMcp(McpPlan {
             run: Some("rx_1".to_owned()),
             authority: None,
-            refs: Vec::new(),
             receipt_dir: Some(PathBuf::from("receipts")),
             http_listen: None,
             http_allow_non_loopback: false,

@@ -440,33 +440,6 @@ pub(crate) struct InspectedClosureBinding {
     pub(crate) projects: BTreeMap<String, PathBuf>,
 }
 
-/// Whether a run of `method` reaches an agent turn that can make calls, child
-/// skills included. Such a turn is worked on an MCP connection; a turn that
-/// only answers is continued with `runx resume`.
-pub(crate) fn method_makes_calls(
-    loaded: Arc<LoadedSkillPackage>,
-    method: &str,
-    env: &std::collections::BTreeMap<String, String>,
-) -> Result<bool, SkillInspectionError> {
-    Ok(
-        closure::inspect_method_closure_methods(loaded, method, env)?
-            .into_iter()
-            .any(|(package, method)| {
-                package
-                    .manifest()
-                    .and_then(|manifest| manifest.methods.get(&method))
-                    .is_some_and(|method| {
-                        method.workflow.steps.iter().any(|step| {
-                            matches!(
-                                &step.kind,
-                                runx_parser::StepKind::Agent(agent) if !agent.allowance.is_empty()
-                            )
-                        })
-                    })
-            }),
-    )
-}
-
 /// Bind `loaded`'s `selected_method`, its children read from `kept` when a
 /// kept closure gives them. `started` is the `runx/<name>` a run that goes
 /// on started as, its root's bytes checked against the digest it started on.

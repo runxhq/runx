@@ -565,7 +565,7 @@ human decisions, resume the run, and inspect its receipts.
 | Surface | Entry point |
 | --- | --- |
 | CLI | `runx skill <skill-ref>[#<method>] -i key=value --json` — [reference](docs/reference.md#local-cli). |
-| MCP | `runx mcp <skill-ref>` to expose a skill; `runx mcp --run <run-id>` to work an existing run. |
+| MCP | `runx mcp` serves an attached host one session, and `runx export` registers it; `runx mcp --run <run-id>` works an existing run. |
 | TypeScript / Node.js | [`@runxhq/client`](packages/client/README.md), with explicit workspace and environment configuration. |
 | Python | [Python SDK](packages/sdk-python/README.md). |
 | Contracts | [Schemas](schemas/) and the [public specification](https://runx.ai/spec). |

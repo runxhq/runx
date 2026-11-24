@@ -1,6 +1,5 @@
 // Module rationale: skill resolution centralizes explicit, bundled, installed, and verified registry packages.
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use runx_contracts::PaidSkillListing;
@@ -75,7 +74,6 @@ impl From<RegistryResolveError> for String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SkillRefKind {
     ExplicitPath,
-    ExportedShim,
     WorkspaceLocal,
     Installed,
     Bundled,
@@ -217,13 +215,7 @@ fn resolve_skill_ref(
 ) -> Result<ResolvedSkillRef, String> {
     let local_path = crate::RunxPaths::resolve(options.env, cwd).existing_input(skill_ref);
     if local_path.exists() {
-        let path = resolve_exported_skill_shim(&local_path, cwd, options.env)?;
-        let kind = if path == local_path {
-            SkillRefKind::ExplicitPath
-        } else {
-            SkillRefKind::ExportedShim
-        };
-        return Ok(local_resolved(kind, path));
+        return Ok(local_resolved(SkillRefKind::ExplicitPath, local_path));
     }
 
     let raw_ref = skill_ref.to_string_lossy();
@@ -375,15 +367,12 @@ fn resolve_workspace_skill(
     else {
         return Ok(None);
     };
-    let path = resolve_exported_skill_shim(&candidate, cwd, options.env)?;
-    let kind = if path != candidate {
-        SkillRefKind::ExportedShim
-    } else if candidate.starts_with(cwd.join("skills")) {
+    let kind = if candidate.starts_with(cwd.join("skills")) {
         SkillRefKind::WorkspaceLocal
     } else {
         SkillRefKind::Installed
     };
-    Ok(Some(local_resolved(kind, path)))
+    Ok(Some(local_resolved(kind, candidate)))
 }
 
 // Function rationale: registry materialization is kept atomic around trust, cache, and digest checks.
@@ -545,51 +534,6 @@ fn local_resolved(kind: SkillRefKind, runnable_path: PathBuf) -> ResolvedSkillRe
         runnable_path,
         newest_unread: None,
     }
-}
-
-fn resolve_exported_skill_shim(
-    skill_ref: &Path,
-    cwd: &Path,
-    env: &BTreeMap<String, String>,
-) -> Result<PathBuf, String> {
-    let skill_dir = if skill_ref.is_file() {
-        skill_ref.parent().unwrap_or(skill_ref)
-    } else {
-        skill_ref
-    };
-    if skill_dir.join(runx_parser::PROFILE_FILE).exists() {
-        return Ok(skill_ref.to_path_buf());
-    }
-
-    let skill_md = if skill_ref.is_file() {
-        skill_ref.to_path_buf()
-    } else {
-        skill_dir.join("SKILL.md")
-    };
-    if !skill_md.exists() {
-        return Ok(skill_ref.to_path_buf());
-    }
-
-    let source = fs::read_to_string(&skill_md)
-        .map_err(|error| format!("failed to read {}: {error}", skill_md.display()))?;
-    let Some(binding) = crate::export::parse_export_binding(&source) else {
-        return Ok(skill_ref.to_path_buf());
-    };
-    let source_path = crate::RunxPaths::resolve(env, cwd).existing_input(binding.source);
-    let loaded = crate::load_validated_skill_package(&source_path).map_err(|error| {
-        format!(
-            "exported skill shim {} points at missing or invalid source {}: {error}; rerun `runx export`",
-            skill_md.display(),
-            source_path.display()
-        )
-    })?;
-    if loaded.package.package_digest != binding.package_digest {
-        return Err(format!(
-            "exported skill shim {} is stale: source package digest differs; rerun `runx export`",
-            skill_md.display()
-        ));
-    }
-    Ok(loaded.directory)
 }
 
 #[cfg(test)]

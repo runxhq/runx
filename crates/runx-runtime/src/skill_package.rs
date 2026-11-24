@@ -5,10 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use runx_parser::test_fixture::TestExpectedStatus;
 use runx_parser::{
-    SkillMethodDefinition, SkillMethodManifest, SkillPackageSource, ValidatedSkillPackage,
-    validate_skill_package,
+    SkillMethodManifest, SkillPackageSource, ValidatedSkillPackage, validate_skill_package,
 };
 
 use crate::RuntimeError;
@@ -31,7 +29,7 @@ pub(crate) use inspection::{
 pub use inspection::{
     SkillInspectionError, inspect_skill_package, inspect_skill_readiness, unheld_registry_refs_at,
 };
-pub(crate) use inspection::{inspect_loaded_closure_binding, method_makes_calls};
+pub(crate) use inspection::inspect_loaded_closure_binding;
 pub use resolve::resolve_local_skill_reference;
 
 pub(crate) const MAX_PACKAGE_FILES: usize = 500;
@@ -81,27 +79,6 @@ pub(crate) fn catalog_methods(
             spends: None,
         })
         .collect()
-}
-
-/// Whether one of the package's tests runs `method` itself and seals: the
-/// proof a method is offered on its own by.
-pub(crate) fn method_has_sealed_test(
-    package: &ValidatedSkillPackage,
-    manifest: &SkillMethodManifest,
-    method: &SkillMethodDefinition,
-) -> bool {
-    package.test_fixtures.values().any(|test| {
-        test.package.is_none()
-            && test.method.as_deref().map_or_else(
-                || manifest.default_method().map(|default| &default.name) == Some(&method.name),
-                |selected| selected == method.name,
-            )
-            && usable_example_status(test.expect.status.as_ref())
-    })
-}
-
-fn usable_example_status(status: Option<&TestExpectedStatus>) -> bool {
-    matches!(status, Some(TestExpectedStatus::Sealed))
 }
 
 /// The packages a run admitted, by canonical directory: its skill and every

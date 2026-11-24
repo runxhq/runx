@@ -11,187 +11,9 @@ use runx_runtime::LocalReceiptStore;
 use serde_json::{Value, json};
 
 #[test]
-fn mcp_native_binary_dogfoods_streaming_skill_calls_and_receipts()
--> Result<(), Box<dyn std::error::Error>> {
-    let receipt_dir = TestTempDir::new("runx-mcp-dogfood-receipts")?;
-    let skill_dir = copy_mcp_echo_skill()?;
-    let skill_path = skill_dir.path().to_path_buf();
-    let mut server = spawn_mcp_server(&[
-        skill_path.display().to_string(),
-        "--receipt-dir".to_owned(),
-        receipt_dir.path().display().to_string(),
-    ])?;
-
-    write_frame(server.stdin_mut()?, &initialize_request(1))?;
-    let initialize = server.read_response("initialize")?;
-    assert_eq!(
-        path_text(&initialize, &["result", "protocolVersion"])?,
-        "2025-06-18"
-    );
-
-    write_frame(server.stdin_mut()?, &initialized_notification())?;
-    write_frame(server.stdin_mut()?, &request(2, "tools/list", json!({})))?;
-    let tools = server.read_response("tools/list")?;
-    assert_eq!(
-        path_text(&tools, &["result", "tools", "0", "name"])?,
-        "mcp-echo"
-    );
-
-    let mut receipt_ids = Vec::new();
-    for index in 0..6 {
-        let message = format!("dogfood message {index}");
-        write_frame(
-            server.stdin_mut()?,
-            &request(
-                10 + index,
-                "tools/call",
-                json!({
-                    "name": "mcp-echo",
-                    "arguments": {
-                        "message": message,
-                    },
-                }),
-            ),
-        )?;
-        let response = server.read_response(&format!("tools/call dogfood message {index}"))?;
-        assert_eq!(
-            path_text(
-                &response,
-                &["result", "structuredContent", "runx", "status"]
-            )?,
-            "sealed",
-            "unexpected MCP dogfood response: {response}"
-        );
-        assert_eq!(
-            path_text(&response, &["result", "content", "0", "text"])?,
-            serde_json::json!({ "message": format!("dogfood message {index}") }).to_string()
-        );
-        receipt_ids.push(
-            path_text(
-                &response,
-                &["result", "structuredContent", "runx", "receipt_id"],
-            )?
-            .to_owned(),
-        );
-    }
-
-    let mut cli = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-    let cli = cli
-        .current_dir(repo_root()?)
-        .arg("skill")
-        .arg(&skill_path)
-        .args(["--input", "message=dogfood message 0", "--receipt-dir"])
-        .arg(receipt_dir.path())
-        .arg("--json")
-        .output()?;
-    assert!(
-        cli.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cli.stdout)
-    );
-    let cli: Value = serde_json::from_slice(&cli.stdout)?;
-    assert_eq!(cli["result"]["message"], "dogfood message 0");
-    assert_eq!(cli["outcome"], "completed");
-
-    // Admission is a package binding, not permission to execute whatever bytes
-    // happen to replace the served package later in this session.
-    fs::write(
-        skill_path.join("SKILL.md"),
-        "---\nname: mcp-echo\ndescription: mcp-echo fixture.\n---\nChanged after admission.\n",
-    )?;
-    write_frame(
-        server.stdin_mut()?,
-        &request(
-            30,
-            "tools/call",
-            json!({
-                "name": "mcp-echo", "arguments": {"message": "must not execute"},
-            }),
-        ),
-    )?;
-    let drift = server.read_response("package drift")?;
-    assert_eq!(drift["result"]["isError"], true, "{drift}");
-    assert!(
-        drift["result"]["content"][0]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("digest"))
-    );
-
-    server.close_stdin();
-    let status = server.wait_exit()?;
-    assert!(
-        status.success(),
-        "runx mcp exited with {status}; stderr: {}",
-        server.stderr_string()?
-    );
-
-    assert_eq!(receipt_ids.len(), 6);
-    let receipt_store = LocalReceiptStore::new(receipt_dir.path());
-    for receipt_id in receipt_ids {
-        let receipt_path = receipt_store.receipt_path(&receipt_id)?;
-        let receipt = read_json_file(&receipt_path)?;
-        assert_eq!(
-            path_text(&receipt, &["schema"])?,
-            runx_contracts::RECEIPT_SCHEMA
-        );
-        assert_eq!(path_text(&receipt, &["id"])?, receipt_id);
-        assert_eq!(path_text(&receipt, &["seal", "outcome"])?, "completed");
-        assert!(
-            receipt.get("seal").is_some(),
-            "missing receipt seal in {}",
-            receipt_path.display()
-        );
-    }
-    Ok(())
-}
-
-/// A served ref resolves as `runx skill` resolves it: a bundled skill by name.
-#[test]
-fn mcp_serves_a_skill_ref_not_only_a_path() -> Result<(), Box<dyn std::error::Error>> {
-    let mut server = spawn_mcp_server(&["skill-lab".to_owned()])?;
-    write_frame(server.stdin_mut()?, &initialize_request(1))?;
-    server.read_response("initialize")?;
-    write_frame(server.stdin_mut()?, &initialized_notification())?;
-    write_frame(server.stdin_mut()?, &request(2, "tools/list", json!({})))?;
-    let tools = server.read_response("tools/list")?;
-    assert_eq!(
-        path_text(&tools, &["result", "tools", "0", "name"])?,
-        "skill-lab"
-    );
-    Ok(())
-}
-
-/// A tool's description is its method's own: a server given github's plan
-/// offers plan's words, and one given the package offers its default
-/// method's, never SKILL.md's.
-#[test]
-fn an_mcp_tool_carries_its_methods_own_description() -> Result<(), Box<dyn std::error::Error>> {
-    let expected = crate::support::github_method_descriptions()?;
-    for (served, method) in [("skills/github", "github"), ("skills/github#plan", "plan")] {
-        let mut server = spawn_mcp_server(&[served.to_owned()])?;
-        write_frame(server.stdin_mut()?, &initialize_request(1))?;
-        server.read_response("initialize")?;
-        write_frame(server.stdin_mut()?, &initialized_notification())?;
-        write_frame(server.stdin_mut()?, &request(2, "tools/list", json!({})))?;
-        let tools = server.read_response("tools/list")?;
-        let description = expected
-            .iter()
-            .find(|(name, _)| name == method)
-            .map(|(_, description)| description.as_str())
-            .ok_or("an expected method")?;
-        assert_eq!(
-            path_text(&tools, &["result", "tools", "0", "description"])?,
-            description,
-            "{served}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn mcp_native_binary_reports_mid_session_framing_fault() -> Result<(), Box<dyn std::error::Error>> {
-    let skill_path = repo_root()?.join("fixtures/skills/mcp-echo");
-    let mut server = spawn_mcp_server(&[skill_path.display().to_string()])?;
+    let root = crate::support::temp_root("runx-mcp-framing");
+    let mut server = spawn_session(&root)?;
 
     write_frame(server.stdin_mut()?, &initialize_request(1))?;
     let initialize = server.read_response("initialize")?;
@@ -227,9 +49,8 @@ fn mcp_native_binary_uses_one_workspace_env_snapshot_per_session()
         workspace.path().join(".env"),
         "MCP_DOGFOOD_MARKER=initial-snapshot\n",
     )?;
-    let skill_dir = write_workspace_env_mcp_skill(workspace.path())?;
-    let mut server =
-        spawn_mcp_server_at(&[skill_dir.display().to_string()], workspace.path(), None)?;
+    write_workspace_env_mcp_skill(workspace.path())?;
+    let mut server = spawn_session_in(workspace.path(), &workspace.path().join(".state"))?;
 
     write_frame(server.stdin_mut()?, &initialize_request(1))?;
     let initialize = server.read_response("initialize")?;
@@ -251,15 +72,17 @@ fn mcp_native_binary_uses_one_workspace_env_snapshot_per_session()
             2,
             "tools/call",
             json!({
-                "name": "mcp-workspace-env",
-                "arguments": {},
+                "name": "skill_call",
+                "arguments": {"skill": "mcp-workspace-env"},
             }),
         ),
     )?;
     let response = server.read_response("tools/call workspace env")?;
+    let called: Value =
+        serde_json::from_str(path_text(&response, &["result", "content", "0", "text"])?)?;
     assert_eq!(
-        path_text(&response, &["result", "content", "0", "text"])?,
-        serde_json::json!({ "marker": "initial-snapshot" }).to_string()
+        called["outcome"]["output"]["marker"], "initial-snapshot",
+        "{called}"
     );
 
     server.close_stdin();
@@ -269,184 +92,6 @@ fn mcp_native_binary_uses_one_workspace_env_snapshot_per_session()
         "runx mcp exited with {status}; stderr: {}",
         server.stderr_string()?
     );
-    Ok(())
-}
-
-#[test]
-fn mcp_continuations_survive_server_exit_and_resume_through_the_cli()
--> Result<(), Box<dyn std::error::Error>> {
-    for agent in [false, true] {
-        let workspace = TestTempDir::new("runx-mcp-continuation")?;
-        let root = workspace.path();
-        let receipts = root.join("receipts with spaces");
-        let skill = if agent {
-            let path = crate::support::write_agent_task_skill(root)?;
-            let manifest = fs::read_to_string(path.join("run.yaml"))?.replacen(
-                "        optional: true\n",
-                "",
-                1,
-            );
-            fs::write(path.join("run.yaml"), manifest)?;
-            path
-        } else {
-            let path = root.join("approval");
-            fs::create_dir_all(&path)?;
-            fs::write(
-                path.join("SKILL.md"),
-                "---\nname: approval\ndescription: approval fixture.\n---\n# Approval\n",
-            )?;
-            fs::write(
-                path.join("run.yaml"),
-                r#"minimum_runx: 0.12.0
-methods:
-  main:
-    inputs:
-      thread_title: {type: string}
-    result_from: [approve]
-    steps:
-      - id: approve
-        ask: {gate: approval, reason: Approve this thread.}
-        inputs:
-          thread_title: $input.thread_title
-"#,
-            )?;
-            path
-        };
-        let mut run_ids = std::collections::BTreeSet::new();
-        for _ in 0..2 {
-            let mut server = spawn_mcp_server_at(
-                &[
-                    skill.display().to_string(),
-                    "--receipt-dir".to_owned(),
-                    receipts.display().to_string(),
-                ],
-                root,
-                None,
-            )?;
-            write_frame(server.stdin_mut()?, &initialize_request(1))?;
-            server.read_response("initialize")?;
-            write_frame(server.stdin_mut()?, &initialized_notification())?;
-            write_frame(
-                server.stdin_mut()?,
-                &request(
-                    2,
-                    "tools/call",
-                    json!({
-                        "name": if agent { "code-intake" } else { "approval" },
-                        "arguments": { "thread_title": "Preserve this original input" },
-                    }),
-                ),
-            )?;
-            let response = server.read_response("continuation")?;
-            let pending = &response["result"]["structuredContent"]["runx"];
-            let waits_on = if agent {
-                "needs_agent"
-            } else {
-                "needs_approval"
-            };
-            assert_eq!(pending["status"], waits_on, "{response}");
-            assert!(
-                pending["requests"]
-                    .to_string()
-                    .contains("Preserve this original input"),
-                "{response}"
-            );
-            let run_id = pending["run_id"].as_str().ok_or("missing durable run id")?;
-            assert!(
-                run_ids.insert(run_id.to_owned()),
-                "server restart reused a run identity"
-            );
-            // Agent work is done through the turn tools any skill server
-            // serves for the run; a person approves through `runx resume`,
-            // pointed at the receipts.
-            let text = response["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_default();
-            if agent {
-                assert!(
-                    text.contains("turn_complete") && text.contains(run_id),
-                    "{text}"
-                );
-            } else {
-                assert!(text.contains("--receipt-dir '"), "{text}");
-            }
-            let request_id = pending["requests"][0]["id"]
-                .as_str()
-                .ok_or("missing request id")?;
-            let answers = if agent {
-                json!({"answers": {request_id: {"intake_report": {"summary": "Original input reviewed"}}}})
-            } else {
-                json!({"approvals": {request_id: true}})
-            };
-            let answers_path = root.join("answers.json");
-            server.close_stdin();
-            assert!(server.wait_exit()?.success());
-
-            // The person answers at their terminal, from the runx home that
-            // knows them.
-            let command = || {
-                let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-                command
-                    .current_dir(root)
-                    .env("RUNX_CWD", root)
-                    .env("RUNX_HOME", root.join("home"));
-                command
-            };
-            let read = command().args(["history", run_id, "--json"]).output()?;
-            assert!(read.status.success());
-            let read: Value = serde_json::from_slice(&read.stdout)?;
-            assert_eq!(read["run"]["state"], "paused");
-            let answers = crate::support::bind_resume(&read, answers)?;
-
-            // An approval of a request the run was not paused on is refused.
-            let mut wrong = answers.clone();
-            wrong["approvals"]["not-asked"] =
-                json!({"request_digest": "sha256:not-asked", "approved": true});
-            fs::write(&answers_path, serde_json::to_vec(&wrong)?)?;
-            let refused = command()
-                .args(["resume", run_id])
-                .arg(&answers_path)
-                .arg("--receipt-dir")
-                .arg(&receipts)
-                .arg("--json")
-                .output()?;
-            assert_eq!(refused.status.code(), Some(1));
-            fs::write(&answers_path, serde_json::to_vec(&answers)?)?;
-            let resumed = command()
-                .args(["resume", run_id])
-                .arg(&answers_path)
-                .arg("--receipt-dir")
-                .arg(&receipts)
-                .arg("--json")
-                .output()?;
-            assert!(
-                resumed.status.success(),
-                "stdout={} stderr={}",
-                String::from_utf8_lossy(&resumed.stdout),
-                String::from_utf8_lossy(&resumed.stderr)
-            );
-            let resumed: Value = serde_json::from_slice(&resumed.stdout)?;
-            assert_eq!(resumed["outcome"], "completed");
-            assert_eq!(resumed["run_id"], run_id);
-            let receipt_id = resumed["receipt_id"].as_str().ok_or("missing receipt id")?;
-            let verified = command()
-                .args(["verify", receipt_id, "--receipt-dir"])
-                .arg(&receipts)
-                .arg("--json")
-                .output()?;
-            assert!(
-                verified.status.success(),
-                "{}",
-                String::from_utf8_lossy(&verified.stdout)
-            );
-            let verified: Value = serde_json::from_slice(&verified.stdout)?;
-            assert_eq!(verified["valid"], true);
-            let read = command().args(["history", run_id, "--json"]).output()?;
-            assert!(read.status.success());
-            let read: Value = serde_json::from_slice(&read.stdout)?;
-            assert_eq!(read["run"]["state"], "sealed");
-        }
-    }
     Ok(())
 }
 
@@ -1376,13 +1021,8 @@ fn a_cancelled_turn_call_is_recorded_and_the_turn_goes_on() -> Result<(), Box<dy
 #[test]
 fn a_client_on_the_current_protocol_lists_tools_with_their_cache_terms()
 -> Result<(), Box<dyn std::error::Error>> {
-    let receipt_dir = TestTempDir::new("runx-mcp-current-protocol-receipts")?;
-    let skill_dir = copy_mcp_echo_skill()?;
-    let mut server = spawn_mcp_server(&[
-        skill_dir.path().display().to_string(),
-        "--receipt-dir".to_owned(),
-        receipt_dir.path().display().to_string(),
-    ])?;
+    let root = crate::support::temp_root("runx-mcp-current-protocol");
+    let mut server = spawn_session(&root)?;
     write_frame(
         server.stdin_mut()?,
         &request(
@@ -1398,7 +1038,7 @@ fn a_client_on_the_current_protocol_lists_tools_with_their_cache_terms()
     let tools = server.read_response("tools/list")?;
     assert_eq!(
         path_text(&tools, &["result", "tools", "0", "name"])?,
-        "mcp-echo",
+        "registry_search",
         "{tools}"
     );
     assert_eq!(tools["result"]["ttlMs"], json!(0), "{tools}");
@@ -1429,14 +1069,7 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     let workspace = root.join("workspace");
     let session =
         |calls: &[(&str, Value)]| -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
-            let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-            command
-                .current_dir(&workspace)
-                .env("RUNX_CWD", &workspace)
-                .env("RUNX_HOME", root.join("home"))
-                .env("RUNX_PROJECT_DIR", root.join("project"))
-                .arg("mcp");
-            let mut server = spawn_stdio(command)?;
+            let mut server = spawn_session(&root)?;
             write_frame(server.stdin_mut()?, &initialize_request(1))?;
             let initialized = server.read_response("initialize")?;
             write_frame(server.stdin_mut()?, &initialized_notification())?;
@@ -1569,16 +1202,7 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
 #[test]
 fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error::Error>> {
     let root = crate::support::temp_root("runx-mcp-session-waits");
-    let workspace = root.join("workspace");
-    fs::create_dir_all(&workspace)?;
-    let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-    command
-        .current_dir(&workspace)
-        .env("RUNX_CWD", &workspace)
-        .env("RUNX_HOME", root.join("home"))
-        .env("RUNX_PROJECT_DIR", root.join("project"))
-        .arg("mcp");
-    let mut server = spawn_stdio(command)?;
+    let mut server = spawn_session(&root)?;
     write_frame(server.stdin_mut()?, &initialize_request(1))?;
     server.read_response("initialize")?;
     write_frame(server.stdin_mut()?, &initialized_notification())?;
@@ -1607,19 +1231,28 @@ fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-fn spawn_mcp_server(args: &[String]) -> Result<McpProcess, Box<dyn std::error::Error>> {
-    let repo_root = repo_root()?;
-    spawn_mcp_server_at(args, &repo_root, Some(&repo_root))
+/// `runx mcp` serving the session of `root`'s workspace, with its home and
+/// project state beside it.
+fn spawn_session(root: &Path) -> Result<McpProcess, Box<dyn std::error::Error>> {
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace)?;
+    spawn_session_in(&workspace, root)
 }
 
-fn spawn_mcp_server_at(
-    args: &[String],
-    cwd: &Path,
-    runx_cwd: Option<&Path>,
+/// `runx mcp` serving the session of `workspace`, its home and project
+/// state under `state`.
+fn spawn_session_in(
+    workspace: &Path,
+    state: &Path,
 ) -> Result<McpProcess, Box<dyn std::error::Error>> {
-    let mut command_args = vec!["mcp".to_owned()];
-    command_args.extend_from_slice(args);
-    spawn_runx_stdio(&command_args, cwd, runx_cwd)
+    let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+    command
+        .current_dir(workspace)
+        .env("RUNX_CWD", workspace)
+        .env("RUNX_HOME", state.join("home"))
+        .env("RUNX_PROJECT_DIR", state.join("project"))
+        .arg("mcp");
+    spawn_stdio(command)
 }
 
 /// A runx command that speaks MCP over its stdio.
@@ -1823,19 +1456,6 @@ fn path_text<'a>(value: &'a Value, path: &[&str]) -> Result<&'a str, Box<dyn std
         .ok_or_else(|| format!("JSON path {path:?} is not a string in {value}").into())
 }
 
-fn read_json_file(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
-}
-
-fn copy_mcp_echo_skill() -> Result<TestTempDir, Box<dyn std::error::Error>> {
-    let skill_dir = TestTempDir::new("runx-mcp-dogfood-skill")?;
-    let fixture = repo_root()?.join("fixtures/skills/mcp-echo");
-    for file in ["SKILL.md", "run.yaml", "echo.mjs"] {
-        fs::copy(fixture.join(file), skill_dir.path().join(file))?;
-    }
-    Ok(skill_dir)
-}
-
 fn write_workspace_env_mcp_skill(workspace: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let skill_dir = workspace.join("mcp-workspace-env");
     fs::create_dir_all(&skill_dir)?;
@@ -1866,12 +1486,6 @@ methods:
         "export default (_inputs, context) => ({ marker: context.environment.MCP_DOGFOOD_MARKER });\n",
     )?;
     Ok(skill_dir)
-}
-
-fn repo_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?)
 }
 
 struct TestTempDir {

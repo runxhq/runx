@@ -348,16 +348,16 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         name: "mcp",
         top_level_usage: &[],
         usage: &[
-            "runx mcp <skill-ref[#method]...> [--authority name] [--receipt-dir dir] [--http-listen [addr]] [--http-allow-non-loopback]",
+            "runx mcp [--authority name] [--receipt-dir dir] [--http-listen [addr]] [--http-allow-non-loopback]",
             "runx mcp --run <run-id> [--receipt-dir dir] [--http-listen [addr]] [--http-allow-non-loopback]",
         ],
         notes: &[
-            "The governed MCP server. Each skill is a tool: a ref with #method offers that method under the skill's name, and a ref without one offers its default method and each other method that makes calls. A skill call that pauses for agent work is worked on the same connection through turn_list, turn_status, turn_read, turn_call and turn_complete, naming its run, and call_cancel cancels one of its calls while it executes. The server works only the runs its own calls opened.",
+            "The governed MCP server. Started by a host in a workspace, it serves that host one session: a run of runx/agent#session whose turn's tools are the host's, fixed for the session. The host finds skills with registry_search, inspects one with registry_inspect and runs it with skill_call; it reads runs and loops and acts on loops. The session ends when the host's process does. runx export registers it in Claude Code or Codex.",
             "--run serves one paused run's open turns, for a host that hands its agent that run alone. Each call is admitted against the turn's allowance and the run's authority, executed and recorded; a call that needs approval stays pending until runx resume answers it; turn_complete ends the turn and the run continues.",
         ],
         options: &[
             "--run <run-id>  Serve this run's open turns",
-            "--authority name  Start every run a skill call opens under this saved authority (runx authority); with none, the workspace's standing one, if one is saved",
+            "--authority name  Start the session's run under this saved authority (runx authority); with none, the workspace's standing one, if one is saved",
             "--receipt-dir dir",
             "--http-listen [addr]",
             "--http-allow-non-loopback",

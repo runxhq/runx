@@ -30,7 +30,6 @@ pub mod effects;
 pub mod error;
 pub mod execution;
 mod execution_environment;
-pub mod export;
 pub mod failure;
 mod filesystem;
 pub mod host;

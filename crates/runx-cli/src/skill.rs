@@ -395,7 +395,6 @@ fn prepared_entry_provenance(
     PreparedEntryProvenance {
         kind: match resolved.kind {
             SkillRefKind::ExplicitPath => "explicit_path",
-            SkillRefKind::ExportedShim => "exported_shim",
             SkillRefKind::WorkspaceLocal => "workspace_local",
             SkillRefKind::Installed => "installed",
             SkillRefKind::Bundled => "bundled",

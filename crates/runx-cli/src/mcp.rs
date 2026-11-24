@@ -1,28 +1,21 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use runx_runtime::adapters::mcp::{
-    McpServerExecutionOptions, McpServerOptions, McpServerToolBehavior,
-};
 use runx_runtime::{TurnRequest, WorkspaceEnv};
 
 use crate::cli_args::{flag_value, optional_flag_value_or, os_flag_value, split_flag};
-use crate::skill::MethodRef;
 
-/// `runx mcp`: the one governed MCP server. With nothing named, it serves an
-/// attached host's session in the workspace it starts in: one run of
-/// `runx/agent#session`, whose one turn's tools are the host's. It serves
-/// skills, and the turns their own calls open, or the open turns of one run
-/// (`--run`), for a host program that hands its agent that run alone.
+/// `runx mcp`: the one governed MCP server. It serves an attached host's
+/// session in the workspace it starts in: one run of `runx/agent#session`,
+/// whose one turn's tools are the host's. With `--run`, it serves the open
+/// turns of one run, for a host program that hands its agent that run alone.
 #[derive(Debug, Eq, PartialEq)]
 pub struct McpPlan {
-    /// The skills served, each `<ref>` or `<ref>#<method>`.
-    pub refs: Vec<MethodRef>,
     pub run: Option<String>,
-    /// The saved authority every run the server's skill calls start holds
-    /// (`--authority`); with none, no run holds one.
+    /// The saved authority the session's run starts with (`--authority`);
+    /// with none, the workspace's standing one, else none.
     pub authority: Option<String>,
     pub receipt_dir: Option<PathBuf>,
     /// When set, serve the governed MCP server over streamable HTTP at this
@@ -34,7 +27,6 @@ pub struct McpPlan {
 // Function rationale: flag parsing is kept in one linear pass so
 // CLI usage errors preserve exact native argument semantics.
 pub fn parse_mcp_plan(args: &[OsString]) -> Result<McpPlan, String> {
-    let mut refs = Vec::new();
     let mut run = None;
     let mut authority = None;
     let mut receipt_dir = None;
@@ -42,16 +34,15 @@ pub fn parse_mcp_plan(args: &[OsString]) -> Result<McpPlan, String> {
     let mut http_allow_non_loopback = false;
     let mut index = 1;
     while index < args.len() {
-        let Some(token) = args[index].to_str() else {
-            refs.push(MethodRef::parse(&args[index], "mcp")?);
-            index += 1;
-            continue;
-        };
-        if !token.starts_with('-') {
-            refs.push(MethodRef::parse(OsStr::new(token), "mcp")?);
-            index += 1;
-            continue;
-        }
+        let token = args[index]
+            .to_str()
+            .filter(|token| token.starts_with('-'))
+            .ok_or_else(|| {
+                format!(
+                    "runx mcp serves this workspace's session, and takes no skill, got {}: its host finds a skill with registry_search and calls it with skill_call",
+                    args[index].to_string_lossy()
+                )
+            })?;
         let (flag, inline_value) = split_flag(token);
         match flag {
             "--run" => {
@@ -92,21 +83,12 @@ pub fn parse_mcp_plan(args: &[OsString]) -> Result<McpPlan, String> {
             _ => return Err(format!("unknown mcp flag {flag}")),
         }
     }
-    match (&run, refs.is_empty()) {
-        (Some(_), false) => {
-            return Err(
-                "runx mcp serves skill references or one run's turns, not both: a skill server already works the turns its own calls open".to_owned(),
-            );
-        }
-        _ => {}
-    }
     if run.is_some() && authority.is_some() {
         return Err(
             "runx mcp --run serves a run's turns under the authority the run started with, so it takes no --authority".to_owned(),
         );
     }
     Ok(McpPlan {
-        refs,
         run,
         authority,
         receipt_dir,
@@ -118,22 +100,13 @@ pub fn parse_mcp_plan(args: &[OsString]) -> Result<McpPlan, String> {
 // Function rationale: native MCP startup owns one cohesive
 // stdio-vs-HTTP transport selection and error presentation boundary.
 pub fn run_native_mcp_with_workspace(mut plan: McpPlan, workspace: &WorkspaceEnv) -> ExitCode {
-    // The skills served, and where their receipts go, are named from where
-    // the operator typed them.
-    for skill_ref in &mut plan.refs {
-        if let Some(invoked) = workspace.invoked_path(&skill_ref.skill_path) {
-            skill_ref.skill_path = invoked;
-        }
-    }
+    // Where its receipts go is named from where the operator typed it.
     plan.receipt_dir = plan
         .receipt_dir
         .take()
         .map(|dir| workspace.typed_path(&dir));
-    let attached = plan.run.is_none() && plan.refs.is_empty();
-    if plan.run.is_some() || attached {
-        crate::runtime::end_with_host();
-    }
-    let session = if attached {
+    crate::runtime::end_with_host();
+    let session = if plan.run.is_none() {
         match session(&plan, workspace) {
             Ok(session) => Some(session),
             Err(error) => {
@@ -270,74 +243,28 @@ fn session(
     runx_runtime::adapters::mcp::McpSession::open(turns).map(std::sync::Arc::new)
 }
 
-/// The tools the server offers: one run's open turns, or the skills and the
-/// turns their own calls open.
+/// One run's open turns, for a host program that works them.
 fn server_options(
     plan: &McpPlan,
     workspace: &WorkspaceEnv,
 ) -> Result<runx_runtime::adapters::mcp::McpServerOptions, String> {
-    if let Some(run_id) = &plan.run {
-        let session = crate::runtime::local_orchestrator(workspace.env())
-            .map_err(|error| error.to_string())?
-            .open_turns(&TurnRequest {
-                run_id: run_id.clone(),
-                by: runx_contracts::Actor::mcp_agent(),
-                receipt_dir: plan.receipt_dir.clone(),
-                env: workspace.env().clone(),
-                cwd: workspace.cwd().to_path_buf(),
-            })
-            .map_err(|error| error.to_string())?;
-        return Ok(runx_runtime::adapters::mcp::McpServerOptions::for_turns(
-            session,
-            "runx-cli",
-            env!("CARGO_PKG_VERSION"),
-        ));
-    }
-    // A saved authority applies where the server names it, in a workspace it
-    // lists, and the standing one where it names none.
-    let run_authority = match plan.authority.as_deref() {
-        Some(name) => Some(crate::authority::named_authority(name, workspace)?),
-        None => crate::authority::standing_authority(workspace)?,
-    };
-    let effects = crate::runtime::runtime_effect_registry().map_err(|error| error.to_string())?;
-    // Each ref resolves as `runx skill` resolves it, so the server offers the
-    // same skill a run would. A ref with `#method` offers that method under
-    // the skill's own name; a ref without one offers its default method and
-    // each other method only a connection can work.
-    let mut served: Option<McpServerOptions> = None;
-    let mut skill_tools = Vec::new();
-    for skill_ref in &plan.refs {
-        let skill_path = crate::skill::resolve_skill_package(
-            &skill_ref.skill_path,
-            workspace.env(),
-            workspace.cwd(),
-        )?;
-        let mut options = McpServerOptions::from_skill_paths_with_execution(
-            &[skill_path],
-            "runx-cli",
-            env!("CARGO_PKG_VERSION"),
-            McpServerExecutionOptions {
-                method: skill_ref.method.clone(),
-                receipt_dir: plan.receipt_dir.clone(),
-                env: workspace.env().clone(),
-                effects: effects.clone(),
-                run_authority: run_authority.clone(),
-            },
-        )
+    let run_id = plan
+        .run
+        .as_ref()
+        .ok_or("runx mcp --run names the run it serves")?;
+    let session = crate::runtime::local_orchestrator(workspace.env())
+        .map_err(|error| error.to_string())?
+        .open_turns(&TurnRequest {
+            run_id: run_id.clone(),
+            by: runx_contracts::Actor::mcp_agent(),
+            receipt_dir: plan.receipt_dir.clone(),
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+        })
         .map_err(|error| error.to_string())?;
-        let (skills, turns): (Vec<_>, Vec<_>) = std::mem::take(&mut options.tools)
-            .into_iter()
-            .partition(|tool| matches!(tool.result, McpServerToolBehavior::Skill(_)));
-        skill_tools.extend(skills);
-        // The turn tools work any run this server's calls opened, whichever
-        // skill opened it, so the server offers them once.
-        if served.is_none() {
-            options.tools = turns;
-            served = Some(options);
-        }
-    }
-    let mut served = served.ok_or("runx mcp serves skill references")?;
-    skill_tools.append(&mut served.tools);
-    served.tools = skill_tools;
-    Ok(served)
+    Ok(runx_runtime::adapters::mcp::McpServerOptions::for_turns(
+        session,
+        "runx-cli",
+        env!("CARGO_PKG_VERSION"),
+    ))
 }

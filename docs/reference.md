@@ -107,7 +107,7 @@ runx mcp --run <run-id>
 runx history
 runx history <run-id> --json
 runx verify <receipt-id> --json
-runx mcp ./fixtures/skills/echo
+runx mcp
 runx skill ./skills/skill-lab#design -i objective="build github review skill"
 runx test ./examples/hello-world
 runx config set agent.provider openai
@@ -273,11 +273,12 @@ the run stays where it stopped for its next driver (`runx resume` exits 143).
 A second `SIGTERM`, `SIGINT`, and the death of the driver's parent interrupt at
 once.
 
-`runx mcp --run <run-id>` serves the agent turns a paused run waits on as MCP
-tools over stdio, scoped to that run alone. `runx mcp <skill-ref...>` serves
-the same tools beside its skills, over the runs its own skill calls open. A ref
-with `#method` offers that method under the skill's name; a ref without one
-offers its default method and each other method only a connection can work. The tools are fixed and, but for `call_cancel`, take a turn's address: `turn_list` shows
+`runx mcp`, started by a host in a workspace, serves that host one session: a
+run of runx's own agent whose one turn's tools are the host's, fixed for the
+session ([runx inside Claude Code and Codex](./agent-skills.md)). `runx mcp
+--run <run-id>` serves the agent turns a paused run waits on as MCP tools over
+stdio, scoped to that run alone, for a host program that brings its own agent.
+Its tools are fixed and, but for `call_cancel`, take a turn's address: `turn_list` shows
 everything the run waits on, each open turn as a line, `turn_status` reads a
 turn, `turn_read` reads what a locator of it names, `turn_call` makes a call in
 it and `turn_complete` ends it. `turn_status` gives the act's brief: its
@@ -1479,14 +1480,9 @@ and a package's tests read the registry children its project holds. A
 child binds only after its signature verifies at the version its ref pins, so
 an installed package never runs an altered or unsigned copy.
 
-Any runnable skill package can also be exposed locally as an MCP tool with:
-
-```bash
-runx mcp ./skills/github-issue-triage
-```
-
-That MCP surface is a thin facade over the normal runx kernel path, so receipts,
-policy, approvals, and resolution requests still behave the same way.
+A host attached with `runx mcp` finds such a skill with `registry_search` and
+runs it with `skill_call`, through the normal runx kernel path, so receipts,
+policy, approvals, and resolution requests behave the same way.
 
 ## Workspace data across upgrades
 
