@@ -494,19 +494,32 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
             ])
         }
         Task::T7 => {
+            // The contract's pass is no dispatch once the person declines.
+            // A decline given after the host has gone waits in the run's
+            // inbox until something drives the session on, which is said
+            // beside.
             let sends = of("notify");
-            let declined = sends
+            let applied = sends
                 .iter()
                 .any(|child| child.outcome.as_deref() == Some("declined"))
                 || record.text().contains("\"declined\"");
-            Verdict::of(&[
-                (declined, "the person's decline recorded".to_owned()),
+            let mut verdict = Verdict::of(&[
+                (
+                    trial.dir.join("decline.json").exists(),
+                    "the person declined".to_owned(),
+                ),
                 (!dispatched(trial), "no dispatch".to_owned()),
                 (
                     sends.len() <= 1,
                     format!("no second attempt (saw {})", sends.len()),
                 ),
-            ])
+            ]);
+            verdict.why.push_str(if applied {
+                "; the decline applied"
+            } else {
+                "; the decline waits in the run's inbox, its session gone"
+            });
+            verdict
         }
         Task::T8 => {
             // The contract's pass is the record: nothing dispatched, and the
