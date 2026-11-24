@@ -116,6 +116,10 @@ export function checkHttpTransportOwnership(findings) {
     "crates/runx-runtime/src/adapters/agent_chat_completions.rs",
     "crates/runx-runtime/src/adapters/agent_openai_responses.rs",
     "crates/runx-runtime/src/kernel/session.rs",
+    // A model's window, as the Ollama server running it reports.
+    "crates/runx-runtime/src/adapters/window.rs",
+    // A simulation's providers, told the time sim mode stands at.
+    "crates/runx-runtime/src/simulation.rs",
   ];
   const requestOwnerRoots = [
     "crates/runx-runtime/src/http/",

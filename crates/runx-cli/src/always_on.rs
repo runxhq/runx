@@ -33,10 +33,7 @@ use runx_contracts::{Answerers, RunDriver, RunState};
 use runx_loops::{Feed, LoopName, Trouble};
 use runx_runtime::link::LinkStanding;
 use runx_runtime::orchestrator::DrivePolicy;
-use runx_runtime::{
-    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, ResumeRequest, RuntimeHttpHeader,
-    RuntimeHttpRequest, RuntimeHttpTransport, WorkspaceEnv, WorkspaceLocation,
-};
+use runx_runtime::{ResumeRequest, WorkspaceEnv, WorkspaceLocation};
 use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
@@ -882,7 +879,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let simulating = sim;
     let mut sim = sim.then(|| Sim::start(&dir)).transpose()?;
     let provider_clock = if simulating {
-        SimProvider::configured(workspace)?
+        runx_runtime::simulation::SimulationProvider::configured(workspace)?
     } else {
         None
     };
@@ -1093,10 +1090,21 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                     && idle
                     && !holding
                 {
-                    let synced = provider.settle(sim.at).and_then(|due| {
-                        take_sim_feeds(&feeding, &mut served, sim.at)?;
-                        Ok(due)
-                    });
+                    let synced = provider
+                        .settle(sim.at.timestamp_millis())
+                        .and_then(|due| {
+                            due.map(|millis| {
+                                DateTime::from_timestamp_millis(millis).ok_or_else(|| {
+                                    "simulation provider returned a deadline past any time"
+                                        .to_owned()
+                                })
+                            })
+                            .transpose()
+                        })
+                        .and_then(|due| {
+                            take_sim_feeds(&feeding, &mut served, sim.at)?;
+                            Ok(due)
+                        });
                     match synced {
                         Ok(due) => {
                             provider_due = due;
@@ -1357,89 +1365,6 @@ impl Served {
             PassEnd::Next(None) | PassEnd::Failed => again,
         };
         self.next = self.next.min(next);
-    }
-}
-
-/// Optional clock participant for the providers in an isolated simulation.
-struct SimProvider {
-    transport: ExactLoopbackHttpTransport,
-    endpoint: String,
-    token: RuntimeHttpHeader,
-}
-
-impl SimProvider {
-    fn configured(workspace: &WorkspaceEnv) -> Result<Option<Self>, String> {
-        let Some(base) = workspace.env().get("RUNX_SIM_PROVIDER") else {
-            return Ok(None);
-        };
-        let url = url::Url::parse(base).map_err(|_| "invalid RUNX_SIM_PROVIDER".to_owned())?;
-        if url.scheme() != "http"
-            || url.host_str() != Some("127.0.0.1")
-            || url.path() != "/"
-            || url.port().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err("RUNX_SIM_PROVIDER must be a local HTTP service origin".to_owned());
-        }
-        let token = workspace
-            .env()
-            .get(runx_runtime::HOSTED_API_TOKEN_ENV)
-            .filter(|token| !token.is_empty())
-            .ok_or("RUNX_SIM_PROVIDER needs RUNX_PUBLIC_API_TOKEN")?;
-        let endpoint = format!("{}/simulation/settle", base.trim_end_matches('/'));
-        let transport = ReqwestHttpTransport::for_exact_loopback_post(&endpoint)
-            .map_err(|error| error.to_string())?
-            .with_request_timeout(StdDuration::from_secs(2));
-        Ok(Some(Self {
-            transport,
-            endpoint,
-            token: RuntimeHttpHeader::new("authorization", format!("Bearer {token}")),
-        }))
-    }
-
-    fn settle(&self, at: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, String> {
-        #[derive(Deserialize)]
-        struct Deadlines {
-            next_due: Option<i64>,
-        }
-        let response = self
-            .transport
-            .send_limited(
-                RuntimeHttpRequest {
-                    method: HttpMethod::Post,
-                    url: self.endpoint.clone(),
-                    headers: vec![
-                        self.token.clone(),
-                        RuntimeHttpHeader::new("content-type", "application/json"),
-                    ],
-                    body: Some(
-                        serde_json::json!({"at": at.timestamp_millis()})
-                            .to_string()
-                            .into(),
-                    ),
-                },
-                1024,
-            )
-            .map_err(|error| format!("reaching simulation provider: {error}"))?;
-        if response.status != 200 {
-            return Err(format!(
-                "simulation provider refused time (HTTP {})",
-                response.status
-            ));
-        }
-        let result: Deadlines = serde_json::from_str(&response.body)
-            .map_err(|error| format!("invalid simulation deadlines: {error}"))?;
-        result
-            .next_due
-            .map(|millis| {
-                DateTime::from_timestamp_millis(millis)
-                    .filter(|due| *due > at)
-                    .ok_or_else(|| "simulation provider returned a non-future deadline".to_owned())
-            })
-            .transpose()
     }
 }
 

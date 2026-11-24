@@ -62,6 +62,7 @@ pub mod receipts;
 pub mod registry;
 pub mod secrets;
 mod services;
+pub mod simulation;
 mod skill_package;
 mod time;
 mod workspace_lock;
