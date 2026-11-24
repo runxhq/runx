@@ -1,6 +1,7 @@
 //! Opening, identifying and versioning the kernel store database.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
@@ -103,9 +104,7 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     if !marked(path, application_id, version)? {
         initialize(&mut connection, path)?;
     }
-    connection
-        .pragma_update(None, "journal_mode", "WAL")
-        .map_err(database("enabling WAL"))?;
+    enable_wal(&connection).map_err(database("enabling WAL"))?;
     connection
         .pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_FRAMES)
         .map_err(database("setting the WAL checkpoint interval"))?;
@@ -131,6 +130,29 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     }
     Ok(connection)
 }
+
+/// Switch the store to WAL, which takes its exclusive lock. While another
+/// opener of the same new store holds its lock to initialize it, SQLite
+/// answers busy at once rather than run the busy handler, since waiting
+/// there could deadlock. The switch waits for that opener as the busy
+/// timeout would.
+fn enable_wal(connection: &Connection) -> rusqlite::Result<()> {
+    let waits_until = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match connection.pragma_update(None, "journal_mode", "WAL") {
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy
+                    && Instant::now() < waits_until =>
+            {
+                std::thread::sleep(WAL_RETRY_EVERY);
+            }
+            switched => return switched,
+        }
+    }
+}
+
+/// How soon a WAL switch that found the new store locked tries again.
+const WAL_RETRY_EVERY: Duration = Duration::from_millis(5);
 
 /// The writer has already identified the store and enabled WAL. The read
 /// handle takes a snapshot without taking its lock or changing its settings.
@@ -260,5 +282,34 @@ mod tests {
             matches!(refused, KernelStoreError::AfterThisRunx { .. }),
             "{refused}"
         );
+    }
+
+    /// Several openers of one new store, as a server's first concurrent
+    /// calls are, all open it: switching it to WAL waits on the others
+    /// rather than failing as locked.
+    #[test]
+    fn openers_of_one_new_store_all_open_it() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        for store in 0..30 {
+            let path = root.path().join(format!("store-{store}.sqlite"));
+            let together = std::sync::Barrier::new(32);
+            std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
+                let opened = (0..32)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            together.wait();
+                            open(&path).map(drop)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                for opener in opened {
+                    opener
+                        .join()
+                        .map_err(|_| "an opener of a new store panicked")??;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 }
