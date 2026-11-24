@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { HISTORIES, HISTORY_ACTS, historiesOf, historyEntry, sentOf } from "./reflect.mjs";
+
+// A send as a sealed run's record holds it: a call to the mail slot's
+// message.send, its recorded output naming the recipient and subject.
+const send = ({ to = "lee@common-thread.example", subject = "Foiling your printed cartons", receipt = "sha256:aa", succeeded = true, at = "2026-11-23T05:13:56.815Z" } = {}) => ({
+  stream: "run_outreach/send@1",
+  committed_at: at,
+  event: {
+    kind: "call",
+    step_id: "send",
+    target: { kind: "operation", requirement: "mail", operation: "message.send" },
+    outcome: {
+      status: succeeded ? "completed" : "failed",
+      ...(succeeded ? { succeeded: true } : {}),
+      receipt_id: receipt,
+      output: { provider_operation: { data: { target: to, result: { id: 3, rfc_message_id: "<x@foilworks.example>", sent_at: null, subject, to } } } },
+    },
+  },
+});
+const run = { run_id: "run_outreach_1", skill: "outreach" };
+
+test("a run's sends are read from its record, and nothing is guessed", () => {
+  const records = [
+    send({ to: "Lee@Common-Thread.example" }),
+    send({ succeeded: false, receipt: "sha256:bb" }),
+    { ...send({ receipt: "sha256:cc" }), event: { ...send().event, target: { kind: "operation", requirement: "mail", operation: "suppression.read" } } },
+    send({ to: "not an address", receipt: "sha256:dd" }),
+  ];
+  assert.deepEqual(sentOf(run, records), [
+    { to: "lee@common-thread.example", subject: "Foiling your printed cartons", day: "2026-11-23", skill: "outreach", run: "run_outreach_1", receipt: "sha256:aa" },
+  ]);
+});
+
+test("a person's history keeps each act once, newest first, and the latest few", () => {
+  const first = sentOf(run, [send()]);
+  const { histories, touched } = historiesOf({}, first);
+  assert.deepEqual(touched, ["lee@common-thread.example"]);
+  // The same send read again is one act.
+  assert.equal(historiesOf(histories, first).histories["lee@common-thread.example"].length, 1);
+  const later = sentOf({ run_id: "run_outreach_2", skill: "outreach" }, [send({ subject: "Re: Foiling", receipt: "sha256:ee", at: "2026-12-07T09:00:00.000Z" })]);
+  const next = historiesOf(histories, later).histories["lee@common-thread.example"];
+  assert.deepEqual(next.map((act) => act.day), ["2026-12-07", "2026-11-23"]);
+  const many = Array.from({ length: HISTORY_ACTS + 5 }, (_, at) => send({ receipt: `sha256:${at}`, at: `2026-11-${String(at + 10).padStart(2, "0")}T00:00:00.000Z` }));
+  assert.equal(historiesOf({}, sentOf(run, many)).histories["lee@common-thread.example"].length, HISTORY_ACTS);
+});
+
+test("a history a window had no room for is written by the next, and only a kept one is", () => {
+  const { histories } = historiesOf({}, sentOf(run, [send()]));
+  // Sent to no one, the next window still writes who the last one couldn't.
+  assert.deepEqual(historiesOf(histories, [], ["lee@common-thread.example"]).touched, ["lee@common-thread.example"]);
+  assert.deepEqual(historiesOf(histories, [], ["nobody@kept.example"]).touched, []);
+  // More people on one day than the mark keeps: each to write is a kept one.
+  const crowd = Array.from({ length: HISTORIES + 50 }, (_, at) => send({ to: `p${at}@crowd.example`, receipt: `sha256:p${at}` }));
+  const wide = historiesOf({}, sentOf(run, crowd));
+  assert.equal(wide.touched.length, HISTORIES);
+  assert.ok(wide.touched.every((to) => Object.hasOwn(wide.histories, to)));
+});
+
+test("a history is kept under the person, saying what was sent and where it's recorded", () => {
+  const { histories } = historiesOf({}, sentOf(run, [send()]));
+  const entry = historyEntry("lee@common-thread.example", histories["lee@common-thread.example"]);
+  assert.equal(entry.subject, "people/lee@common-thread.example/history");
+  assert.equal(entry.level, "workspace");
+  assert.equal(entry.date, "2026-11-23");
+  assert.deepEqual(entry.sources, ["sha256:aa"]);
+  assert.match(entry.text, /2026-11-23: outreach sent "Foiling your printed cartons", receipt sha256:aa\./);
+  assert.ok(entry.summary.length <= 120);
+});

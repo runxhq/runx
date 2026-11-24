@@ -80,9 +80,12 @@ methods:
         calls:
           tools: [data.digest]
           skills: [runx/memory#observe]
-        max_calls: 128
+        max_calls: 200
         outputs:
           observed: { type: array, items: { type: object }, description: "Each repair's observation by its handle, under its cause's signature, and each cause no longer seen, ended." }
+          histories: { type: object, description: "Each person's latest acts, what runx sent them, by their address, as the mark keeps them." }
+          people: { type: array, items: { type: object }, description: "Each person whose history the window wrote, with its handle in memory." }
+          unwritten: { type: array, items: { type: string }, description: "Each person whose history this window had no room to write, by address, which the next window writes first." }
       - id: decide
         tool: { module: reflect.mjs, export: assessments }
         inputs: { survey: $steps.survey, findings: $steps.judge.findings, proposals: $steps.propose.proposals, promoted: $steps.promote.promotion.promoted, observed: $steps.observe.observed }
@@ -108,7 +111,7 @@ methods:
         # whose own gate asks the person, and the mark, moved past the window
         # the verdict covers, remembering each cause it saw.
         script: { module: reflect.mjs, export: keep }
-        inputs: { reader: $input.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, verdict: $steps.decide.verdict, report: $steps.report.report }
+        inputs: { reader: $input.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, histories: $steps.observe.histories, unwritten: $steps.observe.unwritten, verdict: $steps.decide.verdict, report: $steps.report.report }
         calls:
           skills: [runx/memory#disable]
           tools: [data.digest]
@@ -193,6 +196,7 @@ methods:
           runs: { type: integer, description: How many runs the window read. }
           gone: { type: array, items: { type: object }, description: "Each run owed at the mark that this workspace no longer holds, its store set aside or moved, with why it can't be read: owed no longer." }
           patterns: { type: array, items: { type: object }, description: "The resistance grouped by cause, most first: each cause's kind, skill, example reason and evidence, its count, runs and dates, and what the reader's mark saw of it before." }
+          sent: { type: array, items: { type: object }, description: "Each email the window's runs sent through the mail slot, by code from its recorded output: its recipient, subject, day, skill, run and receipt." }
   diagnose:
     description: Say why one recorded resistance happened, from its cited event.
     inputs:

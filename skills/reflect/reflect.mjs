@@ -281,6 +281,92 @@ export function remembered(seen = {}, patterns = []) {
  * for the next survey. A survey that runs out of calls stops before the run it
  * can't finish, says so, and its mark moves only past what it read.
  */
+/** The most acts a person's history keeps, newest first. */
+export const HISTORY_ACTS = 10;
+/** The most people a reader's mark keeps the history of, latest first. */
+export const HISTORIES = 200;
+/** The most people one window writes the history of. */
+export const HISTORIES_WRITTEN = 50;
+
+const ADDRESS = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/u;
+
+/**
+ * What a sealed run sent through the `mail` slot, by code: each call to
+ * `message.send` that succeeded, with its recipient, subject and day as the
+ * call's recorded output names them, and the run's skill and the call's
+ * receipt. A send whose output names no recipient is passed over, never
+ * guessed (reflection.md, what each run did with a person).
+ */
+export function sentOf(summary, records) {
+  const sent = [];
+  for (const { event, committed_at } of records ?? []) {
+    const target = event?.target;
+    if (event?.kind !== "call" || target?.kind !== "operation" || target.requirement !== "mail" || target.operation !== "message.send") continue;
+    if (event.outcome?.succeeded !== true) continue;
+    const data = event.outcome.output?.provider_operation?.data;
+    const named = [data?.result?.to, data?.target].find((value) => typeof value === "string" && ADDRESS.test(value));
+    if (!named) continue;
+    const subject = typeof data?.result?.subject === "string" ? data.result.subject.replace(/\s+/g, " ").trim().slice(0, 200) : undefined;
+    sent.push({
+      to: named.toLowerCase(),
+      ...(subject ? { subject } : {}),
+      day: String(committed_at ?? "").slice(0, 10),
+      skill: summary?.skill ?? null,
+      run: summary?.run_id ?? null,
+      receipt: event.outcome.receipt_id ?? null,
+    });
+  }
+  return sent;
+}
+
+/**
+ * Each person's history with what this window sent folded in: the acts
+ * the mark holds and the new ones, one an act by its receipt, newest first,
+ * the latest `HISTORY_ACTS` a person and `HISTORIES` people. The people whose
+ * history is to be written come back as `touched`, the latest first: those
+ * the window sent to, and those an earlier window had no room for, among
+ * the people kept.
+ */
+export function historiesOf(held = {}, sent = [], unwritten = []) {
+  const histories = Object.fromEntries(Object.entries(held).map(([to, acts]) => [to, [...acts]]));
+  const touched = new Set(unwritten);
+  for (const act of sent) {
+    const acts = histories[act.to] ?? [];
+    if (!acts.some((known) => known.receipt && known.receipt === act.receipt)) acts.push(act);
+    histories[act.to] = acts;
+    touched.add(act.to);
+  }
+  const newest = (acts) => acts.reduce((day, act) => (act.day > day ? act.day : day), "");
+  for (const [to, acts] of Object.entries(histories)) {
+    histories[to] = acts.sort((left, right) => (left.day < right.day ? 1 : left.day > right.day ? -1 : 0)).slice(0, HISTORY_ACTS);
+  }
+  const kept = Object.fromEntries(
+    Object.entries(histories)
+      .sort(([, left], [, right]) => (newest(left) < newest(right) ? 1 : newest(left) > newest(right) ? -1 : 0))
+      .slice(0, HISTORIES),
+  );
+  return {
+    histories: kept,
+    touched: [...touched]
+      .filter((to) => Object.hasOwn(kept, to))
+      .sort((left, right) => (newest(kept[left]) < newest(kept[right]) ? 1 : newest(kept[left]) > newest(kept[right]) ? -1 : 0)),
+  };
+}
+
+/** A person's history as memory keeps it: a line, and the acts in full. */
+export function historyEntry(to, acts) {
+  const line = (act) => `${act.day}: ${act.skill ?? "a run"} sent ${act.subject ? `"${act.subject}"` : "an email"}`;
+  const latest = acts[0];
+  return {
+    level: "workspace",
+    subject: `people/${to}/history`,
+    summary: `What runx sent ${to}: ${acts.length === 1 ? "one email" : `${acts.length} emails`}, the latest on ${latest.day}.`.slice(0, 120),
+    text: [`What runx sent ${to}, newest first, from the record of each run:`, ...acts.map((act) => `- ${line(act)}, receipt ${act.receipt ?? "unrecorded"}.`)].join("\n").slice(0, 4000),
+    date: latest.day,
+    sources: [...new Set(acts.map((act) => act.receipt).filter(Boolean))].slice(0, 16),
+  };
+}
+
 export async function survey(ctx, { reader, until: given }) {
   // A window ends when it's given, or now: a loop's wake reads up to its time.
   const until = given ?? new Date(await ctx.now()).toISOString();
@@ -357,8 +443,10 @@ export async function survey(ctx, { reader, until: given }) {
   const readRuns = [];
   const open = [];
   let read_to_end = true;
+  const sent = [];
   const take = ({ summary, records }) => {
     readRuns.push(summary.run_id);
+    sent.push(...sentOf(summary, records));
     const items = resisted(summary, records);
     resistance.push(...items);
     if (items.length === 0 && summary.outcome === "completed") {
@@ -482,11 +570,12 @@ export async function survey(ctx, { reader, until: given }) {
     unheld,
     held,
     edited,
-    mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort(), seen: mark.seen ?? {}, observed: mark.observed ?? {}, ...(mark.reported ? { reported: mark.reported } : {}) },
+    mark: { version: mark.version, through, at_through: atThrough.sort(), open: [...new Set(open)].sort(), seen: mark.seen ?? {}, observed: mark.observed ?? {}, histories: mark.histories ?? {}, unwritten: mark.unwritten ?? [], ...(mark.reported ? { reported: mark.reported } : {}) },
     read_to_end,
     runs: readRuns.length,
     gone,
     patterns,
+    sent,
   };
 }
 
@@ -1236,7 +1325,16 @@ export async function observe(ctx, { survey, findings }) {
     });
     observed.push({ signature, ended: true, ...result });
   }
-  return { observed };
+  // What each run sent a person, kept under them, so a turn asked about
+  // them finds it by their address. Those past a window's room are
+  // unwritten, and the next window writes them first.
+  const { histories, touched } = historiesOf(survey.mark.histories ?? {}, survey.sent ?? [], survey.mark.unwritten ?? []);
+  const people = [];
+  for (const to of touched.slice(0, HISTORIES_WRITTEN)) {
+    const result = await write(historyEntry(to, histories[to]));
+    people.push({ to, ...result });
+  }
+  return { observed, histories, unwritten: touched.slice(HISTORIES_WRITTEN), people };
 }
 
 /**
@@ -1267,7 +1365,7 @@ export function stillObserved(kept = {}, observed = []) {
  * covers, at the version survey read, so a concurrent reflection's move wins
  * and this one says it lost.
  */
-export async function keep(ctx, { reader, survey, proposals = [], promotion = null, observed = [], verdict, report = null }) {
+export async function keep(ctx, { reader, survey, proposals = [], promotion = null, observed = [], histories, unwritten, verdict, report = null }) {
   const closed = [];
   for (const rule of survey.held) {
     const key = (await ctx.tool("data.digest", { value: { close: rule.handle } })).digest_result.digest.slice(7);
@@ -1311,7 +1409,7 @@ export async function keep(ctx, { reader, survey, proposals = [], promotion = nu
   try {
     const moved = await ctx.operation(
       "store/events.append",
-      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open, seen, observed: causes, ...(reported ? { reported } : {}) } },
+      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open, seen, observed: causes, histories: histories ?? survey.mark.histories ?? {}, unwritten: unwritten ?? survey.mark.unwritten ?? [], ...(reported ? { reported } : {}) } },
       { idempotency_key: `mark:${reader}@${version}` },
     );
     // The store answers a version that moved as a conflict, not a refusal.
