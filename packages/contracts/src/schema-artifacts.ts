@@ -2513,6 +2513,10 @@ export const runxSchemaArtifacts = {
           "publisher": {
             "type": "string"
           },
+          "ships_loop": {
+            "description": "Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't.",
+            "type": "boolean"
+          },
           "source": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogSource"
           },
@@ -2590,11 +2594,11 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "CatalogSource": {
-        "description": "Where a package is: the registry publishes it, the project authored it, or runx carries it in its binary, named `runx/<name>`.",
+        "description": "Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`.",
         "enum": [
           "registry",
           "project",
-          "built_in"
+          "bundled"
         ],
         "title": "CatalogSource",
         "type": "string"
@@ -12672,7 +12676,7 @@ export const runxSchemaArtifacts = {
           "local",
           "workspace",
           "dependencies",
-          "built-in"
+          "bundled"
         ],
         "title": "RunxListSource",
         "type": "string"

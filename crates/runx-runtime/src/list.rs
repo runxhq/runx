@@ -148,7 +148,7 @@ fn discover_skill_list_items(root: &Path) -> Result<Vec<RunxListItem>, RuntimeEr
                 manifest,
                 package.skill.description.clone(),
                 skill.skill_id.clone(),
-                RunxListSource::BuiltIn,
+                RunxListSource::Bundled,
                 package.test_fixtures.len() as u64,
             );
             item.name.clone_from(&skill.skill_id);
@@ -367,7 +367,7 @@ fn source_order(source: RunxListSource) -> u8 {
         RunxListSource::Local => 0,
         RunxListSource::Workspace => 1,
         RunxListSource::Dependencies => 2,
-        RunxListSource::BuiltIn => 3,
+        RunxListSource::Bundled => 3,
     }
 }
 

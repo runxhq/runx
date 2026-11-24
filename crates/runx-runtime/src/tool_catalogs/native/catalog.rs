@@ -179,7 +179,7 @@ fn list_item(name: &str, packets: Option<Vec<RunxListOutputPacket>>) -> RunxList
     RunxListItem {
         kind: RunxListItemKind::Tool,
         name: name.to_owned(),
-        source: RunxListSource::BuiltIn,
+        source: RunxListSource::Bundled,
         path: format!("native:{name}"),
         status: RunxListStatus::Ok,
         visibility: None,

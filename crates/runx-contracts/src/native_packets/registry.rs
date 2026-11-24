@@ -13,13 +13,13 @@ pub enum CatalogPackageKind {
 }
 
 /// Where a package is: the registry publishes it, the project authored it,
-/// or runx carries it in its binary, named `runx/<name>`.
+/// or runx bundles it in its binary, named `runx/<name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogSource {
     Registry,
     Project,
-    BuiltIn,
+    Bundled,
 }
 
 /// One package `registry.search` found.
@@ -41,6 +41,10 @@ pub struct CatalogHit {
     /// A skill's methods, each with its purpose when its source states one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub methods: Vec<CatalogMethod>,
+    /// Whether the skill ships a loop to start from. Absent where its
+    /// source doesn't say, as a registry's hit doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ships_loop: Option<bool>,
 }
 
 /// One method of a skill, as a model chooses it from an index: what it's

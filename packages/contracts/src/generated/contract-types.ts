@@ -481,6 +481,8 @@ export type CatalogHitContract = {
   /** What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace. */
   readonly package: string;
   readonly publisher?: string;
+  /** Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't. */
+  readonly ships_loop?: boolean;
   readonly source: CatalogSourceContract;
   readonly summary?: string;
   readonly trust_tier?: TrustTierContract;
@@ -508,8 +510,8 @@ export type CatalogRuleContract = {
   readonly project?: true;
 };
 
-/** Where a package is: the registry publishes it, the project authored it, or runx carries it in its binary, named `runx/<name>`. */
-export type CatalogSourceContract = "registry" | "project" | "built_in";
+/** Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`. */
+export type CatalogSourceContract = "registry" | "project" | "bundled";
 
 export type CatalogTrustContract = {
   /** The lowest tier a load admits on its own; a package below it waits on the person's trust. */
@@ -4131,7 +4133,7 @@ export type RunxListRequestedKindContract = "all" | "tools" | "skills" | "packet
 
 export type RunxListSchemaContract = "runx.list.v1";
 
-export type RunxListSourceContract = "local" | "workspace" | "dependencies" | "built-in";
+export type RunxListSourceContract = "local" | "workspace" | "dependencies" | "bundled";
 
 export type RunxListStatusContract = "ok" | "invalid";
 

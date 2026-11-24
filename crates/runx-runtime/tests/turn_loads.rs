@@ -1205,6 +1205,11 @@ fn the_catalog_is_searched_and_inspected_without_adding_to_the_project() -> Test
         "---\nname: notes\ndescription: Takes the project's notes.\n---\n# Notes\n",
         "minimum_runx: 0.12.0\nmethods:\n  jot:\n    description: Jot one note down.\n    inputs:\n      value: {type: string}\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs:\n          value: $input.value\n          encoding: utf8_text\n",
     )?;
+    std::fs::create_dir_all(project.root.join("skills/notes/loops"))?;
+    std::fs::write(
+        project.root.join("skills/notes/loops/notes.yaml"),
+        "calls: ./skills/notes#jot\nbrief: Jot the day's note.\n",
+    )?;
     let run_id = project.start(project.session_with(
         serde_json::json!([{"catalog": {"trust": "verified"}}]),
         &["registry.search", "registry.inspect"],
@@ -1238,12 +1243,15 @@ fn the_catalog_is_searched_and_inspected_without_adding_to_the_project() -> Test
     // package's own description. It says nothing of pausing or spending,
     // so the hit says nothing of them either: never that it does neither.
     assert_eq!(hit["methods"], serde_json::json!([{"name": "say"}]));
+    // Nor does it say whether the skill ships a loop.
+    assert_eq!(hit.get("ships_loop"), None);
     let notes = found("notes")?;
     let hit = notes["hits"]
         .as_array()
         .and_then(|hits| hits.iter().find(|hit| hit["package"] == "skills/notes"))
         .ok_or("the project's own skill is found")?;
     assert_eq!(hit["source"], "project");
+    assert_eq!(hit["ships_loop"], true, "the project's skill ships its loop");
     assert_eq!(
         hit["methods"],
         serde_json::json!([{

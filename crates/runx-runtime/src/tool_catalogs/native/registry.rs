@@ -130,6 +130,7 @@ fn search(
                                 trust_tier: Some(connector.trust_tier),
                                 summary: Some(connector.description),
                                 methods: Vec::new(),
+                                ships_loop: None,
                             },
                         )
                     }));
@@ -211,7 +212,7 @@ fn same_word(left: &str, right: &str) -> bool {
 fn ranked(mut hits: Vec<(usize, CatalogHit)>, limit: usize) -> Vec<CatalogHit> {
     let order = |source: CatalogSource| match source {
         CatalogSource::Project => 0,
-        CatalogSource::BuiltIn => 1,
+        CatalogSource::Bundled => 1,
         CatalogSource::Registry => 2,
     };
     hits.sort_by(|(left_score, left), (right_score, right)| {
@@ -262,7 +263,7 @@ fn held_skills(
             // an inspect take it.
             (path.to_owned(), CatalogSource::Project)
         } else {
-            (calls.to_owned(), CatalogSource::BuiltIn)
+            (calls.to_owned(), CatalogSource::Bundled)
         };
         hits.push((
             score,
@@ -276,6 +277,7 @@ fn held_skills(
                 source,
                 trust_tier: skill.tier,
                 summary: skill.description.clone(),
+                ships_loop: Some(skill.template.is_some()),
                 methods: skill
                     .methods
                     .into_iter()
@@ -308,6 +310,8 @@ fn registry_hit(result: crate::registry::RegistrySearchResult) -> CatalogHit {
             .map(|(publisher, _)| publisher.to_owned()),
         trust_tier: Some(result.trust_tier),
         summary: result.summary,
+        // A registry's hit doesn't say whether its skill ships a loop.
+        ships_loop: None,
         methods: result
             .method_names
             .into_iter()
@@ -362,6 +366,7 @@ fn project_connectors(
                 trust_tier: None,
                 summary: Some(connector.manifest.description.as_str().to_owned()),
                 methods: Vec::new(),
+                ships_loop: None,
             },
         ));
     }
@@ -519,7 +524,7 @@ static SEARCH_CAPABILITY: TypedNativeCapability<SearchInput, RegistrySearchPacke
         CapabilityDefinition {
             id: SEARCH,
             source: "runx-runtime/registry",
-            summary: "Search the project, runx's own skills and the registry for skills and connectors: each hit's ref, kind, publisher, trust tier, summary, and methods with their purposes and inputs, whether a run waits on the person or spends, and whether the project, runx or the registry holds it. What the workspace holds is found when the registry can't be reached.",
+            summary: "Search the project, runx's own skills and the registry for skills and connectors: each hit's ref, kind, publisher, trust tier, summary, and methods with their purposes and inputs, whether a run waits on the person or spends, whether a skill ships a loop, and whether the project, runx or the registry holds it. What the workspace holds is found when the registry can't be reached.",
             effect: CapabilityEffect::Read,
             approval: CapabilityApproval::None,
             artifacts: CapabilityArtifacts::Wrapped {

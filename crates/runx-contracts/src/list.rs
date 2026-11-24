@@ -38,7 +38,8 @@ pub enum RunxListSource {
     Local,
     Workspace,
     Dependencies,
-    BuiltIn,
+    /// In the runx binary.
+    Bundled,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
