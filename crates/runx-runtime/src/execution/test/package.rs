@@ -405,7 +405,7 @@ impl PackageTestEnvironment {
         if let Some(roots) = roots {
             env.insert(SKILL_ROOTS_ENV.to_owned(), roots);
         }
-        let scratch_root = unique_scratch_root(operator);
+        let scratch_root = unique_scratch_root();
         let workspace = scratch_root.join("workspace");
         fs::create_dir_all(&workspace).map_err(|source| {
             RuntimeError::io(
@@ -651,13 +651,15 @@ fn is_declared_test_executable(relative: &str) -> bool {
         && segments.next().is_some()
 }
 
-fn unique_scratch_root(operator: &RunxPaths) -> PathBuf {
+/// A case's disposable workspace and home, in the system's temp directory.
+/// Never under the operator's workspace: there it would sit inside runx's own
+/// state, which no run reads, and inside the operator's git work tree, which
+/// a case's git calls would then find.
+fn unique_scratch_root() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    operator
-        .test_runs()
-        .join(format!("run-{}-{nanos}", std::process::id()))
+    std::env::temp_dir().join(format!("runx-test-{}-{nanos}", std::process::id()))
 }
 
 impl Drop for PackageTestEnvironment {
@@ -828,7 +830,8 @@ expect:
         );
         let scratch_root = test.scratch_root.clone();
 
-        assert!(workspace.starts_with(operator_workspace.join(".runx").join("test")));
+        assert!(workspace.starts_with(std::env::temp_dir()));
+        assert!(!workspace.starts_with(&operator_workspace));
         assert_eq!(workspace, scratch_root.join("workspace"));
         assert_eq!(test.workspace, workspace);
         assert_eq!(
@@ -871,7 +874,8 @@ expect:
             PackageTestEnvironment::prepare(env, &operator(&operator_workspace), &skill_dir, None)?;
         let scratch_root = test.scratch_root.clone();
 
-        assert!(scratch_root.starts_with(operator_workspace.join(".runx").join("test")));
+        assert!(scratch_root.starts_with(std::env::temp_dir()));
+        assert!(!scratch_root.starts_with(&operator_workspace));
         assert_eq!(
             test.env.get(RUNX_CWD_ENV),
             Some(

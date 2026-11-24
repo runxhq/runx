@@ -370,11 +370,6 @@ impl RunxPaths {
     }
 
     #[must_use]
-    pub fn test_runs(&self) -> PathBuf {
-        self.project.join("test")
-    }
-
-    #[must_use]
     pub fn tmp(&self) -> PathBuf {
         self.project.join("tmp")
     }

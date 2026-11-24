@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -52,9 +53,9 @@ async function runSweep(options) {
     options.skills,
   );
   const allowed = new Set(options.allowed);
-  const scratchRoot = path.join(repoRoot, ".runx", "test-sweep");
-  mkdirSync(scratchRoot, { recursive: true });
-  const tempRoot = mkdtempSync(path.join(scratchRoot, "run-"));
+  // Disposable, so in the system's temp directory: never inside the repo's
+  // own runx state, which no run reads, or its git work tree.
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), "runx-test-sweep-"));
   const workspaceDir = path.join(tempRoot, "workspace");
   mkdirSync(workspaceDir, { recursive: true });
   const results = [];

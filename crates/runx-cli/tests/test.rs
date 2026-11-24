@@ -105,7 +105,8 @@ fn package_mode_keeps_default_receipts_after_isolated_replay() -> TestResult {
 
     assert!(receipt_dir.join(file_name).is_file());
     assert!(receipt_dir.join("index.jsonl").is_file());
-    assert!(root.join(".runx/test").read_dir()?.next().is_none());
+    // A case's scratch is never the project's: nothing is left under its state.
+    assert!(!root.join(".runx/test").exists());
     Ok(())
 }
 
