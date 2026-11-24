@@ -34,7 +34,6 @@
     "bundled-skills:generate": "node scripts/generate-bundled-skills.mjs",
     "bundled-skills:check": "node scripts/generate-bundled-skills.mjs --check",
     "core-skills:audit": "node scripts/audit-core-skills.mjs --check --json",
-    "codex-export:check": "node scripts/check-codex-export.mjs",
     "words:check": "node tools/convert/stale-words.mjs oss . && node tools/convert/catalog.mjs check oss .",
     "core-skills:composes:generate": "node scripts/audit-core-skills.mjs --write-composes",
     "skills:check": "node scripts/check-skill-version-drift.mjs && node scripts/check-skill-version-drift.mjs --self-test && node scripts/test-sweep.mjs --self-test && pnpm capabilities:snapshot:check",

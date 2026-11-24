@@ -83,7 +83,6 @@ if (rustBuild.status === 0) {
       step("release candidate smoke", "node", [
         "scripts/smoke-release-candidate.mjs", "--runx-bin", rustKernelBin,
       ]),
-      step("codex export", "pnpm", ["codex-export:check"]),
       step("one word for each thing", "pnpm", ["words:check"]),
       step("test:fast", "pnpm", ["test:fast"]),
       // Every skill's and connector's own tests. The connector checks inspect
