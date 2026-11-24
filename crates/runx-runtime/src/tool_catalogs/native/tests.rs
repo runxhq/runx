@@ -370,3 +370,107 @@ fn every_tool_that_changes_something_describes_its_effect() {
         );
     }
 }
+
+/// A search finds what the workspace holds by the words of a question, in
+/// any order, and says the registry couldn't be searched rather than losing
+/// what's here when it can't be reached.
+#[test]
+fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("ws");
+    let skill = workspace.join("skills/plan-price");
+    std::fs::create_dir_all(&skill)?;
+    std::fs::create_dir_all(workspace.join(".git"))?;
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: plan-price\ndescription: The yearly cost of a plan, billed annually.\n---\n# Plan price\n",
+    )?;
+    std::fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  annual:\n    description: Price a plan for a year.\n    inputs:\n      plan: {type: string, description: The plan's name.}\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs: {value: $input.plan}\n",
+    )?;
+    let env = BTreeMap::from([
+        (
+            "HOME".to_owned(),
+            root.path().join("home").display().to_string(),
+        ),
+        (
+            "RUNX_HOME".to_owned(),
+            root.path().join("home/.runx").display().to_string(),
+        ),
+        ("RUNX_CWD".to_owned(), workspace.display().to_string()),
+        // Nothing listens here, so the registry can't be reached.
+        (
+            "RUNX_REGISTRY_URL".to_owned(),
+            "http://127.0.0.1:9".to_owned(),
+        ),
+    ]);
+    let search = |query: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let result = super::invoke(super::NativeToolInvocation {
+            tool: "registry.search",
+            observed_at: "2026-11-24T00:00:00Z",
+            inputs: JsonObject::from([("query".to_owned(), JsonValue::String(query.to_owned()))]),
+            env: &env,
+            skill_directory: &workspace,
+            credential_delivery: &CredentialDelivery::none(),
+            local_artifacts: super::fixture_local_artifacts(),
+            effect_admission: None,
+            effects: &RuntimeEffectRegistry::default(),
+            reach: runx_contracts::Reach::Inputs,
+            input_paths: &crate::services::InputPaths::default(),
+            call: None,
+        })
+        .ok_or("registry.search is a native tool")?;
+        Ok(serde_json::to_value(result.result?)?)
+    };
+    let packages = |found: &serde_json::Value| -> Vec<String> {
+        let packet = found.get("registry_search").unwrap_or(found);
+        packet["hits"]
+            .as_array()
+            .map(|hits| {
+                hits.iter()
+                    .filter_map(|hit| hit["package"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // The project's own, by words its description holds in another order.
+    let found = search("annual cost of the Studio plan")?;
+    assert_eq!(
+        packages(&found).first().map(String::as_str),
+        Some("skills/plan-price"),
+        "{found}"
+    );
+    let packet = found.get("registry_search").unwrap_or(&found);
+    assert!(
+        packet["registry_unsearched"]
+            .as_str()
+            .is_some_and(|why| !why.is_empty()),
+        "{found}"
+    );
+    let method = &packet["hits"][0]["methods"][0];
+    assert_eq!(method["name"], "annual", "{found}");
+    assert_eq!(
+        method["inputs"][0]["name"], "plan",
+        "the inputs come with the hit: {found}"
+    );
+
+    // runx's own, by what it does; its parts are never offered.
+    let found = search("review a skill package")?;
+    assert!(
+        packages(&found)
+            .iter()
+            .any(|package| package == "runx/skill-review"),
+        "{found}"
+    );
+    let everything = search("")?;
+    for part in ["runx/memory", "runx/agent", "runx/reflect", "runx/revert"] {
+        assert!(
+            !packages(&everything).iter().any(|package| package == part),
+            "{part}: {everything}"
+        );
+    }
+    Ok(())
+}

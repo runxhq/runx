@@ -1245,8 +1245,12 @@ fn the_catalog_is_searched_and_inspected_without_adding_to_the_project() -> Test
     assert_eq!(hit["source"], "project");
     assert_eq!(
         hit["methods"],
-        serde_json::json!([{"name": "jot", "purpose": "Jot one note down."}]),
-        "a project skill's methods carry their purposes"
+        serde_json::json!([{
+            "name": "jot",
+            "purpose": "Jot one note down.",
+            "inputs": [{"name": "value", "type": "string", "required": true}],
+        }]),
+        "a project skill's methods carry their purposes and what each takes"
     );
 
     let inspected = turn.call(

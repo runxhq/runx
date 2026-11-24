@@ -23,7 +23,23 @@ pub(crate) fn is_yaml_path(path: &Path) -> bool {
 }
 
 pub(crate) fn project_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
+    // One named through a link (macOS's /var is /private/var) is still under
+    // the root it resolves into.
+    let resolved = || {
+        let root = std::fs::canonicalize(root).ok()?;
+        std::fs::canonicalize(path)
+            .ok()?
+            .strip_prefix(&root)
+            .ok()
+            .map(Path::to_path_buf)
+    };
+    let within = path
+        .strip_prefix(root)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(resolved);
+    within
+        .as_deref()
         .unwrap_or(path)
         .components()
         .filter_map(|component| match component {

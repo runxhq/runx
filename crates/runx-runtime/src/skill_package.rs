@@ -75,6 +75,9 @@ pub(crate) fn catalog_methods(
         .map(|method| runx_contracts::CatalogMethod {
             name: method.name.clone(),
             purpose: method.description.clone(),
+            inputs: Vec::new(),
+            pauses: false,
+            spends: false,
         })
         .collect()
 }

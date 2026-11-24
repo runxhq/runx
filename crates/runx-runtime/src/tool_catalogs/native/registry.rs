@@ -88,115 +88,272 @@ fn search(
     let limit = usize::try_from(inputs.limit).unwrap_or(usize::MAX);
     let paths = RunxPaths::resolve(invocation.env, invocation.skill_directory);
     let wants = |kind: CatalogPackageKind| inputs.kind.is_none_or(|wanted| wanted == kind);
-    let mut hits = project_hits(&paths, &inputs.query, &wants)?;
-    let found = resolve_registry_target(None, invocation.env)
-        .and_then(|target| {
+    let query = Query::new(&inputs.query);
+    // What's here is found whether or not a registry answers: the project's
+    // own, what it added, and what runx carries.
+    let mut skills = if wants(CatalogPackageKind::Skill) {
+        held_skills(invocation.env, invocation.skill_directory, &query)?
+    } else {
+        Vec::new()
+    };
+    let mut connectors = if wants(CatalogPackageKind::Connector) {
+        project_connectors(&paths, &query)?
+    } else {
+        Vec::new()
+    };
+    let registry_unsearched =
+        match resolve_registry_target(None, invocation.env).and_then(|target| {
             crate::registry::resolve::search(&inputs.query, Some(limit), &target, invocation.env)
-        })
-        .map_err(|error| super::invalid_input(SEARCH, error.into_message()))?;
-    if wants(CatalogPackageKind::Skill) {
-        hits.extend(found.results.into_iter().map(|result| {
-            CatalogHit {
-                package: match &result.version {
-                    Some(version) => format!("{}@{version}", result.skill_id),
-                    None => result.skill_id.clone(),
-                },
-                kind: CatalogPackageKind::Skill,
-                source: CatalogSource::Registry,
-                publisher: result
-                    .skill_id
-                    .split_once('/')
-                    .map(|(publisher, _)| publisher.to_owned()),
-                trust_tier: Some(result.trust_tier),
-                summary: result.summary,
-                methods: result
-                    .method_names
-                    .into_iter()
-                    .map(|name| CatalogMethod {
-                        name,
-                        purpose: None,
-                    })
-                    .collect(),
+        }) {
+            Ok(found) => {
+                if wants(CatalogPackageKind::Skill) {
+                    for result in found.results {
+                        // A skill the project added is listed once, as it holds it.
+                        if skills
+                            .iter()
+                            .any(|(_, hit)| registry_name(&hit.package) == result.skill_id)
+                        {
+                            continue;
+                        }
+                        skills.push((0, registry_hit(result)));
+                    }
+                }
+                if wants(CatalogPackageKind::Connector) {
+                    connectors.extend(found.connectors.into_iter().map(|connector| {
+                        (
+                            0,
+                            CatalogHit {
+                                package: connector.connector.as_str().to_owned(),
+                                kind: CatalogPackageKind::Connector,
+                                source: CatalogSource::Registry,
+                                publisher: None,
+                                trust_tier: Some(connector.trust_tier),
+                                summary: Some(connector.description),
+                                methods: Vec::new(),
+                            },
+                        )
+                    }));
+                }
+                None
             }
-        }));
-    }
-    if wants(CatalogPackageKind::Connector) {
-        hits.extend(found.connectors.into_iter().map(|connector| CatalogHit {
-            package: connector.connector.as_str().to_owned(),
-            kind: CatalogPackageKind::Connector,
-            source: CatalogSource::Registry,
-            publisher: None,
-            trust_tier: Some(connector.trust_tier),
-            summary: Some(connector.description),
-            methods: Vec::new(),
-        }));
-    }
+            Err(error) => Some(error.into_message()),
+        };
+    let mut hits = ranked(skills, limit);
+    hits.extend(ranked(connectors, limit));
     Ok(RegistrySearchPacket {
         query: inputs.query.clone(),
         hits,
+        registry_unsearched,
     })
 }
 
-/// The project's own skills and connectors whose name or summary holds the
-/// query. A package carrying a registry's signature is the registry's, found
-/// there.
-fn project_hits(
-    paths: &RunxPaths,
-    query: &str,
-    wants: &dyn Fn(CatalogPackageKind) -> bool,
-) -> Result<Vec<CatalogHit>, RuntimeError> {
-    let needle = query.to_lowercase();
-    let matches = |texts: &[Option<&str>]| {
-        needle.is_empty()
-            || texts
-                .iter()
-                .flatten()
-                .any(|text| text.to_lowercase().contains(&needle))
-    };
-    let workspace = paths.workspace();
-    let mut hits = Vec::new();
-    if wants(CatalogPackageKind::Skill) {
-        for directory in crate::skill_package::discover_workspace_skill_package_dirs(workspace)? {
-            if crate::registry::carries_signature(&directory) {
-                continue;
+/// A query's words: what a package's name, summary and methods are matched
+/// on, each word on its own, so a question finds what holds its words in any
+/// order. Words that say nothing of what a package does are passed over.
+struct Query {
+    words: Vec<String>,
+}
+
+const UNSAID: &[&str] = &[
+    "a", "an", "and", "are", "can", "do", "does", "for", "from", "how", "i", "in", "is", "it",
+    "its", "me", "my", "of", "on", "or", "our", "runx", "skill", "skills", "that", "the", "this",
+    "to", "use", "what", "which", "with", "you", "your",
+];
+
+impl Query {
+    fn new(text: &str) -> Self {
+        let mut words = Vec::new();
+        for word in words_of(text) {
+            if !UNSAID.contains(&word.as_str()) && !words.contains(&word) {
+                words.push(word);
             }
-            let Ok(loaded) = crate::load_validated_skill_package(&directory) else {
-                continue;
-            };
-            let skill = &loaded.package.skill;
-            if !matches(&[Some(&skill.name), skill.description.as_deref()]) {
-                continue;
-            }
-            hits.push(CatalogHit {
-                package: relative(workspace, &directory),
-                kind: CatalogPackageKind::Skill,
-                source: CatalogSource::Project,
-                publisher: None,
-                trust_tier: None,
-                summary: skill.description.clone(),
-                methods: loaded
-                    .manifest()
-                    .map(crate::skill_package::catalog_methods)
-                    .unwrap_or_default(),
-            });
         }
+        Self { words }
     }
-    if wants(CatalogPackageKind::Connector) {
-        let scope = ConnectorScope::in_project(workspace, paths)
-            .map_err(|error| super::invalid_input(SEARCH, error.to_string()))?;
-        for connector in scope
-            .connectors()
-            .map_err(|error| super::invalid_input(SEARCH, error.to_string()))?
-        {
-            if !matches!(connector.origin, ConnectorOrigin::Plugin { .. })
-                || !matches(&[
-                    Some(connector.name.as_str()),
-                    Some(connector.manifest.description.as_str()),
-                ])
-            {
-                continue;
-            }
-            hits.push(CatalogHit {
+
+    /// How many of the query's words `texts` hold, a word matching another
+    /// that starts as it does (`price` and `pricing`); `None` when it holds
+    /// none of them. A query of no words matches everything, equally.
+    fn score(&self, texts: &[&str]) -> Option<usize> {
+        if self.words.is_empty() {
+            return Some(0);
+        }
+        let held = texts
+            .iter()
+            .flat_map(|text| words_of(text))
+            .collect::<Vec<_>>();
+        let score = self
+            .words
+            .iter()
+            .filter(|word| held.iter().any(|other| same_word(word, other)))
+            .count();
+        (score > 0).then_some(score)
+    }
+}
+
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn same_word(left: &str, right: &str) -> bool {
+    const STEM: usize = 4;
+    left == right
+        || (left.chars().count() >= STEM
+            && right.chars().count() >= STEM
+            && left.chars().take(STEM).eq(right.chars().take(STEM)))
+}
+
+/// Hits by how many of the query's words each holds, most first, the
+/// project's before runx's own before the registry's, then by name: the
+/// `limit` best.
+fn ranked(mut hits: Vec<(usize, CatalogHit)>, limit: usize) -> Vec<CatalogHit> {
+    let order = |source: CatalogSource| match source {
+        CatalogSource::Project => 0,
+        CatalogSource::BuiltIn => 1,
+        CatalogSource::Registry => 2,
+    };
+    hits.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| order(left.source).cmp(&order(right.source)))
+            .then_with(|| left.package.cmp(&right.package))
+    });
+    hits.into_iter().take(limit).map(|(_, hit)| hit).collect()
+}
+
+/// The skills this workspace can run without fetching anything, as its
+/// skills view weighs them: the project's own and those it added, then
+/// runx's own, each a person is offered and its catalog lists. A part only
+/// other skills call is never found, and a package that doesn't load is
+/// passed over, as the view lists it apart.
+fn held_skills(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    query: &Query,
+) -> Result<Vec<(usize, CatalogHit)>, RuntimeError> {
+    let unweighed = |message: String| super::invalid_input(SEARCH, message);
+    let (mut held, _broken) =
+        crate::skill_package::workspace_skills(env, cwd, &"workspace".into()).map_err(unweighed)?;
+    held.extend(crate::skill_package::bundled_skills().map_err(unweighed)?);
+    let mut hits = Vec::new();
+    for weighed in held
+        .into_iter()
+        .filter(|weighed| weighed.offered && weighed.listed)
+    {
+        let skill = weighed.skill;
+        let mut texts = vec![
+            skill.name.as_str(),
+            skill.description.as_deref().unwrap_or(""),
+        ];
+        for method in &skill.methods {
+            texts.push(method.name.as_str());
+            texts.push(method.purpose.as_deref().unwrap_or(""));
+        }
+        let Some(score) = query.score(&texts) else {
+            continue;
+        };
+        let calls = skill.calls.as_str();
+        let (package, source) = if let Some(registry) = calls.strip_prefix("registry:") {
+            (registry.to_owned(), CatalogSource::Registry)
+        } else if let Some(path) = calls.strip_prefix("./") {
+            // The project package's path in the workspace, as a load and
+            // an inspect take it.
+            (path.to_owned(), CatalogSource::Project)
+        } else {
+            (calls.to_owned(), CatalogSource::BuiltIn)
+        };
+        hits.push((
+            score,
+            CatalogHit {
+                publisher: package
+                    .split_once('/')
+                    .filter(|_| source != CatalogSource::Project)
+                    .map(|(publisher, _)| publisher.to_owned()),
+                package,
+                kind: CatalogPackageKind::Skill,
+                source,
+                trust_tier: skill.tier,
+                summary: skill.description.clone(),
+                methods: skill
+                    .methods
+                    .into_iter()
+                    .map(|method| CatalogMethod {
+                        name: method.name.into_string(),
+                        purpose: method.purpose,
+                        inputs: method.inputs,
+                        pauses: method.pauses,
+                        spends: method.spends,
+                    })
+                    .collect(),
+            },
+        ));
+    }
+    Ok(hits)
+}
+
+/// A registry's hit, by the package a load takes.
+fn registry_hit(result: crate::registry::RegistrySearchResult) -> CatalogHit {
+    CatalogHit {
+        package: match &result.version {
+            Some(version) => format!("{}@{version}", result.skill_id),
+            None => result.skill_id.clone(),
+        },
+        kind: CatalogPackageKind::Skill,
+        source: CatalogSource::Registry,
+        publisher: result
+            .skill_id
+            .split_once('/')
+            .map(|(publisher, _)| publisher.to_owned()),
+        trust_tier: Some(result.trust_tier),
+        summary: result.summary,
+        methods: result
+            .method_names
+            .into_iter()
+            .map(|name| CatalogMethod {
+                name,
+                purpose: None,
+                inputs: Vec::new(),
+                pauses: false,
+                spends: false,
+            })
+            .collect(),
+    }
+}
+
+/// A registry package's name without its version.
+fn registry_name(package: &str) -> &str {
+    package.split_once('@').map_or(package, |(name, _)| name)
+}
+
+/// The project's own connectors whose name or description holds the query's
+/// words. A package carrying a registry's signature is the registry's, found
+/// there.
+fn project_connectors(
+    paths: &RunxPaths,
+    query: &Query,
+) -> Result<Vec<(usize, CatalogHit)>, RuntimeError> {
+    let workspace = paths.workspace();
+    let scope = ConnectorScope::in_project(workspace, paths)
+        .map_err(|error| super::invalid_input(SEARCH, error.to_string()))?;
+    let mut hits = Vec::new();
+    for connector in scope
+        .connectors()
+        .map_err(|error| super::invalid_input(SEARCH, error.to_string()))?
+    {
+        if !matches!(connector.origin, ConnectorOrigin::Plugin { .. }) {
+            continue;
+        }
+        let Some(score) = query.score(&[
+            connector.name.as_str(),
+            connector.manifest.description.as_str(),
+        ]) else {
+            continue;
+        };
+        hits.push((
+            score,
+            CatalogHit {
                 package: connector.name.as_str().to_owned(),
                 kind: CatalogPackageKind::Connector,
                 source: CatalogSource::Project,
@@ -204,8 +361,8 @@ fn project_hits(
                 trust_tier: None,
                 summary: Some(connector.manifest.description.as_str().to_owned()),
                 methods: Vec::new(),
-            });
-        }
+            },
+        ));
     }
     Ok(hits)
 }
@@ -330,24 +487,14 @@ fn inspect_connector(
     }))
 }
 
-fn relative(workspace: &Path, directory: &Path) -> String {
-    let workspace = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    let directory = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
-    directory
-        .strip_prefix(&workspace)
-        .unwrap_or(&directory)
-        .to_string_lossy()
-        .into_owned()
-}
-
 const SEARCH_FIELDS: &[CapabilityField] = &[
     CapabilityField {
         name: "query",
-        description: "Words a skill's or connector's name or summary holds; empty lists the project's own.",
+        description: "Words a skill's or connector's name, summary or methods hold, in any order; empty lists what the workspace holds.",
     },
     CapabilityField {
         name: "limit",
-        description: "The most registry hits of each kind, 1-50.",
+        description: "The most hits of each kind, 1-50.",
     },
     CapabilityField {
         name: "kind",
@@ -358,7 +505,7 @@ const SEARCH_FIELDS: &[CapabilityField] = &[
 const INSPECT_FIELDS: &[CapabilityField] = &[
     CapabilityField {
         name: "package",
-        description: "A package registry.search returned: a registry package, or a project package's path.",
+        description: "A package registry.search returned: a registry package, runx's own, or a project package's path.",
     },
     CapabilityField {
         name: "method",
@@ -371,7 +518,7 @@ static SEARCH_CAPABILITY: TypedNativeCapability<SearchInput, RegistrySearchPacke
         CapabilityDefinition {
             id: SEARCH,
             source: "runx-runtime/registry",
-            summary: "Search the registry and the project for skills and connectors: each hit's ref, kind, publisher, trust tier, summary, methods with their purposes, and whether the registry or the project holds it.",
+            summary: "Search the project, runx's own skills and the registry for skills and connectors: each hit's ref, kind, publisher, trust tier, summary, and methods with their purposes and inputs, whether a run waits on the person or spends, and whether the project, runx or the registry holds it. What the workspace holds is found when the registry can't be reached.",
             effect: CapabilityEffect::Read,
             approval: CapabilityApproval::None,
             artifacts: CapabilityArtifacts::Wrapped {

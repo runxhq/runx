@@ -29,6 +29,9 @@ use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RunxPaths};
 pub struct WeighedSkill {
     pub skill: Skill,
     pub offered: bool,
+    /// Its catalog lists it: not one of runx's or a package's own parts,
+    /// which only other skills call.
+    pub listed: bool,
 }
 
 /// The skills runx bundles, by name.
@@ -42,6 +45,7 @@ pub fn bundled_skills() -> Result<Vec<WeighedSkill>, String> {
         .map(|weighed| WeighedSkill {
             skill: weighed.skill.clone(),
             offered: offered(weighed.public, &weighed.skill),
+            listed: weighed.public,
         })
         .collect())
 }
@@ -257,6 +261,7 @@ fn weighed_skill(
     };
     Ok(Some(WeighedSkill {
         offered: offered(public(manifest), &skill),
+        listed: public(manifest),
         skill,
     }))
 }

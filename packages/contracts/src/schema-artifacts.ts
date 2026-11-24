@@ -2533,14 +2533,32 @@ export const runxSchemaArtifacts = {
       },
       "CatalogMethod": {
         "additionalProperties": false,
-        "description": "One method of a skill, as a model chooses it from an index.",
+        "description": "One method of a skill, as a model chooses it from an index: what it's for, what it takes, and whether a run of it waits on the person or spends, so a caller can run it from here.",
         "properties": {
+          "inputs": {
+            "description": "Each input it takes, when its source states them.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MethodInput"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "name": {
             "type": "string"
+          },
+          "pauses": {
+            "const": true,
+            "description": "A run of it can wait on the person: an approval or a question.",
+            "type": "boolean"
           },
           "purpose": {
             "description": "What it does and when to use it, as its package states it.",
             "type": "string"
+          },
+          "spends": {
+            "const": true,
+            "description": "A run of it can spend money.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2574,10 +2592,11 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "CatalogSource": {
-        "description": "Where a package is: the registry publishes it, or the project authored it.",
+        "description": "Where a package is: the registry publishes it, the project authored it, or runx carries it in its binary, named `runx/<name>`.",
         "enum": [
           "registry",
-          "project"
+          "project",
+          "built_in"
         ],
         "title": "CatalogSource",
         "type": "string"
@@ -19122,6 +19141,10 @@ export const runxSchemaArtifacts = {
         "type": "array"
       },
       "query": {
+        "type": "string"
+      },
+      "registry_unsearched": {
+        "description": "Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same.",
         "type": "string"
       }
     },

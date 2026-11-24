@@ -12,13 +12,14 @@ pub enum CatalogPackageKind {
     Connector,
 }
 
-/// Where a package is: the registry publishes it, or the project authored
-/// it.
+/// Where a package is: the registry publishes it, the project authored it,
+/// or runx carries it in its binary, named `runx/<name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogSource {
     Registry,
     Project,
+    BuiltIn,
 }
 
 /// One package `registry.search` found.
@@ -42,7 +43,9 @@ pub struct CatalogHit {
     pub methods: Vec<CatalogMethod>,
 }
 
-/// One method of a skill, as a model chooses it from an index.
+/// One method of a skill, as a model chooses it from an index: what it's
+/// for, what it takes, and whether a run of it waits on the person or
+/// spends, so a caller can run it from here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogMethod {
@@ -50,6 +53,15 @@ pub struct CatalogMethod {
     /// What it does and when to use it, as its package states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Each input it takes, when its source states them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<crate::views::MethodInput>,
+    /// A run of it can wait on the person: an approval or a question.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub pauses: bool,
+    /// A run of it can spend money.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub spends: bool,
 }
 
 /// What `registry.search` found for a query, in the project and the
@@ -63,6 +75,10 @@ pub struct CatalogMethod {
 pub struct RegistrySearchPacket {
     pub query: String,
     pub hits: Vec<CatalogHit>,
+    /// Why the registry couldn't be searched, when it couldn't: what the
+    /// project and runx hold was searched all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_unsearched: Option<String>,
 }
 
 /// One operation of a connector, as a caller decides on it.

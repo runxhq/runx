@@ -486,11 +486,17 @@ export type CatalogHitContract = {
   readonly trust_tier?: TrustTierContract;
 };
 
-/** One method of a skill, as a model chooses it from an index. */
+/** One method of a skill, as a model chooses it from an index: what it's for, what it takes, and whether a run of it waits on the person or spends, so a caller can run it from here. */
 export type CatalogMethodContract = {
+  /** Each input it takes, when its source states them. */
+  readonly inputs?: readonly MethodInputContract[];
   readonly name: string;
+  /** A run of it can wait on the person: an approval or a question. */
+  readonly pauses?: true;
   /** What it does and when to use it, as its package states it. */
   readonly purpose?: string;
+  /** A run of it can spend money. */
+  readonly spends?: true;
 };
 
 /** What a skill or connector is, as the catalog lists it. */
@@ -502,8 +508,8 @@ export type CatalogRuleContract = {
   readonly project?: true;
 };
 
-/** Where a package is: the registry publishes it, or the project authored it. */
-export type CatalogSourceContract = "registry" | "project";
+/** Where a package is: the registry publishes it, the project authored it, or runx carries it in its binary, named `runx/<name>`. */
+export type CatalogSourceContract = "registry" | "project" | "built_in";
 
 export type CatalogTrustContract = {
   /** The lowest tier a load admits on its own; a package below it waits on the person's trust. */
@@ -3552,6 +3558,8 @@ export type RegistryPublisherContract = {
 export type RegistrySearchPacketContract = {
   readonly hits: readonly CatalogHitContract[];
   readonly query: string;
+  /** Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same. */
+  readonly registry_unsearched?: string;
 };
 
 /** One skill the registry lists. */

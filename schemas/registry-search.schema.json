@@ -12,6 +12,10 @@
     },
     "query": {
       "type": "string"
+    },
+    "registry_unsearched": {
+      "description": "Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same.",
+      "type": "string"
     }
   },
   "required": [
