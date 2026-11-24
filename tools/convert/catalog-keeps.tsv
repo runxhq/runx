@@ -85,3 +85,11 @@ nitrosend	^(?!(?:skills|connectors|\.runx)/|\.agents/skills/support/|(?:.*/)?run
 nitrosend	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
 nitrosend	^skills/nitrosend/	filter_catalog_json|plan catalog|billing-status catalog|current catalog exposes|catalog together\.|catalog; unsupported filters	Nitrosend's own plan and segment filter catalogs
 nitrosend	^skills/nitrosend/mcp-authoring-quality/	[Cc]atalog	Nitrosend's MCP composition contract and its own binding catalog
+plans	^plans/(?!0\.12/contracts/)		a plan, an evidence record or a review as it was written, in the words of its day
+plans	^(?!plans/)		the monorepo's own files outside its plans, which are its submodules' and theirs to check
+plans	^plans/0\.12/contracts/surface\.md$	[Cc]atalog	the contract that retires the word, naming what it retires
+plans	^plans/0\.12/contracts/	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher)\b)|`catalog`|\bcatalog\.(?:visibility|category|tags|publisher|audience|role|links|kind)\b	step 7: the two run.yaml keys, which the format contract states until the next store version, and the keys it retired
+plans	^plans/0\.12/contracts/run-yaml\.md$	public catalog confusors|skill-catalog\.md:142	what a past document claimed, quoted as it was
+plans	^plans/0\.12/contracts/schemas\.md$	packet catalog	a judgment of 8 November, in its words
+plans	^plans/0\.12/contracts/fieldwork\.md$	webhook catalog|the catalog later	Nitrosend's own webhook catalog
+plans	^plans/0\.12/contracts/files/		a package's files as the contract quotes them
