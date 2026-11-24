@@ -24,9 +24,17 @@ pub(crate) struct CanonicalReceipt {
 /// its child run seals it; a governed call whose caller states a reply that
 /// closes a thread; and the hello-workflow run itself.
 pub(crate) fn canonical_receipts(repo: &Path) -> Result<Vec<CanonicalReceipt>, Box<dyn Error>> {
+    // The example runs in a project of its own, so what a checkout has
+    // installed never reaches the receipts it seals.
+    let project = tempfile::tempdir()?;
+    let mut env = replay_env();
+    env.insert(
+        "RUNX_PROJECT_DIR".to_owned(),
+        project.path().join(".runx").display().to_string(),
+    );
     let workflow = run_test_fixture(
         repo.join("examples/hello-workflow/tests/hello-workflow.yaml"),
-        replay_env(),
+        env,
     )?;
     let first = workflow
         .steps
