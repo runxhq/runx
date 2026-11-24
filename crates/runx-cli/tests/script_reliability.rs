@@ -396,9 +396,6 @@ fn nested_scripts_make_progress_beyond_the_worker_pool_size() -> TestResult {
 
 #[test]
 fn an_ended_replay_releases_its_worker_before_draining_a_child() -> TestResult {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
     use runx_contracts::{RunEventFact, RunOutcome, RunRead};
 
     let root = crate::support::temp_root("script-reliability-ended-replay");
@@ -474,20 +471,9 @@ export function leaf() {
         matches!(open.as_slice(), [RunEventFact::ChildStarted { .. }]),
         "{open:?}",
     );
-    let mut recovering = run(&root, "ended-replay")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while recovering.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            recovering.kill()?;
-            recovering.wait()?;
-            return Err("the ended replay did not let its JavaScript child finish".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = recovering.wait_with_output()?;
+    // A replay that kept its worker while draining the child would wait on
+    // itself here for good.
+    let output = run(&root, "ended-replay").output()?;
     let sealed: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(sealed["status"], "sealed", "{sealed}");
     assert_eq!(sealed["outcome"], "failed", "{sealed}");
@@ -517,25 +503,38 @@ fn graceful_stop_of_an_active_script_leaves_the_run_open() -> TestResult {
     write_skill(
         &root,
         r#"minimum_runx: 0.12.0
+default_method: collect
 methods:
   collect:
+    inputs: {reached: {type: string}}
     steps:
       - id: collect
         script: {module: main.mjs, cpu_seconds: 30}
+        inputs: {reached: $input.reached}
         max_calls: 1
-        calls: {tools: [fs.write]}
+        calls: {skills: ['.#reached']}
         outputs: {completed: {type: boolean}}
+  reached:
+    part: true
+    inputs: {reached: {type: string}}
+    steps:
+      - id: reached
+        tool: {command: sh, args: [-c, 'echo reached > "$0"; printf "{\"reached\":true}"', "{{reached}}"]}
+        inputs: {reached: $input.reached}
+        outputs: {reached: {type: boolean}}
 "#,
         r#"function work() {
   for (let index = 0; index < 1000; index++) {}
 }
-export default async function (ctx) {
-  await ctx.tool("fs.write", {path: "worker-started.txt", contents: "ready"});
+export default async function (ctx, {reached}) {
+  await ctx.skill(".#reached", {reached});
   for (;;) work();
 }
 "#,
     )?;
-    let stopped = stop_after(&mut run(&root, "stop"), &root.join("worker-started.txt"))?;
+    let reached = crate::support::rendezvous::Pipe::new(root.join("reached"))?;
+    let input = format!("reached={}", reached.path().display());
+    let stopped = stop_after(run(&root, "stop").args(["--input", &input]), &reached)?;
     let stopped: Value = serde_json::from_slice(&stopped.stdout)?;
     assert!(
         stopped["error"]["message"]
@@ -594,14 +593,18 @@ methods:
     assert!(ready.status.success());
     fs::write(root.join("ready"), ready.stdout)?;
 
-    let marker = root.join("request-started");
+    // The worker answers the handshake, takes part of the first request,
+    // says so, and then reads nothing more until it is stopped.
+    let marker = crate::support::rendezvous::Pipe::new(root.join("request-started"))?;
+    let held = crate::support::rendezvous::Pipe::new(root.join("held"))?;
     let worker = root.join("stalled-worker");
     fs::write(
         &worker,
         format!(
-            "#!/bin/sh\n/bin/cat '{}'\n/bin/dd bs=1 count=4096 of=/dev/null 2>/dev/null\nprintf started > '{}'\nexec /bin/sleep 120\n",
+            "#!/bin/sh\n/bin/cat '{}'\n/bin/dd bs=1 count=4096 of=/dev/null 2>/dev/null\necho started > '{}'\nread go < '{}'\n",
             root.join("ready").display(),
-            marker.display()
+            marker.path().display(),
+            held.path().display()
         ),
     )?;
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o755))?;
@@ -660,43 +663,29 @@ methods:
 }
 
 #[cfg(unix)]
-fn stop_after(command: &mut Command, marker: &Path) -> TestResult<Output> {
+fn stop_after(
+    command: &mut Command,
+    reached: &crate::support::rendezvous::Pipe,
+) -> TestResult<Output> {
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
 
-    let mut child = command
+    let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let pid = rustix::process::Pid::from_raw(i32::try_from(child.id())?).ok_or("invalid pid")?;
-    let started = Instant::now() + Duration::from_secs(10);
-    loop {
-        if marker.is_file() {
-            break;
-        }
-        if child.try_wait()?.is_some() || Instant::now() >= started {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::INT);
-            let output = child.wait_with_output()?;
-            return Err(format!(
-                "script did not reach {}: {}\n{}",
-                marker.display(),
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            )
-            .into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    if reached.reached(child.id())?.is_none() {
+        let output = child.wait_with_output()?;
+        return Err(format!(
+            "runx exited before the script reached its work: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        )
+        .into());
     }
+    // A stop that never reaches the worker leaves this wait, and the test,
+    // waiting for good.
     rustix::process::kill_process(pid, rustix::process::Signal::TERM)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
-            child.wait()?;
-            return Err("graceful stop left the worker running".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
     let output = child.wait_with_output()?;
     assert_eq!(
         output.status.code(),
