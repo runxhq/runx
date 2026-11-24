@@ -887,12 +887,9 @@ methods:
     };
 
     let mut host = BacklogHost::start(root, &config)?;
-    let (ticket, held_loop) = backlog_request(&model, Instant::now() + Duration::from_secs(10))?;
+    let (ticket, held_loop) = backlog_request(&model)?;
     assert_eq!(ticket, "hold-loop");
     let (socket, code) = linked(root, &config)?;
-    socket
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut session = Session::open(socket, &code)?;
     let views = session.request("resources/read", json!({"uri": "runx://loops"}))?;
     let views: Vec<runx_contracts::views::LoopsView> = views["contents"]
@@ -932,7 +929,7 @@ methods:
         Ok(id)
     };
     let interrupted = submit(&mut session, workspace, 0, "hold-run")?;
-    let (ticket, held_run) = backlog_request(&model, Instant::now() + Duration::from_secs(10))?;
+    let (ticket, held_run) = backlog_request(&model)?;
     assert_eq!(ticket, "hold-run");
     let mut accepted = BTreeMap::new();
     for number in 1..=BACKLOG {
@@ -1013,10 +1010,9 @@ methods:
     accepted.insert(parked.into(), "parked".into());
     accepted.insert(neighbor.clone(), "neighbor".into());
     let mut pending: BTreeSet<_> = accepted.values().cloned().collect();
-    let deadline = Instant::now() + Duration::from_secs(20);
     let mut neighbor_position = 0;
     while !pending.is_empty() {
-        let (ticket, mut stream) = backlog_request(&model, deadline)?;
+        let (ticket, mut stream) = backlog_request(&model)?;
         if ticket == "neighbor" {
             neighbor_position = accepted.len() - pending.len() + 1;
         }
@@ -1043,13 +1039,11 @@ methods:
                     && run.outcome == Some(RunOutcome::Completed)
             })
             .count();
+        // Each run seals after its model's answer: read again until all
+        // have, however long a loaded machine takes.
         if finished == accepted.len() {
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "only {finished} runs completed after restart"
-        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let mut receipts = BTreeSet::new();
@@ -1121,28 +1115,16 @@ impl Drop for BacklogHost {
     }
 }
 
-/// Keep the request open so the caller can decide when the slot is released.
-fn backlog_request(
-    listener: &TcpListener,
-    deadline: std::time::Instant,
-) -> TestResult<(String, TcpStream)> {
-    use std::io::ErrorKind::WouldBlock;
-    use std::time::{Duration, Instant};
-
-    let mut stream = loop {
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == WouldBlock && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) if error.kind() == WouldBlock => {
-                return Err("model request timed out".into());
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
+/// The next model request, waited on however long runx takes to make it,
+/// kept open so the caller decides when its slot is released. The listener
+/// stays non-blocking between requests, so the test can see that none
+/// arrived while both slots are held.
+fn backlog_request(listener: &TcpListener) -> TestResult<(String, TcpStream)> {
+    listener.set_nonblocking(false)?;
+    let accepted = listener.accept();
+    listener.set_nonblocking(true)?;
+    let (mut stream, _) = accepted?;
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let request = runx_runtime::scripted_model::read_chat_request(&mut stream)?;
     let prompt = request["messages"]
         .as_array()

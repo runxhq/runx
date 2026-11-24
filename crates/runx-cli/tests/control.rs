@@ -311,7 +311,15 @@ fn a_removed_home_takes_runx_off() -> TestResult {
             break port.trim().parse::<u16>()?;
         }
     };
-    fs::remove_dir_all(root.join("home"))?;
+    // runx goes on writing into its home after it says it's on, so a removal
+    // can meet a file it just made: it's removed again until it's gone.
+    loop {
+        match fs::remove_dir_all(root.join("home")) {
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            removed => break removed?,
+        }
+    }
     let mut ring = std::net::TcpStream::connect(("127.0.0.1", port))?;
     std::io::Write::write_all(
         &mut ring,
