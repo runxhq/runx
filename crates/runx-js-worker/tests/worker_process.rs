@@ -289,3 +289,54 @@ fn packaged_worker_rejects_an_inherited_environment() -> Result<(), Box<dyn std:
     );
     Ok(())
 }
+
+/// A worker whose runtime is killed goes with it rather than run on with no
+/// one bounding it. A shell stands in for the runtime: it starts the worker,
+/// which answers its handshake, and is killed. The worker alone then holds
+/// its output open, so the output ends when the worker does.
+#[cfg(unix)]
+#[test]
+fn a_worker_exits_once_the_runtime_that_started_it_is_gone()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+
+    let mut runtime = Command::new("/bin/sh")
+        // A background job's input is /dev/null unless redirected, so the
+        // shell hands the worker its own input explicitly.
+        .args(["-c", "exec 3<&0; env -i \"$0\" 0<&3 3<&- & wait"])
+        .arg(env!("CARGO_BIN_EXE_runx-js-worker"))
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // The test keeps the worker's input open, so the worker never reads an end.
+    let mut stdin = runtime.stdin.take().ok_or("runtime stdin was not piped")?;
+    let mut stdout = BufReader::new(
+        runtime
+            .stdout
+            .take()
+            .ok_or("runtime stdout was not piped")?,
+    );
+    write_frame(
+        &mut stdin,
+        &WorkerRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        },
+        MAX_FRAME_BYTES,
+    )?;
+    assert!(
+        matches!(
+            read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)?,
+            Some(WorkerResponse::Ready { .. })
+        ),
+        "the worker answered its handshake"
+    );
+    runtime.kill()?;
+    runtime.wait()?;
+    let mut rest = Vec::new();
+    stdout.read_to_end(&mut rest)?;
+    assert!(rest.is_empty());
+    drop(stdin);
+    Ok(())
+}

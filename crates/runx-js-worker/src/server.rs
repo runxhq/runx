@@ -28,6 +28,8 @@ pub enum WorkerServerError {
 /// when it fills.
 pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     crate::limits::install().map_err(|error| WorkerServerError::Limits(error.to_string()))?;
+    #[cfg(unix)]
+    exit_with_the_runtime()?;
     // Pure invocations execute one at a time on the server's bounded Boa stack.
     // A script that suspends still owns a separate stack until it ends.
     thread::Builder::new()
@@ -37,6 +39,32 @@ pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
         .map_err(WorkerServerError::Thread)?
         .join()
         .map_err(|_| WorkerServerError::InvocationThreadPanicked)?
+}
+
+/// How often a worker checks that the runtime that started it is there.
+#[cfg(unix)]
+const RUNTIME_CHECK_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A worker serves the runtime that started it, which alone reads its answers
+/// and bounds its CPU time. Once that runtime is gone, as when it is killed,
+/// the worker goes too, even in the middle of a script that never returns.
+#[cfg(unix)]
+fn exit_with_the_runtime() -> Result<(), WorkerServerError> {
+    use std::os::unix::process::parent_id;
+
+    let runtime = parent_id();
+    thread::Builder::new()
+        .name("runx-js-worker-runtime".to_owned())
+        .spawn(move || {
+            loop {
+                thread::sleep(RUNTIME_CHECK_EVERY);
+                if parent_id() != runtime {
+                    std::process::exit(0);
+                }
+            }
+        })
+        .map(drop)
+        .map_err(WorkerServerError::Thread)
 }
 
 fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
