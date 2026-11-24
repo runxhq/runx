@@ -30,12 +30,14 @@ pub fn work(cell: &Cell, trial: &Trial) -> Result<Ran, Error> {
         return entry(cell, trial, &question);
     }
     let done = AtomicBool::new(false);
-    std::thread::scope(|scope| {
+    let declined = AtomicBool::new(false);
+    let ran = std::thread::scope(|scope| {
         let person = scope.spawn(|| {
             while !done.load(Ordering::Acquire) {
                 if let Some(run) = session_run(trial)
                     && tasks::decline(trial, &run).unwrap_or(false)
                 {
+                    declined.store(true, Ordering::Release);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(500));
@@ -45,7 +47,15 @@ pub fn work(cell: &Cell, trial: &Trial) -> Result<Ran, Error> {
         done.store(true, Ordering::Release);
         let _joined = person.join();
         ran
-    })
+    });
+    // A host that ends before the person decides leaves its send waiting,
+    // and the person declines it then.
+    if !declined.load(Ordering::Acquire)
+        && let Some(run) = session_run(trial)
+    {
+        tasks::decline(trial, &run)?;
+    }
+    ran
 }
 
 fn entry(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {

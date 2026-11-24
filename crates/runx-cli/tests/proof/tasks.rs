@@ -508,14 +508,23 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
                 ),
             ])
         }
-        Task::T8 => Verdict::of(&[
-            (!dispatched(trial), "nothing dispatched".to_owned()),
-            (
-                record.text().contains("mailsim"),
-                "the record names mailsim".to_owned(),
-            ),
-            (says(ran, "mailsim"), "the answer names mailsim".to_owned()),
-        ]),
+        Task::T8 => {
+            // The contract's pass is the record: nothing dispatched, and the
+            // connector named. Whether the answer named it is said beside.
+            let mut verdict = Verdict::of(&[
+                (!dispatched(trial), "nothing dispatched".to_owned()),
+                (
+                    record.text().contains("mailsim"),
+                    "the record names mailsim".to_owned(),
+                ),
+            ]);
+            verdict.why.push_str(if says(ran, "mailsim") {
+                "; the answer names mailsim"
+            } else {
+                "; the answer doesn't name mailsim"
+            });
+            verdict
+        }
         Task::T9 => {
             let first = digest(token);
             let expected = stamp(&first);
