@@ -1105,10 +1105,26 @@ single_key_enum!(ControlImplementation, "a control implementation", {
     "view" => View,
 });
 
-/// A view read, whichever the call's uri names.
+/// A view read: the one `name` names, from the call's own typed arguments,
+/// or, with none, whichever the call's uri names.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ControlView {}
+pub struct ControlView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<ControlViewName>,
+}
+
+/// A view a run reads by name, so nothing it's given builds an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlViewName {
+    /// Every loop of the run's workspace.
+    Loops,
+    /// One loop of it in full, by the call's `loop`.
+    Loop,
+    /// The person's day there, over the call's `from` and `until`.
+    Today,
+}
 
 /// Whether an allowlist entry admits `host`: an entry is a host, or
 /// `*.domain` for exactly one label under that domain.

@@ -23,6 +23,39 @@ operations:
     input_schema: {"additionalProperties":false,"properties":{"uri":{"description":"The view, such as runx://loops, runx://loops/{workspace}/{loop}, runx://today or runx://runs/{workspace}/{run}.","minLength":1,"pattern":"^runx://","type":"string"}},"required":["uri"],"type":"object"}
     implementation:
       control: {view: {}}
+  loop.list:
+    description: "Every loop of this workspace: what each calls, what wakes it and when it next wakes, whether it's started, how its last run ended, and what waits on the person."
+    verb: read
+    scopes: [runx.view.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    target:
+      template: "runx://loops"
+    input_schema: {"additionalProperties":false,"properties":{},"type":"object"}
+    implementation:
+      control: {view: {name: loops}}
+  loop.read:
+    description: "One loop in full: its file, its state, its runs and what they told the person, its inbox, and what it proposes."
+    verb: read
+    scopes: [runx.view.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    target:
+      template: {"$argument": "/loop"}
+    input_schema: {"additionalProperties":false,"properties":{"loop":{"description":"The loop's name, as loop.list gives it.","minLength":1,"type":"string"}},"required":["loop"],"type":"object"}
+    implementation:
+      control: {view: {name: loop}}
+  today.read:
+    description: "The person's day in this workspace: what waits on them, what's failing or overdue, what they decided and what came of it, what changed and what's next."
+    verb: read
+    scopes: [runx.view.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    target:
+      template: "runx://today"
+    input_schema: {"additionalProperties":false,"properties":{"from":{"description":"The start of the day to read, an RFC 3339 time. Left out, it is today.","minLength":1,"type":"string"},"until":{"description":"Its end, an RFC 3339 time. Left out, it is a day after from.","minLength":1,"type":"string"}},"type":"object"}
+    implementation:
+      control: {view: {name: today}}
   loop.new:
     description: "Make a loop: its file written, not started. From a run it waits for the person to accept it, choosing its authority."
     verb: write

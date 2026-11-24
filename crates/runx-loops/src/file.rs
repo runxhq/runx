@@ -555,8 +555,20 @@ impl Commands {
                 let (_, declared, _) = connector.operation(operation).ok_or_else(|| {
                     LoopError::Invalid(format!("runx has no operation {operation}"))
                 })?;
+                // An operation is given with every other that is the same
+                // permission: a file that gives `view.read` gives each view's
+                // own typed read, which holds its scope.
+                let same = connector
+                    .manifest
+                    .operations
+                    .iter()
+                    .filter(|(_, other)| other.scopes == declared.scopes)
+                    .map(|(name, _)| {
+                        format!("{}/{}", runx_parser::CONTROL_CONNECTOR, name.as_str())
+                    })
+                    .collect::<Vec<_>>();
                 Ok(serde_json::json!({"verbs": [declared.verb.as_str()], "bounds": {
-                    "operations": [format!("{}/{operation}", runx_parser::CONTROL_CONNECTOR)],
+                    "operations": same,
                     "scopes": declared.scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
                     "targets": ["*"],
                     "packages": [owner],

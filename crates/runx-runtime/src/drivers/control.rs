@@ -7,7 +7,7 @@
 //! draws. The host's answer is a command's confirmation: it commits what it
 //! did and says the position after it.
 
-use runx_contracts::connector::ControlImplementation;
+use runx_contracts::connector::{ControlImplementation, ControlViewName};
 use runx_contracts::{Answerers, JsonValue, sha256_prefixed};
 
 use crate::control::{ControlHost, ControlRefusal};
@@ -27,6 +27,78 @@ impl Control<'_> {
     /// Who gives it: the run its loop woke, never a child within it.
     fn by(&self) -> Answerers {
         Answerers::run(crate::execution::run_record::root_run_id(self.run))
+    }
+
+    /// The address of the view `name` names, from the call's typed
+    /// arguments and the workspace its host serves, the key its document
+    /// answers under, and what the read says it read.
+    fn address(
+        &self,
+        name: Option<ControlViewName>,
+        by: &Answerers,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(&'static str, String, String), Unperformed> {
+        let unsent = |reason: String| Unperformed::NotSent {
+            code: "invalid_input",
+            reason,
+        };
+        let text = |field: &str| arguments.get(field).and_then(serde_json::Value::as_str);
+        match name {
+            None | Some(ControlViewName::Loops) => Ok((
+                "loops",
+                "runx://loops".to_owned(),
+                "read the loops".to_owned(),
+            )),
+            Some(ControlViewName::Loop) => {
+                let name = text("loop")
+                    .ok_or_else(|| unsent("loop.read takes the loop's name".to_owned()))?;
+                // Its address holds the workspace's id, which the loops
+                // view states.
+                let loops = self
+                    .host
+                    .read(by, "runx://loops")
+                    .map_err(|why| refused(why.into()))?;
+                let workspace = loops
+                    .first()
+                    .and_then(|view| view.get("workspace"))
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        unsent("this run's workspace has no loops to read".to_owned())
+                    })?;
+                // The views split an address at `/` and read it undecoded, so
+                // a name holding what an address separates names no loop.
+                if name.contains(['/', '?', '#']) {
+                    return Err(unsent(format!("{name} isn't a loop's name")));
+                }
+                Ok((
+                    "loop",
+                    format!("runx://loops/{workspace}/{name}"),
+                    format!("read {name}"),
+                ))
+            }
+            Some(ControlViewName::Today) => {
+                let query = ["from", "until"]
+                    .into_iter()
+                    .filter_map(|field| text(field).map(|value| (field, value)))
+                    .fold(
+                        url::form_urlencoded::Serializer::new(String::new()),
+                        |mut query, (field, value)| {
+                            query.append_pair(field, value);
+                            query
+                        },
+                    )
+                    .finish();
+                Ok((
+                    "today",
+                    if query.is_empty() {
+                        "runx://today".to_owned()
+                    } else {
+                        format!("runx://today?{query}")
+                    },
+                    "read today".to_owned(),
+                ))
+            }
+        }
     }
 
     fn arguments(&self) -> Result<serde_json::Map<String, serde_json::Value>, Unperformed> {
@@ -72,6 +144,21 @@ impl Driver for Control<'_> {
         let mut arguments = self.arguments()?;
         let by = self.by();
         match self.spec {
+            ControlImplementation::View(view) if view.name.is_some() => {
+                let (key, uri, said) = self.address(view.name, &by, &arguments)?;
+                let mut views = self
+                    .host
+                    .read(&by, &uri)
+                    .map_err(|why| refused(why.into()))?;
+                // A run's host serves its own workspace alone, so each of
+                // these is one document.
+                let document = if views.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    views.swap_remove(0)
+                };
+                observed(serde_json::json!({ key: document, "said": said }))
+            }
             ControlImplementation::View(_) => {
                 let Some(serde_json::Value::String(uri)) = arguments.remove("uri") else {
                     return Err(Unperformed::NotSent {

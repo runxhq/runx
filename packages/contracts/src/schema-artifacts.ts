@@ -3521,10 +3521,24 @@ export const runxSchemaArtifacts = {
       },
       "ControlView": {
         "additionalProperties": false,
-        "description": "A view read, whichever the call's uri names.",
-        "properties": {},
+        "description": "A view read: the one `name` names, from the call's own typed arguments, or, with none, whichever the call's uri names.",
+        "properties": {
+          "name": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ControlViewName"
+          }
+        },
         "title": "ControlView",
         "type": "object"
+      },
+      "ControlViewName": {
+        "description": "A view a run reads by name, so nothing it's given builds an address.",
+        "enum": [
+          "loops",
+          "loop",
+          "today"
+        ],
+        "title": "ControlViewName",
+        "type": "string"
       },
       "ConversationObservationSchema": {
         "enum": [

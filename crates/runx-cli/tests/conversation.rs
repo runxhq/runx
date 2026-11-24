@@ -31,8 +31,8 @@ fn ok(output: &std::process::Output) -> TestResult {
 }
 
 /// A skill that counts, which answers no message, and one whose run gives
-/// runx's commands: it reads the loops' views, wakes `acme`, changes acme's
-/// brief and tidy's, and makes a loop.
+/// runx's commands: it reads the loops, each loop and the day by their typed
+/// reads, wakes `acme`, changes acme's brief and tidy's, and makes a loop.
 fn write_workspace(root: &std::path::Path) -> TestResult {
     let count = root.join("skills/count");
     fs::create_dir_all(&count)?;
@@ -59,7 +59,7 @@ methods:
       - id: act
         script: {module: boss.mjs, export: act}
         calls:
-          operations: [runx/view.read, runx/loop.run_now, runx/loop.edit, runx/loop.new]
+          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.edit, runx/loop.new]
         max_calls: 10
         outputs:
           said: {type: array, items: {type: string}}
@@ -70,11 +70,12 @@ methods:
         r#"export async function act(ctx) {
   const read = async (operation, input) => (await ctx.operation(operation, input))?.provider_operation?.result;
   const give = async (operation, input) => (await ctx.operation(operation, input, { idempotency_key: `boss:${operation}:${input.loop}` }))?.provider_operation?.result;
-  const listed = await read("runx/view.read", { uri: "runx://loops" });
-  const workspace = listed.views[0].workspace;
-  const view = async (name) => (await read("runx/view.read", { uri: `runx://loops/${workspace}/${name}` })).views[0];
+  const listed = await read("runx/loop.list", {});
+  const view = async (name) => (await read("runx/loop.read", { loop: name })).loop;
   const [acme, tidy] = [await view("acme"), await view("tidy")];
-  const said = [];
+  const today = await read("runx/today.read", {});
+  const said = [listed.said, today.said];
+  if (!listed.loops.loops.some((loop) => loop.name === "acme") || !today.today) throw new Error("a typed read read nothing");
   said.push((await give("runx/loop.run_now", { loop: "acme" })).said);
   said.push((await give("runx/loop.edit", { loop: "acme", revision: acme.written.revision, brief: "Count acme's ticks with care.", why: "the person asked for care" })).said);
   said.push((await give("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, brief: "Tidy the notes each day.", why: "its file lets boss write it" })).said);
@@ -385,19 +386,23 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         })
         .collect();
     // A proposal's line says it waits, and no id: the app draws it beside.
+    // A read of the whole workspace acts on no one thing, so it has no
+    // subject; every other call says what it acted on.
     for (operation, subject, result) in [
-        ("view.read", "runx://loops", "read runx://loops"),
-        ("loop.run_now", "acme", "acme wakes now"),
+        ("loop.list", None, "read the loops"),
+        ("loop.read", Some("acme"), "read acme"),
+        ("today.read", None, "read today"),
+        ("loop.run_now", Some("acme"), "acme wakes now"),
         (
             "loop.edit",
-            "acme",
+            Some("acme"),
             "proposed a change to acme: it waits for the person to accept it",
         ),
-        ("loop.edit", "tidy", "edited tidy"),
+        ("loop.edit", Some("tidy"), "edited tidy"),
     ] {
         let call = (
             operation.to_owned(),
-            Some(subject.to_owned()),
+            subject.map(str::to_owned),
             Some(result.to_owned()),
         );
         assert!(calls.contains(&call), "{call:?} in {calls:?}");
@@ -405,7 +410,9 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     assert!(
         calls
             .iter()
-            .all(|(_, subject, result)| subject.is_some() && result.is_some()),
+            .all(|(operation, subject, result)| result.is_some()
+                && (subject.is_some()
+                    || ["loop.list", "today.read"].contains(&operation.as_str()))),
         "{calls:?}"
     );
     let passed = loops.pass(&name("acme")?, runx_loops::now())?;

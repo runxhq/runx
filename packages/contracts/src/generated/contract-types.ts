@@ -887,8 +887,13 @@ export type ControlImplementationContract = {
   readonly view: ControlViewContract;
 };
 
-/** A view read, whichever the call's uri names. */
-export type ControlViewContract = {};
+/** A view read: the one `name` names, from the call's own typed arguments, or, with none, whichever the call's uri names. */
+export type ControlViewContract = {
+  readonly name?: ControlViewNameContract;
+};
+
+/** A view a run reads by name, so nothing it's given builds an address. */
+export type ControlViewNameContract = "loops" | "loop" | "today";
 
 export type ConversationObservationContract = {
   readonly message: {

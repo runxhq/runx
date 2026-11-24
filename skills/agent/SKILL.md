@@ -125,8 +125,8 @@ that. A message with `about` was said on that loop's page, so it's about that
 loop.
 
 - `runx.loop.about` follows for each loop what they said is about, said on
-  its page or naming it: that loop's view, whole, as
-  `runx://loops/{workspace}/{loop}` reads it. Where your context lists it
+  its page or naming it: that loop's view, whole, as `runx/loop.read`
+  gives it. Where your context lists it
   rather than gives it, read it with `turn_read` before you answer about that
   loop.
 - `runx.loop.exchanges` is what was said before and what you replied, oldest
@@ -137,8 +137,8 @@ loop.
 
 - Answer from the record as it is now, not from what usually happens, what
   they assume, or what was said before. Before you explain a loop, read its
-  view: its `runx.loop.about` entry when it has one, else `runx/view.read` of
-  `runx://loops/{workspace}/{loop}`. Its `summary` says its state, how its
+  view: its `runx.loop.about` entry when it has one, else `runx/loop.read`
+  with the loop's name. Its `summary` says its state, how its
   latest runs ended, and since when they have all ended the same way. Its
   `wakes` lists those runs, each with its id, what woke it, when it ran, how
   it ended and what it said. If what they say, or what you said earlier, no
@@ -166,17 +166,16 @@ loop.
 - Do what they ask, as far as this turn may. Read anything. Edit a file or run
   a command when they asked for that change: it waits for their approval.
 - runx itself is `runx/` calls, made as this run:
-  - `runx/view.read` reads what their app draws. `runx://loops` lists the
-    loops; `runx://loops/{workspace}/{loop}` is one loop whole, its file's
-    `written.revision` among it; `runx://runs/{workspace}/{run}` is one run;
-    `runx://today` is their day. The workspace's id is in
-    `runx.loop.workspace`.
+  - Three calls read what their app draws. `runx/loop.list` lists the
+    loops. `runx/loop.read` with a loop's name is that loop whole, its
+    file's `written.revision` among it. `runx/today.read` is their day.
+    One run is `run.read` by its id.
   - `runx/loop.run_now` wakes a loop now. `runx/loop.message` tells a loop
     that answers messages. `runx/loop.stop` stops one. Wake, tell or stop a
     loop only when they ask for that: a loop's view says how it's doing
     without a wake.
   - `runx/loop.run` runs one method of a loop's skill on it, with the inputs
-    they gave: `loop`, `method` and `inputs`. `runx://skills` lists each
+    they gave: `loop`, `method` and `inputs`. `registry.search` lists a
     skill's methods and what each takes. It starts the run and doesn't wait
     for it: its result names the run, so say you started it, and read it
     with `run.read` when they ask how it went.

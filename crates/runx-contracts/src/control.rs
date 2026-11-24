@@ -509,19 +509,26 @@ pub fn connector_manifest() -> String {
     ];
     let mut operation = |name: &str, description: &str, schema: &Value, does: Does<'_>| {
         let write = matches!(does, Does::Command { .. });
+        // Every read of a view is one permission, whichever view it names.
+        let scope = if write { name } else { "view.read" };
         lines.push(format!("  {name}:"));
         lines.push(format!("    description: {}", yaml_text(description)));
         lines.push(format!(
             "    verb: {}",
             if write { "write" } else { "read" }
         ));
-        lines.push(format!("    scopes: [runx.{name}]"));
+        lines.push(format!("    scopes: [runx.{scope}]"));
         lines.push("    # Runs in runx itself, so nothing charges for it.".to_owned());
         lines.push("    cost: {usd_micro: 0, per: request, source: observed}".to_owned());
-        lines.push(format!(
-            "    target:\n      template: {{\"$argument\": \"{}\"}}",
-            target_of(schema)
-        ));
+        lines.push(match does {
+            Does::Read {
+                at: Some(address), ..
+            } => format!("    target:\n      template: {}", yaml_text(address)),
+            _ => format!(
+                "    target:\n      template: {{\"$argument\": \"{}\"}}",
+                target_of(schema)
+            ),
+        });
         if write {
             // Its host's answer confirms it: it commits and says where.
             lines.push("    guarantees: {readback: unavailable}".to_owned());
@@ -532,6 +539,9 @@ pub fn connector_manifest() -> String {
         lines.push(format!("    input_schema: {schema}"));
         lines.push(match does {
             Does::View => "    implementation:\n      control: {view: {}}".to_owned(),
+            Does::Read { view, .. } => {
+                format!("    implementation:\n      control: {{view: {{name: {view}}}}}")
+            }
             Does::Command { tool, .. } => {
                 format!("    implementation:\n      control: {{command: {tool}}}")
             }
@@ -552,6 +562,48 @@ pub fn connector_manifest() -> String {
             }},
         }),
         Does::View,
+    );
+    // The views a model reads, each by its own typed arguments: nothing a
+    // model is given builds an address (surface.md, rule 6).
+    let instant = |what: &str| json!({"type": "string", "minLength": 1, "description": what});
+    operation(
+        "loop.list",
+        "Every loop of this workspace: what each calls, what wakes it and when it next wakes, whether it's started, how its last run ended, and what waits on the person.",
+        &json!({"type": "object", "additionalProperties": false, "properties": {}}),
+        Does::Read {
+            view: "loops",
+            at: Some("runx://loops"),
+        },
+    );
+    operation(
+        "loop.read",
+        "One loop in full: its file, its state, its runs and what they told the person, its inbox, and what it proposes.",
+        &json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["loop"],
+            "properties": {"loop": {"type": "string", "minLength": 1, "description": "The loop's name, as loop.list gives it."}},
+        }),
+        Does::Read {
+            view: "loop",
+            at: None,
+        },
+    );
+    operation(
+        "today.read",
+        "The person's day in this workspace: what waits on them, what's failing or overdue, what they decided and what came of it, what changed and what's next.",
+        &json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "from": instant("The start of the day to read, an RFC 3339 time. Left out, it is today."),
+                "until": instant("Its end, an RFC 3339 time. Left out, it is a day after from."),
+            },
+        }),
+        Does::Read {
+            view: "today",
+            at: Some("runx://today"),
+        },
     );
     for kind in Kind::ALL {
         let Some(by_run) = kind.run_gives() else {
@@ -576,10 +628,13 @@ pub fn connector_manifest() -> String {
     manifest
 }
 
-/// What an operation does: reads a view, or gives a command by its tool.
+/// What an operation does: reads a view by an address, reads one by its
+/// name from typed arguments, or gives a command by its tool. A named read
+/// is about the address `at`, or with none, the thing its arguments name.
 #[derive(Clone, Copy)]
 enum Does<'a> {
     View,
+    Read { view: &'a str, at: Option<&'a str> },
     Command { tool: &'a str, asks: bool },
 }
 

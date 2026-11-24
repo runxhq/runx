@@ -1,4 +1,4 @@
-version: "0.1.8"
+version: "0.1.9"
 minimum_runx: 0.12.0
 default_method: read
 catalog:
@@ -105,7 +105,7 @@ methods:
           entries: [$steps.recall.entries]
         calls:
           tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
-          operations: [web/page.read, exa/search.query, runx/view.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          operations: [web/page.read, exa/search.query, runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.stop, runx/skill.install, runx/skill.remove]
           skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
           load: [{catalog: {trust: verified}}, {project: true}]
           ask: true
