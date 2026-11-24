@@ -27,7 +27,9 @@ version: "0.1.3"
 minimum_runx: 0.12.0
 default_method: index
 catalog:
-  visibility: public
+  # Memory is a part runx's agent and reflection call, never a skill a host
+  # is offered: a host keeps its own memory.
+  visibility: internal
   category: data
   tags: [memory, context]
 shared_inputs:

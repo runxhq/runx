@@ -140,7 +140,15 @@ pub fn load_export_skills_with_options(
     let mut skills = Vec::new();
     for skill_dir in paths {
         let (directory, package, manifest) = load_export_package(options.root, &skill_dir)?;
-        if !explicit && manifest_visibility(&manifest) == Some(CatalogVisibility::Internal) {
+        // An internal package is a part other skills call, which no host is
+        // offered even by name.
+        if manifest_visibility(&manifest) == Some(CatalogVisibility::Internal) {
+            if explicit {
+                return Err(RunxExportLoadError::InvalidArgs(format!(
+                    "cannot export {} as an agent skill because it is a part other skills call, and no host is offered one",
+                    package.skill.name
+                )));
+            }
             continue;
         }
         if !has_agent_export_contract(&package, manifest.as_ref()) {
@@ -170,11 +178,6 @@ fn has_agent_export_contract(
     let Some(manifest) = manifest else {
         return true;
     };
-    if manifest.catalog.as_ref().map(|catalog| catalog.visibility)
-        == Some(CatalogVisibility::Internal)
-    {
-        return false;
-    }
     // A host is offered a package whose default method a sealed test proves.
     manifest.default_method().is_some_and(|method| {
         method.allows_launch(runx_contracts::views::SkillLaunch::Run)

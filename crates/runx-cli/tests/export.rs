@@ -247,11 +247,33 @@ fn explicit_ref_rejects_internal_skill() -> Result<(), Box<dyn std::error::Error
     };
 
     assert!(
-        error
-            .to_string()
-            .contains("cannot export hidden as an agent skill")
+        error.to_string().contains(
+            "cannot export hidden as an agent skill because it is a part other skills call"
+        ),
+        "{error}"
     );
     assert!(!fixture.home.join(".claude/skills/hidden/SKILL.md").exists());
+
+    // Memory is runx's own part: a host keeps its own memory.
+    let error = run_export_command(
+        &ExportPlan {
+            target: Target::Claude,
+            refs: vec!["runx/memory".to_owned()],
+            project: false,
+            json: false,
+        },
+        &fixture.project,
+        &fixture.env,
+    )
+    .err()
+    .ok_or("runx/memory was exported to a host")?;
+    assert!(
+        error
+            .to_string()
+            .contains("cannot export memory as an agent skill because it is a part"),
+        "{error}"
+    );
+    assert!(!fixture.home.join(".claude/skills/memory/SKILL.md").exists());
     Ok(())
 }
 
