@@ -223,9 +223,13 @@ impl BoundRun {
             None => crate::services::InputPaths::from_inputs(&workflow_inputs),
         };
         let runtime = self.runtime(
+            Granted {
+                authority: run_authority,
+                stream_scope,
+                input_paths,
+            },
             &log,
             run_context,
-            (run_authority, stream_scope, input_paths),
             prepared.as_ref(),
             host,
             javascript,
@@ -470,19 +474,14 @@ impl BoundRun {
         }
     }
 
-    /// The run's runtime for one pass: the skill's environment, the run's
-    /// identity, its authority (its scope, and the inputs whose files it may
-    /// read) and prepared context, its log, the stops its host brings, and
-    /// the JavaScript session it started.
+    /// The run's runtime for one pass: the skill's environment, what the run
+    /// was granted, its prepared context, its log, the stops its host brings,
+    /// and the JavaScript session it started.
     fn runtime(
         &self,
+        granted: Granted,
         log: &RunLog,
         context: CallerContext,
-        (run_authority, stream_scope, input_paths): (
-            Option<RunAuthority>,
-            Option<crate::identity::StreamScope>,
-            crate::services::InputPaths,
-        ),
         prepared: Option<&PreparedContext>,
         host: &RunHost,
         javascript: crate::adapters::javascript::JavaScriptAdapter,
@@ -501,16 +500,16 @@ impl BoundRun {
         let options = RuntimeOptions {
             current_context: context.current,
             historical_context: context.historical,
-            run_authority,
+            run_authority: granted.authority,
             clock: crate::execution::engine::RunClock::System,
             env,
-            input_paths,
+            input_paths: granted.input_paths,
             receipt_signature: self.receipts.signature_config().clone(),
             effects: self.effects.clone(),
             run: log.clone(),
             call_stops: host.stops.clone().unwrap_or_default(),
             packages: Some(self.packages.clone()),
-            stream_scope,
+            stream_scope: granted.stream_scope,
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
             workspace: Some(self.workspace.paths().clone()),
@@ -677,6 +676,14 @@ fn continuation_identity<'a>(
 }
 
 /// A run being driven, and what sealing it needs.
+/// What a run was granted as it started, and keeps across its continuations:
+/// its authority, the scope of its streams, and the paths its inputs name.
+struct Granted {
+    authority: Option<RunAuthority>,
+    stream_scope: Option<crate::identity::StreamScope>,
+    input_paths: crate::services::InputPaths,
+}
+
 struct Driven<'a> {
     bound: &'a BoundRun,
     log: &'a RunLog,

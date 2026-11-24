@@ -250,7 +250,9 @@ pub struct ExactLoopbackHttpTransport {
 
 /// A transport that reads what a local model's server says of how it serves
 /// it: only the exact requests it was built for, each on the loopback origin
-/// of the model's own endpoint, never anything else.
+/// of the model's own endpoint, never anything else. Only runx's own driver,
+/// which reads a model's window, makes one.
+#[cfg(feature = "agent")]
 pub struct LoopbackProbeTransport {
     pub(super) inner: ReqwestHttpTransport,
     pub(super) allowed: Vec<(HttpMethod, String)>,

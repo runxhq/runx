@@ -17,12 +17,13 @@ use std::time::Duration;
 
 use url::Url;
 
+#[cfg(feature = "agent")]
+pub use self::types::LoopbackProbeTransport;
 pub(crate) use self::types::RuntimeTestHttpExchange;
 pub(crate) use self::types::RuntimeTestHttpRequestBody;
 pub use self::types::{
-    ExactLoopbackHttpTransport, HttpMethod, LoopbackProbeTransport, ReqwestHttpTransport,
-    RuntimeHttpBody, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse,
-    RuntimeHttpTransport,
+    ExactLoopbackHttpTransport, HttpMethod, ReqwestHttpTransport, RuntimeHttpBody,
+    RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
 };
 
 const DEFAULT_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -214,6 +215,7 @@ impl ReqwestHttpTransport {
     /// loopback origin of the local model endpoint `endpoint`: what runx asks
     /// a model's server of how it serves the model. Like the model's own, it
     /// never inherits an HTTP proxy or follows redirects.
+    #[cfg(feature = "agent")]
     pub(crate) fn for_loopback_probes(
         endpoint: &str,
         requests: &[(HttpMethod, &str)],
@@ -504,6 +506,7 @@ impl RuntimeHttpTransport for ReqwestHttpTransport {
     }
 }
 
+#[cfg(feature = "agent")]
 impl RuntimeHttpTransport for LoopbackProbeTransport {
     fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
         if !self
@@ -519,6 +522,7 @@ impl RuntimeHttpTransport for LoopbackProbeTransport {
     }
 }
 
+#[cfg(feature = "agent")]
 impl LoopbackProbeTransport {
     /// The same transport with each request given `request_timeout`.
     #[must_use]

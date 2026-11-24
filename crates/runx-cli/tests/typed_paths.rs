@@ -4,9 +4,8 @@
 //! from the workspace root names the wrong package or the wrong file.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 
 use serde_json::{Value, json};
 

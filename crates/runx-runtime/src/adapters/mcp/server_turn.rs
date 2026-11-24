@@ -168,8 +168,7 @@ pub(super) fn execute_mcp_turn_tool(
     client: Option<&runx_contracts::TurnHost>,
 ) -> McpToolResult {
     let session = &tool.session;
-    let result = (|| {
-        match tool.action {
+    let result = match tool.action {
         McpTurnAction::List => session
             .waiting()
             .map(|requests| structured(&Waiting::of(requests), false))
@@ -276,8 +275,7 @@ pub(super) fn execute_mcp_turn_tool(
                 })
                 .map_err(|error| error.to_string())
         }),
-    }
-    })();
+    };
     result.unwrap_or_else(|error| McpToolResult {
         content: vec![McpContent { text: error }],
         structured_content: None,
