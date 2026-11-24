@@ -491,12 +491,12 @@ export type CatalogMethodContract = {
   /** Each input it takes, when its source states them. */
   readonly inputs?: readonly MethodInputContract[];
   readonly name: string;
-  /** A run of it can wait on the person: an approval or a question. */
-  readonly pauses?: true;
+  /** Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does. */
+  readonly pauses?: boolean;
   /** What it does and when to use it, as its package states it. */
   readonly purpose?: string;
-  /** A run of it can spend money. */
-  readonly spends?: true;
+  /** Whether a run of it can spend money. Absent where its source doesn't say, which is never a claim that it spends nothing. */
+  readonly spends?: boolean;
 };
 
 /** What a skill or connector is, as the catalog lists it. */

@@ -1235,7 +1235,8 @@ fn the_catalog_is_searched_and_inspected_without_adding_to_the_project() -> Test
     assert_eq!(hit["source"], "registry");
     assert_eq!(hit["trust_tier"], "verified");
     // The registry lists its methods by name; a purpose comes with the
-    // package's own description.
+    // package's own description. It says nothing of pausing or spending,
+    // so the hit says nothing of them either: never that it does neither.
     assert_eq!(hit["methods"], serde_json::json!([{"name": "say"}]));
     let notes = found("notes")?;
     let hit = notes["hits"]
@@ -1249,8 +1250,10 @@ fn the_catalog_is_searched_and_inspected_without_adding_to_the_project() -> Test
             "name": "jot",
             "purpose": "Jot one note down.",
             "inputs": [{"name": "value", "type": "string", "required": true}],
+            "pauses": false,
+            "spends": false,
         }]),
-        "a project skill's methods carry their purposes and what each takes"
+        "a project skill's methods carry their purposes, what each takes, and that it's known to neither pause nor spend"
     );
 
     let inspected = turn.call(

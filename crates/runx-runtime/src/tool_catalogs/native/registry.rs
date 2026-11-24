@@ -283,8 +283,8 @@ fn held_skills(
                         name: method.name.into_string(),
                         purpose: method.purpose,
                         inputs: method.inputs,
-                        pauses: method.pauses,
-                        spends: method.spends,
+                        pauses: Some(method.pauses),
+                        spends: Some(method.spends),
                     })
                     .collect(),
             },
@@ -315,8 +315,9 @@ fn registry_hit(result: crate::registry::RegistrySearchResult) -> CatalogHit {
                 name,
                 purpose: None,
                 inputs: Vec::new(),
-                pauses: false,
-                spends: false,
+                // A registry's hit names its methods and says no more.
+                pauses: None,
+                spends: None,
             })
             .collect(),
     }

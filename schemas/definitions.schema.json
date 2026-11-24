@@ -1211,8 +1211,7 @@
           "type": "string"
         },
         "pauses": {
-          "const": true,
-          "description": "A run of it can wait on the person: an approval or a question.",
+          "description": "Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does.",
           "type": "boolean"
         },
         "purpose": {
@@ -1220,8 +1219,7 @@
           "type": "string"
         },
         "spends": {
-          "const": true,
-          "description": "A run of it can spend money.",
+          "description": "Whether a run of it can spend money. Absent where its source doesn't say, which is never a claim that it spends nothing.",
           "type": "boolean"
         }
       },

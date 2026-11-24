@@ -56,12 +56,15 @@ pub struct CatalogMethod {
     /// Each input it takes, when its source states them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<crate::views::MethodInput>,
-    /// A run of it can wait on the person: an approval or a question.
-    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
-    pub pauses: bool,
-    /// A run of it can spend money.
-    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
-    pub spends: bool,
+    /// Whether a run of it can wait on the person, for an approval or a
+    /// question. Absent where its source doesn't say: a registry's hit and
+    /// a load's index name a method and nothing of what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pauses: Option<bool>,
+    /// Whether a run of it can spend money. Absent where its source
+    /// doesn't say, which is never a claim that it spends nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spends: Option<bool>,
 }
 
 /// What `registry.search` found for a query, in the project and the

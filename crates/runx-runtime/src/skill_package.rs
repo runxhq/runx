@@ -76,8 +76,9 @@ pub(crate) fn catalog_methods(
             name: method.name.clone(),
             purpose: method.description.clone(),
             inputs: Vec::new(),
-            pauses: false,
-            spends: false,
+            // A manifest alone doesn't say what a method's steps reach.
+            pauses: None,
+            spends: None,
         })
         .collect()
 }
