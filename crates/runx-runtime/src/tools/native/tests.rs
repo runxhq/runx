@@ -480,7 +480,7 @@ fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
 }
 
 /// What the workspace holds, as skill_call's words end with: each skill a
-/// person is offered, by name and summary, and past about 150 tokens, how
+/// person is offered, by name, methods and summary, and past about 150 tokens, how
 /// many more search finds.
 #[test]
 fn skill_calls_words_name_what_the_workspace_holds_within_their_bound()
@@ -514,7 +514,7 @@ fn skill_calls_words_name_what_the_workspace_holds_within_their_bound()
     assert_eq!(
         super::holds(&env, &workspace).as_deref(),
         Some(
-            "The workspace's own skills, each run by this call as its skill: notify (Emails one person a short note); tally (Gives the digest of one text)."
+            "The workspace's own skills, each run by this call as its skill: notify (run: Emails one person a short note); tally (run: Gives the digest of one text)."
         )
     );
     for n in 0..30 {

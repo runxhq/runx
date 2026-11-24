@@ -1002,7 +1002,7 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     // skill_call's end with the workspace's own skills: a host may show its
     // model no other words of runx's, and look for what it needs by its
     // tools' words.
-    let held = " The workspace's own skills, each run by this call as its skill: count (Counts a value into its digest).";
+    let held = " The workspace's own skills, each run by this call as its skill: count (count: Counts a value into its digest).";
     for tool in served["tools"]["result"]["tools"]
         .as_array()
         .ok_or("a tool list")?

@@ -280,8 +280,9 @@ const MORE: &str = "which skill_search finds";
 
 /// What the workspace holds, as `skill_call`'s words tell a model whose
 /// host shows it no other words of runx's: each skill a person is offered,
-/// by name and summary, so a model that looks for what it needs by the
-/// words of its tools finds the skill that does it. None when it holds none.
+/// by name, its methods and its summary, so a model that looks for what it
+/// needs by the words of its tools finds the skill that does it, and the
+/// method a call names. None when it holds none.
 /// At most [`HOLDS_CHARS`]; the skills past it are counted, and search finds
 /// them.
 pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String> {
@@ -289,13 +290,23 @@ pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String
     let named = held
         .iter()
         .filter(|weighed| weighed.offered && weighed.listed)
-        .map(|weighed| match weighed.skill.description.as_deref() {
-            Some(summary) => format!(
-                "{} ({})",
-                weighed.skill.name.as_str(),
-                summary.trim().trim_end_matches('.')
-            ),
-            None => weighed.skill.name.as_str().to_owned(),
+        .map(|weighed| {
+            // Its methods by name, which the call names, then what it does.
+            let methods = weighed
+                .skill
+                .methods
+                .iter()
+                .map(|method| method.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            match weighed.skill.description.as_deref() {
+                Some(summary) => format!(
+                    "{} ({methods}: {})",
+                    weighed.skill.name.as_str(),
+                    summary.trim().trim_end_matches('.')
+                ),
+                None => format!("{} ({methods})", weighed.skill.name.as_str()),
+            }
         })
         .collect::<Vec<_>>();
     // The skills fit beside the words around them, the count of any left
