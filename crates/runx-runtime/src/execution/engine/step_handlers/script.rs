@@ -33,7 +33,7 @@ use super::{
 };
 use crate::RuntimeError;
 use crate::adapter::{InvocationOutput, SkillAdapter};
-use crate::adapters::javascript::PreparedScript;
+use crate::adapters::javascript::{LiveScript, PreparedScript};
 use crate::execution::engine::StepRun;
 use crate::execution::output_projection::project_step_claim;
 use crate::host::Host;
@@ -115,6 +115,15 @@ where
         (script.max_calls, concurrency),
     ) {
         Ok(ended) => Ok(ended),
+        Err(error @ RuntimeError::JavaScriptWorkerStopped) => {
+            let error = super::worker_stop_at(error, runtime.options.run.run_id(), &step.id);
+            if matches!(error, RuntimeError::Cancelled { .. })
+                && let Some((position, requests)) = drop_open_calls(&mut ledger, host)?
+            {
+                return Err(waiting_on(&step.id, position, requests));
+            }
+            return Err(error);
+        }
         // A wait holds the step where it stands, and a stop or a fault is
         // the run's, not the script's.
         Err(error)
@@ -228,8 +237,8 @@ where
 /// record holds, making each call past the record, at most `max_calls` of
 /// them and `concurrency` at once: what it returned, or why it failed. A
 /// script whose calls wait holds its step on the first of them.
-fn drive<A>(
-    ledger: &mut CallLedger<'_, A>,
+fn drive<'run, A>(
+    ledger: &mut CallLedger<'run, A>,
     host: &mut dyn Host,
     prepared: &PreparedScript,
     inputs: &JsonObject,
@@ -280,20 +289,36 @@ where
     // The calls going further settled, which the script is given with the
     // rest of the pass that replayed it, all in the order they settled.
     let mut advanced = Vec::new();
-    let mut settled = settlements(ledger, ledger.recorded()?)?;
-    settled.extend(clock_reads(ledger.clock()?));
-    let (mut live, mut passed) = runtime.javascript.start_script(
-        prepared,
-        (&given, references),
-        settled,
-        (
-            now()?,
-            run_context(
-                &runtime.options.current_context,
-                &runtime.options.historical_context,
-            )?,
-        ),
+    let context = run_context(
+        &runtime.options.current_context,
+        &runtime.options.historical_context,
     )?;
+    let restart = |ledger: &CallLedger<'_, A>, at| {
+        let mut settled = settlements(ledger, ledger.recorded()?)?;
+        settled.extend(clock_reads(ledger.clock()?));
+        runtime.javascript.start_script(
+            prepared,
+            (&given, references.clone()),
+            settled,
+            (at, context.clone()),
+        )
+    };
+    let continue_script =
+        |ledger: &CallLedger<'_, A>, live: &mut Option<LiveScript<'run>>, fresh, next_position| {
+            let at = now()?;
+            if let Some(live) = live {
+                return live.settle(fresh, at);
+            }
+            let (worker, mut replayed) = restart(ledger, at)?;
+            matches_record(ledger, &replayed.calls)?;
+            replays_record(ledger, &replayed.calls)?;
+            replayed.calls.retain(|call| call.position >= next_position);
+            *live = Some(worker);
+            Ok(replayed)
+        };
+    let (worker, mut passed) = restart(ledger, now()?)?;
+    let mut live = Some(worker);
+    let mut next_position = 0;
     // Every call the script has made, in position order, and how many of
     // them are calls rather than reads of the clock.
     let mut made = Vec::new();
@@ -301,6 +326,28 @@ where
     let max = usize::try_from(max_calls).unwrap_or(usize::MAX);
     let ended = loop {
         matches_record(ledger, &passed.calls)?;
+        calls += passed
+            .calls
+            .iter()
+            .filter(|call| !matches!(call.target, ScriptCallTarget::Now { .. }))
+            .count();
+        if calls > max {
+            break Err(format!("the script reached its max_calls of {max_calls}"));
+        }
+        if let Some(last) = passed.calls.last() {
+            next_position = last.position + 1;
+        }
+        if passed.ending == ScriptEnding::Waiting {
+            if let Some(worker) = live.as_mut()
+                && !worker.park()?
+            {
+                live = None;
+            }
+        } else {
+            // A completed replay may still need to reconcile a child call.
+            // Give back the worker before that child asks for a slot.
+            live = None;
+        }
         // A wait this drive reaches at or after its `until` settles.
         if let Some(due) = open.take() {
             replays_record(ledger, &passed.calls)?;
@@ -371,11 +418,6 @@ where
                 ledger.read(call.position, digest)?;
             }
         }
-        calls += passed
-            .calls
-            .iter()
-            .filter(|call| !matches!(call.target, ScriptCallTarget::Now { .. }))
-            .count();
         made.extend(passed.calls);
         match passed.ending {
             ScriptEnding::Diverged { position } => {
@@ -419,7 +461,7 @@ where
                                 .iter()
                                 .filter_map(|position| at(recorded, *position)),
                         )?;
-                        passed = live.settle(fresh, now()?)?;
+                        passed = continue_script(ledger, &mut live, fresh, next_position)?;
                         continue;
                     }
                     if let Some((position, requests)) = waiting.into_iter().next() {
@@ -428,9 +470,6 @@ where
                     break Err(
                         "the script waits on something that is not one of its calls".to_owned()
                     );
-                }
-                if calls > max {
-                    break Err(format!("the script reached its max_calls of {max_calls}"));
                 }
                 let positions = reads
                     .iter()
@@ -458,7 +497,7 @@ where
                     }
                     break Err("the script's calls settled to nothing".to_owned());
                 }
-                passed = live.settle(fresh, now()?)?;
+                passed = continue_script(ledger, &mut live, fresh, next_position)?;
             }
         }
     };

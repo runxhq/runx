@@ -69,6 +69,10 @@ pub(crate) struct LiveScript<'a> {
 }
 
 impl LiveScript<'_> {
+    pub(crate) fn park(&mut self) -> Result<bool, RuntimeError> {
+        self.script.park()
+    }
+
     /// Deliver further settlements, in the order they settled.
     pub(crate) fn settle(
         &mut self,
@@ -79,23 +83,35 @@ impl LiveScript<'_> {
             crate::work_counts::Work::ScriptSettlementDelivered,
             settled.len(),
         );
-        // Settlements reach the script in frames, as a replay's do, while it
-        // waits on them: a batch read at once settles together, and no
-        // frame holds more than a bounded share of it.
-        let mut frames = settlement_frames(settled)?.into_iter();
-        let mut passed = ScriptPassed {
+        let passed = ScriptPassed {
             calls: Vec::new(),
             ending: ScriptEnding::Waiting,
         };
+        let passed = self.deliver(passed, &mut settled.into_iter(), now)?;
+        whole(&mut self.script, passed)
+    }
+
+    /// Live and replay use one exchange for each settlement. Coalescing
+    /// recorded settlements would charge independent continuations to one
+    /// CPU budget just because the worker was rebuilt.
+    fn deliver(
+        &mut self,
+        mut passed: ScriptPassed,
+        settled: &mut impl Iterator<Item = ScriptSettlement>,
+        now: i64,
+    ) -> Result<ScriptPassed, RuntimeError> {
         while passed.ending == ScriptEnding::Waiting {
-            let Some(frame) = frames.next() else {
+            let Some(settlement) = settled.next() else {
                 break;
             };
-            let more = script_passed(self.script.settle(frame, now)?, &self.export_name)?;
+            let more = script_passed(
+                self.script.settle(vec![settlement], now)?,
+                &self.export_name,
+            )?;
             passed.calls.extend(more.calls);
             passed.ending = more.ending;
         }
-        whole(&mut self.script, passed)
+        Ok(passed)
     }
 }
 
@@ -131,35 +147,6 @@ fn whole(
         calls: passed.calls,
         ending: ScriptEnding::Returned { output },
     })
-}
-
-/// The most of a script's settlements one frame to its worker holds, in
-/// bytes of their JSON, live or in a replay: a settlement past it, a large
-/// read, takes a frame alone.
-pub(crate) const SETTLEMENT_FRAME_BYTES: usize = 2 * 1024 * 1024;
-
-/// `settled` in the frames it reaches the worker in, in order.
-fn settlement_frames(
-    settled: Vec<ScriptSettlement>,
-) -> Result<Vec<Vec<ScriptSettlement>>, RuntimeError> {
-    let mut frames = Vec::new();
-    let mut frame = Vec::new();
-    let mut bytes = 0_usize;
-    for settlement in settled {
-        let size = serde_json::to_vec(&settlement)
-            .map_err(|source| RuntimeError::json("measuring a script's settlement", source))?
-            .len();
-        if !frame.is_empty() && bytes.saturating_add(size) > SETTLEMENT_FRAME_BYTES {
-            frames.push(std::mem::take(&mut frame));
-            bytes = 0;
-        }
-        bytes = bytes.saturating_add(size);
-        frame.push(settlement);
-    }
-    if !frame.is_empty() {
-        frames.push(frame);
-    }
-    Ok(frames)
 }
 
 fn script_passed(
@@ -217,7 +204,7 @@ impl PreparedJavaScriptInvocation {
 impl JavaScriptAdapter {
     #[must_use]
     pub fn new_session() -> Self {
-        Self::with_max_concurrency(1)
+        Self::with_max_concurrency(MAX_WORKER_POOL_SIZE)
     }
 
     #[must_use]
@@ -311,10 +298,8 @@ impl JavaScriptAdapter {
     ///
     /// The pass starts with the script's inputs, those given by reference in
     /// place, and what its record read of the clock. The record's other
-    /// settlements follow in further frames, in the order they settled, at
-    /// most [`SETTLEMENT_FRAME_BYTES`] of them a frame and a larger one alone,
-    /// while the script waits on them: no frame holds more than a bounded
-    /// share of the record, however long it is.
+    /// settlements follow one at a time in the order they settled, under
+    /// the same CPU limit as when they were first delivered.
     pub(crate) fn start_script(
         &self,
         prepared: &PreparedScript,
@@ -333,31 +318,28 @@ impl JavaScriptAdapter {
         let (clock, settled): (Vec<_>, Vec<_>) = settled
             .into_iter()
             .partition(|settlement| matches!(settlement.outcome, ScriptCallOutcome::Now { .. }));
-        let (mut script, result) =
-            self.supervisor
-                .start_script(supervisor::ScriptPassInvocation {
-                    entry_module: prepared.entry_module.clone(),
-                    export_name: prepared.export_name.clone(),
-                    modules: prepared.modules.clone(),
-                    inputs,
-                    references,
-                    worker_path: prepared.worker_path.clone(),
-                    limits: prepared.limits,
-                    max_calls: prepared.max_calls,
-                    settled: clock,
-                    now,
-                    context,
-                })?;
-        let mut passed = script_passed(result, &prepared.export_name)?;
-        let mut frames = settlement_frames(settled)?.into_iter();
-        while passed.ending == ScriptEnding::Waiting {
-            let Some(frame) = frames.next() else {
-                break;
-            };
-            let more = script_passed(script.settle(frame, now)?, &prepared.export_name)?;
-            passed.calls.extend(more.calls);
-            passed.ending = more.ending;
-        }
+        let (script, result) = self
+            .supervisor
+            .start_script(supervisor::ScriptPassInvocation {
+                entry_module: prepared.entry_module.clone(),
+                export_name: prepared.export_name.clone(),
+                modules: prepared.modules.clone(),
+                inputs,
+                references,
+                worker_path: prepared.worker_path.clone(),
+                limits: prepared.limits,
+                max_calls: prepared.max_calls,
+                settled: clock,
+                now,
+                context,
+            })?;
+        let mut live = LiveScript {
+            script,
+            export_name: prepared.export_name.clone(),
+        };
+        let initial = script_passed(result, &prepared.export_name)?;
+        let mut remaining = settled.into_iter();
+        let mut passed = live.deliver(initial, &mut remaining, now)?;
         // A script that ended with settlements left is given none of them,
         // as the worker would have been: one for a call it never made means
         // the replay went another way.
@@ -366,21 +348,14 @@ impl JavaScriptAdapter {
             ScriptEnding::Returned { .. }
                 | ScriptEnding::ReturnedInParts { .. }
                 | ScriptEnding::Threw { .. }
-        ) && let Some(position) = frames
-            .flatten()
+        ) && let Some(position) = remaining
             .map(|settlement| settlement.position)
             .find(|position| !passed.calls.iter().any(|call| call.position == *position))
         {
             passed.ending = ScriptEnding::Diverged { position };
         }
-        let passed = whole(&mut script, passed)?;
-        Ok((
-            LiveScript {
-                script,
-                export_name: prepared.export_name.clone(),
-            },
-            passed,
-        ))
+        let passed = whole(&mut live.script, passed)?;
+        Ok((live, passed))
     }
 
     /// Run `request` from `package`, the validated package its run admitted.

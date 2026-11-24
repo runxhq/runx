@@ -326,6 +326,8 @@ pub enum RuntimeError {
     JavaScriptWorker {
         message: String,
     },
+    /// A worker was interrupted by its driver. The workflow owns its stop or cancel outcome.
+    JavaScriptWorkerStopped,
     CredentialDelivery(CredentialDeliveryError),
     EffectState {
         context: String,
@@ -583,6 +585,7 @@ impl RuntimeError {
                 names.join(", ")
             )),
             Self::JavaScriptWorker { message } => Failure::new("the worker", message.clone()),
+            Self::JavaScriptWorkerStopped => Failure::new("the worker", "its driver stopped it"),
             Self::CredentialDelivery(error) => {
                 Failure::new("the credential's delivery", error.to_string())
             }
@@ -717,6 +720,7 @@ impl RuntimeError {
             | Self::ProviderReadbackPending { .. }
             | Self::ReceiptInvalid { .. }
             | Self::ContinuationRejected { .. }
+            | Self::JavaScriptWorkerStopped
             | Self::Stopped { .. } => true,
             Self::Io { .. }
             | Self::ParseWorkflow(_)

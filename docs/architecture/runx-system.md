@@ -250,8 +250,8 @@ Runtime-owned ceilings are 4 MiB source, 4 MiB input, 4 MiB output, 64 MiB
 JavaScript heap, 4 MiB JavaScript stack, 30 seconds of CPU time, and 4,096 queued
 jobs. A worker's CPU time defaults to two seconds. Module tools and script
 steps may declare `cpu_seconds` from 1 through 30. For a script, the budget
-applies per exchange with the worker, including replay and delivery of call
-results. Waiting on a call does not spend this budget. Other package limits
+applies to the initial exchange and each call result's continuation, both live
+and on replay. Waiting on a call does not spend this budget. Other package limits
 may narrow but never widen the runtime ceiling. A worker that spends no CPU
 time and answers nothing for 60 seconds is discarded as unresponsive.
 The worker starts with a cleared environment, a non-workspace current

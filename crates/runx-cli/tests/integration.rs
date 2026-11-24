@@ -35,6 +35,7 @@ mod registry;
 mod registry_fixture;
 mod revisions;
 mod router;
+mod script_reliability;
 mod skill;
 mod skill_lab_authoring;
 mod store;

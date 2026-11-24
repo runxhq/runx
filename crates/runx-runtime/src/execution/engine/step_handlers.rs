@@ -991,6 +991,21 @@ fn adopt_nested_workflow_result(
     }
 }
 
+fn worker_stop_at(error: RuntimeError, run_id: &str, step_id: &str) -> RuntimeError {
+    match error {
+        RuntimeError::JavaScriptWorkerStopped if crate::interrupt::caller_cancelled() => {
+            RuntimeError::Cancelled {
+                step_id: step_id.to_owned(),
+            }
+        }
+        RuntimeError::JavaScriptWorkerStopped => RuntimeError::Stopped {
+            run_id: run_id.to_owned(),
+            step_id: format!("step {step_id}"),
+        },
+        error => error,
+    }
+}
+
 fn invoke_regular_skill_step<A>(
     runtime: &Runtime<A>,
     step: &WorkflowStep,
@@ -1007,12 +1022,15 @@ where
     let mut output = if matches!(invocation.executable, Executable::Worker(_)) {
         // A worker runs the modules its run admitted.
         let package = runtime.options.package(&invocation.skill_directory)?;
-        runtime.javascript.invoke_with_artifacts(
-            invocation,
-            &package,
-            &runtime.local_artifacts,
-            &runtime.options.input_paths,
-        )?
+        runtime
+            .javascript
+            .invoke_with_artifacts(
+                invocation,
+                &package,
+                &runtime.local_artifacts,
+                &runtime.options.input_paths,
+            )
+            .map_err(|error| worker_stop_at(error, runtime.options.run.run_id(), &step.id))?
     } else {
         if matches!(invocation.executable, Executable::Process(_)) {
             runtime

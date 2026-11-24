@@ -125,17 +125,15 @@ impl JavaScriptWorkerSupervisor {
             now: pass.now,
             context: pass.context,
         }));
-        let session = self.pool.acquire(pass.worker_path.as_deref())?.detach()?;
         let mut script = LiveScript {
-            pool: &self.pool,
-            session: Some(session),
+            lease: self.pool.acquire(pass.worker_path.as_deref())?,
             invocation_id,
             cpu_budget,
             clock: self.clock.as_ref(),
             ended: false,
             discard: false,
         };
-        let result = script.exchange(&request)?;
+        let result = script.exchange(request)?;
         Ok((script, result))
     }
 
@@ -166,7 +164,7 @@ impl JavaScriptWorkerSupervisor {
         }));
         self.exchange(
             &invocation_id,
-            &request,
+            request,
             cpu_budget,
             worker_path.as_deref(),
             after_acquire,
@@ -179,7 +177,7 @@ impl JavaScriptWorkerSupervisor {
     fn exchange(
         &self,
         invocation_id: &str,
-        request: &WorkerRequest,
+        request: WorkerRequest,
         cpu_budget: Duration,
         worker_path: Option<&str>,
         after_acquire: impl FnOnce(),
@@ -233,13 +231,11 @@ impl JavaScriptWorkerSupervisor {
     }
 }
 
-/// A script a pass left waiting, live on the worker that ran it, which it
-/// owns apart from the pool, so its calls' own JavaScript never waits on it.
-/// A script let go before it ends takes its worker with it, so no later lease
-/// finds it; one that ended gives its worker back.
+/// A script holds a worker lease. It parks while waiting only if the pool
+/// has room for nested work. A parked script dropped before its output is
+/// drained discards the worker and can be rebuilt from its record.
 pub(super) struct LiveScript<'a> {
-    pool: &'a WorkerPool,
-    session: Option<session::WorkerSession>,
+    lease: pool::WorkerLease<'a>,
     invocation_id: String,
     /// The CPU time each exchange with the script may spend.
     cpu_budget: Duration,
@@ -250,6 +246,10 @@ pub(super) struct LiveScript<'a> {
 }
 
 impl LiveScript<'_> {
+    pub(super) fn park(&mut self) -> Result<bool, RuntimeError> {
+        self.lease.park()
+    }
+
     /// Deliver further settlements, in the order they settled.
     pub(super) fn settle(
         &mut self,
@@ -265,7 +265,7 @@ impl LiveScript<'_> {
             settled,
             now,
         }));
-        self.exchange(&request)
+        self.exchange(request)
     }
 
     /// The part of the output the script returned from `offset` bytes into
@@ -277,7 +277,7 @@ impl LiveScript<'_> {
             invocation_id: self.invocation_id.clone(),
             offset,
         }));
-        match self.exchange(&request)? {
+        match self.exchange(request)? {
             WorkerInvocationResult::OutputPart(json) => Ok(json),
             WorkerInvocationResult::Failure { message, .. } => Err(worker_error(message)),
             _ => Err(worker_error(
@@ -291,15 +291,14 @@ impl LiveScript<'_> {
         self.discard = false;
     }
 
-    fn exchange(
-        &mut self,
-        request: &WorkerRequest,
-    ) -> Result<WorkerInvocationResult, RuntimeError> {
-        let result = self
-            .session
-            .as_mut()
-            .ok_or_else(|| worker_error("the live script no longer owns its worker"))?
-            .invoke(&self.invocation_id, request, self.cpu_budget, self.clock);
+    fn exchange(&mut self, request: WorkerRequest) -> Result<WorkerInvocationResult, RuntimeError> {
+        self.lease.resume()?;
+        let result = self.lease.session_mut()?.invoke(
+            &self.invocation_id,
+            request,
+            self.cpu_budget,
+            self.clock,
+        );
         match result {
             Ok(result) => {
                 self.ended = !matches!(
@@ -336,13 +335,8 @@ impl LiveScript<'_> {
 
 impl Drop for LiveScript<'_> {
     fn drop(&mut self) {
-        let Some(mut session) = self.session.take() else {
-            return;
-        };
-        if self.ended && !self.discard {
-            self.pool.adopt(session);
-        } else {
-            session.terminate();
+        if !self.ended || self.discard {
+            self.lease.poison();
         }
     }
 }
@@ -360,6 +354,10 @@ fn worker_error(message: impl Into<String>) -> RuntimeError {
     RuntimeError::JavaScriptWorker {
         message: message.into(),
     }
+}
+
+fn stopping() -> bool {
+    crate::interrupt::stop_requested() || crate::interrupt::caller_cancelled()
 }
 
 #[cfg(test)]

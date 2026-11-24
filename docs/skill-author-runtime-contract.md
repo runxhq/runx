@@ -67,9 +67,10 @@ unresponsive.
 
 A script step can declare the same option with
 `script: { module: batch.mjs, export: prepare, cpu_seconds: 10 }`.
-The limit applies each time the worker executes JavaScript, including on
-replay and when Runx delivers results from a call. Waiting for a model,
-connector, or approval does not consume the worker's CPU budget.
+The limit applies when the script starts and separately when Runx delivers
+each call result, both live and on replay. Waiting for a model, connector,
+or approval does not consume the worker's CPU budget. A waiting script can
+release its worker under pool pressure and continue from its recorded calls.
 
 ## Volume and artifact pages
 

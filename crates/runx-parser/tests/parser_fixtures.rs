@@ -331,7 +331,14 @@ fn assert_method_manifest_rejection(
                     rejection.message
                 )
             })?;
-            assert_eq!(error.to_string(), rejection.message);
+            let actual = error.to_string();
+            // The rejected field is the contract. The diagnostic's list of
+            // available fields grows when new fields are admitted.
+            if let Some((expected, _)) = rejection.message.split_once("; allowed fields: ") {
+                assert!(actual.starts_with(&format!("{expected}; ")), "{actual}");
+            } else {
+                assert_eq!(actual, rejection.message);
+            }
             Ok(())
         }
     }

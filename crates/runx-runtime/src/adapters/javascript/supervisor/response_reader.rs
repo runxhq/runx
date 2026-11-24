@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 pub(super) type WorkerFrameResult = Result<WorkerResponse, String>;
 
-pub(super) fn read_responses(stdout: impl Read, responses: mpsc::Sender<WorkerFrameResult>) {
+pub(super) fn read_responses(stdout: impl Read, responses: mpsc::SyncSender<WorkerFrameResult>) {
     let mut reader = BufReader::new(stdout);
     let mut payload = Vec::new();
     loop {
@@ -26,7 +26,9 @@ pub(super) fn read_responses(stdout: impl Read, responses: mpsc::Sender<WorkerFr
             payload = Vec::new();
         }
         let terminal = result.is_err();
-        if responses.send(result).is_err() || terminal {
+        // The protocol has one outstanding request. An unsolicited response
+        // cannot be allowed to grow an idle worker's host-side queue.
+        if responses.try_send(result).is_err() || terminal {
             return;
         }
     }
@@ -105,7 +107,7 @@ mod tests {
             }),
             MAX_FRAME_BYTES,
         )?;
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(1);
 
         read_responses(Cursor::new(frame), sender);
 

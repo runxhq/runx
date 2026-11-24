@@ -3,7 +3,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use runx_contracts::javascript_worker::{
     MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerFate, WorkerRequest, WorkerResponse, write_frame,
@@ -13,8 +13,8 @@ use crate::RuntimeError;
 
 use super::process::{BoundedStderr, capture_stderr, resolve_worker_path, spawn_child, stop_child};
 use super::response_reader::{WorkerFrameResult, read_responses};
-use super::watch::{Clock, CpuClock, UNRESPONSIVE_AFTER, Verdict, Watch};
-use super::{WorkerInvocationResult, lock, worker_error};
+use super::watch::{Clock, CpuClock, SAMPLE_EVERY, UNRESPONSIVE_AFTER, Verdict, Watch};
+use super::{WorkerInvocationResult, lock, stopping, worker_error};
 
 // This bounds process startup and the protocol handshake, not JavaScript
 // execution. A freshly downloaded macOS binary may remain in dyld while the OS
@@ -24,9 +24,8 @@ const WORKER_START_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESIDENT_WORKERS: usize = 64;
 static RESIDENT_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
-/// A process slot is held from spawn through reap, including idle workers
-/// and scripts detached from a pool. Refuse at the hard ceiling so a parent
-/// script cannot deadlock while asking a nested call for another worker.
+/// The process-wide slot is held from spawn through reap. The local pool
+/// also accounts for this worker while it holds a parked script.
 struct ResidentWorker;
 
 impl ResidentWorker {
@@ -53,9 +52,10 @@ pub(super) struct WorkerSession {
     child: Option<Child>,
     cpu: CpuClock,
     _active_process: crate::interrupt::ActiveProcessGroup,
-    stdin: Option<ChildStdin>,
+    requests: Option<mpsc::SyncSender<WorkerRequest>>,
     responses: mpsc::Receiver<WorkerFrameResult>,
     stderr: Arc<Mutex<BoundedStderr>>,
+    request_writer: Option<JoinHandle<()>>,
     response_reader: Option<JoinHandle<()>>,
     stderr_reader: Option<JoinHandle<()>>,
     pub(super) execution_boundary: runx_contracts::ExecutionBoundaryKind,
@@ -164,7 +164,8 @@ impl WorkerSession {
             starting.child_mut()?.stderr.take().ok_or_else(|| {
                 worker_error("deterministic JavaScript worker stderr was not piped")
             })?;
-        let (response_tx, response_rx) = mpsc::channel();
+        let (request_tx, request_rx) = mpsc::sync_channel(1);
+        let (response_tx, response_rx) = mpsc::sync_channel(1);
         let stderr = Arc::new(Mutex::new(BoundedStderr::default()));
         let child = starting.take()?;
         let mut session = Self {
@@ -172,20 +173,23 @@ impl WorkerSession {
             cpu: CpuClock::of(child.id()),
             child: Some(child),
             _active_process: active_process,
-            stdin: Some(stdin),
+            requests: Some(request_tx),
             responses: response_rx,
             stderr: stderr.clone(),
+            request_writer: None,
             response_reader: None,
             stderr_reader: None,
             execution_boundary: plan.execution_boundary,
             terminated: false,
             source_digest: String::new(),
         };
-        // The hello frame fits in the stdin pipe before the child reads it.
-        // Start its part of the handshake while the host starts its readers.
-        session.write_request(&WorkerRequest::Hello {
-            protocol_version: PROTOCOL_VERSION,
-        })?;
+        let write_errors = response_tx.clone();
+        session.request_writer = Some(
+            thread::Builder::new()
+                .name("runx-js-worker-writer".to_owned())
+                .spawn(move || write_requests(stdin, request_rx, &write_errors))
+                .map_err(|source| RuntimeError::io("starting JavaScript worker writer", source))?,
+        );
         session.response_reader = Some(
             thread::Builder::new()
                 .name("runx-js-worker-reader".to_owned())
@@ -201,13 +205,23 @@ impl WorkerSession {
                     RuntimeError::io("starting JavaScript worker stderr capture", source)
                 })?,
         );
-        let ready = session
-            .receive_response(WORKER_START_TIMEOUT)
-            .map_err(|error| {
-                session.failure_with_stderr(format!(
-                    "deterministic JavaScript worker did not complete its handshake: {error}"
-                ))
-            })?;
+        let deadline = Instant::now() + WORKER_START_TIMEOUT;
+        session.send_request(WorkerRequest::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        })?;
+        let ready = loop {
+            session.check_stop()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match session.receive_response(remaining.min(SAMPLE_EVERY)) {
+                Ok(ready) => break ready,
+                Err(mpsc::RecvTimeoutError::Timeout) if !remaining.is_zero() => continue,
+                Err(error) => {
+                    return Err(session.failure_with_stderr(format!(
+                        "deterministic JavaScript worker did not complete its handshake: {error}"
+                    )));
+                }
+            }
+        };
         let ready = ready.map_err(|message| session.failure_with_stderr(message))?;
         match ready {
             WorkerResponse::Ready {
@@ -231,7 +245,7 @@ impl WorkerSession {
     pub(super) fn invoke(
         &mut self,
         invocation_id: &str,
-        request: &WorkerRequest,
+        request: WorkerRequest,
         cpu_budget: Duration,
         clock: &dyn Clock,
     ) -> Result<WorkerInvocationResult, RuntimeError> {
@@ -244,7 +258,8 @@ impl WorkerSession {
             self.failure_with_stderr("could not read the JavaScript worker's initial CPU time")
         })?;
         let mut watch = Watch::start(cpu_budget, started, clock.now());
-        self.write_request(request)?;
+        self.check_stop()?;
+        self.send_request(request)?;
         let response = loop {
             let response = match self.receive_response(clock.sample_interval()) {
                 Ok(Ok(response)) => Some(response),
@@ -256,6 +271,7 @@ impl WorkerSession {
                     ));
                 }
             };
+            self.check_stop()?;
             let message = match watch.observe(self.cpu.spent(), clock.now(), response.is_some()) {
                 Verdict::Unmeasured => {
                     return Err(self.failure_with_stderr(
@@ -332,13 +348,20 @@ impl WorkerSession {
         self.responses.recv_timeout(timeout)
     }
 
-    fn write_request(&mut self, request: &WorkerRequest) -> Result<(), RuntimeError> {
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| worker_error("deterministic JavaScript worker stdin is closed"))?;
-        write_frame(stdin, request, MAX_FRAME_BYTES)
-            .map_err(|error| worker_error(error.to_string()))
+    fn check_stop(&mut self) -> Result<(), RuntimeError> {
+        if stopping() {
+            self.terminate();
+            return Err(RuntimeError::JavaScriptWorkerStopped);
+        }
+        Ok(())
+    }
+
+    fn send_request(&self, request: WorkerRequest) -> Result<(), RuntimeError> {
+        self.requests
+            .as_ref()
+            .ok_or_else(|| worker_error("deterministic JavaScript worker stdin is closed"))?
+            .try_send(request)
+            .map_err(|error| worker_error(format!("queuing a JavaScript worker request: {error}")))
     }
 
     fn stderr_text(&self) -> String {
@@ -377,7 +400,7 @@ impl WorkerSession {
             return;
         }
         self.terminated = true;
-        self.stdin.take();
+        self.requests.take();
         if let Some(child) = self.child.as_mut() {
             stop_child(child);
         }
@@ -387,11 +410,29 @@ impl WorkerSession {
 impl Drop for WorkerSession {
     fn drop(&mut self) {
         self.terminate();
+        if let Some(writer) = self.request_writer.take() {
+            let _ = writer.join();
+        }
         if let Some(reader) = self.response_reader.take() {
             let _ = reader.join();
         }
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
+        }
+    }
+}
+
+/// The supervisor keeps polling for stop and liveness even if the child
+/// never reads its stdin. Terminating the child releases a blocked write.
+fn write_requests(
+    mut stdin: ChildStdin,
+    requests: mpsc::Receiver<WorkerRequest>,
+    responses: &mpsc::SyncSender<WorkerFrameResult>,
+) {
+    for request in requests {
+        if let Err(error) = write_frame(&mut stdin, &request, MAX_FRAME_BYTES) {
+            let _ = responses.try_send(Err(format!("writing to the JavaScript worker: {error}")));
+            break;
         }
     }
 }

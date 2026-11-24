@@ -4,7 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::RuntimeError;
 
 use super::session::{WorkerLaunchPlan, WorkerSession};
-use super::{WorkerFate, lock, worker_error};
+use super::watch::SAMPLE_EVERY;
+use super::{WorkerFate, lock, stopping, worker_error};
 
 pub(super) struct WorkerPool {
     state: Mutex<PoolState>,
@@ -21,6 +22,7 @@ struct PoolState {
     total: usize,
     starting: usize,
     in_flight: usize,
+    parked: usize,
 }
 
 impl WorkerPool {
@@ -41,6 +43,9 @@ impl WorkerPool {
     ) -> Result<WorkerLease<'_>, RuntimeError> {
         let launch_plan = self.launch_plan(worker_path_override)?;
         loop {
+            if stopping() {
+                return Err(RuntimeError::JavaScriptWorkerStopped);
+            }
             let mut state = lock(&self.state, "locking JavaScript worker pool")?;
             if let Some(session) = state.idle.pop() {
                 self.record_in_flight(&mut state);
@@ -66,10 +71,13 @@ impl WorkerPool {
                     }
                 }
             }
-            state = self.available.wait(state).map_err(|_| {
-                worker_error("waiting for JavaScript worker capacity: mutex poisoned")
-            })?;
-            drop(state);
+            drop(
+                self.available
+                    .wait_timeout(state, SAMPLE_EVERY)
+                    .map_err(|_| {
+                        worker_error("waiting for JavaScript worker capacity: mutex poisoned")
+                    })?,
+            );
         }
     }
 
@@ -97,13 +105,17 @@ impl WorkerPool {
             .fetch_max(state.in_flight, Ordering::Relaxed);
     }
 
-    fn release(&self, mut session: WorkerSession, fate: WorkerFate) {
+    fn release(&self, mut session: WorkerSession, fate: WorkerFate, parked: bool) {
         let reuse = fate == WorkerFate::Reuse && !session.over_working_set();
         if !reuse {
             session.terminate();
         }
         if let Ok(mut state) = self.state.lock() {
-            state.in_flight = state.in_flight.saturating_sub(1);
+            if parked {
+                state.parked -= 1;
+            } else {
+                state.in_flight -= 1;
+            }
             if reuse {
                 state.idle.push(session);
             } else {
@@ -111,21 +123,6 @@ impl WorkerPool {
             }
             self.available.notify_one();
         }
-    }
-
-    /// Take back a worker a live script owned, once the script has ended:
-    /// idle again while the pool has room, ended otherwise.
-    pub(super) fn adopt(&self, mut session: WorkerSession) {
-        if !session.over_working_set()
-            && let Ok(mut state) = self.state.lock()
-            && state.total.saturating_add(state.starting) < self.maximum
-        {
-            state.total = state.total.saturating_add(1);
-            state.idle.push(session);
-            self.available.notify_one();
-            return;
-        }
-        session.terminate();
     }
 
     pub(super) fn spawn_count(&self) -> u64 {
@@ -141,6 +138,7 @@ pub(super) struct WorkerLease<'a> {
     pool: &'a WorkerPool,
     session: Option<WorkerSession>,
     fate: WorkerFate,
+    parked: bool,
 }
 
 impl<'a> WorkerLease<'a> {
@@ -149,6 +147,7 @@ impl<'a> WorkerLease<'a> {
             pool,
             session: Some(session),
             fate: WorkerFate::Reuse,
+            parked: false,
         }
     }
 
@@ -162,27 +161,37 @@ impl<'a> WorkerLease<'a> {
         self.fate = WorkerFate::Discard;
     }
 
-    /// Take the worker out of the pool for a live script to own: it no
-    /// longer counts against the pool's capacity, so work the script's calls
-    /// do in JavaScript can start a worker of its own while the script waits.
-    pub(super) fn detach(mut self) -> Result<WorkerSession, RuntimeError> {
-        let session = self
-            .session
-            .take()
-            .ok_or_else(|| worker_error("JavaScript worker lease no longer owns its session"))?;
-        if let Ok(mut state) = self.pool.state.lock() {
-            state.in_flight = state.in_flight.saturating_sub(1);
-            state.total = state.total.saturating_sub(1);
-            self.pool.available.notify_all();
+    /// Retain at most capacity minus one parked scripts. The remaining
+    /// worker can execute a child call even in a fully occupied pool.
+    pub(super) fn park(&mut self) -> Result<bool, RuntimeError> {
+        if self.parked {
+            return Ok(true);
         }
-        Ok(session)
+        let mut state = lock(&self.pool.state, "parking a JavaScript worker")?;
+        if state.parked + 1 >= self.pool.maximum {
+            return Ok(false);
+        }
+        state.in_flight -= 1;
+        state.parked += 1;
+        self.parked = true;
+        Ok(true)
+    }
+
+    pub(super) fn resume(&mut self) -> Result<(), RuntimeError> {
+        if self.parked {
+            let mut state = lock(&self.pool.state, "resuming a JavaScript worker")?;
+            state.parked -= 1;
+            self.pool.record_in_flight(&mut state);
+            self.parked = false;
+        }
+        Ok(())
     }
 }
 
 impl Drop for WorkerLease<'_> {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() {
-            self.pool.release(session, self.fate);
+            self.pool.release(session, self.fate, self.parked);
         }
     }
 }

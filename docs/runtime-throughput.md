@@ -116,7 +116,10 @@ runtime counts them at its shared spawn point and writes them where
 timed ones carry no counting. A launch and a native digest spawn none, so their
 gates require `spawn_count` 0 and no p99 regression above the declared budget.
 Deterministic JavaScript owns a runtime-scoped bounded worker pool with a fresh
-engine context per invocation. The pool ceiling is four processes. Each process
+engine context per invocation. The pool ceiling is four processes, including
+workers holding a waiting script. A waiting script releases its worker if retaining
+it would occupy the last slot. Its next continuation replays the durable call
+record. Each process
 has a 160 MiB working-set ceiling, so the explicit aggregate JavaScript
 working-set budget is 640 MiB; the contract exposes both values rather than
 hiding the multiplication behind an invocation-count constant.
