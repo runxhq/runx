@@ -124,8 +124,9 @@ impl McpSession {
         let envelope = &status.invocation.envelope;
         let unread =
             !envelope.current_context.is_empty() || !envelope.historical_context.is_empty();
-        let offered =
-            Offered::new(&status.tools, None, unread).map_err(|error| error.to_string())?;
+        let holds = session.holds();
+        let offered = Offered::new(&status.tools, None, unread, holds.as_deref())
+            .map_err(|error| error.to_string())?;
         let orientation = orientation(envelope.instructions.as_str())?;
         Ok(Self {
             session,

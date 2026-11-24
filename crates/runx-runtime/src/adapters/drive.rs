@@ -170,11 +170,13 @@ impl Drive {
         let policy_bytes = opening_policy(self.max_rounds).len() as u64 + 2;
         let final_result_output = envelope.output.clone();
         let final_result_schema = envelope.output_schema.clone();
+        let holds = turn.holds();
         let mut calls = TurnCalls {
             turn,
             host,
             complete_schema,
             offered: Offered::default(),
+            holds,
             inline_current: BTreeSet::new(),
             given: BTreeSet::new(),
             replaying,
@@ -326,6 +328,8 @@ struct TurnCalls<'a> {
     /// The turn's tools as its model is offered them, with the turn's
     /// controls: the engine's projection, the same for every model.
     offered: Offered,
+    /// What the turn's workspace holds, read once as the pass opens.
+    holds: Option<String>,
     /// The digests of the manuals the model has been given this pass.
     given: BTreeSet<String>,
     /// Current context already present in the model's first request.
@@ -359,7 +363,12 @@ impl TurnCalls<'_> {
         let envelope = &self.turn.invocation().envelope;
         let unread = envelope.current_context.len() > self.inline_current.len()
             || !envelope.historical_context.is_empty();
-        self.offered = Offered::new(tools, Some(&self.complete_schema), unread)?;
+        self.offered = Offered::new(
+            tools,
+            Some(&self.complete_schema),
+            unread,
+            self.holds.as_deref(),
+        )?;
         Ok(())
     }
 }

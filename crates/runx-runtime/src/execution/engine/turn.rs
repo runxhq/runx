@@ -70,6 +70,12 @@ pub trait Turn {
     /// for MCP.
     fn tools(&self) -> Result<Vec<TurnTool>, RuntimeError>;
 
+    /// What the turn's workspace holds, as `skill.search`'s words tell its
+    /// model, read when its tools are offered: none where it holds nothing.
+    fn holds(&self) -> Option<String> {
+        None
+    }
+
     /// The tools available with only the specified calls' loads visible.
     fn tools_for(
         &self,
@@ -3957,6 +3963,13 @@ where
 
     fn tools(&self) -> Result<Vec<TurnTool>, RuntimeError> {
         self.tools_for(None)
+    }
+
+    fn holds(&self) -> Option<String> {
+        crate::tools::native::holds(
+            &self.ledger.scope.runtime.options.env,
+            self.ledger.scope.workflow_dir,
+        )
     }
 
     fn tools_for(

@@ -125,6 +125,12 @@ impl TurnSession {
             .collect()
     }
 
+    /// What the session's workspace holds, as `skill.search`'s words tell
+    /// its host: none where it holds nothing.
+    pub fn holds(&self) -> Option<String> {
+        crate::tools::native::holds(self.run.workspace.env(), self.run.workspace.cwd())
+    }
+
     /// The turn at `turn` as its agent reads it: its act, its tools and its
     /// calls.
     pub fn status(&self, turn: &str) -> Result<TurnStatus, SkillRunError> {

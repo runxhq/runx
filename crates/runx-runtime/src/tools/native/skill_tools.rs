@@ -27,7 +27,7 @@ use crate::{
     CapabilityField, CapabilityInput, CapabilityOutput,
 };
 
-const SEARCH: &str = "skill.search";
+pub(crate) const SEARCH: &str = "skill.search";
 const INSPECT: &str = "skill.inspect";
 
 /// The most hits a search returns.
@@ -266,6 +266,50 @@ fn held_skills(
     Ok(hits)
 }
 
+/// The most a turn is told of what its workspace holds, beside the search's
+/// own words: about 150 tokens.
+const HOLDS_CHARS: usize = 600;
+
+/// What the workspace holds, as `skill.search`'s words tell a model whose
+/// host shows it no other words of runx's: each skill a person is offered,
+/// by name and summary, so a model that looks for what it needs by the
+/// words of its tools finds the skill that does it. None when it holds none.
+/// At most [`HOLDS_CHARS`]; the skills past it are counted, and search finds
+/// them.
+pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String> {
+    let (held, _) = crate::skill_package::workspace_skills(env, cwd, &"workspace".into()).ok()?;
+    let named = held
+        .iter()
+        .filter(|weighed| weighed.offered && weighed.listed)
+        .map(|weighed| match weighed.skill.description.as_deref() {
+            Some(summary) => format!(
+                "{} ({})",
+                weighed.skill.name.as_str(),
+                summary.trim().trim_end_matches('.')
+            ),
+            None => weighed.skill.name.as_str().to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let mut said = String::new();
+    let mut told = 0;
+    for skill in &named {
+        if said.len() + skill.len() + 2 > HOLDS_CHARS {
+            break;
+        }
+        if !said.is_empty() {
+            said.push_str("; ");
+        }
+        said.push_str(skill);
+        told += 1;
+    }
+    match (told, named.len() - told) {
+        (0, 0) => None,
+        (_, 0) => Some(format!("This workspace holds {said}.")),
+        (0, more) => Some(format!("This workspace holds {more} skills.")),
+        (_, more) => Some(format!("This workspace holds {said}; and {more} more.")),
+    }
+}
+
 /// A registry's hit, by the package a load takes.
 fn registry_hit(result: crate::registry::RegistrySearchResult) -> SkillHit {
     SkillHit {
@@ -359,7 +403,7 @@ static SEARCH_CAPABILITY: TypedNativeCapability<SearchInput, SkillSearchPacket> 
         CapabilityDefinition {
             id: SEARCH,
             source: "runx-runtime/skills",
-            summary: "Search the project, runx's own skills and the registry for skills: each hit's ref, publisher, trust tier, summary, and methods with their purposes and inputs, whether a run waits on the person or spends, whether it ships a loop, and whether the project, runx or the registry holds it. What the workspace holds is found when the registry can't be reached.",
+            summary: "Find a skill for what the person asks runx to do or find out: the workspace's own, runx's and the registry's. Search before saying runx can't do something: skills send, read, check and run what no tool here names. Each hit lists its methods, what they take, and whether they wait on the person.",
             effect: CapabilityEffect::Read,
             approval: CapabilityApproval::None,
             artifacts: CapabilityArtifacts::Wrapped {

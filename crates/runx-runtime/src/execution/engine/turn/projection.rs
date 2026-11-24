@@ -35,7 +35,7 @@ pub use tools::{AgentToolDefinition, AgentToolNameMap, wire_tool_name, written_s
 /// The one call a turn runs a found skill's method by.
 pub(crate) const SKILL_CALL_TOOL: &str = "skill_call";
 
-const SKILL_CALL_SAYS: &str = "Call a method of a skill skill_search found: {skill, method, inputs}. inputs holds the method's inputs, each by its name, as the hit or skill_inspect lists them. It runs as a child of this turn and returns the method's result. A skill of one method needs no method. A skill below this turn's trust rule waits on the person's trust first.";
+const SKILL_CALL_SAYS: &str = "Run a method of a skill skill_search found: skill, method (none for a skill of one method), and inputs by name, as the hit or skill_inspect lists them. Its result comes back in this call. A call that waits on the person, for trust or approval, says so: tell them, and don't call it again.";
 
 const TURN_READ_SAYS: &str = "Read a context entry or an earlier call's whole result by its locator: current:<n> or historical:<n> for context, call:<n> for a call. A page is at most 32,000 characters from offset; next_offset reads on.";
 
@@ -62,7 +62,10 @@ impl Offered {
     /// opens, with the turn's own controls. `complete` is the output its
     /// answer takes, and `unread` says the turn holds context its model
     /// hasn't been shown whole. A session's turn, which its host never
-    /// answers, has no `complete`, and so no control to end it.
+    /// answers, has no `complete`, and so no control to end it. `holds` is
+    /// what the turn's workspace holds, which the search's words end with:
+    /// a host may show its model no other words of runx's, and a model may
+    /// look for what it needs by the words of its tools.
     ///
     /// # Errors
     ///
@@ -71,6 +74,7 @@ impl Offered {
         admitted: &[TurnTool],
         complete: Option<&JsonValue>,
         unread: bool,
+        holds: Option<&str>,
     ) -> Result<Self, RuntimeError> {
         let load = admitted
             .iter()
@@ -101,9 +105,15 @@ impl Offered {
                 .iter()
                 .filter(|tool| !matches!(tool.target, CallTarget::Load))
                 .map(|tool| {
+                    let searches = matches!(&tool.target, CallTarget::Tool { tool }
+                        if tool.as_str() == crate::tools::native::SKILL_SEARCH);
+                    let says = match holds {
+                        Some(holds) if searches => format!("{} {holds}", tool.description),
+                        _ => tool.description.as_str().to_owned(),
+                    };
                     definition(
                         tool.name.as_str(),
-                        tool.description.as_str(),
+                        &says,
                         JsonValue::Object(written_schema(&tool.input_schema)),
                     )
                 })
@@ -768,12 +778,12 @@ mod tests {
             "input_schema": {"type": "object"},
         }))?;
         let complete: JsonValue = serde_json::from_value(serde_json::json!({"type": "object"}))?;
-        let answered = Offered::new(std::slice::from_ref(&read), Some(&complete), false)?;
+        let answered = Offered::new(std::slice::from_ref(&read), Some(&complete), false, None)?;
         assert_eq!(
             names(&answered),
             ["fs_read", "turn_read", "turn_complete", "turn_forward"]
         );
-        let session = Offered::new(&[read], None, false)?;
+        let session = Offered::new(&[read], None, false, None)?;
         assert_eq!(names(&session), ["fs_read", "turn_read"]);
         Ok(())
     }

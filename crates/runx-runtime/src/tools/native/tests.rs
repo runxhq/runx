@@ -478,3 +478,53 @@ fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
     }
     Ok(())
 }
+
+/// What the workspace holds, as the search's words end with: each skill a
+/// person is offered, by name and summary, and past about 150 tokens, how
+/// many more search finds.
+#[test]
+fn the_searchs_words_name_what_the_workspace_holds_within_their_bound()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("ws");
+    std::fs::create_dir_all(workspace.join(".git"))?;
+    let skill = |name: &str, summary: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let dir = workspace.join("skills").join(name);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {summary}\n---\n# {name}\n"),
+        )?;
+        std::fs::write(
+            dir.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs: {value: x}\n",
+        )?;
+        Ok(())
+    };
+    let env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            root.path().join("home").display().to_string(),
+        ),
+        ("RUNX_CWD".to_owned(), workspace.display().to_string()),
+    ]);
+    assert_eq!(super::holds(&env, &workspace), None, "it holds nothing yet");
+    skill("notify", "Emails one person a short note.")?;
+    skill("tally", "Gives the digest of one text.")?;
+    assert_eq!(
+        super::holds(&env, &workspace).as_deref(),
+        Some(
+            "This workspace holds notify (Emails one person a short note); tally (Gives the digest of one text)."
+        )
+    );
+    for n in 0..30 {
+        skill(
+            &format!("ledger-{n:02}"),
+            "Reconciles one day's ledger against the bank's statement.",
+        )?;
+    }
+    let held = super::holds(&env, &workspace).ok_or("it holds skills")?;
+    assert!(held.len() <= 640, "{} characters: {held}", held.len());
+    assert!(held.ends_with(" more."), "{held}");
+    Ok(())
+}

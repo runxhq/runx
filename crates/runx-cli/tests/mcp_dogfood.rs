@@ -1139,6 +1139,24 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     ] {
         assert!(!names.contains(&name), "{name} not in {names:?}");
     }
+    // Each tool's words are at most 300 characters (surface.md, M9), and the
+    // search's end with what the workspace holds: a host may show its model
+    // no other words of runx's, and look for what it needs by its tools'.
+    let held = " This workspace holds count (Counts a value into its digest).";
+    for tool in served["tools"]["result"]["tools"]
+        .as_array()
+        .ok_or("a tool list")?
+    {
+        let words = tool["description"].as_str().ok_or("a tool's words")?;
+        let own = if tool["name"] == "skill_search" {
+            words
+                .strip_suffix(held)
+                .ok_or_else(|| format!("the search says what is held: {words}"))?
+        } else {
+            words
+        };
+        assert!(own.chars().count() <= 300, "{}: {own}", tool["name"]);
+    }
     // Every tool the orientation names is one the host lists, by the name
     // it lists: its fields are plain words.
     for named in orientation
