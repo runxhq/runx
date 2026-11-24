@@ -326,13 +326,14 @@ impl Kind {
             ),
             Self::LoopRetry => by_run("loop.retry", "", false),
             Self::LoopSkip => by_run("loop.skip", "", false),
-            // A skill's code reaches the workspace: each install, removal and
-            // run waits for the person's approval, as a save through
-            // skill-lab does.
-            Self::SkillRun => by_run("skill.run", "", true),
+            // A skill's code reaches the workspace: each install and removal
+            // waits for the person's approval, as a save through skill-lab
+            // does.
             Self::SkillInstall => by_run("skill.install", "", true),
             Self::SkillRemove => by_run("skill.remove", "", true),
-            Self::LoopRemove
+            // A run calls a skill as its own child; a person starts a run.
+            Self::SkillRun
+            | Self::LoopRemove
             | Self::ProposalAccept
             | Self::ProposalDecline
             | Self::Answer
