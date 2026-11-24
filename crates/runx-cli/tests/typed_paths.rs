@@ -197,58 +197,6 @@ fn resume_writes_its_receipts_where_they_are_typed() -> TestResult {
 }
 
 #[test]
-fn mcp_serves_the_package_where_it_is_typed() -> TestResult {
-    let typed = Typed::new("runx-typed-mcp")?;
-    let mut server = crate::support::unsigned_runx_command_with_inherited_cwd()
-        .current_dir(typed.inner())
-        .env("RUNX_HOME", typed.root().join("home"))
-        .args(["mcp", "."])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    {
-        let mut stdin = server.stdin.take().ok_or("no stdin")?;
-        for message in [
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "runx-typed-paths", "version": "0.0.0"},
-            }}),
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-        ] {
-            let mut line = serde_json::to_vec(&message)?;
-            line.push(b'\n');
-            stdin.write_all(&line)?;
-        }
-    }
-    let served = server.wait_with_output()?;
-    let stdout = String::from_utf8_lossy(&served.stdout);
-    let tools = stdout
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|message| message["id"] == 2)
-        .ok_or_else(|| {
-            format!(
-                "no tools/list answer\nstdout={stdout}\nstderr={}",
-                String::from_utf8_lossy(&served.stderr)
-            )
-        })?;
-    let names = tools["result"]["tools"]
-        .as_array()
-        .ok_or("tools is a list")?
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .collect::<Vec<_>>();
-    assert!(
-        names.contains(&"inner") && !names.contains(&"workspace"),
-        "{tools}"
-    );
-    Ok(())
-}
-
-#[test]
 fn doctor_checks_the_package_where_it_is_typed() -> TestResult {
     let typed = Typed::new("runx-typed-doctor")?;
     let report = succeeded(&typed.runx(&["doctor", ".", "--json"])?)?;

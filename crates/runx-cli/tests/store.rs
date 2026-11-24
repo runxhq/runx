@@ -2018,18 +2018,19 @@ fn a_home_that_fell_back_keeps_no_saved_authority() -> TestResult {
     Ok(())
 }
 
-/// `runx mcp <ref> --authority <name>`'s answer to one call of `tool`, read
-/// line by line as the server writes it.
-fn served_call(
+/// What a session of `runx mcp` answers a host's `skill_call` of `skill`'s
+/// `method` with `inputs`: whether it was an error, and the call as its
+/// host reads it. The session starts under `authority` when one is named.
+fn session_call(
     project: &Project,
-    reference: &str,
+    skill: &str,
+    method: &str,
     authority: Option<&str>,
-    tool: &str,
-    arguments: &Value,
-) -> TestResult<Value> {
+    inputs: &Value,
+) -> TestResult<(bool, Value)> {
     use std::io::{BufRead, BufReader, Write};
     let mut command = project.runx()?;
-    command.args(["mcp", reference]);
+    command.arg("mcp");
     if let Some(name) = authority {
         command.args(["--authority", name]);
     }
@@ -2067,73 +2068,81 @@ fn served_call(
     )?;
     stdin.write_all(
         frame(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments}}))
+            "params": {"name": "skill_call", "arguments": {"skill": skill, "method": method, "inputs": inputs}}}))
         .as_bytes(),
     )?;
     stdin.flush()?;
-    let called = answer(2)?;
+    let answered = answer(2)?;
     drop(stdin);
     child.wait()?;
-    Ok(called)
+    let text = answered["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("the call answers in text: {answered}"))?;
+    let called = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+    Ok((answered["result"]["isError"] == true, called))
 }
 
-/// With authority given at startup, `runx mcp <skill>` reads memory; with
-/// none, it refuses and says how (authority.md).
+/// With authority given at startup, a session of `runx mcp` reads memory
+/// through the skill it calls; with none, the call is refused and says how
+/// (authority.md).
 #[test]
 fn runx_mcp_reads_memory_under_the_authority_it_names() -> TestResult {
     let project = Project::new("runx-authority-mcp")?;
     project.skill("notes", NOTES)?;
+    // A term's packages bound every package of the call: a skill the session
+    // calls is a child of runx's own agent, so the session's authority names
+    // it too.
+    let mut authority = memory_authority();
+    for term in authority["delegations"][0]["terms"]
+        .as_array_mut()
+        .ok_or("the authority's terms")?
+    {
+        term["bounds"]["packages"] = json!(["project:notes", "runx/agent"]);
+    }
+    json(&project.save_authority("notes", &authority, &[])?, 0)?;
+    // The project's own skill reaches the private connector, which the
+    // session's turn does not, so the person trusts it once, ahead of it.
     json(
-        &project.save_authority("notes", &memory_authority(), &[])?,
-        0,
-    )?;
-    let arguments = json!({"key": "tea", "text": "takes tea black", "attempt": "served"});
-    let served = served_call(
-        &project,
-        "skills/notes#observe",
-        Some("notes"),
-        "notes",
-        &arguments,
-    )?;
-    assert_eq!(served["result"]["isError"], false, "{served}");
-    assert_eq!(
-        served["result"]["structuredContent"]["runx"]["status"], "sealed",
-        "{served}"
-    );
-    // The served run's record reads back from the project's store, and its
-    // write is there: a second served call finds the key at version 1.
-    let run_id = served["result"]["structuredContent"]["runx"]["run_id"]
-        .as_str()
-        .ok_or("the served call names its run")?;
-    let read = json(
         &project
             .runx()?
-            .args(["history", run_id, "--json"])
+            .args(["trust", "skills/notes#observe", "--json"])
             .output()?,
         0,
     )?;
-    assert_eq!(read["run"]["state"], "sealed", "{read}");
-    assert_eq!(read["run"]["outcome"], "completed", "{read}");
-    let again = served_call(
+    let arguments = json!({"key": "tea", "text": "takes tea black", "attempt": "served"});
+    let (failed, served) = session_call(
         &project,
-        "skills/notes#observe",
+        "skills/notes",
+        "observe",
         Some("notes"),
-        "notes",
+        &arguments,
+    )?;
+    assert!(!failed, "{served}");
+    assert_eq!(served["outcome"]["status"], "completed", "{served}");
+    // The child's write is in the project's store: a second call finds the
+    // key at version 1.
+    let (failed, again) = session_call(
+        &project,
+        "skills/notes",
+        "observe",
+        Some("notes"),
         &json!({"key": "tea", "text": "takes tea black", "attempt": "served-again"}),
     )?;
-    assert_eq!(again["result"]["isError"], false, "{again}");
+    assert!(!failed, "{again}");
     assert_eq!(
-        store_result(&again["result"]["structuredContent"]["runx"])["before_version"],
-        1,
+        again["outcome"]["output"]["provider_operation"]["result"]["before_version"], 1,
         "{again}"
     );
-    let refused = served_call(&project, "skills/notes#observe", None, "notes", &arguments)?;
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let (failed, refused) = session_call(&project, "skills/notes", "observe", None, &arguments)?;
+    assert!(
+        failed || refused["outcome"]["status"] != "completed",
+        "{refused}"
+    );
     assert!(refused.to_string().contains("--authority"), "{refused}");
     // A server can't be started under an authority it can't name.
     let unnamed = project
         .runx()?
-        .args(["mcp", "skills/notes#observe", "--authority", "nobody"])
+        .args(["mcp", "--authority", "nobody"])
         .stdin(std::process::Stdio::null())
         .output()?;
     assert!(!unnamed.status.success(), "{}", printed(&unnamed));

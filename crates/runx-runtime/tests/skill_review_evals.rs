@@ -203,7 +203,14 @@ fn a_trigger_run_measures_each_querys_rate_from_what_its_turns_loaded() -> TestR
             *count += 1;
             *count
         };
-        let load = |skill: &str| tool_call("call-load", "load", &json!({"skill": skill}));
+        // A found skill is called through skill_call, which records its load.
+        let load = |skill: &str| {
+            tool_call(
+                "call-load",
+                "skill_call",
+                &json!({"skill": skill, "method": "digest", "inputs": {"value": "proof"}}),
+            )
+        };
         match (marker, turn) {
             ("Always", _) | ("Twice", 1 | 3) | ("Once", 1) => load("acme/subject@1.0.0"),
             ("Elsewhere", _) => load("skills/other"),
@@ -456,30 +463,23 @@ fn an_eval_run_grades_each_attempt_and_decides_its_verdict() -> TestResult {
             if marker == "Uncalled" {
                 return complete(json!({"summary": "I used the subject and finished."}));
             }
+            // A found skill is called through skill_call, which records its
+            // load and then its call. A load whose call is refused, as one of
+            // a method the skill doesn't have is, executes nothing.
             if !sent.contains("call-load") {
                 return tool_call(
                     "call-load",
-                    "load",
+                    "skill_call",
                     &json!({
                         "skill": if marker == "Other" { "acme/other@1.0.0" } else { "acme/subject@1.0.0" },
-                        "method": if marker == "OtherMethod" { "alternate" } else { "digest" },
+                        "method": match marker {
+                            "OtherMethod" => "alternate",
+                            "LoadOnly" => "missing",
+                            _ => "digest",
+                        },
+                        "inputs": {"value": "proof"},
                     }),
                 );
-            }
-            if marker != "LoadOnly" && !sent.contains("call-subject") {
-                let ending = if marker == "OtherMethod" {
-                    "__alternate"
-                } else {
-                    "__digest"
-                };
-                let name = request["tools"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|tool| tool["function"]["name"].as_str())
-                    .find(|name| name.ends_with(ending))
-                    .unwrap_or("missing_subject");
-                return tool_call("call-subject", name, &json!({"value": "proof"}));
             }
             return complete(json!({"summary": format!("{marker}: done.")}));
         }

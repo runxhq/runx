@@ -771,10 +771,22 @@ fn install_and_remove(mut session: Session, root: &Path) -> TestResult {
     assert!(refused.to_string().contains("echoing"), "{refused}");
 
     // Once the person removes that loop, nothing calls it, and it goes.
-    session.call(
-        "loop_remove",
-        json!({"workspace": workspace, "loop": "echoing"}),
-    )?;
+    // The server notices the person's edit of the loop as the remove is
+    // decided, and a remove that finds the loop moved says to try again.
+    let mut unlooped = Value::Null;
+    for _ in 0..3 {
+        unlooped = session.call(
+            "loop_remove",
+            json!({"workspace": workspace, "loop": "echoing"}),
+        )?;
+        if !unlooped
+            .to_string()
+            .contains("moved while this was decided")
+        {
+            break;
+        }
+    }
+    assert_ne!(unlooped["isError"], true, "{unlooped}");
     let removed = session.call(
         "skill_remove",
         json!({"workspace": workspace, "skill": "acme/echo"}),
