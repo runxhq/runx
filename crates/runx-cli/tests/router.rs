@@ -457,11 +457,17 @@ fn mcp_rejects_unknown_shapes_without_delegating() {
         plan(&["mcp", "fixtures/skills/echo", "--legacy-js-only"]),
         RouterAction::Error("unknown mcp flag --legacy-js-only".to_owned())
     );
+    // With nothing named, it serves an attached host's session.
     assert_eq!(
-        plan(&["mcp"]),
-        RouterAction::Error(
-            "runx mcp serves skill references, or one run's turns with --run <run-id>".to_owned()
-        )
+        plan(&["mcp", "--authority", "agent"]),
+        RouterAction::RunMcp(McpPlan {
+            run: None,
+            authority: Some("agent".to_owned()),
+            refs: Vec::new(),
+            receipt_dir: None,
+            http_listen: None,
+            http_allow_non_loopback: false,
+        })
     );
     assert!(matches!(
         plan(&["mcp", "fixtures/skills/echo", "--run", "rx_1"]),

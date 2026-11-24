@@ -1,4 +1,4 @@
-version: "0.1.9"
+version: "0.1.10"
 minimum_runx: 0.12.0
 default_method: read
 catalog:
@@ -83,6 +83,23 @@ methods:
           summary:
             type: string
             description: What the turn did and found, what is still open, and what waits on the person.
+  session:
+    description: Serve an attached host's session in this workspace, through runx mcp. Its host finds, inspects and calls skills, reads the record of runs and the workspace's loops, and wakes, tells or stops a loop; its own files, memory and talk with the person stay its own. It ends when its host's process does.
+    effects: ask
+    result_from: [session]
+    steps:
+      - id: session
+        agent: session
+        calls:
+          tools: [registry.search, registry.inspect, run.list, run.read, call.read, receipt.read]
+          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.run, runx/loop.message, runx/loop.retry, runx/loop.skip, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          load: [{catalog: {trust: verified}}, {project: true}]
+          # A host runs its own code: runx gives it calls, not a script.
+          script: false
+        outputs:
+          summary:
+            type: string
+            description: How the session ended, as runx states it when its host's process ends.
   converse:
     description: Answer what the person tells runx in the workspace's conversation, from the record of its runs and loops, its files and their memory, doing what they ask as the turn's effects allow, and reply.
     answers: messages

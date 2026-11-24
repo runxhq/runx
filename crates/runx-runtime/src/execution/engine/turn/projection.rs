@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::{
-    CallTarget, JsonObject, JsonValue, LoadedPackage, ProviderOperationPacket,
+    CallTarget, JsonObject, JsonValue, LoadedPackage, ProviderOperationPacket, ResolutionRequest,
     TURN_READ_PAGE_CHARS, TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome,
     TurnLoad, TurnLocator, TurnReadPage, TurnTool,
 };
@@ -61,14 +61,15 @@ impl Offered {
     /// What a model is offered of `admitted`, the calls its turn admits as it
     /// opens, with the turn's own controls. `complete` is the output its
     /// answer takes, and `unread` says the turn holds context its model
-    /// hasn't been shown whole.
+    /// hasn't been shown whole. A session's turn, which its host never
+    /// answers, has no `complete`, and so no control to end it.
     ///
     /// # Errors
     ///
     /// Returns why two of its tools would be called by one name.
     pub(crate) fn new(
         admitted: &[TurnTool],
-        complete: &JsonValue,
+        complete: Option<&JsonValue>,
         unread: bool,
     ) -> Result<Self, RuntimeError> {
         let load = admitted
@@ -113,12 +114,10 @@ impl Offered {
                         }),
                         (works || unread)
                             .then(|| definition(TURN_READ_TOOL, TURN_READ_SAYS, read_schema())),
-                        Some(definition(
-                            TURN_COMPLETE_TOOL,
-                            TURN_COMPLETE_SAYS,
-                            complete.clone(),
-                        )),
-                        works.then(|| {
+                        complete.map(|complete| {
+                            definition(TURN_COMPLETE_TOOL, TURN_COMPLETE_SAYS, complete.clone())
+                        }),
+                        (works && complete.is_some()).then(|| {
                             definition(TURN_FORWARD_TOOL, TURN_FORWARD_SAYS, forward_schema())
                         }),
                     ]
@@ -196,6 +195,11 @@ impl Read {
             is_error: true,
             guidance: None,
         }
+    }
+
+    /// A call `name` made that came back with nothing its model can read.
+    pub(crate) fn unread(name: &str) -> Self {
+        Self::refused(format!("{name} came back with nothing to read"))
     }
 }
 
@@ -407,6 +411,57 @@ pub(crate) fn presented(
         is_error,
         guidance,
     }))
+}
+
+/// A call that waits, as its model reads it: what it waits on, that calling
+/// it again changes nothing, and what to do meanwhile (surface.md, M8). None
+/// for a call that doesn't wait.
+pub(crate) fn waited(result: &TurnCallResult) -> Option<Read> {
+    let TurnCallOutcome::Pending { waiting } = &result.outcome else {
+        return None;
+    };
+    let mut on = BTreeSet::new();
+    let mut theirs = false;
+    for request in waiting {
+        on.insert(match request {
+            ResolutionRequest::Approval { .. } => {
+                theirs = true;
+                "the person's approval"
+            }
+            ResolutionRequest::Input { .. } => {
+                theirs = true;
+                "the person's answer to its questions"
+            }
+            ResolutionRequest::Purchase { .. } => {
+                theirs = true;
+                "the person's decision to pay"
+            }
+            ResolutionRequest::Retry {
+                retry_after_seconds: 0,
+                ..
+            } => {
+                theirs = true;
+                "the person's word to send it again"
+            }
+            ResolutionRequest::Retry { .. } => "a retry runx makes itself",
+            ResolutionRequest::Wait { .. } => "a time it waits until",
+            ResolutionRequest::Turn { .. } => "a model to work a turn of its own",
+        });
+    }
+    let on = on.into_iter().collect::<Vec<_>>().join(" and ");
+    let then = if theirs {
+        "Tell the person it waits on them in runx, and go on with what doesn't need it."
+    } else {
+        "runx takes it further itself; go on with what doesn't need it."
+    };
+    Some(Read {
+        content: format!(
+            "{} waits on {on}. Calling it again changes nothing. {then}",
+            TurnLocator::Call(result.index)
+        ),
+        is_error: false,
+        guidance: None,
+    })
 }
 
 /// A `skill_call` as its model reads it. None while its call waits on a
@@ -638,4 +693,83 @@ fn skill_call_schema() -> JsonValue {
         ]),
         &["skill"],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(waiting: serde_json::Value) -> Result<TurnCallResult, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "index": 4,
+            "target": {"kind": "tool", "tool": "fs.write"},
+            "input_digest": "sha256:00",
+            "outcome": {"status": "pending", "waiting": waiting},
+        }))
+    }
+
+    /// A call that waits says what it waits on, that calling it again
+    /// changes nothing, and whose it is to move: the person's, or runx's
+    /// own (surface.md, M8). One that doesn't wait reads as it settled.
+    #[test]
+    fn a_waiting_call_says_what_it_waits_on_and_that_calling_again_changes_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let theirs = waited(&pending(serde_json::json!([
+            {"kind": "retry", "id": "write/4", "reason": "unconfirmed", "retry_after_seconds": 0},
+        ]))?)
+        .ok_or("a pending call waits")?;
+        assert_eq!(
+            theirs.content,
+            "call:4 waits on the person's word to send it again. Calling it again changes nothing. Tell the person it waits on them in runx, and go on with what doesn't need it."
+        );
+        assert!(!theirs.is_error);
+        let runxs = waited(&pending(serde_json::json!([
+            {"kind": "wait", "id": "write/4", "until": 1_800_000_000_000_i64},
+        ]))?)
+        .ok_or("a pending call waits")?;
+        assert!(
+            runxs.content.contains("a time it waits until")
+                && runxs.content.contains("runx takes it further itself"),
+            "{}",
+            runxs.content
+        );
+        let settled: TurnCallResult = serde_json::from_value(serde_json::json!({
+            "index": 1,
+            "target": {"kind": "tool", "tool": "fs.read"},
+            "input_digest": "sha256:00",
+            "outcome": {"status": "cancelled"},
+        }))?;
+        assert_eq!(waited(&settled), None);
+        Ok(())
+    }
+
+    /// A session's turn, which its host never answers, is offered nothing
+    /// that ends it.
+    #[test]
+    fn a_turn_offered_no_answer_has_no_control_to_end_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let names = |offered: &Offered| {
+            offered
+                .map()
+                .definitions()
+                .iter()
+                .map(|definition| definition.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let read: TurnTool = serde_json::from_value(serde_json::json!({
+            "name": "fs_read",
+            "description": "Read a file.",
+            "target": {"kind": "tool", "tool": "fs.read"},
+            "input_schema": {"type": "object"},
+        }))?;
+        let complete: JsonValue = serde_json::from_value(serde_json::json!({"type": "object"}))?;
+        let answered = Offered::new(std::slice::from_ref(&read), Some(&complete), false)?;
+        assert_eq!(
+            names(&answered),
+            ["fs_read", "turn_read", "turn_complete", "turn_forward"]
+        );
+        let session = Offered::new(&[read], None, false)?;
+        assert_eq!(names(&session), ["fs_read", "turn_read"]);
+        Ok(())
+    }
 }

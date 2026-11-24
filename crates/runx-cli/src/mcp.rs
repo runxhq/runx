@@ -11,9 +11,11 @@ use runx_runtime::{TurnRequest, WorkspaceEnv};
 use crate::cli_args::{flag_value, optional_flag_value_or, os_flag_value, split_flag};
 use crate::skill::MethodRef;
 
-/// `runx mcp`: the one governed MCP server. It serves skills, and the turns
-/// their own calls open, or the open turns of one run (`--run`), for a host
-/// that hands its agent that run alone.
+/// `runx mcp`: the one governed MCP server. With nothing named, it serves an
+/// attached host's session in the workspace it starts in: one run of
+/// `runx/agent#session`, whose one turn's tools are the host's. It serves
+/// skills, and the turns their own calls open, or the open turns of one run
+/// (`--run`), for a host program that hands its agent that run alone.
 #[derive(Debug, Eq, PartialEq)]
 pub struct McpPlan {
     /// The skills served, each `<ref>` or `<ref>#<method>`.
@@ -91,12 +93,6 @@ pub fn parse_mcp_plan(args: &[OsString]) -> Result<McpPlan, String> {
         }
     }
     match (&run, refs.is_empty()) {
-        (None, true) => {
-            return Err(
-                "runx mcp serves skill references, or one run's turns with --run <run-id>"
-                    .to_owned(),
-            );
-        }
         (Some(_), false) => {
             return Err(
                 "runx mcp serves skill references or one run's turns, not both: a skill server already works the turns its own calls open".to_owned(),
@@ -133,10 +129,30 @@ pub fn run_native_mcp_with_workspace(mut plan: McpPlan, workspace: &WorkspaceEnv
         .receipt_dir
         .take()
         .map(|dir| workspace.typed_path(&dir));
-    if plan.run.is_some() {
+    let attached = plan.run.is_none() && plan.refs.is_empty();
+    if plan.run.is_some() || attached {
         crate::runtime::end_with_host();
     }
-    let options = match server_options(&plan, workspace) {
+    let session = if attached {
+        match session(&plan, workspace) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                let _ignored = writeln!(std::io::stderr(), "runx: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+    let options = match &session {
+        Some(session) => Ok(runx_runtime::adapters::mcp::McpServerOptions::for_session(
+            session,
+            "runx-cli",
+            env!("CARGO_PKG_VERSION"),
+        )),
+        None => server_options(&plan, workspace),
+    };
+    let options = match options {
         Ok(options) => options,
         Err(error) => {
             let _ignored = writeln!(std::io::stderr(), "runx: {error}");
@@ -181,13 +197,77 @@ pub fn run_native_mcp_with_workspace(mut plan: McpPlan, workspace: &WorkspaceEnv
             options,
         ),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    // The session ends with its process, once each of its calls has settled.
+    let ended = session.map_or(Ok(None), |session| session.end());
+    match result.map_err(|error| error.to_string()).and(ended) {
+        Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
             let _ignored = writeln!(std::io::stderr(), "runx: {error}");
             ExitCode::from(1)
         }
     }
+}
+
+/// runx's own agent, and the method of it an attached host's session runs.
+const AGENT: &str = "runx/agent";
+const SESSION: &str = "session";
+
+/// Start an attached host's session: one run of `runx/agent#session` in
+/// `workspace`, under the authority the server names, else the workspace's
+/// standing one, else none, held at its one turn.
+fn session(
+    plan: &McpPlan,
+    workspace: &WorkspaceEnv,
+) -> Result<std::sync::Arc<runx_runtime::adapters::mcp::McpSession>, String> {
+    let run_authority = match plan.authority.as_deref() {
+        Some(name) => Some(crate::authority::named_authority(name, workspace)?),
+        None => crate::authority::standing_authority(workspace)?,
+    };
+    let skill_path = crate::skill::resolve_skill_package(
+        std::path::Path::new(AGENT),
+        workspace.env(),
+        workspace.cwd(),
+    )?;
+    let orchestrator =
+        crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
+    let started = orchestrator
+        .run_skill_with_binding(
+            &runx_runtime::orchestrator::SkillRunRequest {
+                current_context: Vec::new(),
+                historical_context: Vec::new(),
+                run_authority,
+                act: None,
+                skill_path,
+                receipt_dir: plan.receipt_dir.clone(),
+                run_id: None,
+                answers: None,
+                inputs: std::collections::BTreeMap::new(),
+                env: workspace.env().clone(),
+                cwd: workspace.cwd().to_path_buf(),
+                drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+            },
+            Some(SESSION),
+            None,
+            None,
+        )
+        .map_err(|error| error.to_string())?;
+    let run_id = started
+        .output
+        .as_object()
+        .and_then(|output| output.get("run_id"))
+        .and_then(runx_contracts::JsonValue::as_str)
+        .ok_or("the session's run didn't start")?
+        .to_owned();
+    let turns = orchestrator
+        .open_turns(&TurnRequest {
+            run_id,
+            by: runx_contracts::Actor::mcp_agent(),
+            receipt_dir: plan.receipt_dir.clone(),
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+        })
+        .map_err(|error| error.to_string())?;
+    runx_runtime::adapters::mcp::McpSession::open(turns).map(std::sync::Arc::new)
 }
 
 /// The tools the server offers: one run's open turns, or the skills and the

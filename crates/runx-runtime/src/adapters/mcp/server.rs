@@ -294,6 +294,11 @@ enum PreparedMcpToolCall {
         /// The run-id prefix of the runs this server's own calls opened.
         served: String,
     },
+    Session {
+        tool: super::server_session::McpSessionTool,
+        name: String,
+        arguments: JsonObject,
+    },
 }
 
 fn prepare_rmcp_tool_call(
@@ -348,6 +353,13 @@ fn prepare_rmcp_tool_call(
             arguments,
             served: state.served_run_prefix(),
         }),
+        // Each call is admitted by the session's turn against its target's
+        // own schema, after its input is read as it was meant.
+        McpServerToolBehavior::Session(tool) => Ok(PreparedMcpToolCall::Session {
+            tool,
+            name: name.to_owned(),
+            arguments,
+        }),
     }
 }
 
@@ -382,6 +394,34 @@ async fn execute_rmcp_tool_call(
                     arguments,
                     &served,
                     client.as_ref(),
+                )
+            })
+            .await?;
+            rmcp_call_tool_result(result).map(Into::into)
+        }
+        // A host's cancel ends its wait, never the call: the call goes on
+        // and settles as it ends, which the session's run records.
+        PreparedMcpToolCall::Session {
+            tool,
+            name,
+            arguments,
+        } => {
+            let host = context.peer.peer_info().and_then(|info| {
+                Some(runx_contracts::TurnHost::McpClient {
+                    name: runx_contracts::schema::NonEmptyString::new(
+                        info.client_info.name.clone(),
+                    )?,
+                    version: runx_contracts::schema::NonEmptyString::new(
+                        info.client_info.version.clone(),
+                    )?,
+                })
+            });
+            let result = off_runtime(move || {
+                tool.session.note_host(host);
+                tool.session.call(
+                    &name,
+                    arguments,
+                    super::server_session::SESSION_ANSWER_WITHIN,
                 )
             })
             .await?;

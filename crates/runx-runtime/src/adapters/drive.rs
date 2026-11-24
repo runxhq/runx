@@ -359,7 +359,7 @@ impl TurnCalls<'_> {
         let envelope = &self.turn.invocation().envelope;
         let unread = envelope.current_context.len() > self.inline_current.len()
             || !envelope.historical_context.is_empty();
-        self.offered = Offered::new(tools, &self.complete_schema, unread)?;
+        self.offered = Offered::new(tools, Some(&self.complete_schema), unread)?;
         Ok(())
     }
 }

@@ -57,6 +57,24 @@ impl McpServerOptions {
     }
 }
 
+impl McpServerOptions {
+    /// Serve an attached host's session: its turn's tools, and its
+    /// orientation as the server's instructions.
+    pub fn for_session(
+        session: &Arc<super::server_session::McpSession>,
+        package_name: impl Into<String>,
+        package_version: impl Into<String>,
+    ) -> Self {
+        Self {
+            package_name: package_name.into(),
+            package_version: package_version.into(),
+            instructions: Some(session.orientation().to_owned()),
+            effects: RuntimeEffectRegistry::default(),
+            tools: session.tools(),
+        }
+    }
+}
+
 /// The fixed turn tools over `runs`. Tools that work any run the call names
 /// take that run's id beside the turn's address.
 pub(super) fn turn_tools(runs: &McpTurnRuns) -> Vec<McpServerTool> {

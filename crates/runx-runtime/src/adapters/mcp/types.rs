@@ -43,6 +43,8 @@ pub enum McpServerToolBehavior {
     Fixed(McpToolResult),
     Skill(Box<McpServerSkillExecution>),
     Turn(McpTurnTool),
+    /// A tool of an attached host's session.
+    Session(super::server_session::McpSessionTool),
 }
 
 /// A tool of a run's open turns: what calling it does, on which runs.

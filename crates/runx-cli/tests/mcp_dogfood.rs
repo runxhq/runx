@@ -1406,6 +1406,148 @@ fn a_client_on_the_current_protocol_lists_tools_with_their_cache_terms()
     Ok(())
 }
 
+/// `runx mcp` with nothing named serves an attached host's session in the
+/// workspace it starts in: one run, whose one turn's tools are the host's,
+/// fixed for the session, with nothing that ends a turn and no script. A
+/// skill the host finds it calls with `skill_call`, a load and a call the
+/// run records, and its result comes back in that call. The session ends
+/// with its process: its run seals completed, saying what its host made.
+#[test]
+fn an_attached_host_works_one_session_that_ends_with_its_process()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::support::temp_root("runx-mcp-session");
+    let count = root.join("workspace/skills/count");
+    fs::create_dir_all(&count)?;
+    fs::write(
+        count.join("SKILL.md"),
+        "---\nname: count\ndescription: Counts a value into its digest.\n---\n\nCounts.\n",
+    )?;
+    fs::write(
+        count.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  count:\n    description: Digest one value.\n    inputs:\n      value: {type: string}\n    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: $input.value, encoding: utf8_text}\n",
+    )?;
+    let workspace = root.join("workspace");
+    let session =
+        |calls: &[(&str, Value)]| -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
+            let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+            command
+                .current_dir(&workspace)
+                .env("RUNX_CWD", &workspace)
+                .env("RUNX_HOME", root.join("home"))
+                .env("RUNX_PROJECT_DIR", root.join("project"))
+                .arg("mcp");
+            let mut server = spawn_stdio(command)?;
+            write_frame(server.stdin_mut()?, &initialize_request(1))?;
+            let initialized = server.read_response("initialize")?;
+            write_frame(server.stdin_mut()?, &initialized_notification())?;
+            write_frame(server.stdin_mut()?, &request(2, "tools/list", json!({})))?;
+            let tools = server.read_response("tools/list")?;
+            let mut answers = Vec::new();
+            for (index, (name, arguments)) in calls.iter().enumerate() {
+                let id = i64::try_from(index)? + 3;
+                write_frame(
+                    server.stdin_mut()?,
+                    &request(
+                        id,
+                        "tools/call",
+                        json!({"name": name, "arguments": arguments}),
+                    ),
+                )?;
+                answers.push(server.read_response(name)?);
+            }
+            server.close_stdin();
+            assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);
+            Ok((json!({"initialize": initialized, "tools": tools}), answers))
+        };
+    let text = |answer: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_str(path_text(
+            answer,
+            &["result", "content", "0", "text"],
+        )?)?)
+    };
+
+    let (served, answers) = session(&[
+        ("registry_search", json!({"query": "count"})),
+        (
+            "skill_call",
+            json!({"skill": "skills/count", "inputs": {"value": "hi"}}),
+        ),
+    ])?;
+    let orientation = path_text(&served, &["initialize", "result", "instructions"])?;
+    assert!(
+        orientation.starts_with("You are a host's agent") && orientation.len() <= 1_500,
+        "{orientation}"
+    );
+    let names = served["tools"]["result"]["tools"]
+        .as_array()
+        .ok_or("a tool list")?
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    for name in [
+        "registry_search",
+        "registry_inspect",
+        "skill_call",
+        "run_list",
+        "run_read",
+        "runx__loop_list",
+        "runx__loop_read",
+        "runx__today_read",
+        "turn_read",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    for name in [
+        "turn_complete",
+        "turn_forward",
+        "script",
+        "load",
+        "ask_human",
+        "fs_read",
+    ] {
+        assert!(!names.contains(&name), "{name} not in {names:?}");
+    }
+    // Every tool the orientation names is one the host lists, by the name
+    // it lists: its fields are plain words.
+    for named in orientation
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|named| named.contains('_'))
+    {
+        assert!(names.contains(&named), "{named} in {names:?}");
+    }
+    let found = text(&answers[0])?;
+    assert_eq!(
+        found["outcome"]["output"]["registry_search"]["hits"][0]["package"], "skills/count",
+        "{found}"
+    );
+    let called = text(&answers[1])?;
+    assert_eq!(called["outcome"]["status"], "completed", "{called}");
+    assert_eq!(called["target"]["skill"], "skills/count", "{called}");
+    assert!(
+        called["outcome"]["output"]["digest_result"]["digest"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "{called}"
+    );
+
+    // The next session is a run of its own, and reads the first sealed.
+    let (_, answers) = session(&[("run_list", json!({}))])?;
+    let listed = text(&answers[0])?;
+    let runs = listed["outcome"]["output"]["run_list"]["runs"]
+        .as_array()
+        .ok_or("a run list")?;
+    assert_eq!(runs.len(), 2, "{listed}");
+    assert_eq!(
+        runs[0]["state"], "paused",
+        "the session reading it: {listed}"
+    );
+    assert_eq!(runs[1]["method"], "session", "{listed}");
+    assert_eq!(runs[1]["outcome"], "completed", "{listed}");
+    Ok(())
+}
+
 fn spawn_mcp_server(args: &[String]) -> Result<McpProcess, Box<dyn std::error::Error>> {
     let repo_root = repo_root()?;
     spawn_mcp_server_at(args, &repo_root, Some(&repo_root))
