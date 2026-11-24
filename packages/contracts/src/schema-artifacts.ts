@@ -5189,6 +5189,36 @@ export const runxSchemaArtifacts = {
         "title": "GitCommit",
         "type": "object"
       },
+      "GoalStanding": {
+        "description": "How a goal's last check came out.",
+        "enum": [
+          "unchecked",
+          "met",
+          "not_met",
+          "inconclusive",
+          "couldnt_check"
+        ],
+        "title": "GoalStanding",
+        "type": "string"
+      },
+      "GoalWindow": {
+        "additionalProperties": false,
+        "description": "A span a goal was judged over, `from` up to `until`.",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "until"
+        ],
+        "title": "GoalWindow",
+        "type": "object"
+      },
       "Holding": {
         "additionalProperties": false,
         "description": "A loop's latest runs that all ended one way, up to the one before them that ended otherwise.",
@@ -6523,6 +6553,84 @@ export const runxSchemaArtifacts = {
         "title": "LoopFileView",
         "type": "object"
       },
+      "LoopGoal": {
+        "additionalProperties": false,
+        "description": "A loop's goal as its listing shows it: its words, and how its last check came out, since when.",
+        "properties": {
+          "checked_at": {
+            "description": "When it was last checked.",
+            "type": "string"
+          },
+          "checking": {
+            "description": "The check under way.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "failures": {
+            "description": "Each criterion its last check found not met or couldn't answer, with what was expected and what happened.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopGoalFailure"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "missed": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GoalWindow",
+            "description": "The latest window it was missed over."
+          },
+          "next_check": {
+            "description": "When it's next checked by itself.",
+            "type": "string"
+          },
+          "says": {
+            "description": "The goal in the person's words.",
+            "type": "string"
+          },
+          "since": {
+            "description": "Since when that has held; absent before its first check.",
+            "type": "string"
+          },
+          "standing": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GoalStanding",
+            "description": "How its last check came out."
+          },
+          "why": {
+            "description": "Why its last check couldn't check.",
+            "type": "string"
+          },
+          "window": {
+            "description": "How far back each check looks, as its file writes it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "says",
+          "window",
+          "standing"
+        ],
+        "title": "LoopGoal",
+        "type": "object"
+      },
+      "LoopGoalFailure": {
+        "additionalProperties": false,
+        "description": "A criterion a goal's check found not met, or couldn't answer.",
+        "properties": {
+          "actual": {
+            "type": "string"
+          },
+          "criterion": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "criterion"
+        ],
+        "title": "LoopGoalFailure",
+        "type": "object"
+      },
       "LoopMessage": {
         "additionalProperties": false,
         "description": "A message the person sent a loop, and how it's answered.",
@@ -6673,6 +6781,10 @@ export const runxSchemaArtifacts = {
             },
             "minItems": 1,
             "type": "array"
+          },
+          "goal": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopGoal",
+            "description": "What it's for, as checks a run apart from the work answers (§19). Absent, it repeats its method: a playbook on a trigger."
           },
           "last": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LastRun"

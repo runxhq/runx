@@ -190,7 +190,8 @@ pub enum RecordEvent {
         at: String,
     },
     /// A person's run of `method` on the loop (§10), started in the same
-    /// commit, reserving its share.
+    /// commit, reserving its share. `goal` marks a check of the loop's goal,
+    /// or the revision a miss started (§19).
     Ran {
         run: String,
         method: String,
@@ -198,6 +199,43 @@ pub enum RecordEvent {
         revision: String,
         reserved_micro_usd: u64,
         day: String,
+        at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<GoalRun>,
+    },
+    /// How a check of the goal came out (§19.2): its verdict whole when it
+    /// returned one, what the one rule decided, or why it couldn't check.
+    /// `told` is what the person is told of it, when it's news.
+    Checked {
+        run: String,
+        revision: String,
+        window: Window,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<runx_contracts::Verdict>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decided: Option<runx_contracts::VerdictAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        couldnt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told: Option<String>,
+        at: String,
+    },
+    /// The goal was missed over `window`: no check said met, at least one
+    /// said not met, and the checks spanned it (§19.3).
+    Missed {
+        run: String,
+        window: Window,
+        /// Whether the goal's `revise` is owed for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        revises: bool,
+        told: String,
+        at: String,
+    },
+    /// No check over `window` could say whether the goal is met.
+    Unjudged {
+        run: String,
+        window: Window,
+        told: String,
         at: String,
     },
     /// How `run` ended, once: a second append of a settlement is a replay.
@@ -302,6 +340,27 @@ pub enum RecordEvent {
         digest: String,
         at: String,
     },
+}
+
+/// A span of time a goal is judged over, `from` up to `until`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window {
+    pub from: String,
+    pub until: String,
+}
+
+/// What a run the goal started is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "for", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalRun {
+    /// A check over `window`, answering for `subject`.
+    Check {
+        window: Window,
+        subject: runx_contracts::Pinned,
+    },
+    /// The goal's `revise`, after it was missed over `window`.
+    Revise { window: Window },
 }
 
 const fn changed_default() -> bool {

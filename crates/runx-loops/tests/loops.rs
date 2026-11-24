@@ -10,8 +10,8 @@ use runx_contracts::views::{
     FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn, WakeKind,
 };
 use runx_loops::{
-    Ending, Host, LoopName, Loops, PersonRunStart, Range, Status, Trouble, Waiting, loop_view,
-    schedule_lanes, today_part,
+    Ending, Host, LastCheck, LoopName, Loops, PersonRunStart, Range, Status, Trouble, Waiting,
+    loop_view, schedule_lanes, today_part,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
 
@@ -2187,5 +2187,405 @@ fn a_loops_commands_are_runxs_own_operations() -> TestResult {
             {"verbs": ["write"], "bounds": {"operations": ["runx/loop.message"], "scopes": ["runx.loop.message"], "targets": ["*"], "packages": ["runx/agent"]}},
         ])
     );
+    Ok(())
+}
+
+/// A skill whose `tick` counts each wake in its own `ticks` stream and says
+/// what its wake was told of its goal; whose `measure` judges, changing
+/// nothing, whether a loop has ticked `target` times; and whose `revise`
+/// says it was told a miss.
+fn write_counter(root: &Path, measure_effects: &str) -> TestResult {
+    let dir = root.join("skills/counter");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: counter\ndescription: Counts its wakes and judges the count.\n---\n\nCounts.\n",
+    )?;
+    std::fs::write(
+        dir.join("run.yaml"),
+        format!(
+            r#"minimum_runx: 0.12.0
+methods:
+  tick:
+    inputs:
+      label: {{type: string}}
+    steps:
+      - id: tick
+        script: {{module: counter.mjs, export: tick}}
+        inputs: {{label: $input.label}}
+        calls:
+          operations: [store/key.inspect, store/events.append]
+        max_calls: 4
+        outputs:
+          loop: {{type: object}}
+          count: {{type: integer}}
+          goal: {{type: object, optional: true}}
+  measure:
+    effects: {measure_effects}
+    inputs:
+      label: {{type: string}}
+      target: {{type: integer}}
+      subject: {{type: object}}
+      window: {{type: object}}
+      wrong_subject: {{type: boolean, optional: true}}
+      drift: {{type: boolean, optional: true}}
+    steps:
+      - id: count
+        script: {{module: counter.mjs, export: count}}
+        inputs: {{label: $input.label, target: $input.target, drift: $input.drift}}
+        calls:
+          operations: [store/key.inspect]
+          tools: [verdict.criteria]
+        max_calls: 4
+        outputs:
+          count: {{type: integer}}
+          criteria: {{type: object}}
+      - id: verdict
+        tool: {{module: counter.mjs, export: verdict}}
+        inputs: {{count: $steps.count.count, criteria: $steps.count.criteria, target: $input.target, subject: $input.subject, wrong_subject: $input.wrong_subject}}
+        outputs:
+          verdict: {{packet: runx.verdict.v1}}
+  revise:
+    inputs:
+      label: {{type: string}}
+    steps:
+      - id: revise
+        script: {{module: counter.mjs, export: revise}}
+        inputs: {{label: $input.label}}
+        max_calls: 1
+        outputs:
+          loop: {{type: object}}
+          missed: {{type: object, optional: true}}
+"#
+        ),
+    )?;
+    std::fs::write(
+        dir.join("counter.mjs"),
+        r#"const seen = async (ctx, label) =>
+  (await ctx.operation("store/key.inspect", { stream: "ticks", key: label }))?.provider_operation?.result?.version ?? 0;
+
+export async function tick(ctx, { label }) {
+  const wake = ctx.context.current.find((entry) => entry.type === "runx.loop.wake").data;
+  const version = await seen(ctx, label);
+  const appended = await ctx.operation(
+    "store/events.append",
+    { stream: "ticks", key: label, expected_version: version, type: "tick.counted", data: { at: wake.now } },
+    { idempotency_key: `tick:${label}:${wake.now}` },
+  );
+  const count = appended?.provider_operation?.result?.version ?? version + 1;
+  return { loop: { changed: true }, count, ...(wake.goal ? { goal: wake.goal } : {}) };
+}
+
+export async function count(ctx, { label, target, drift }) {
+  const count = await seen(ctx, label);
+  const question = drift ? `Has it ticked ${target} times, ${count} so far?` : `Has it ticked ${target} times?`;
+  const { criteria } = await ctx.tool("verdict.criteria", { criteria: [{ id: "ticked", required: true, question }] });
+  return { count, criteria };
+}
+
+export function verdict({ count, criteria, target, subject, wrong_subject }) {
+  const met = count >= target;
+  return {
+    verdict: {
+      schema: "runx.verdict.v1",
+      verdict: met ? "met" : "not_met",
+      subject: wrong_subject ? { ref: "runx:loop:another", revision: subject.revision } : subject,
+      criteria_set: { ref: "counter.ticks", revision: criteria.revision },
+      assessments: [
+        met
+          ? { id: "ticked", verdict: "met", evidence: [] }
+          : { id: "ticked", verdict: "not_met", evidence: [], failure: { expected: `${target} ticks`, actual: `${count} ticks`, where: "ticks" } },
+      ],
+    },
+  };
+}
+
+export function revise(ctx, { label }) {
+  const missed = ctx.context.current.find((entry) => entry.type === "runx.loop.missed")?.data;
+  return { loop: { changed: false, notices: [{ text: `${label} revised after a miss` }] }, ...(missed ? { missed } : {}) };
+}
+"#,
+    )?;
+    Ok(())
+}
+
+/// A loop on the counter whose goal is three ticks a day.
+fn counter_loop(goal_inputs: &str, met: &str) -> String {
+    format!(
+        "calls: ./skills/counter#tick\nbrief: Tick for Acme.\ninputs: {{label: acme}}\ngoal:\n  says: Three ticks a day.\n  evaluator: ./skills/counter#measure\n  inputs: {{label: acme, target: 3{goal_inputs}}}\n  window: 1d\n  met: {met}\n  revise: ./skills/counter#revise\n"
+    )
+}
+
+#[test]
+fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+
+    // Started, nothing has woken it: nothing is checked, and it's first due
+    // a window on.
+    loops.start(&acme, &kam(), start)?;
+    loops.pass(&acme, start)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.last, None);
+    let view = loop_view(&loops, "ws", &acme, &off(), start)?;
+    let goal = view.summary.goal.ok_or("its view shows its goal")?;
+    assert_eq!(goal.says, "Three ticks a day.");
+    assert_eq!(
+        goal.standing,
+        runx_contracts::views::GoalStanding::Unchecked
+    );
+    assert_eq!(goal.next_check.as_deref(), Some("2026-11-18T00:00:00.000Z"));
+
+    // A wake that answers is checked by a run of its own: not met, with what
+    // was expected and what happened. The check took no event and moved no
+    // position, and it isn't the loop's last run.
+    loops.run_now(&acme, &kam())?;
+    let first = loops.pass(&acme, start + Duration::seconds(5))?;
+    let wake = first.woke.clone().ok_or("no wake")?;
+    let state = loops.state(&acme)?;
+    let last = state.goal.last.clone().ok_or("no check")?;
+    assert_eq!(last.answer(), "not_met", "{last:?}");
+    assert_eq!(last.failures.len(), 1);
+    assert_eq!(last.failures[0].expected.as_deref(), Some("3 ticks"));
+    assert_eq!(last.failures[0].actual.as_deref(), Some("1 ticks"));
+    assert_eq!(state.position, 1);
+    assert_eq!(
+        state.last().map(|last| last.run.as_str()),
+        Some(wake.as_str())
+    );
+    assert!(state.goal.checking.is_none());
+    // Its run ran with nothing it may change.
+    assert_eq!(
+        sealed(root, &last.run, "skills/counter", "measure")?["verdict"]["verdict"],
+        "not_met"
+    );
+
+    // The next wake is told how the last check came out.
+    loops.run_now(&acme, &kam())?;
+    let second = loops.pass(&acme, start + Duration::hours(2))?;
+    let wake = second.woke.ok_or("no second wake")?;
+    let told = sealed(root, &wake, "skills/counter", "tick")?;
+    assert_eq!(told["count"], 2);
+    assert_eq!(told["goal"]["says"], "Three ticks a day.");
+    assert_eq!(told["goal"]["last_check"]["answer"], "not_met");
+    assert_eq!(
+        told["goal"]["last_check"]["failures"][0]["actual"],
+        "1 ticks"
+    );
+    // And checked again, an hour on: still not met.
+    let state = loops.state(&acme)?;
+    assert_eq!(
+        state
+            .goal
+            .last
+            .as_ref()
+            .map(|last| last.failures[0].actual.clone()),
+        Some(Some("2 ticks".to_owned()))
+    );
+
+    // A day with no wake is still checked once the window is up, and the
+    // checks since the first span it with none met: the goal was missed,
+    // told once, and its revision started once, told the miss.
+    let missed_at = start + Duration::hours(26) + Duration::minutes(1);
+    loops.pass(&acme, missed_at)?;
+    let state = loops.state(&acme)?;
+    assert!(state.goal.missed.is_some(), "{:?}", state.goal);
+    let missed = state
+        .notices
+        .iter()
+        .filter(|notice| notice.text.starts_with("acme missed its goal"))
+        .collect::<Vec<_>>();
+    assert_eq!(missed.len(), 1, "{:?}", state.notices);
+    assert!(
+        missed[0]
+            .text
+            .contains("ticked: expected 3 ticks, got 2 ticks")
+    );
+    assert_eq!(state.goal.revise_owed, None);
+    // Its host's next pass drives the revision.
+    loops.pass(&acme, missed_at + Duration::seconds(5))?;
+    let state = loops.state(&acme)?;
+    assert!(
+        state
+            .notices
+            .iter()
+            .any(|notice| notice.text == "acme revised after a miss"),
+        "{:?}",
+        state.notices
+    );
+    assert_eq!(state.status, Status::Running);
+    // A second pass starts no second revision for the same miss.
+    loops.pass(&acme, missed_at + Duration::seconds(10))?;
+    assert_eq!(
+        loops
+            .state(&acme)?
+            .notices
+            .iter()
+            .filter(|notice| notice.text == "acme revised after a miss")
+            .count(),
+        1
+    );
+
+    // A third tick meets it, and the loop works on.
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, missed_at + Duration::hours(2))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
+    assert_eq!(state.status, Status::Running);
+    let view = loop_view(&loops, "ws", &acme, &off(), missed_at + Duration::hours(2))?;
+    assert_eq!(
+        view.summary.goal.ok_or("goal")?.standing,
+        runx_contracts::views::GoalStanding::Met
+    );
+    Ok(())
+}
+
+#[test]
+fn a_goal_met_stops_a_loop_that_stops_on_it_and_the_person_checks_it_now() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(
+        root,
+        "acme",
+        &counter_loop(", target: 1", "stop").replace("target: 3, ", ""),
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+
+    // The person's check, before anything ticked: not met, and the loop runs.
+    let checked = loops.check_now(&acme, &kam(), start)?.ok_or("no check")?;
+    assert_eq!(checked.answer(), "not_met");
+    assert_eq!(loops.state(&acme)?.status, Status::Running);
+
+    // One tick meets it, and a loop that stops on its goal stops, saying so.
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::hours(2))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
+    assert_eq!(
+        state.status,
+        Status::Stopped {
+            why: "its goal is met: Three ticks a day.".to_owned(),
+            by: runx_contracts::Actor::Runx,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_verdict_for_another_subject_or_criteria_set_couldnt_check_and_the_wakes_go_on() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(
+        root,
+        "acme",
+        &counter_loop(", wrong_subject: true", "go_on"),
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    let woke = loops.pass(&acme, start + Duration::seconds(5))?;
+    assert!(woke.woke.is_some());
+    let state = loops.state(&acme)?;
+    let last = state.goal.last.clone().ok_or("no check")?;
+    assert_eq!(last.answer(), "couldnt_check");
+    assert!(
+        last.couldnt
+            .as_deref()
+            .is_some_and(|why| why.contains("judges runx:loop:another")),
+        "{last:?}"
+    );
+    // Told once, and its wakes go on.
+    let told = |state: &runx_loops::LoopState| {
+        state
+            .notices
+            .iter()
+            .filter(|notice| notice.text.starts_with("acme couldn't check its goal"))
+            .count()
+    };
+    assert_eq!(told(&state), 1);
+    assert_eq!(state.status, Status::Running);
+    assert_eq!(state.failures, 0);
+    // Tried again on the retry ladder, not told again.
+    loops.run_now(&acme, &kam())?;
+    let again = loops.pass(&acme, start + Duration::minutes(3))?;
+    assert!(again.woke.is_some());
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.couldnts, 2, "{:?}", state.goal);
+    assert_eq!(told(&state), 1);
+
+    // An evaluator whose criteria move under one revision is refused on its
+    // second check: the first fixed the set.
+    write_loop(root, "drift", &counter_loop(", drift: true", "go_on"))?;
+    let drift = LoopName::new("drift")?;
+    loops.start(&drift, &kam(), start)?;
+    loops.run_now(&drift, &kam())?;
+    loops.pass(&drift, start + Duration::seconds(5))?;
+    assert_eq!(
+        loops
+            .state(&drift)?
+            .goal
+            .last
+            .as_ref()
+            .map(LastCheck::answer),
+        Some("not_met")
+    );
+    loops.run_now(&drift, &kam())?;
+    loops.pass(&drift, start + Duration::hours(2))?;
+    let last = loops.state(&drift)?.goal.last.ok_or("no second check")?;
+    assert!(
+        last.couldnt
+            .as_deref()
+            .is_some_and(|why| why.contains("this revision's checks answer")),
+        "{last:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_goal_whose_evaluator_can_change_things_leaves_its_loop_not_ready() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "ask")?;
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    let loops = open(root)?;
+    let refused = loops
+        .start(&LoopName::new("acme")?, &kam(), at("2026-11-17T00:00:00Z")?)
+        .err()
+        .ok_or("it started")?
+        .to_string();
+    assert!(
+        refused.contains("it must declare effects: none"),
+        "{refused}"
+    );
+    // A goal's inputs can't name what each check gives its evaluator, and a
+    // run's edit of a loop can't name its goal at all.
+    let named = runx_loops::LoopFile::parse(counter_loop(", window: {}", "go_on").as_bytes())
+        .err()
+        .ok_or("parsed")?
+        .to_string();
+    assert!(
+        named.contains("window is runx's to give each check"),
+        "{named}"
+    );
+    let edit = runx_contracts::control::from_tool(
+        "loop_edit",
+        serde_json::json!({"loop": "acme", "revision": "sha256:00", "goal": {"says": "more"}})
+            .as_object()
+            .cloned()
+            .ok_or("an object")?,
+    );
+    assert!(edit.is_err(), "{edit:?}");
     Ok(())
 }

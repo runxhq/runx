@@ -25,6 +25,7 @@ pub enum Command {
     LoopMessage(MessageArgs),
     LoopRetry(LoopArgs),
     LoopSkip(LoopArgs),
+    LoopCheck(LoopArgs),
     ProposalAccept(AcceptArgs),
     ProposalDecline(DeclineArgs),
     Answer(AnswerArgs),
@@ -251,6 +252,7 @@ kinds!(
     LoopMessage,
     LoopRetry,
     LoopSkip,
+    LoopCheck,
     ProposalAccept,
     ProposalDecline,
     Answer,
@@ -275,6 +277,7 @@ impl Kind {
             Self::LoopMessage => "loop_message",
             Self::LoopRetry => "loop_retry",
             Self::LoopSkip => "loop_skip",
+            Self::LoopCheck => "loop_check",
             Self::ProposalAccept => "proposal_accept",
             Self::ProposalDecline => "proposal_decline",
             Self::Answer => "answer",
@@ -341,7 +344,10 @@ impl Kind {
                 "From a run it asks the person to start the run, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
                 true,
             ),
+            // A goal is judged apart from the work: no run asks for its own
+            // loop's check, or another's.
             Self::LoopRemove
+            | Self::LoopCheck
             | Self::ProposalAccept
             | Self::ProposalDecline
             | Self::Answer
@@ -367,6 +373,9 @@ impl Kind {
             Self::LoopMessage => "Send a loop a message; it wakes on it.",
             Self::LoopRetry => "Try a paused loop's failed batch again.",
             Self::LoopSkip => "Move a paused loop past its failed batch.",
+            Self::LoopCheck => {
+                "Check a loop's goal now: a run apart from its work judges it, and changes nothing."
+            }
             Self::ProposalAccept => "Accept a change or a new loop a run proposed.",
             Self::ProposalDecline => "Decline a change or a new loop a run proposed.",
             Self::Answer => {
@@ -399,6 +408,7 @@ impl Kind {
             Self::LoopMessage => MessageArgs::accepted_schema(),
             Self::LoopRetry => LoopArgs::accepted_schema(),
             Self::LoopSkip => LoopArgs::accepted_schema(),
+            Self::LoopCheck => LoopArgs::accepted_schema(),
             Self::ProposalAccept => AcceptArgs::accepted_schema(),
             Self::ProposalDecline => DeclineArgs::accepted_schema(),
             Self::Answer => AnswerArgs::accepted_schema(),
@@ -443,6 +453,7 @@ impl Command {
             Self::LoopMessage(_) => Kind::LoopMessage,
             Self::LoopRetry(_) => Kind::LoopRetry,
             Self::LoopSkip(_) => Kind::LoopSkip,
+            Self::LoopCheck(_) => Kind::LoopCheck,
             Self::ProposalAccept(_) => Kind::ProposalAccept,
             Self::ProposalDecline(_) => Kind::ProposalDecline,
             Self::Answer(_) => Kind::Answer,
@@ -483,6 +494,7 @@ pub fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Command, S
         Kind::LoopMessage => Command::LoopMessage(args(tool, arguments)?),
         Kind::LoopRetry => Command::LoopRetry(args(tool, arguments)?),
         Kind::LoopSkip => Command::LoopSkip(args(tool, arguments)?),
+        Kind::LoopCheck => Command::LoopCheck(args(tool, arguments)?),
         Kind::ProposalAccept => Command::ProposalAccept(args(tool, arguments)?),
         Kind::ProposalDecline => Command::ProposalDecline(args(tool, arguments)?),
         Kind::Answer => Command::Answer(args(tool, arguments)?),

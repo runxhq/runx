@@ -124,6 +124,78 @@ pub struct LoopSummary {
     pub waiting: u32,
     /// What may be done with it now.
     pub can: Vec<LoopAction>,
+    /// What it's for, as checks a run apart from the work answers (§19).
+    /// Absent, it repeats its method: a playbook on a trigger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<LoopGoal>,
+}
+
+/// A loop's goal as its listing shows it: its words, and how its last check
+/// came out, since when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopGoal {
+    /// The goal in the person's words.
+    pub says: String,
+    /// How far back each check looks, as its file writes it.
+    pub window: String,
+    /// How its last check came out.
+    pub standing: GoalStanding,
+    /// Since when that has held; absent before its first check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// When it was last checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<String>,
+    /// Each criterion its last check found not met or couldn't answer, with
+    /// what was expected and what happened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<LoopGoalFailure>,
+    /// Why its last check couldn't check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The check under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checking: Option<NonEmptyString>,
+    /// The latest window it was missed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<GoalWindow>,
+    /// When it's next checked by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check: Option<String>,
+}
+
+/// How a goal's last check came out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStanding {
+    /// Not checked yet.
+    Unchecked,
+    Met,
+    NotMet,
+    /// Its check couldn't tell.
+    Inconclusive,
+    /// Its check couldn't run or returned no verdict it could read.
+    CouldntCheck,
+}
+
+/// A criterion a goal's check found not met, or couldn't answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopGoalFailure {
+    pub criterion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual: Option<String>,
+}
+
+/// A span a goal was judged over, `from` up to `until`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GoalWindow {
+    pub from: String,
+    pub until: String,
 }
 
 /// Whether a loop runs, as a person reads it.

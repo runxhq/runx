@@ -15,6 +15,7 @@ mod conversation;
 mod edits;
 mod feeds;
 mod file;
+mod goal;
 pub mod home;
 mod pass;
 mod proposals;
@@ -35,16 +36,16 @@ pub use conversation::Told;
 pub use edits::{Edit, WrittenFile};
 pub use feeds::{Feed, Polled};
 pub use file::{
-    Calls, DayZone, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
-    OnFailure, Policy, Span, Spend, Trigger, digest,
+    Calls, DayZone, Goal, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
+    Met, OnFailure, Policy, Span, Spend, Trigger, digest,
 };
 pub use pass::{Passed, PersonRunStart, Waiting, stamp};
 pub use proposals::NewLoop;
-pub use records::{Action, Away, Ending, HOST, InboxEvent, Proposal, RecordEvent};
+pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
 pub use schedule::{Range, schedule_lanes, told, wake_of};
 pub use state::{
-    Answer, Frontier, Last, Live, LoopState, Notice, Pending, PersonRun, ProposedWake, Reservation,
-    Status,
+    Answer, Checking, Frontier, GoalFailure, GoalState, Last, LastCheck, Live, LoopState, Notice,
+    Pending, PersonRun, ProposedWake, Reservation, Status,
 };
 pub use today::{ready_standalone_runs, today_part};
 pub use view::{Host, Trouble, loop_view, loops_view};

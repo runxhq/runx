@@ -1544,6 +1544,15 @@ export type GitStatusContract = {
   readonly repository: string;
 };
 
+/** How a goal's last check came out. */
+export type GoalStandingContract = "unchecked" | "met" | "not_met" | "inconclusive" | "couldnt_check";
+
+/** A span a goal was judged over, `from` up to `until`. */
+export type GoalWindowContract = {
+  readonly from: string;
+  readonly until: string;
+};
+
 /** A loop's latest runs that all ended one way, up to the one before them that ended otherwise. */
 export type HoldingContract = {
   readonly count: number;
@@ -1918,6 +1927,37 @@ export type LoopFileViewContract = {
   readonly writes_loops?: readonly string[];
 };
 
+/** A loop's goal as its listing shows it: its words, and how its last check came out, since when. */
+export type LoopGoalContract = {
+  /** When it was last checked. */
+  readonly checked_at?: string;
+  /** The check under way. */
+  readonly checking?: string;
+  /** Each criterion its last check found not met or couldn't answer, with what was expected and what happened. */
+  readonly failures?: readonly LoopGoalFailureContract[];
+  /** The latest window it was missed over. */
+  readonly missed?: GoalWindowContract;
+  /** When it's next checked by itself. */
+  readonly next_check?: string;
+  /** The goal in the person's words. */
+  readonly says: string;
+  /** Since when that has held; absent before its first check. */
+  readonly since?: string;
+  /** How its last check came out. */
+  readonly standing: GoalStandingContract;
+  /** Why its last check couldn't check. */
+  readonly why?: string;
+  /** How far back each check looks, as its file writes it. */
+  readonly window: string;
+};
+
+/** A criterion a goal's check found not met, or couldn't answer. */
+export type LoopGoalFailureContract = {
+  readonly actual?: string;
+  readonly criterion: string;
+  readonly expected?: string;
+};
+
 /** A message the person sent a loop, and how it's answered. */
 export type LoopMessageContract = {
   /** The loop it's about, when it was said to a loop whose method answers no message and the workspace's conversation took it: in that loop's lane, and in the conversation's. */
@@ -1965,6 +2005,8 @@ export type LoopSummaryContract = {
   readonly can: readonly LoopActionContract[];
   /** What it can't do now, each with since when and why. */
   readonly failing?: readonly FailingContract[];
+  /** What it's for, as checks a run apart from the work answers (§19). Absent, it repeats its method: a playbook on a trigger. */
+  readonly goal?: LoopGoalContract;
   readonly last?: LastRunContract;
   readonly live?: LiveRunContract;
   readonly name: string;

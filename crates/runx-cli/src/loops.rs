@@ -1,5 +1,6 @@
 //! The loop commands (the loop contract §16): `runx loops`, `runx loop
-//! new|show|accept|decline|retry|skip|message|token`, and `runx start|stop|run`.
+//! new|show|accept|decline|retry|skip|check|message|token`, and `runx
+//! start|stop|run`.
 //! Each acts as the person at this terminal, then rings the always-on runx
 //! so it acts on the change at once, and prints the loops afterwards.
 
@@ -9,14 +10,16 @@ use std::process::ExitCode;
 use chrono::{DateTime, Local, Utc};
 use runx_contracts::loops::{Ending, LoopNameText, Proposal};
 use runx_contracts::schema::NonEmptyString;
-use runx_contracts::views::{FailingWhat, LiveRun, LoopStateName, LoopSummary, Trigger, WaitsOn};
+use runx_contracts::views::{
+    FailingWhat, GoalStanding, LiveRun, LoopGoal, LoopStateName, LoopSummary, Trigger, WaitsOn,
+};
 use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
 use serde_json::{Map, Value};
 
 use crate::cli_args::{os_arg, split_flag};
 
-const USAGE: &str = "runx loops | runx loop new <skill> <name> | runx loop show|retry|skip <loop> | runx loop accept|decline <loop> <proposal> | runx loop message <loop> <text> | runx loop token <loop> [webhook] | runx start|stop <loop> | runx run <loop> [method]";
+const USAGE: &str = "runx loops | runx loop new <skill> <name> | runx loop show|retry|skip|check <loop> | runx loop accept|decline <loop> <proposal> | runx loop message <loop> <text> | runx loop token <loop> [webhook] | runx start|stop <loop> | runx run <loop> [method]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoopsPlan {
@@ -51,6 +54,10 @@ pub enum LoopAction {
         name: String,
     },
     Skip {
+        name: String,
+    },
+    /// Check the loop's goal now (§19).
+    Check {
         name: String,
     },
     Message {
@@ -122,6 +129,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
         ["loop", "show", name] => LoopAction::Show { name: owned(name) },
         ["loop", "retry", name] => LoopAction::Retry { name: owned(name) },
         ["loop", "skip", name] => LoopAction::Skip { name: owned(name) },
+        ["loop", "check", name] => LoopAction::Check { name: owned(name) },
         ["loop", "message", name, text @ ..] if !text.is_empty() => LoopAction::Message {
             name: owned(name),
             text: text.join(" "),
@@ -316,6 +324,9 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             name: LoopNameText(name.clone()),
         })),
         LoopAction::Skip { name } => Some(Command::LoopSkip(LoopArgs {
+            name: LoopNameText(name.clone()),
+        })),
+        LoopAction::Check { name } => Some(Command::LoopCheck(LoopArgs {
             name: LoopNameText(name.clone()),
         })),
         LoopAction::Message { name, text } => Some(Command::LoopMessage(MessageArgs {
@@ -546,9 +557,9 @@ fn state_line(summary: &LoopSummary) -> String {
     }
 }
 
-/// A loop's summary, a line each: its live wake, its last run, what it
-/// can't do, when it's next due, the person's open runs, what it last told
-/// them and what it proposes.
+/// A loop's summary, a line each: its live wake, its last run, its goal,
+/// what it can't do, when it's next due, the person's open runs, what it
+/// last told them and what it proposes.
 fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
     let name = &summary.name;
     let mut lines = Vec::new();
@@ -562,6 +573,15 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
             ending(&last.ending),
             ago(&last.at, now)
         ));
+    }
+    // A loop with no goal is said to have none, so it's never taken for one
+    // that's getting somewhere.
+    match &summary.goal {
+        Some(goal) => lines.extend(goal_lines(goal, now)),
+        None if summary.calls.is_some() => {
+            lines.push("no goal: it runs its method each time it wakes".to_owned());
+        }
+        None => {}
     }
     for failing in &summary.failing {
         lines.push(match (&failing.what, &failing.feed) {
@@ -611,6 +631,47 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
             pending.id,
             proposal_line(&pending.proposal)
         ));
+    }
+    lines
+}
+
+/// A loop's goal as the person reads it: its words, how its last check came
+/// out and since when, each failure, and when it's next checked.
+fn goal_lines(goal: &LoopGoal, now: DateTime<Utc>) -> Vec<String> {
+    let since = goal
+        .since
+        .as_deref()
+        .map(|since| format!(" since {}", ago(since, now)))
+        .unwrap_or_default();
+    let standing = match goal.standing {
+        GoalStanding::Unchecked => "not checked yet".to_owned(),
+        GoalStanding::Met => format!("met{since}"),
+        GoalStanding::NotMet => format!("not met{since}"),
+        GoalStanding::Inconclusive => format!("its check can't tell{since}"),
+        GoalStanding::CouldntCheck => format!(
+            "couldn't check{since}: {}",
+            goal.why.as_deref().unwrap_or("its check didn't answer")
+        ),
+    };
+    let mut lines = vec![format!("goal: {} ({standing})", goal.says)];
+    for failure in &goal.failures {
+        lines.push(match (&failure.expected, &failure.actual) {
+            (Some(expected), Some(actual)) => {
+                format!("  {}: expected {expected}, got {actual}", failure.criterion)
+            }
+            _ => format!("  {}: couldn't tell", failure.criterion),
+        });
+    }
+    if let Some(missed) = &goal.missed {
+        lines.push(format!(
+            "missed its goal over the window to {}",
+            when(&missed.until)
+        ));
+    }
+    if let Some(run) = &goal.checking {
+        lines.push(format!("checking its goal: {run}"));
+    } else if let Some(next) = &goal.next_check {
+        lines.push(format!("next goal check: {}", when(next)));
     }
     lines
 }

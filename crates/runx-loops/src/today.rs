@@ -450,6 +450,7 @@ pub fn ready_standalone_runs(
             let state = loops.state(&name)?;
             owned.extend(state.live.map(|live| live.run));
             owned.extend(state.people.into_values().map(|person| person.run));
+            owned.extend(state.goal.checking.map(|checking| checking.run));
         }
         Ok(owned)
     };

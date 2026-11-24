@@ -10,12 +10,12 @@ use crate::pass::stamp;
 use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Waiting};
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{
-    EndedCount, Failing, FailingWhat, FeedRead, Holding, HostStatus, LastRun, LiveRun, LoopAction,
-    LoopFileView, LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema,
-    LoopsView, LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook,
-    WrittenLoopFile,
+    EndedCount, Failing, FailingWhat, FeedRead, GoalStanding, GoalWindow, Holding, HostStatus,
+    LastRun, LiveRun, LoopAction, LoopFileView, LoopGoal, LoopGoalFailure, LoopNotice,
+    LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView, LoopsViewSchema,
+    OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
 };
-use runx_contracts::{JsonObject, loops::Ending};
+use runx_contracts::{JsonObject, VerdictAnswer, loops::Ending};
 use serde::{Deserialize, Serialize};
 
 /// Something the always-on runx can't do, for a workspace, a loop of it or
@@ -275,6 +275,60 @@ fn summary(
         open,
         waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
         can: can(state, startable),
+        goal: runs.and_then(|file| goal(state, file)),
+    })
+}
+
+/// The loop's goal, when its file has one: its words, and how its last
+/// check came out, since when. A check of a goal edited since says nothing
+/// of this one, which is then unchecked.
+fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
+    let goal = file.goal.as_ref()?;
+    let current = state.goal.of.as_deref() == Some(goal.digest().as_str());
+    let last = state.goal.last.as_ref().filter(|_| current);
+    Some(LoopGoal {
+        says: goal.says.clone(),
+        window: goal.window.to_string(),
+        standing: match last.map(|last| last.decided) {
+            None => GoalStanding::Unchecked,
+            Some(Some(VerdictAnswer::Met)) => GoalStanding::Met,
+            Some(Some(VerdictAnswer::NotMet)) => GoalStanding::NotMet,
+            Some(Some(VerdictAnswer::Inconclusive)) => GoalStanding::Inconclusive,
+            Some(None) => GoalStanding::CouldntCheck,
+        },
+        since: last.and(state.goal.since.clone()),
+        checked_at: last.map(|last| last.at.clone()),
+        failures: last
+            .map(|last| {
+                last.failures
+                    .iter()
+                    .map(|failure| LoopGoalFailure {
+                        criterion: failure.criterion.clone(),
+                        expected: failure.expected.clone(),
+                        actual: failure.actual.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        why: last.and_then(|last| last.couldnt.clone()),
+        checking: state
+            .goal
+            .checking
+            .as_ref()
+            .map(|checking| checking.run.clone().into()),
+        missed: state
+            .goal
+            .missed
+            .as_ref()
+            .filter(|_| current)
+            .map(|missed| GoalWindow {
+                from: missed.from.clone(),
+                until: missed.until.clone(),
+            }),
+        next_check: (state.status == Status::Running)
+            .then(|| Loops::check_due(state, file))
+            .flatten()
+            .map(stamp),
     })
 }
 

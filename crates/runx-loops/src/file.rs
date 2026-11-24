@@ -412,6 +412,8 @@ pub struct Policy {
     /// The IANA zone a spending day is counted in: absent, the first
     /// time-of-day or cron trigger's, else the machine's.
     pub day: Option<String>,
+    /// The shortest gap between a goal's checks (§19).
+    pub check_interval: Span,
 }
 
 impl Default for Policy {
@@ -429,7 +431,131 @@ impl Default for Policy {
             batch_bytes: 1024 * 1024,
             spend: Spend::default(),
             day: None,
+            check_interval: Span(Duration::hours(1)),
         }
+    }
+}
+
+/// What a met goal does to its loop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Met {
+    /// The loop works on: most goals are rates over a window, and meeting
+    /// one doesn't end the job.
+    #[default]
+    GoOn,
+    /// The loop stops, saying its goal is met.
+    Stop,
+}
+
+/// What a loop is for (§19): checks a run apart from the work answers, over
+/// a window ending at each check. Without one, a loop is a playbook on a
+/// trigger.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Goal {
+    /// The goal in the person's words.
+    pub says: String,
+    /// The method that judges it, returning a `runx.verdict.v1` and changing
+    /// nothing.
+    pub evaluator: Calls,
+    /// The evaluator's inputs, beside the window and subject runx gives it.
+    pub inputs: Map<String, Value>,
+    /// How far back each check looks, and the span a miss is counted over.
+    pub window: Span,
+    pub met: Met,
+    /// A method of the loop's own skill, started as a person's run when the
+    /// goal is missed over a window.
+    pub revise: Option<String>,
+}
+
+/// The inputs a check gives its evaluator itself, which a goal's own
+/// `inputs` can't name.
+pub const CHECK_INPUTS: [&str; 2] = ["subject", "window"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenGoal {
+    says: String,
+    evaluator: String,
+    #[serde(default)]
+    inputs: Map<String, Value>,
+    window: Span,
+    #[serde(default)]
+    met: Met,
+    #[serde(default)]
+    revise: Option<String>,
+}
+
+impl Goal {
+    /// The goal's digest, over everything that says what it is and how it's
+    /// judged: an edit to any of it is another goal, judged afresh.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        let whole = serde_json::json!({
+            "says": self.says,
+            "evaluator": self.evaluator.to_string(),
+            "inputs": self.inputs,
+            "window": self.window.to_string(),
+            "met": self.met,
+            "revise": self.revise,
+        });
+        digest(whole.to_string().as_bytes())
+    }
+
+    fn parse(written: WrittenGoal, calls: &Calls, policy: &Policy) -> Result<Self, LoopError> {
+        if written.says.trim().is_empty() {
+            return Err(LoopError::at(
+                "/goal/says",
+                "goal.says: say what success looks like, in words",
+            ));
+        }
+        let evaluator = Calls::parse(&written.evaluator).map_err(|error| {
+            LoopError::at("/goal/evaluator", format!("goal.evaluator: {error}"))
+        })?;
+        if let Some(input) = CHECK_INPUTS
+            .iter()
+            .find(|input| written.inputs.contains_key(**input))
+        {
+            return Err(LoopError::at(
+                format!("/goal/inputs/{input}"),
+                format!("goal.inputs: {input} is runx's to give each check"),
+            ));
+        }
+        if written.window < policy.check_interval {
+            return Err(LoopError::at(
+                "/goal/window",
+                format!(
+                    "goal.window: {} is shorter than the loop's check_interval of {}",
+                    written.window, policy.check_interval
+                ),
+            ));
+        }
+        let revise = match written.revise {
+            Some(revise) => {
+                let revise = Calls::parse(&revise).map_err(|error| {
+                    LoopError::at("/goal/revise", format!("goal.revise: {error}"))
+                })?;
+                if revise.skill != calls.skill {
+                    return Err(LoopError::at(
+                        "/goal/revise",
+                        format!(
+                            "goal.revise: a method of the loop's own skill, {}",
+                            calls.skill
+                        ),
+                    ));
+                }
+                Some(revise.method)
+            }
+            None => None,
+        };
+        Ok(Self {
+            says: written.says,
+            evaluator,
+            inputs: written.inputs,
+            window: written.window,
+            met: written.met,
+            revise,
+        })
     }
 }
 
@@ -456,6 +582,7 @@ pub struct LoopFile {
     pub memory: Memory,
     pub commands: Commands,
     pub policy: Policy,
+    pub goal: Option<Goal>,
 }
 
 /// What a loop's runs may ask of its workspace's runx (control.md §7), as its
@@ -680,6 +807,8 @@ struct Written {
     commands: Commands,
     #[serde(default)]
     policy: Policy,
+    #[serde(default)]
+    goal: Option<WrittenGoal>,
 }
 
 impl LoopFile {
@@ -704,8 +833,13 @@ impl LoopFile {
             }
             on.push(trigger);
         }
+        let calls = Calls::parse(&written.calls).map_err(|error| LoopError::at("/calls", error))?;
+        let goal = written
+            .goal
+            .map(|goal| Goal::parse(goal, &calls, &written.policy))
+            .transpose()?;
         let file = Self {
-            calls: Calls::parse(&written.calls).map_err(|error| LoopError::at("/calls", error))?,
+            calls,
             brief: written.brief,
             inputs: written.inputs,
             on,
@@ -713,6 +847,7 @@ impl LoopFile {
             memory: written.memory,
             commands: written.commands,
             policy: written.policy,
+            goal,
         };
         file.commands.check()?;
         for (index, trigger) in file.on.iter().enumerate() {
@@ -766,15 +901,22 @@ impl LoopFile {
     }
 
     /// Whether `next` would widen what this file lets the loop do: another
-    /// method, authority, memory, commands or policy, which waits for a start
-    /// by someone whose authority covers it.
+    /// method, authority, memory, commands or policy, or another method its
+    /// goal runs under the loop's authority, which waits for a start by
+    /// someone whose authority covers it.
     #[must_use]
     pub fn widened_by(&self, next: &Self) -> bool {
+        let runs = |file: &Self| {
+            file.goal
+                .as_ref()
+                .map(|goal| (goal.evaluator.clone(), goal.revise.clone()))
+        };
         self.calls != next.calls
             || self.authority != next.authority
             || self.memory != next.memory
             || self.commands != next.commands
             || self.policy != next.policy
+            || runs(self) != runs(next)
     }
 }
 

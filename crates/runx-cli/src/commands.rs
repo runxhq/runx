@@ -395,6 +395,13 @@ pub(crate) fn execute(
             loops.skip(&name, &giver.actor(), now).map_err(fail)?;
             format!("{name} moved past its failed batch")
         }
+        Command::LoopCheck(LoopArgs { name }) => {
+            let name = loop_name(name)?;
+            match loops.check_now(&name, &giver.actor(), now).map_err(fail)? {
+                Some(last) => checked(&name, &last),
+                None => format!("{name}'s goal is being checked"),
+            }
+        }
         Command::ProposalAccept(AcceptArgs {
             name,
             proposal,
@@ -538,6 +545,29 @@ fn method_of(workspace: &WorkspaceEnv, run: &str) -> Result<String, String> {
 /// What loop `name`'s open proposal `id` proposes, read before it's
 /// answered, so the command says what it did by what it was. None when
 /// there's no such proposal, which its answer refuses.
+/// How loop `name`'s goal check came out, in a line.
+fn checked(name: &LoopName, last: &runx_loops::LastCheck) -> String {
+    let failures = last
+        .failures
+        .iter()
+        .map(|failure| match (&failure.expected, &failure.actual) {
+            (Some(expected), Some(actual)) => {
+                format!(
+                    "\n  {}: expected {expected}, got {actual}",
+                    failure.criterion
+                )
+            }
+            _ => format!("\n  {}: couldn't tell", failure.criterion),
+        })
+        .collect::<String>();
+    match (&last.couldnt, last.answer()) {
+        (Some(why), _) => format!("{name} couldn't check its goal: {why}"),
+        (None, "met") => format!("{name}'s goal is met"),
+        (None, "not_met") => format!("{name}'s goal isn't met{failures}"),
+        (None, _) => format!("{name}'s check couldn't tell whether its goal is met{failures}"),
+    }
+}
+
 fn proposed(loops: &Loops, name: &LoopName, id: &str) -> Option<runx_loops::Proposal> {
     let state = loops.state(name).ok()?;
     state

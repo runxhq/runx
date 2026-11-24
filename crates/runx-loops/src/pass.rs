@@ -60,9 +60,9 @@ pub struct Passed {
     /// The earliest time something is next due: a clock time, a proposed
     /// wake, a retry, or the time a live run waits for.
     pub next: Option<DateTime<Utc>>,
-    /// The times the person's runs wait for, which the pass's next wake
-    /// counts.
-    people_until: Option<DateTime<Utc>>,
+    /// The times the person's runs and a check wait for, which the pass's
+    /// next wake counts.
+    pub(crate) people_until: Option<DateTime<Utc>>,
 }
 
 /// Whether a named action admitted new work or opened its matching live run.
@@ -73,7 +73,7 @@ pub enum PersonRunStart {
 }
 
 /// How a run's end was judged.
-enum Judged {
+pub(crate) enum Judged {
     Open(Waiting),
     Ended {
         ending: Ending,
@@ -86,10 +86,10 @@ enum Judged {
 }
 
 /// A loop's run as runx starts it: its skill, owner and method.
-struct Bound {
-    skill_path: PathBuf,
-    owner: String,
-    method: String,
+pub(crate) struct Bound {
+    pub(crate) skill_path: PathBuf,
+    pub(crate) owner: String,
+    pub(crate) method: String,
 }
 
 /// A time as a loop's records write it.
@@ -120,7 +120,9 @@ fn to_store(value: Value) -> Result<JsonValue, LoopError> {
     serde_json::from_value(value).map_err(|error| LoopError::json("a loop's inputs", &error))
 }
 
-fn stored_inputs(inputs: &Map<String, Value>) -> Result<runx_contracts::JsonObject, LoopError> {
+pub(crate) fn stored_inputs(
+    inputs: &Map<String, Value>,
+) -> Result<runx_contracts::JsonObject, LoopError> {
     inputs
         .iter()
         .map(|(key, value)| Ok((key.clone(), to_store(value.clone())?)))
@@ -152,6 +154,7 @@ impl Loops {
             &mut passed,
         )?;
         self.settle_people(name, &mut state, now, &mut passed, true)?;
+        self.settle_check(name, &mut state, now, &mut passed)?;
         // A file that doesn't validate starts nothing until it does: no wake
         // runs on the revision before it as if nothing were wrong.
         if !valid {
@@ -172,8 +175,22 @@ impl Loops {
             {
                 self.wake(name, &mut state, &file, now, &mut passed)?;
             }
+            // Its goal is checked beside its wakes, and a miss's revision
+            // started, while it runs.
+            if running && !self.giving_way() {
+                self.check_when_due(name, &mut state, &file, now, &mut passed)?;
+                self.revise_when_owed(name, &mut state, &file, now)?;
+            }
             if running {
-                passed.next = self.next_due(name, &state, &file, now)?;
+                // Its host comes back for its goal's next check too, which
+                // is no wake of the loop's.
+                passed.next = match (
+                    self.next_due(name, &state, &file, now)?,
+                    Self::check_due(&state, &file).map(|due| due.max(now)),
+                ) {
+                    (Some(wake), Some(check)) => Some(wake.min(check)),
+                    (wake, check) => wake.or(check),
+                };
             }
         }
         if let Some(Waiting::Until(at)) = passed.waiting {
@@ -189,7 +206,11 @@ impl Loops {
     /// and isn't the one the loop runs or holds pending, an earlier one it
     /// went back to among them. One that doesn't validate is the loop's
     /// "couldn't run" until it does. Whether the file validates.
-    fn take_revision(&self, name: &LoopName, now: DateTime<Utc>) -> Result<bool, LoopError> {
+    pub(crate) fn take_revision(
+        &self,
+        name: &LoopName,
+        now: DateTime<Utc>,
+    ) -> Result<bool, LoopError> {
         let Some(crate::Written {
             bytes,
             file: parsed,
@@ -434,6 +455,10 @@ impl Loops {
             };
             runx_runtime::check_method_inputs(&bound.skill_path, &bound.method, &inputs)
                 .map_err(|why| format!("its inputs don't validate: {why}"))?;
+            // A goal its loop can't check leaves it not ready.
+            if let Some(goal) = &file.goal {
+                self.evaluator(file, goal)?;
+            }
             Ok(bound)
         }) {
             Ok(bound) => bound,
@@ -533,7 +558,7 @@ impl Loops {
             &revision,
             &now_text,
             (state.last_answered_at.as_deref(), late),
-            &state.answers,
+            (&state.answers, crate::goal::goal_context(state, file)),
             (&day, &stamp(start), &stamp(end)),
         )?);
         current_context.push(context::batch(
@@ -589,7 +614,7 @@ impl Loops {
     }
 
     /// Record that the loop couldn't run, and when it's tried again.
-    fn couldnt(
+    pub(crate) fn couldnt(
         &self,
         name: &LoopName,
         state: &mut LoopState,
@@ -834,7 +859,7 @@ impl Loops {
 
     /// How run `run` stands: open and on what it waits, or how it ended, by
     /// its state, what it changed and who ended it (§7).
-    fn judge(&self, run: &str) -> Result<Judged, LoopError> {
+    pub(crate) fn judge(&self, run: &str) -> Result<Judged, LoopError> {
         let (summary, requests) =
             runx_runtime::run_record::read_run_standing(&self.env, &self.cwd, run)
                 .map_err(|error| LoopError::Runtime(error.to_string()))?;
@@ -1032,7 +1057,7 @@ impl Loops {
     /// Whether an open run is driven on now: when the time it waits for
     /// came, a model's turn waits, an answer nothing took, or no process
     /// drives it, unless the host is giving way, whose next drives it on.
-    fn drives_on(&self, waiting: &Waiting, now: DateTime<Utc>) -> bool {
+    pub(crate) fn drives_on(&self, waiting: &Waiting, now: DateTime<Utc>) -> bool {
         !self.giving_way()
             && match waiting {
                 Waiting::Until(at) => *at <= now,
@@ -1043,7 +1068,12 @@ impl Loops {
 
     /// Drive an open run on. One the host's giving way stopped stays where it
     /// is, for the host that comes next: that's no trouble of the pass's.
-    fn drive_on(&self, run: &str, bound: &Bound, waiting: &Waiting) -> Result<(), LoopError> {
+    pub(crate) fn drive_on(
+        &self,
+        run: &str,
+        bound: &Bound,
+        waiting: &Waiting,
+    ) -> Result<(), LoopError> {
         let continuation = match waiting {
             Waiting::Until(_) | Waiting::Turn | Waiting::Answered => None,
             _ => Some(self.continuation(bound, run)?),
@@ -1095,8 +1125,17 @@ impl Loops {
     /// The run's declared `loop` output: the last one a step of the run
     /// itself recorded, as `{"loop": …}`, or nothing when none did.
     fn loop_output(&self, run: &str) -> Result<Value, LoopError> {
+        Ok(match self.last_output(run, "loop")? {
+            Some(found) => json!({ "loop": found }),
+            None => Value::Null,
+        })
+    }
+
+    /// The last output named `key` a step of run `run` itself recorded, as
+    /// the step holds it: a packet in its envelope.
+    pub(crate) fn last_output(&self, run: &str, key: &str) -> Result<Option<Value>, LoopError> {
         let mut cursor: Option<String> = None;
-        let mut found = Value::Null;
+        let mut found = None;
         loop {
             let page =
                 runx_runtime::run_record::read_run(&self.env, &self.cwd, run, cursor.as_deref())
@@ -1110,10 +1149,12 @@ impl Loops {
                     output,
                     ..
                 } = &record.event
-                    && let Some(output) = output.get("loop")
+                    && let Some(value) = output.get(key)
                 {
-                    found = serde_json::to_value(output)
-                        .map_err(|error| LoopError::json("a run's loop output", &error))?;
+                    found = Some(
+                        serde_json::to_value(value)
+                            .map_err(|error| LoopError::json("a run's output", &error))?,
+                    );
                 }
             }
             if !page.more {
@@ -1121,11 +1162,7 @@ impl Loops {
             }
             cursor = Some(page.cursor.as_str().to_owned());
         }
-        Ok(if found.is_null() {
-            Value::Null
-        } else {
-            json!({ "loop": found })
-        })
+        Ok(found.filter(|found| !found.is_null()))
     }
 
     /// What unattended wakes' model costs, when runx can bound it: priced
@@ -1163,7 +1200,7 @@ impl Loops {
 
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
     /// the owner its streams are kept under.
-    fn bind(&self, calls: &Calls) -> Result<Bound, String> {
+    pub(crate) fn bind(&self, calls: &Calls) -> Result<Bound, String> {
         let skill_path =
             resolve_skill_path(std::path::Path::new(&calls.skill), &self.cwd, &self.env)?;
         let owner = runx_runtime::stream_owner(&self.env, &skill_path)?;
@@ -1229,7 +1266,7 @@ impl Loops {
     }
 
     /// The request that starts run `run` of a loop's skill, driven as `drive` says.
-    fn request(
+    pub(crate) fn request(
         &self,
         bound: &Bound,
         run: &str,
@@ -1284,6 +1321,10 @@ impl Loops {
         runx_runtime::check_method_inputs(&bound.skill_path, &bound.method, &inputs).map_err(
             |why| LoopError::Refused(format!("it can't start until its inputs validate: {why}")),
         )?;
+        if let Some(goal) = &file.goal {
+            self.evaluator(&file, goal)
+                .map_err(|why| LoopError::Refused(format!("it can't start until {why}")))?;
+        }
         self.check_feeds(&file)?;
         let state = self.read(name)?;
         let revision = digest(bytes.as_bytes());
@@ -1496,11 +1537,32 @@ impl Loops {
         now: DateTime<Utc>,
         driven: Driven,
     ) -> Result<(PersonRunStart, Option<RunResult>), LoopError> {
+        self.start_person_run_for(name, method, given, by, now, driven, (Vec::new(), None))
+    }
+
+    /// The person's run of `method`, started or opened, told `told` beside
+    /// the loop and marked `goal` when its goal started it (§19).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_person_run_for(
+        &self,
+        name: &LoopName,
+        method: &str,
+        given: &Map<String, Value>,
+        by: &Actor,
+        now: DateTime<Utc>,
+        driven: Driven,
+        (told, goal): (
+            Vec<runx_contracts::ContextEntry>,
+            Option<crate::records::GoalRun>,
+        ),
+    ) -> Result<(PersonRunStart, Option<RunResult>), LoopError> {
         // Every check is made on the record the start commits at: one that
         // moved under the decision, another start among what moved it, is
         // decided again from what's there.
         for _ in 0..PERSON_RUN_TRIES {
-            if let Some(started) = self.try_person_run(name, method, given, by, now, driven)? {
+            if let Some(started) =
+                self.try_person_run(name, method, given, by, now, driven, (&told, &goal))?
+            {
                 return Ok(started);
             }
         }
@@ -1512,6 +1574,7 @@ impl Loops {
     /// One decision to start, or open, the person's run of `method`, made on
     /// one reading of the record and committed at its version. None when the
     /// record moved under it.
+    #[allow(clippy::too_many_arguments)]
     fn try_person_run(
         &self,
         name: &LoopName,
@@ -1520,6 +1583,10 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
         driven: Driven,
+        (told, goal): (
+            &[runx_contracts::ContextEntry],
+            &Option<crate::records::GoalRun>,
+        ),
     ) -> Result<Option<(PersonRunStart, Option<RunResult>)>, LoopError> {
         let here = driven == Driven::Here;
         // One that ended since is settled first, so it isn't taken as open.
@@ -1629,17 +1696,19 @@ impl Loops {
             reserved_micro_usd: reserved,
             day: day.clone(),
             at: stamp(now),
+            goal: goal.clone(),
         };
         let now_text = stamp(now);
-        let current_context = vec![context::wake(
+        let mut current_context = vec![context::wake(
             name.as_str(),
             &file.brief,
             state.active.as_deref().unwrap_or_default(),
             &now_text,
             (state.last_answered_at.as_deref(), None),
-            &state.answers,
+            (&state.answers, crate::goal::goal_context(&state, &file)),
             (&day, &stamp(start), &stamp(end)),
         )?];
+        current_context.extend_from_slice(told);
         // A run a person drives at their terminal is theirs, driven on the
         // model they have; one its host drives, nobody watches.
         let request = self.request(
@@ -1698,7 +1767,7 @@ const PERSON_RUN_TRIES: u32 = 4;
 
 /// Who drives a person's run of a method once it's started.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Driven {
+pub(crate) enum Driven {
     /// Whoever started it, where they started it: a person at a terminal.
     Here,
     /// The loop's host, on its next pass.

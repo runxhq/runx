@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::{DateTime, Utc};
 use runx_contracts::Actor;
 
-use crate::records::{Action, Ending, Proposal, RecordEvent};
+use runx_contracts::VerdictAnswer;
+
+use crate::records::{Action, Ending, GoalRun, Proposal, RecordEvent, Window};
 
 /// Whether a loop runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -119,6 +121,84 @@ pub struct Reservation {
     pub micro_usd: u64,
 }
 
+/// A check of the loop's goal under way (§19.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checking {
+    pub run: String,
+    /// The revision of the loop's file it checks under.
+    pub revision: String,
+    pub window: Window,
+    pub subject: runx_contracts::Pinned,
+    pub at: String,
+}
+
+/// One criterion a check found not met, or couldn't answer: what was
+/// expected, and what happened.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GoalFailure {
+    pub criterion: String,
+    pub expected: Option<String>,
+    pub actual: Option<String>,
+}
+
+/// How the goal's last check came out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastCheck {
+    pub run: String,
+    pub window: Window,
+    /// What the one rule decided; none when it couldn't check.
+    pub decided: Option<VerdictAnswer>,
+    pub couldnt: Option<String>,
+    /// Each required criterion it found not met or couldn't answer.
+    pub failures: Vec<GoalFailure>,
+    pub at: String,
+}
+
+impl LastCheck {
+    /// Its answer in a word: met, not_met, inconclusive or couldnt_check.
+    #[must_use]
+    pub const fn answer(&self) -> &'static str {
+        match self.decided {
+            Some(VerdictAnswer::Met) => "met",
+            Some(VerdictAnswer::NotMet) => "not_met",
+            Some(VerdictAnswer::Inconclusive) => "inconclusive",
+            None => "couldnt_check",
+        }
+    }
+}
+
+/// A loop's goal, as its checks fold (§19): the latest, since when its
+/// answer holds, and what counts toward a miss.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GoalState {
+    pub checking: Option<Checking>,
+    /// The digest of the goal the checks below judged: a goal edited since
+    /// starts them over.
+    pub of: Option<String>,
+    pub last: Option<LastCheck>,
+    /// Since when its last check's answer has held.
+    pub since: Option<String>,
+    /// When its last check started.
+    pub last_started: Option<String>,
+    /// The criteria set each revision of the loop's file answers, by its
+    /// ref and revision: fixed by the first check under it that returned a
+    /// verdict (invariant 12).
+    pub criteria: BTreeMap<String, runx_contracts::Pinned>,
+    /// Checks in a row that couldn't check, which space the next.
+    pub couldnts: u32,
+    /// The first check counted toward a miss: since the goal was set, or
+    /// since its last miss or the last window nobody could judge it over.
+    pub counting_from: Option<String>,
+    pub last_met: Option<String>,
+    pub last_not_met: Option<String>,
+    /// When a check last said met or not met.
+    pub last_judged: Option<String>,
+    /// The latest window it was missed over.
+    pub missed: Option<Window>,
+    /// The revision a miss owes, until it starts.
+    pub revise_owed: Option<Window>,
+}
+
 /// The most notices a loop's state keeps: the record keeps them all.
 const NOTICES: usize = 20;
 
@@ -186,6 +266,10 @@ pub struct LoopState {
     pub feeds_failing: BTreeMap<String, FeedFailing>,
     /// Each webhook's token digest, by its name.
     pub tokens: BTreeMap<String, String>,
+    /// Its goal's checks, when its file has a goal.
+    pub goal: GoalState,
+    /// When it last started.
+    pub started_at: Option<String>,
 }
 
 fn instant(text: &str) -> Option<DateTime<Utc>> {
@@ -237,7 +321,8 @@ impl LoopState {
                     self.pending = Some(digest.clone());
                 }
             }
-            RecordEvent::Started { revision, .. } => {
+            RecordEvent::Started { revision, at, .. } => {
+                self.started_at = Some(at.clone());
                 self.status = Status::Running;
                 self.active = Some(revision.clone());
                 self.pending = None;
@@ -290,13 +375,38 @@ impl LoopState {
             }
             RecordEvent::Ran {
                 run,
+                revision,
+                reserved_micro_usd,
+                day,
+                at,
+                goal: Some(GoalRun::Check { window, subject }),
+                ..
+            } => {
+                // A check sits beside the wakes and the person's runs, and
+                // takes nothing of theirs.
+                self.goal.checking = Some(Checking {
+                    run: run.clone(),
+                    revision: revision.clone(),
+                    window: window.clone(),
+                    subject: subject.clone(),
+                    at: at.clone(),
+                });
+                self.goal.last_started = Some(at.clone());
+                self.reserve(run, day, *reserved_micro_usd);
+            }
+            RecordEvent::Ran {
+                run,
                 method,
                 by,
                 revision,
                 reserved_micro_usd,
                 day,
+                goal,
                 ..
             } => {
+                if matches!(goal, Some(GoalRun::Revise { .. })) {
+                    self.goal.revise_owed = None;
+                }
                 self.people.insert(
                     method.clone(),
                     PersonRun {
@@ -319,6 +429,17 @@ impl LoopState {
             } => {
                 if let Some(reservation) = self.reservations.remove(run) {
                     *self.spent.entry(reservation.day).or_default() += spent_micro_usd;
+                }
+                // A check's end is its `checked`, which follows: it's none of
+                // the loop's own runs, which the loop's last run and counts
+                // are of.
+                if self
+                    .goal
+                    .checking
+                    .as_ref()
+                    .is_some_and(|checking| checking.run == *run)
+                {
+                    return;
                 }
                 self.people.retain(|_, person| person.run != *run);
                 if let Some(live) = self.live.take_if(|live| live.run == *run) {
@@ -508,7 +629,103 @@ impl LoopState {
             RecordEvent::Token { name, digest, .. } => {
                 self.tokens.insert(name.clone(), digest.clone());
             }
+            RecordEvent::Checked {
+                run,
+                revision,
+                window,
+                verdict,
+                decided,
+                couldnt,
+                told,
+                at,
+            } => {
+                self.goal.checking.take_if(|checking| checking.run == *run);
+                // A goal edited since the last check is judged afresh.
+                let of = self.goal_digest(revision);
+                if self.goal.of != of {
+                    self.goal = GoalState {
+                        checking: self.goal.checking.take(),
+                        criteria: std::mem::take(&mut self.goal.criteria),
+                        last_started: self.goal.last_started.take(),
+                        of,
+                        ..GoalState::default()
+                    };
+                }
+                let last = LastCheck {
+                    run: run.clone(),
+                    window: window.clone(),
+                    decided: *decided,
+                    couldnt: couldnt.clone(),
+                    failures: verdict.as_ref().map(failures).unwrap_or_default(),
+                    at: at.clone(),
+                };
+                if self
+                    .goal
+                    .last
+                    .as_ref()
+                    .is_none_or(|before| before.answer() != last.answer())
+                {
+                    self.goal.since = Some(at.clone());
+                }
+                if let Some(verdict) = verdict
+                    && decided.is_some()
+                {
+                    self.goal
+                        .criteria
+                        .entry(revision.clone())
+                        .or_insert_with(|| verdict.criteria_set.clone());
+                }
+                self.goal.couldnts = if decided.is_some() {
+                    0
+                } else {
+                    self.goal.couldnts.saturating_add(1)
+                };
+                self.goal.counting_from.get_or_insert_with(|| at.clone());
+                match decided {
+                    Some(VerdictAnswer::Met) => {
+                        self.goal.last_met = Some(at.clone());
+                        self.goal.last_judged = Some(at.clone());
+                    }
+                    Some(VerdictAnswer::NotMet) => {
+                        self.goal.last_not_met = Some(at.clone());
+                        self.goal.last_judged = Some(at.clone());
+                    }
+                    _ => {}
+                }
+                self.goal.last = Some(last);
+                if let Some(told) = told {
+                    self.notice(&format!("{run}/checked"), run, told, None, at);
+                }
+            }
+            RecordEvent::Missed {
+                run,
+                window,
+                revises,
+                told,
+                at,
+            } => {
+                self.goal.counting_from = None;
+                self.goal.missed = Some(window.clone());
+                if *revises {
+                    self.goal.revise_owed = Some(window.clone());
+                }
+                self.notice(&format!("{run}/missed"), run, told, None, at);
+            }
+            RecordEvent::Unjudged { run, told, at, .. } => {
+                self.goal.counting_from = None;
+                self.notice(&format!("{run}/unjudged"), run, told, None, at);
+            }
         }
+    }
+
+    /// The digest of the goal revision `revision` of the loop's file sets,
+    /// none when it sets none.
+    fn goal_digest(&self, revision: &str) -> Option<String> {
+        let (bytes, _) = self.revisions.get(revision)?;
+        crate::file::LoopFile::parse(bytes.as_bytes())
+            .ok()?
+            .goal
+            .map(|goal| goal.digest())
     }
 
     fn reserve(&mut self, run: &str, day: &str, micro_usd: u64) {
@@ -576,6 +793,28 @@ impl LoopState {
         let spent = self.spent.get(day).copied().unwrap_or_default();
         budget_micro_usd.saturating_sub(reserved.saturating_add(spent))
     }
+}
+
+/// Each criterion `verdict` found not met or couldn't answer, with what was
+/// expected and what happened when it says.
+fn failures(verdict: &runx_contracts::Verdict) -> Vec<GoalFailure> {
+    verdict
+        .assessments
+        .iter()
+        .filter_map(|assessment| match assessment {
+            runx_contracts::Assessment::Met { .. } => None,
+            runx_contracts::Assessment::NotMet { id, failure, .. } => Some(GoalFailure {
+                criterion: id.as_str().to_owned(),
+                expected: Some(failure.expected.to_string()),
+                actual: Some(failure.actual.to_string()),
+            }),
+            runx_contracts::Assessment::Inconclusive { id, failure, .. } => Some(GoalFailure {
+                criterion: id.as_str().to_owned(),
+                expected: failure.as_ref().map(|failure| failure.expected.to_string()),
+                actual: failure.as_ref().map(|failure| failure.actual.to_string()),
+            }),
+        })
+        .collect()
 }
 
 /// A proposed wake's identity in the inbox: its run and its instant.

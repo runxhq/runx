@@ -44,34 +44,98 @@ fn entry(
 
 /// The loop, as the person wrote it: its name and brief, the time now with
 /// its offset, when it last settled with an answer, whether this wake is
-/// late, and how the person answered its latest proposals, in their words. A
-/// mandate the person confirmed.
+/// late, how the person answered its latest proposals, in their words, and,
+/// with a goal, its words and how its last check came out (§19). A mandate
+/// the person confirmed.
 pub(crate) fn wake(
     name: &str,
     brief: &str,
     revision: &str,
     now: &str,
     (last_settled_at, late): (Option<&str>, Option<Value>),
-    answers: &[crate::state::Answer],
+    (answers, goal): (&[crate::state::Answer], Option<Value>),
     (date, start, end): (&str, &str, &str),
 ) -> Result<ContextEntry, LoopError> {
+    let mut data = json!({
+        "loop": name,
+        "brief": brief,
+        "revision": revision,
+        "now": now,
+        // The loop's day in its own zone, so a method counts what it did
+        // today with no zone of its own.
+        "day": {"date": date, "start": start, "end": end},
+        "last_settled_at": last_settled_at,
+        "late": late,
+        "answers": answers,
+    });
+    if let Some(goal) = goal {
+        data["goal"] = goal;
+    }
     entry(
         "runx.loop.wake",
         &format!("Loop {name}: its brief, the time now, its day and when it last settled"),
+        data,
+        ("mandate", "person_confirmed"),
+        &format!("runx:loop:{name}@{revision}"),
+        now,
+    )
+}
+
+/// What a check of the loop's goal is told (§19.2): the loop's name, brief
+/// and goal words, the window it judges, the subject its verdict answers
+/// for, and how the last check came out. Its evaluator takes the window and
+/// subject as inputs too, which code reads.
+pub(crate) fn check(
+    name: &str,
+    brief: &str,
+    goal: &crate::file::Goal,
+    (window, subject): (&crate::records::Window, &runx_contracts::Pinned),
+    last: Option<Value>,
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    entry(
+        "runx.loop.check",
+        &format!(
+            "A check of loop {name}'s goal over its last {}",
+            goal.window
+        ),
         json!({
             "loop": name,
             "brief": brief,
-            "revision": revision,
-            "now": now,
-            // The loop's day in its own zone, so a method counts what it did
-            // today with no zone of its own.
-            "day": {"date": date, "start": start, "end": end},
-            "last_settled_at": last_settled_at,
-            "late": late,
-            "answers": answers,
+            "goal": goal.says,
+            "window": window,
+            "subject": subject,
+            "last": last,
         }),
         ("mandate", "person_confirmed"),
-        &format!("runx:loop:{name}@{revision}"),
+        &format!("runx:loop:{name}/goal@{}", window.until),
+        now,
+    )
+}
+
+/// What the goal's `revise` is told when a miss starts it (§19.3): the goal,
+/// the window it was missed over, and how its last check came out.
+pub(crate) fn missed(
+    name: &str,
+    goal: &crate::file::Goal,
+    window: &crate::records::Window,
+    last: Option<Value>,
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    entry(
+        "runx.loop.missed",
+        &format!(
+            "Loop {name} missed its goal over the {} to {}",
+            goal.window, window.until
+        ),
+        json!({
+            "loop": name,
+            "goal": goal.says,
+            "window": window,
+            "last": last,
+        }),
+        ("observation", "untrusted_evidence"),
+        &format!("runx:loop:{name}/goal@{}", window.until),
         now,
     )
 }
