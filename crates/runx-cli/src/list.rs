@@ -58,12 +58,13 @@ impl From<serde_json::Error> for ListCliError {
 
 pub fn run_list_command(
     plan: &ListPlan,
-    _env: &BTreeMap<String, String>,
+    env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<String, ListCliError> {
     let options = RunxListOptions {
         root: cwd.to_path_buf(),
         requested_kind: requested_kind(plan.kind),
+        env: env.clone(),
     };
     let effects = crate::runtime::runtime_effect_registry()?;
     let mut report = list_authoring_primitives_with_effects(&options, &effects)?;

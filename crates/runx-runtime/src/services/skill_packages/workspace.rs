@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -19,6 +19,7 @@ use crate::{RuntimeError, RunxListItem, RunxListOptions, RunxListRequestedKind};
 pub(crate) fn inspect_skill_workspace(
     workspace: &Path,
     target_dir: Option<&str>,
+    env: &BTreeMap<String, String>,
     effects: &crate::RuntimeEffectRegistry,
 ) -> Result<SkillAuthoringContext, RuntimeError> {
     let workspace = canonical_directory(workspace, "skill workspace")?;
@@ -34,8 +35,8 @@ pub(crate) fn inspect_skill_workspace(
     } else {
         "."
     };
-    let skills = reusable_entries(&workspace, RunxListRequestedKind::Skills)?;
-    let core_tools = core_tool_inventory(&workspace, effects)?;
+    let skills = reusable_entries(&workspace, RunxListRequestedKind::Skills, env)?;
+    let core_tools = core_tool_inventory(&workspace, env, effects)?;
 
     Ok(SkillAuthoringContext {
         target_dir: target_dir
@@ -113,9 +114,10 @@ fn inspect_target(
 
 fn core_tool_inventory(
     workspace: &Path,
+    env: &BTreeMap<String, String>,
     effects: &crate::RuntimeEffectRegistry,
 ) -> Result<Vec<ReusableEntry>, RuntimeError> {
-    let mut core_tools = reusable_entries(workspace, RunxListRequestedKind::Tools)?;
+    let mut core_tools = reusable_entries(workspace, RunxListRequestedKind::Tools, env)?;
     {
         let native_tools = crate::tools::native::inventory(effects);
         let native_names = native_tools
@@ -179,10 +181,12 @@ fn inventory_directory(
 fn reusable_entries(
     workspace: &Path,
     requested_kind: RunxListRequestedKind,
+    env: &BTreeMap<String, String>,
 ) -> Result<Vec<ReusableEntry>, RuntimeError> {
     let report = crate::list_authoring_primitives(&RunxListOptions {
         root: workspace.to_path_buf(),
         requested_kind,
+        env: env.clone(),
     })?;
     Ok(report.items.into_iter().map(reusable_entry).collect())
 }

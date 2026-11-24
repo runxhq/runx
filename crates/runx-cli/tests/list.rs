@@ -99,3 +99,50 @@ fn list_marks_a_workflow_stage_internal_with_its_own_description()
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+/// A package that parses but whose closure doesn't bind here, such as one
+/// calling a connector its workspace can't reach, is listed invalid with
+/// why: search passes it over, and the list is where a person sees why.
+#[test]
+fn a_skill_whose_connector_is_out_of_reach_is_listed_invalid_saying_why()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = temp_root("runx-list-unbound");
+    let skill = root.join("skills/notify");
+    fs::create_dir_all(&skill)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: notify\ndescription: Email one person a note.\n---\n\nSends one email.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  send:\n    steps:\n      - id: send\n        operation: mailsim/message.send\n        idempotency_key: notify-send\n        inputs: {to: lee@northpier.example, from_email: desk@studio.example, from_name: Desk, subject: Keys, body: At the desk.}\n",
+    )?;
+
+    let output = isolated_runx_command_with_inherited_cwd("list-unbound")
+        .current_dir(&root)
+        .env("RUNX_HOME", root.join("home"))
+        .args(["list", "skills", "--json"])
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = serde_json::from_slice::<serde_json::Value>(&output.stdout)?;
+    let notify = report["items"]
+        .as_array()
+        .ok_or("items must be an array")?
+        .iter()
+        .find(|item| item["name"] == "notify")
+        .ok_or("notify is listed")?;
+    assert_eq!(notify["status"], "invalid", "{notify}");
+    let said = notify["diagnostics"].to_string();
+    assert!(
+        said.contains("runx.skill.closure.unbound") && said.contains("mailsim"),
+        "{said}"
+    );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

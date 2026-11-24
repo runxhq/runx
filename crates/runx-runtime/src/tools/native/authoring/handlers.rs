@@ -34,6 +34,7 @@ pub(super) fn inspect_skill(
     let authoring_context = crate::services::inspect_skill_workspace(
         &workspace,
         invocation.inputs.target_dir.as_deref(),
+        invocation.env,
         invocation.effects,
     )?;
     let mut authoring_brief = SkillAuthoringBrief::from(&authoring_context);

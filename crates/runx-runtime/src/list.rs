@@ -1,6 +1,6 @@
 // Module rationale: native list discovery keeps tool, skill and
 // packet projection in one audited surface.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub use runx_contracts::{
@@ -16,6 +16,10 @@ use crate::path_util::{count_yaml_files, display_path, lexical_normalize, projec
 pub struct RunxListOptions {
     pub root: PathBuf,
     pub requested_kind: RunxListRequestedKind,
+    /// The environment the workspace's skills are weighed in, as a run
+    /// binds them: a package whose closure doesn't bind is listed invalid,
+    /// saying why, where search passes it over.
+    pub env: BTreeMap<String, String>,
 }
 
 pub fn list_authoring_primitives(
@@ -29,7 +33,7 @@ pub fn list_authoring_primitives_with_effects(
     effects: &crate::RuntimeEffectRegistry,
 ) -> Result<RunxListReport, RuntimeError> {
     let root = lexical_normalize(&options.root);
-    let mut items = discover_list_items(&root, options.requested_kind, effects)?;
+    let mut items = discover_list_items(&root, options.requested_kind, &options.env, effects)?;
     sort_list_items(&mut items);
     Ok(RunxListReport {
         schema: RunxListSchema::V1,
@@ -42,6 +46,7 @@ pub fn list_authoring_primitives_with_effects(
 fn discover_list_items(
     root: &Path,
     requested_kind: RunxListRequestedKind,
+    env: &BTreeMap<String, String>,
     effects: &crate::RuntimeEffectRegistry,
 ) -> Result<Vec<RunxListItem>, RuntimeError> {
     let mut items = Vec::new();
@@ -55,7 +60,7 @@ fn discover_list_items(
         requested_kind,
         RunxListRequestedKind::All | RunxListRequestedKind::Skills
     ) {
-        items.extend(discover_skill_list_items(root)?);
+        items.extend(discover_skill_list_items(root, env)?);
     }
     if matches!(
         requested_kind,
@@ -137,8 +142,12 @@ fn tool_packets(artifacts: &runx_parser::OutputArtifacts) -> Vec<RunxListOutputP
         .collect()
 }
 
-fn discover_skill_list_items(root: &Path) -> Result<Vec<RunxListItem>, RuntimeError> {
+fn discover_skill_list_items(
+    root: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<Vec<RunxListItem>, RuntimeError> {
     let mut items = Vec::new();
+    let unbound = unbound_skills(root, env)?;
     for skill in crate::registry::bundled_skills()
         .map_err(|message| RuntimeError::failed("runx core".to_owned(), message))?
     {
@@ -158,7 +167,15 @@ fn discover_skill_list_items(root: &Path) -> Result<Vec<RunxListItem>, RuntimeEr
     for skill_dir in crate::skill_package::discover_workspace_skill_package_dirs(root)? {
         let fallback_name = fallback_skill_name(root, &skill_dir);
         match crate::load_validated_skill_package(&skill_dir) {
-            Ok(loaded) => items.extend(skill_list_items(root, &loaded)),
+            Ok(loaded) => match canonical(&skill_dir).and_then(|dir| unbound.get(&dir)) {
+                Some(why) => items.push(invalid_item(
+                    RunxListItemKind::Skill,
+                    loaded.package.skill.name.clone(),
+                    project_path(root, &skill_dir.join("SKILL.md")),
+                    &format!("runx.skill.closure.unbound: {why}"),
+                )),
+                None => items.extend(skill_list_items(root, &loaded)),
+            },
             Err(_) => items.push(invalid_item(
                 RunxListItemKind::Skill,
                 fallback_name,
@@ -168,6 +185,28 @@ fn discover_skill_list_items(root: &Path) -> Result<Vec<RunxListItem>, RuntimeEr
         }
     }
     Ok(items)
+}
+
+/// The workspace's packages whose closure doesn't bind here, by canonical
+/// directory, each with why: what search passes over, as one weighing says.
+fn unbound_skills(
+    root: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<BTreeMap<PathBuf, String>, RuntimeError> {
+    let workspace = crate::paths::RunxPaths::resolve(env, root);
+    let (_, broken) = crate::skill_package::workspace_skills(env, root, &"workspace".into())
+        .map_err(|message| RuntimeError::failed("weighing the workspace's skills", message))?;
+    Ok(broken
+        .into_iter()
+        .filter_map(|broken| {
+            canonical(&workspace.workspace().join(broken.path.as_str()))
+                .map(|dir| (dir, broken.why.as_str().to_owned()))
+        })
+        .collect())
+}
+
+fn canonical(dir: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(dir).ok()
 }
 
 fn skill_list_items(

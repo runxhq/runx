@@ -228,8 +228,15 @@ mod tests {
         let original = "minimum_runx: 0.12.0\nmethods:\n  digest:\n    inputs:\n      value: {type: string}\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs: {value: constant, encoding: utf8_text}\n";
         std::fs::write(target.join("run.yaml"), original)?;
         let effects = crate::RuntimeEffectRegistry::default();
-        let context =
-            super::super::inspect_skill_workspace(temp.path(), Some("skills/demo"), &effects)?;
+        let context = super::super::inspect_skill_workspace(
+            temp.path(),
+            Some("skills/demo"),
+            &std::collections::BTreeMap::from([(
+                crate::paths::RUNX_HOME_ENV.to_owned(),
+                temp.path().join(".home").display().to_string(),
+            )]),
+            &effects,
+        )?;
         let text = "quotes \"' and \\d+\nsecond line";
         let case = serde_json::from_value(serde_json::json!({
             "name": "supplied-text",

@@ -131,6 +131,7 @@ fn skill_authoring_workspace_inspection_includes_base_digest()
     let report = inspect_skill_workspace(
         temp.path(),
         Some("skills/team/demo"),
+        &home_env(temp.path()),
         &RuntimeEffectRegistry::default(),
     )?;
 
@@ -171,6 +172,7 @@ fn skill_authoring_workspace_keeps_invalid_target_repairable()
     let report = inspect_skill_workspace(
         temp.path(),
         Some("skills/team/demo"),
+        &home_env(temp.path()),
         &RuntimeEffectRegistry::default(),
     )?;
 
@@ -221,10 +223,20 @@ fn bind_checks_the_decision_against_the_mode_and_the_target()
     use SkillChangeDecision::{NeedsCore, NoChange, NoSkill, Write};
     let effects = RuntimeEffectRegistry::default();
     let empty = tempfile::tempdir()?;
-    let missing = inspect_skill_workspace(empty.path(), Some("skills/demo"), &effects)?;
+    let missing = inspect_skill_workspace(
+        empty.path(),
+        Some("skills/demo"),
+        &home_env(empty.path()),
+        &effects,
+    )?;
     let standing = tempfile::tempdir()?;
     demo(standing.path())?;
-    let existing = inspect_skill_workspace(standing.path(), Some("skills/demo"), &effects)?;
+    let existing = inspect_skill_workspace(
+        standing.path(),
+        Some("skills/demo"),
+        &home_env(standing.path()),
+        &effects,
+    )?;
     let write = draft(Write, &[("skills/demo/SKILL.md", VALID_MANUAL)]);
     assert!(serde_json::to_value(&write)?.get("base_digest").is_none());
     assert!(
@@ -290,6 +302,7 @@ fn a_decision_that_writes_nothing_is_about_the_package_as_it_stands()
     let context = inspect_skill_workspace(
         temp.path(),
         Some("skills/demo"),
+        &home_env(temp.path()),
         &RuntimeEffectRegistry::default(),
     )?;
     let bundle = bind_skill_change(
@@ -669,4 +682,12 @@ fn skill_authoring_candidate_stage_preserves_relative_sibling_skill_context()
     assert!(target.is_dir());
     assert!(dependency.is_dir());
     Ok(())
+}
+
+/// A runx home of the test's own, beside the workspace at `root`.
+fn home_env(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([(
+        crate::paths::RUNX_HOME_ENV.to_owned(),
+        root.join(".home").display().to_string(),
+    )])
 }
