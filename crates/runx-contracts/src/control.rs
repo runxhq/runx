@@ -331,9 +331,17 @@ impl Kind {
             // does.
             Self::SkillInstall => by_run("skill.install", "", true),
             Self::SkillRemove => by_run("skill.remove", "", true),
-            // A run calls a skill as its own child; a person starts a run.
-            Self::SkillRun
-            | Self::LoopRemove
+            // A run calls a skill it needs as its own child. Giving skill.run
+            // is another act: it asks the person to start a root run of a
+            // skill in their workspace, under its standing authority, as a
+            // request from outside does (Fieldwork's registry entries submit
+            // their private skills so). So it always waits on the person.
+            Self::SkillRun => by_run(
+                "skill.run",
+                "From a run it asks the person to start the run, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
+                true,
+            ),
+            Self::LoopRemove
             | Self::ProposalAccept
             | Self::ProposalDecline
             | Self::Answer

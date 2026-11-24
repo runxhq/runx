@@ -164,6 +164,19 @@ operations:
     input_schema: {"additionalProperties":false,"description":"A loop, by its name in its workspace.","properties":{"loop":{"description":"The loop's name.","errorMessage":"A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.","maxLength":64,"pattern":"^[a-z][a-z0-9-]{0,63}$","type":"string"}},"required":["loop"],"type":"object"}
     implementation:
       control: {command: loop_skip}
+  skill.run:
+    description: "Submit one standalone run of the selected skill and method. From a run it asks the person to start the run, and the run doesn't wait for it: its result names the run it started, which run.read reads."
+    verb: write
+    scopes: [runx.skill.run]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    target:
+      template: {"$argument": "/skill"}
+    guarantees: {readback: unavailable}
+    approval: required
+    input_schema: {"additionalProperties":false,"description":"A one-off run of the exact package and method a person selected.","properties":{"brief":{"description":"The operator's brief for this run, carried as run context.","minLength":1,"type":"string"},"inputs":{"additionalProperties":{},"type":"object"},"max_spend_micro_usd":{"description":"Most the submitted run and its children may spend, in integer micro-USD.","minimum":0,"type":"integer"},"method":{"minLength":1,"type":"string"},"package_digest":{"maxLength":71,"pattern":"^sha256:[0-9a-f]{64}$","type":"string"},"skill":{"minLength":1,"type":"string"},"submission":{"description":"One client-generated UUID per submission, kept across retries.","minLength":1,"type":"string"}},"required":["skill","method","package_digest","submission"],"type":"object"}
+    implementation:
+      control: {command: skill_run}
   skill.install:
     description: "Install a registry skill in a workspace, verified as it's written."
     verb: write
