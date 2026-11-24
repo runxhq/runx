@@ -13,7 +13,10 @@
 // exact name, what it becomes, and why. A file's own row wins over its
 // folder's, and a folder's over `*`. A path segment whose stem a `*` row
 // renames moves with it, and catalog-moves.tsv moves any other path: a
-// pattern of the paths, and what each becomes.
+// pattern of the paths, and what each becomes. run.yaml's two keys that said
+// the word are rewritten wherever a file writes them: a skill's block becomes
+// `visibility`, `category` and `tags` at the top, and a load rule's key
+// becomes `registry`.
 //
 // catalog-keeps.tsv is what may still say the word, each with its reason: a
 // pattern of paths, and the text on a line that keeps it, or nothing to keep
@@ -132,6 +135,174 @@ function destinations(root, repo, rows) {
   return out;
 }
 
+// The two run.yaml keys that said the word (surface.md, "The words"): a
+// skill's `catalog:` block, whose fields are `visibility`, `category` and
+// `tags` at the top of run.yaml, and a load rule's `catalog:`, which is
+// `registry:`. Each is rewritten wherever a file writes run.yaml: as YAML, in
+// a string whose lines are escaped, or a load rule as JSON.
+const LISTED = /^(?:visibility|category|tags)$/;
+const KEY_LINE = /^([ \t]*)catalog:[ \t]*(?:#.*)?$/;
+const FLOW_LINE = /^([ \t]*)catalog:[ \t]*\{(.*)\}[ \t]*(,?)[ \t]*$/;
+
+/** A line's indent, and the key it starts with, if any. */
+function shape(line) {
+  const indent = line.length - line.trimStart().length;
+  const key = /^["']?([A-Za-z_][\w-]*)["']?\s*:/.exec(line.trimStart())?.[1];
+  return { indent, key, blank: line.trim() === "", comment: line.trimStart().startsWith("#") };
+}
+
+/** A flow mapping's entries, split at its top-level commas. */
+function entries(inner) {
+  const out = [];
+  let depth = 0;
+  let quote = "";
+  let start = 0;
+  for (let at = 0; at < inner.length; at += 1) {
+    const char = inner[at];
+    if (quote) {
+      if (char === quote && inner[at - 1] !== "\\") quote = "";
+    } else if (char === '"' || char === "'") quote = char;
+    else if ("[{".includes(char)) depth += 1;
+    else if ("]}".includes(char)) depth -= 1;
+    else if (char === "," && depth === 0) {
+      out.push(inner.slice(start, at).trim());
+      start = at + 1;
+    }
+  }
+  out.push(inner.slice(start).trim());
+  return out.filter(Boolean);
+}
+
+/**
+ * The lines of one run.yaml text with each `catalog:` block's fields moved
+ * up to the block's own indent; `held(index)` says a line a keep holds.
+ */
+function unblock(lines, held) {
+  const out = [];
+  let count = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const flow = held(index) ? null : FLOW_LINE.exec(line);
+    if (flow) {
+      const fields = entries(flow[2]);
+      if (fields.length > 0 && fields.every((field) => LISTED.test(shape(field).key ?? ""))) {
+        out.push(...fields.map((field) => `${flow[1]}${field}${flow[3]}`));
+        count += 1;
+        continue;
+      }
+    }
+    const block = held(index) ? null : KEY_LINE.exec(line);
+    if (!block) {
+      out.push(line);
+      continue;
+    }
+    const indent = block[1].length;
+    let end = index + 1;
+    let child;
+    while (end < lines.length) {
+      const next = shape(lines[end]);
+      if (!next.blank && next.indent <= indent) break;
+      if (!next.blank && !next.comment) child ??= next;
+      end += 1;
+    }
+    while (end > index + 1 && shape(lines[end - 1]).blank) end -= 1;
+    const children = lines.slice(index + 1, end);
+    const at = children.filter((one) => !shape(one).blank).map((one) => shape(one).indent);
+    const step = Math.min(...at) - indent;
+    const fields = children.filter((one) => !shape(one).blank && !shape(one).comment && shape(one).indent === indent + step);
+    // A sequence's items may sit at its key's own indent.
+    const listed = (one) => LISTED.test(shape(one).key ?? "") || one.trimStart().startsWith("- ");
+    if (!child || !LISTED.test(child.key ?? "") || !(step > 0) || !fields.every(listed)) {
+      out.push(line);
+      continue;
+    }
+    out.push(...children.map((one) => (shape(one).blank ? one : one.slice(step))));
+    count += 1;
+    index = end - 1;
+  }
+  return { lines: out, count };
+}
+
+/** `text` with the two keys rewritten, outside what `spansOf` keeps. */
+function rewriteKeys(text, spansOf) {
+  let count = 0;
+  const outside = (spans, at) => !spans.some(([from, end]) => at >= from && at < end);
+  // A load rule's key, flow or block, YAML or JSON.
+  let spans = spansOf(text);
+  text = text.replace(/(["']?)catalog\1(\s*:\s*\{\s*["']?trust["']?\s*:|:(?:[ \t]*\n|\\n)(?:[ \t]|\\n)*trust:)/g, (whole, quote, rest, at) => {
+    if (!outside(spans, at)) return whole;
+    count += 1;
+    return `${quote}registry${quote}${rest}`;
+  });
+  // A skill's block, in YAML lines.
+  spans = spansOf(text);
+  const starts = [];
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  const yaml = unblock(text.split("\n"), (index) => !outside(spans, starts[index]));
+  count += yaml.count;
+  text = yaml.lines.join("\n");
+  // And in a string whose lines are escaped: the run.yaml a test or a
+  // fixture writes. A string that opens with the key starts its first line.
+  spans = spansOf(text);
+  offset = 0;
+  const escaped = text.split("\n").map((line) => {
+    const at = offset;
+    offset += line.length + 1;
+    if (!/catalog:/.test(line) || !line.includes("\\n") || !outside(spans, at)) return line;
+    const parts = line.split("\\n");
+    const opened = /^(.*")([ \t]*catalog:.*)$/.exec(parts[0]);
+    if (opened) parts.splice(0, 1, opened[1], opened[2]);
+    const done = unblock(parts, () => false);
+    if (done.count === 0) return line;
+    count += done.count;
+    if (opened) done.lines.splice(0, 2, done.lines[0] + done.lines[1]);
+    return done.lines.join("\\n");
+  });
+  // And in a list of quoted lines, one per run.yaml line, that a test joins.
+  const quoted = /^(\s*)(["'`])(.*)\2(,?)\s*$/;
+  const lines = escaped;
+  spans = spansOf(lines.join("\n"));
+  const lineStarts = [];
+  offset = 0;
+  for (const line of lines) {
+    lineStarts.push(offset);
+    offset += line.length + 1;
+  }
+  const out = [];
+  for (let index = 0; index < lines.length; ) {
+    const first = outside(spans, lineStarts[index]) ? quoted.exec(lines[index]) : null;
+    if (!first) {
+      out.push(lines[index]);
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < lines.length && quoted.exec(lines[end])?.[2] === first[2]) end += 1;
+    const inner = lines.slice(index, end).map((line) => quoted.exec(line)[3]);
+    const done = unblock(inner, () => false);
+    if (done.count === 0) out.push(...lines.slice(index, end));
+    else {
+      count += done.count;
+      out.push(...done.lines.map((line) => `${first[1]}${first[2]}${line}${first[2]}${first[4]}`));
+    }
+    index = end;
+  }
+  // And a block written inline, inside a mapping on one line.
+  text = out.join("\n");
+  spans = spansOf(text);
+  text = text.replace(/(["']?)catalog\1\s*:\s*\{([^{}\n]*)\}/g, (whole, quote, inner, at) => {
+    const fields = entries(inner);
+    if (!outside(spans, at) || fields.length === 0 || !fields.every((field) => LISTED.test(shape(field).key ?? ""))) return whole;
+    count += 1;
+    return fields.join(", ");
+  });
+  return { text, count };
+}
+
 function apply(repo, root, write, list) {
   const rows = names(repo);
   const rules = keeps(repo);
@@ -141,10 +312,11 @@ function apply(repo, root, write, list) {
     const text = read(root, file);
     if (text === undefined) continue;
     const map = renamesIn(rows, file);
-    if (map.size === 0) continue;
-    const spans = kept(rules, file, text);
-    let count = 0;
-    const out = text.replace(TOKEN, (token, at) => {
+    // The keys first, so a row renaming the word in a file never takes a key.
+    const keyed = rewriteKeys(text, (now) => kept(rules, file, now));
+    let count = keyed.count;
+    const spans = kept(rules, file, keyed.text);
+    const out = map.size === 0 ? keyed.text : keyed.text.replace(TOKEN, (token, at) => {
       const to = map.get(token);
       if (to === undefined || spans.some(([from, end]) => at >= from && at < end)) return token;
       count += 1;

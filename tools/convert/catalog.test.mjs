@@ -52,6 +52,31 @@ test("apply renames whole names, a file's own row over every file's, and never i
   assert.equal(read(root, "skill/run.yaml"), "catalog:\n  visibility: public\n");
 });
 
+test("apply moves a skill's block up to run.yaml's top and names a load rule's registry, in each form a file writes them", (t) => {
+  const root = folder(t, {
+    "skill/run.yaml": "version: 1\ncatalog:\n  # why it is internal\n  visibility: internal\n  tags:\n  - a\n  - b\n\nmethods:\n  run:\n    calls:\n      load: [{catalog: {trust: verified}}, {project: true}]\n",
+    "fixture/run.yaml": "catalog: {visibility: public, tags: [a, b]}\nmethods: {}\n",
+    "src/test.rs": "let yaml = \"minimum_runx: 0.12.0\\ncatalog:\\n  visibility: internal\\nmethods:\\n\";\nlet edit = json!({\"new\": \"catalog:\\n  visibility: internal\\n\"});\nlet rules = json!([{\"catalog\": {\"trust\": \"verified\"}}]);\n",
+    "src/audit.mjs": "const inspection = {\n  catalog: { visibility: \"public\" },\n};\n",
+    "registry/build.mjs": "const catalog = list();\nwrite({ catalog: { visibility: \"public\" } });\nwrite({\n  catalog: { visibility: \"public\" },\n});\n",
+    "src/profile.test.ts": "const PROFILE = [\n  \"minimum_runx: 0.12.0\",\n  \"catalog:\",\n  \"  visibility: internal\",\n  \"methods: {}\",\n].join(\"\\n\");\n",
+    "pnpm-workspace.yaml": "catalog:\n  runx: 0.12.0\n",
+    "kept/run.yaml": "catalog:\n  visibility: public\n",
+  }, true);
+  const at = tables(t, { names: ["oss\tregistry/build.mjs\tcatalog\tentries\tthe file's list"], keeps: ["oss\t^kept/\t\ta package kept as it was written"] });
+  assert.equal(run(at, "apply", "oss", root, "--write").status, 0);
+  assert.equal(read(root, "skill/run.yaml"), "version: 1\n# why it is internal\nvisibility: internal\ntags:\n- a\n- b\n\nmethods:\n  run:\n    calls:\n      load: [{registry: {trust: verified}}, {project: true}]\n");
+  assert.equal(read(root, "fixture/run.yaml"), "visibility: public\ntags: [a, b]\nmethods: {}\n");
+  assert.equal(read(root, "src/test.rs"), "let yaml = \"minimum_runx: 0.12.0\\nvisibility: internal\\nmethods:\\n\";\nlet edit = json!({\"new\": \"visibility: internal\\n\"});\nlet rules = json!([{\"registry\": {\"trust\": \"verified\"}}]);\n");
+  assert.equal(read(root, "src/audit.mjs"), "const inspection = {\n  visibility: \"public\",\n};\n");
+  assert.equal(read(root, "src/profile.test.ts"), "const PROFILE = [\n  \"minimum_runx: 0.12.0\",\n  \"visibility: internal\",\n  \"methods: {}\",\n].join(\"\\n\");\n");
+  // A key is rewritten before a file's own row renames the word.
+  assert.equal(read(root, "registry/build.mjs"), "const entries = list();\nwrite({ visibility: \"public\" });\nwrite({\n  visibility: \"public\",\n});\n");
+  // A block of other fields is another catalog, and a kept file stays.
+  assert.equal(read(root, "pnpm-workspace.yaml"), "catalog:\n  runx: 0.12.0\n");
+  assert.equal(read(root, "kept/run.yaml"), "catalog:\n  visibility: public\n");
+});
+
 test("apply moves each segment a row renames and each path a move names, and refuses to land on a file", (t) => {
   const root = folder(t, {
     "src/tool_catalogs/search.rs": "// search\n",
