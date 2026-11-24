@@ -51,3 +51,5 @@ plans	^plans/0\.12/contracts/schemas\.md$	packet catalog	a judgment of 8 Novembe
 plans	^plans/0\.12/contracts/fieldwork\.md$	webhook catalog|the catalog later	Nitrosend's own webhook catalog
 plans	^plans/0\.12/contracts/files/		a package's files as the contract quotes them
 plans	^plans/0\.12/contracts/run-yaml\.md$	`catalog\.(?:audience|role|links|kind|visibility|category|tags)`|A load rule's `catalog: \{ trust \}`	the keys 0.12 retired, in its table of where each went
+runx-action	.	(?:(?:\.\./)?runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
+n8n-nodes-runx	.	(?:(?:\.\./)?runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
