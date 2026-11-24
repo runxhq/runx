@@ -83,10 +83,6 @@ impl LiveScript<'_> {
         settled: Vec<runx_contracts::javascript_worker::ScriptSettlement>,
         now: i64,
     ) -> Result<ScriptPassed, RuntimeError> {
-        crate::work_counts::count_many(
-            crate::work_counts::Work::ScriptSettlementDelivered,
-            settled.len(),
-        );
         let passed = ScriptPassed {
             calls: Vec::new(),
             ending: ScriptEnding::Waiting,
@@ -97,7 +93,8 @@ impl LiveScript<'_> {
 
     /// Live and replay use one exchange for each settlement. Coalescing
     /// recorded settlements would charge independent continuations to one
-    /// CPU budget just because the worker was rebuilt.
+    /// CPU budget just because the worker was rebuilt. Each is counted as
+    /// its exchange goes, so one a script ends before taking isn't.
     fn deliver(
         &mut self,
         mut passed: ScriptPassed,
@@ -108,6 +105,7 @@ impl LiveScript<'_> {
             let Some(settlement) = settled.next() else {
                 break;
             };
+            crate::work_counts::count(crate::work_counts::Work::ScriptSettlementDelivered);
             let more = script_passed(
                 self.script.settle(vec![settlement], now)?,
                 &self.export_name,
@@ -315,13 +313,15 @@ impl JavaScriptAdapter {
         let inputs = serde_json::to_value(inputs)
             .map_err(|source| RuntimeError::json("serializing a script's inputs", source))?;
         crate::work_counts::count(crate::work_counts::Work::ScriptPass);
-        crate::work_counts::count_many(
-            crate::work_counts::Work::ScriptSettlementDelivered,
-            settled.len(),
-        );
+        // The pass carries the record's clock ranges; its calls' settlements
+        // follow one exchange at a time.
         let (clock, settled): (Vec<_>, Vec<_>) = settled
             .into_iter()
             .partition(|settlement| matches!(settlement.outcome, ScriptCallOutcome::Now { .. }));
+        crate::work_counts::count_many(
+            crate::work_counts::Work::ScriptSettlementDelivered,
+            clock.len(),
+        );
         let (script, result) = self
             .supervisor
             .start_script(supervisor::ScriptPassInvocation {
