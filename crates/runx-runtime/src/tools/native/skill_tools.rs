@@ -27,7 +27,7 @@ use crate::{
     CapabilityField, CapabilityInput, CapabilityOutput,
 };
 
-pub(crate) const SEARCH: &str = "skill.search";
+const SEARCH: &str = "skill.search";
 const INSPECT: &str = "skill.inspect";
 
 /// The most hits a search returns.
@@ -266,11 +266,19 @@ fn held_skills(
     Ok(hits)
 }
 
-/// The most a turn is told of what its workspace holds, beside the search's
-/// own words: about 150 tokens.
+/// The most a turn is told of what its workspace holds, beside
+/// `skill_call`'s own words: about 150 tokens.
 const HOLDS_CHARS: usize = 600;
 
-/// What the workspace holds, as `skill.search`'s words tell a model whose
+/// How the workspace's skills are named to a model: as skills `skill_call`
+/// runs, never tools of their own, which a model reading their names alone
+/// calls by them.
+const HELD: &str = "The workspace's own skills, each run by this call as its skill:";
+
+/// What a model is told of the workspace's skills past the bound.
+const MORE: &str = "which skill_search finds";
+
+/// What the workspace holds, as `skill_call`'s words tell a model whose
 /// host shows it no other words of runx's: each skill a person is offered,
 /// by name and summary, so a model that looks for what it needs by the
 /// words of its tools finds the skill that does it. None when it holds none.
@@ -290,10 +298,13 @@ pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String
             None => weighed.skill.name.as_str().to_owned(),
         })
         .collect::<Vec<_>>();
+    // The skills fit beside the words around them, the count of any left
+    // out among them.
+    let room = HOLDS_CHARS.saturating_sub(HELD.len() + MORE.len() + 16);
     let mut said = String::new();
     let mut told = 0;
     for skill in &named {
-        if said.len() + skill.len() + 2 > HOLDS_CHARS {
+        if said.len() + skill.len() + 2 > room {
             break;
         }
         if !said.is_empty() {
@@ -304,9 +315,9 @@ pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String
     }
     match (told, named.len() - told) {
         (0, 0) => None,
-        (_, 0) => Some(format!("This workspace holds {said}.")),
-        (0, more) => Some(format!("This workspace holds {more} skills.")),
-        (_, more) => Some(format!("This workspace holds {said}; and {more} more.")),
+        (_, 0) => Some(format!("{HELD} {said}.")),
+        (0, more) => Some(format!("{HELD} {more} of them, {MORE}.")),
+        (_, more) => Some(format!("{HELD} {said}; and {more} more, {MORE}.")),
     }
 }
 

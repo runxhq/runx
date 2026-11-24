@@ -70,7 +70,7 @@ pub trait Turn {
     /// for MCP.
     fn tools(&self) -> Result<Vec<TurnTool>, RuntimeError>;
 
-    /// What the turn's workspace holds, as `skill.search`'s words tell its
+    /// What the turn's workspace holds, as `skill_call`'s words tell its
     /// model, read when its tools are offered: none where it holds nothing.
     fn holds(&self) -> Option<String> {
         None

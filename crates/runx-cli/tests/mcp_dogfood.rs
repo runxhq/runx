@@ -998,19 +998,20 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     ] {
         assert!(!names.contains(&name), "{name} not in {names:?}");
     }
-    // Each tool's words are at most 300 characters (surface.md, M9), and the
-    // search's end with what the workspace holds: a host may show its model
-    // no other words of runx's, and look for what it needs by its tools'.
-    let held = " This workspace holds count (Counts a value into its digest).";
+    // Each tool's words are at most 300 characters (surface.md, M9), and
+    // skill_call's end with the workspace's own skills: a host may show its
+    // model no other words of runx's, and look for what it needs by its
+    // tools' words.
+    let held = " The workspace's own skills, each run by this call as its skill: count (Counts a value into its digest).";
     for tool in served["tools"]["result"]["tools"]
         .as_array()
         .ok_or("a tool list")?
     {
         let words = tool["description"].as_str().ok_or("a tool's words")?;
-        let own = if tool["name"] == "skill_search" {
+        let own = if tool["name"] == "skill_call" {
             words
                 .strip_suffix(held)
-                .ok_or_else(|| format!("the search says what is held: {words}"))?
+                .ok_or_else(|| format!("skill_call names what is held: {words}"))?
         } else {
             words
         };

@@ -63,9 +63,9 @@ impl Offered {
     /// answer takes, and `unread` says the turn holds context its model
     /// hasn't been shown whole. A session's turn, which its host never
     /// answers, has no `complete`, and so no control to end it. `holds` is
-    /// what the turn's workspace holds, which the search's words end with:
-    /// a host may show its model no other words of runx's, and a model may
-    /// look for what it needs by the words of its tools.
+    /// what the turn's workspace holds, which `skill_call`'s words end with,
+    /// the call that runs them: a host may show its model no other words of
+    /// runx's, and a model may look for what it needs by its tools' words.
     ///
     /// # Errors
     ///
@@ -105,22 +105,20 @@ impl Offered {
                 .iter()
                 .filter(|tool| !matches!(tool.target, CallTarget::Load))
                 .map(|tool| {
-                    let searches = matches!(&tool.target, CallTarget::Tool { tool }
-                        if tool.as_str() == crate::tools::native::SKILL_SEARCH);
-                    let says = match holds {
-                        Some(holds) if searches => format!("{} {holds}", tool.description),
-                        _ => tool.description.as_str().to_owned(),
-                    };
                     definition(
                         tool.name.as_str(),
-                        &says,
+                        tool.description.as_str(),
                         JsonValue::Object(written_schema(&tool.input_schema)),
                     )
                 })
                 .chain(
                     [
                         load.is_some().then(|| {
-                            definition(SKILL_CALL_TOOL, SKILL_CALL_SAYS, skill_call_schema())
+                            let says = holds.map_or_else(
+                                || SKILL_CALL_SAYS.to_owned(),
+                                |holds| format!("{SKILL_CALL_SAYS} {holds}"),
+                            );
+                            definition(SKILL_CALL_TOOL, &says, skill_call_schema())
                         }),
                         (works || unread)
                             .then(|| definition(TURN_READ_TOOL, TURN_READ_SAYS, read_schema())),

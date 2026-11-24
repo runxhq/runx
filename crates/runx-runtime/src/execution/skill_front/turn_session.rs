@@ -125,7 +125,7 @@ impl TurnSession {
             .collect()
     }
 
-    /// What the session's workspace holds, as `skill.search`'s words tell
+    /// What the session's workspace holds, as `skill_call`'s words tell
     /// its host: none where it holds nothing.
     pub fn holds(&self) -> Option<String> {
         crate::tools::native::holds(self.run.workspace.env(), self.run.workspace.cwd())

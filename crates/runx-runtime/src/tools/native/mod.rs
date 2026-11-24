@@ -43,7 +43,7 @@ use workspace::resolve_root_for;
 pub(crate) use listing::inventory;
 pub(crate) use listing::{artifacts, plain_outputs};
 pub(crate) use listing::{inspect, list_items, search};
-pub(crate) use skill_tools::{SEARCH as SKILL_SEARCH, holds};
+pub(crate) use skill_tools::holds;
 pub use snapshot::{NativeCapabilitySnapshot, native_capability_snapshot};
 
 const CAPABILITY_GROUPS: &[&[&dyn NativeCapability]] = &[

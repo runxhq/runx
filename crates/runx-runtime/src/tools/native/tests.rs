@@ -479,11 +479,11 @@ fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
     Ok(())
 }
 
-/// What the workspace holds, as the search's words end with: each skill a
+/// What the workspace holds, as skill_call's words end with: each skill a
 /// person is offered, by name and summary, and past about 150 tokens, how
 /// many more search finds.
 #[test]
-fn the_searchs_words_name_what_the_workspace_holds_within_their_bound()
+fn skill_calls_words_name_what_the_workspace_holds_within_their_bound()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("ws");
@@ -514,7 +514,7 @@ fn the_searchs_words_name_what_the_workspace_holds_within_their_bound()
     assert_eq!(
         super::holds(&env, &workspace).as_deref(),
         Some(
-            "This workspace holds notify (Emails one person a short note); tally (Gives the digest of one text)."
+            "The workspace's own skills, each run by this call as its skill: notify (Emails one person a short note); tally (Gives the digest of one text)."
         )
     );
     for n in 0..30 {
@@ -524,7 +524,7 @@ fn the_searchs_words_name_what_the_workspace_holds_within_their_bound()
         )?;
     }
     let held = super::holds(&env, &workspace).ok_or("it holds skills")?;
-    assert!(held.len() <= 640, "{} characters: {held}", held.len());
-    assert!(held.ends_with(" more."), "{held}");
+    assert!(held.len() <= 600, "{} characters: {held}", held.len());
+    assert!(held.ends_with(" more, which skill_search finds."), "{held}");
     Ok(())
 }
