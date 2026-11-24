@@ -168,7 +168,7 @@ fn call_reproduction(
         return Err(fail("the call has no recorded child"));
     };
     if started.parent != run_id
-        || started.skill != method
+        || started.method != method
         || started.inputs != call.input
         || started.act.is_some()
     {
@@ -1049,6 +1049,7 @@ fn project(
             parent: started.parent.into(),
             step_id: started.step_id.into(),
             skill: started.skill.into(),
+            method: started.method.into(),
             implementation: started.implementation,
         },
         RunEvent::EvaluationStarted(_) => {

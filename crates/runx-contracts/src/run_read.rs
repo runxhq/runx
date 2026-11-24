@@ -150,7 +150,9 @@ pub enum RunEventFact {
     ChildStarted {
         parent: NonEmptyString,
         step_id: NonEmptyString,
+        /// The skill the child runs, by its name, and the method of it.
         skill: NonEmptyString,
+        method: NonEmptyString,
         /// What started it, decided from the child's own method.
         implementation: RunImplementation,
     },

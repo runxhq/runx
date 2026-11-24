@@ -3826,7 +3826,9 @@ export type RunEventFactContract = {
   /** What started it, decided from the child's own method. */
   readonly implementation: RunImplementationContract;
   readonly kind: "child_started";
+  readonly method: string;
   readonly parent: string;
+  /** The skill the child runs, by its name, and the method of it. */
   readonly skill: string;
   readonly step_id: string;
 } | {

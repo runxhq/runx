@@ -108,10 +108,9 @@ pub(super) fn evaluator<A>(
             "it returns a verdict before its run is recorded".to_owned(),
         )
     })?;
-    // A child run records the method it runs as its `skill`.
     let method = match record.origin {
         Origin::Run(started) => started.method,
-        Origin::Child(started) => started.skill,
+        Origin::Child(started) => started.method,
         Origin::Evaluation(started) => started.method,
     };
     Ok(Evaluator {

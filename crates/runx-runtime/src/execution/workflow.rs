@@ -18,6 +18,8 @@ use super::workflow_index::PriorRunIndex;
 
 #[derive(Clone)]
 pub(crate) struct LoadedStepSkill {
+    /// The skill's name, as its manual declares it.
+    pub(crate) name: String,
     pub(crate) method: SkillMethodDefinition,
     /// The package's version, as its `run.yaml` states it.
     pub(crate) version: Option<String>,
@@ -680,6 +682,7 @@ pub(crate) fn step_skill(
     let manual_digest = package.package.manual_digest.clone();
     let offer = method.offer.clone();
     let loaded = LoadedStepSkill {
+        name: package.package.skill.name.clone(),
         version: manifest.version.clone(),
         offer,
         method,

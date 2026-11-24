@@ -187,6 +187,9 @@ struct RegularSkillSeal<'a, A> {
     step: &'a WorkflowStep,
     attempt: u32,
     skill_name: String,
+    /// The method the step ran, where it ran one: the step's own, or the
+    /// one a skill step's child ran.
+    method: Option<String>,
     authority: Option<&'a StepAuthorityContext>,
     admission_refs: Vec<Reference>,
     /// How the step closes when its output does not say: a skill step whose
@@ -544,7 +547,8 @@ fn run_nested_workflow_skill_step<A>(
 where
     A: SkillAdapter,
 {
-    let skill_name = skill.method.name.clone();
+    let skill_name = skill.name.clone();
+    let method = skill.method.name.clone();
     let admission_refs = request.admission_refs.clone();
     // A call that reused a result settles with its source's sealed run, and
     // starts no child.
@@ -571,6 +575,7 @@ where
                 NestedWorkflow {
                     step: request.step,
                     skill: &skill_name,
+                    method: &method,
                     workflow: skill.method.workflow,
                     inputs: &request.inputs,
                     act: request.child_act.as_ref(),
@@ -654,6 +659,7 @@ where
             step: request.step,
             attempt: request.attempt,
             skill_name,
+            method: Some(method),
             authority: request.authority.as_ref(),
             admission_refs,
             ending,
@@ -709,7 +715,9 @@ fn reused_workflow_run<A>(
 struct NestedWorkflow<'a> {
     /// The parent step the child runs as.
     step: &'a WorkflowStep,
+    /// The skill the child runs, by its name, and the method of it.
     skill: &'a str,
+    method: &'a str,
     workflow: runx_parser::Workflow,
     inputs: &'a JsonObject,
     /// The act the parent step gives the child.
@@ -905,6 +913,7 @@ where
         parent: runtime.options.run.run_id(),
         step_id: &nested.step.id,
         skill: nested.skill,
+        method: nested.method,
         inputs: nested.inputs,
         input_paths: &child_runtime.options().input_paths,
         act: nested.act,
@@ -1161,7 +1170,7 @@ where
         step_id: context.step.id.clone(),
         attempt: context.attempt,
         skill: context.skill_name,
-        method: step_method(context.step),
+        method: context.method,
         contract: projection.outputs,
         artifact_outputs: projection.artifact_outputs,
         ephemeral_contract: EphemeralValue::from_value(JsonValue::Object(ephemeral_contract)),
@@ -1319,6 +1328,7 @@ where
             step,
             attempt,
             skill_name: step.id.clone(),
+            method: step_method(step),
             authority: authority.as_ref(),
             admission_refs,
             ending: None,

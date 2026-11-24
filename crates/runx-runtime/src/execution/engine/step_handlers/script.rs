@@ -217,6 +217,7 @@ where
             step,
             attempt,
             skill_name: step.id.clone(),
+            method: super::step_method(step),
             authority: authority.as_ref(),
             admission_refs,
             ending: None,

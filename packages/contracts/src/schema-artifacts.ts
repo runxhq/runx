@@ -11797,11 +11797,16 @@ export const runxSchemaArtifacts = {
                 "const": "child_started",
                 "type": "string"
               },
+              "method": {
+                "minLength": 1,
+                "type": "string"
+              },
               "parent": {
                 "minLength": 1,
                 "type": "string"
               },
               "skill": {
+                "description": "The skill the child runs, by its name, and the method of it.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -11815,6 +11820,7 @@ export const runxSchemaArtifacts = {
               "parent",
               "step_id",
               "skill",
+              "method",
               "implementation"
             ],
             "type": "object"

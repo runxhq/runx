@@ -297,7 +297,9 @@ pub(crate) struct Started {
 pub(crate) struct ChildStarted {
     pub parent: String,
     pub step_id: String,
+    /// The skill the child runs, by its name, and the method of it.
     pub skill: String,
+    pub method: String,
     /// Blob: the child's materialized inputs.
     pub inputs: String,
     /// Canonical inputs within the parent run's admitted reach.
@@ -1923,6 +1925,7 @@ impl RunLog {
             parent,
             step_id,
             skill,
+            method,
             inputs,
             input_paths,
             act,
@@ -1937,7 +1940,11 @@ impl RunLog {
             let Origin::Child(recorded) = &existing.origin else {
                 return Err(self.mismatch("origin"));
             };
-            if recorded.parent != parent || recorded.step_id != step_id || recorded.skill != skill {
+            if recorded.parent != parent
+                || recorded.step_id != step_id
+                || recorded.skill != skill
+                || recorded.method != method
+            {
                 return Err(self.mismatch("parent step"));
             }
             if recorded.inputs != inputs.digest() {
@@ -1962,6 +1969,7 @@ impl RunLog {
             parent: parent.to_owned(),
             step_id: step_id.to_owned(),
             skill: skill.to_owned(),
+            method: method.to_owned(),
             inputs: inputs.digest().to_owned(),
             input_paths: input_paths.clone(),
             act: act.cloned(),
@@ -2859,6 +2867,7 @@ pub(crate) struct ChildStart<'a> {
     pub parent: &'a str,
     pub step_id: &'a str,
     pub skill: &'a str,
+    pub method: &'a str,
     pub inputs: &'a JsonObject,
     pub input_paths: &'a crate::services::InputPaths,
     pub act: Option<&'a CallAct>,

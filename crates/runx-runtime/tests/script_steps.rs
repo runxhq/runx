@@ -1631,6 +1631,7 @@ fn a_scripts_call_that_runs_javascript_never_waits_on_the_scripts_worker() -> Te
 /// own method: a script's run records the digest of the sources the runtime
 /// was built from and the one its worker reports, which a resume must match;
 /// the child it calls, whose method runs no JavaScript, records no worker.
+/// A child is recorded by its skill's name, with the method it runs beside.
 #[test]
 fn a_run_records_the_implementation_that_started_it() -> TestResult {
     let temp = tempdir()?;
@@ -1655,14 +1656,24 @@ fn a_run_records_the_implementation_that_started_it() -> TestResult {
             worker: Some(env!("RUNX_JS_WORKER_SOURCE_DIGEST").into()),
         }
     );
-    let child = runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), run_id, None)?
-        .events
-        .into_iter()
-        .find_map(|record| match record.event {
-            RunEventFact::ChildStarted { implementation, .. } => Some(implementation),
-            _ => None,
-        })
-        .ok_or("the child started")?;
+    let (skill, method, child) =
+        runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), run_id, None)?
+            .events
+            .into_iter()
+            .find_map(|record| match record.event {
+                RunEventFact::ChildStarted {
+                    skill,
+                    method,
+                    implementation,
+                    ..
+                } => Some((skill, method, implementation)),
+                _ => None,
+            })
+            .ok_or("the child started")?;
+    assert_eq!(
+        (skill.as_str(), method.as_str()),
+        ("confirm-child", "confirm")
+    );
     assert_eq!(
         child,
         runx_contracts::RunImplementation {

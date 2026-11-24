@@ -18,7 +18,6 @@ pub struct Record {
 /// A call the session's turn made, by what it named.
 #[derive(Clone, Debug)]
 pub struct Call {
-    pub index: u64,
     pub target: Value,
 }
 
@@ -40,9 +39,8 @@ impl Call {
 /// A run a call started, by its stream.
 #[derive(Clone, Debug, Default)]
 pub struct Child {
-    /// The skill its call named, by its name alone: `tally` for
-    /// `skills/tally`, `fingerprint` for `acme/fingerprint@1.0.0`. The
-    /// child's own record names it by the method it runs.
+    /// The skill it ran, by the name its manual gives it: `tally`, or
+    /// `fingerprint` for `acme/fingerprint@1.0.0`.
     pub skill: String,
     pub outcome: Option<String>,
     pub outputs: Vec<Value>,
@@ -98,7 +96,6 @@ impl Record {
             calls.insert(
                 index,
                 Call {
-                    index,
                     target: event["target"].clone(),
                 },
             );
@@ -106,22 +103,10 @@ impl Record {
         calls.into_values().collect()
     }
 
-    /// Each child run a call of the session's turn started, by its stream,
-    /// which its call's index names.
+    /// Each child run a call of the session's turn started, by the skill its
+    /// record names.
     pub fn children(&self) -> Vec<Child> {
         let prefix = format!("{}/session/", self.run_id);
-        let named = self
-            .calls()
-            .into_iter()
-            .map(|call| {
-                let skill = call.target["skill"].as_str().unwrap_or("");
-                let name = skill.split('@').next().unwrap_or(skill);
-                (
-                    call.index.to_string(),
-                    name.rsplit('/').next().unwrap_or(name).to_owned(),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
         let mut children: BTreeMap<String, Child> = BTreeMap::new();
         for record in &self.events {
             let Some(stream) = record["stream"].as_str() else {
@@ -136,7 +121,7 @@ impl Record {
             let child = children.entry(key.clone()).or_default();
             match event["kind"].as_str() {
                 Some("child_started") => {
-                    child.skill = named.get(&key).cloned().unwrap_or_default();
+                    child.skill = event["skill"].as_str().unwrap_or_default().to_owned();
                 }
                 Some("step") => child.outputs.push(event["output"].clone()),
                 Some("model_call") => child.model_calls.push(event["call"].clone()),
