@@ -69,8 +69,13 @@ A script step can declare the same option with
 `script: { module: batch.mjs, export: prepare, cpu_seconds: 10 }`.
 The limit applies when the script starts and separately when Runx delivers
 each call result, both live and on replay. Waiting for a model, connector,
-or approval does not consume the worker's CPU budget. A waiting script can
-release its worker under pool pressure and continue from its recorded calls.
+or approval does not consume the worker's CPU budget. A waiting script keeps
+its worker until another JavaScript invocation needs the slot, and then
+continues from its recorded calls.
+
+A script step can read `ctx.now()` up to 10,000 times, apart from its
+`max_calls`. The read past that throws, and the step fails even if the script
+catches it. A replay returns each recorded read's original time.
 
 ## Volume and artifact pages
 

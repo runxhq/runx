@@ -321,7 +321,10 @@ fn time_comes_from_ctx_now_alone() -> Result<(), String> {
         &[
             ScriptSettlement {
                 position: 0,
-                outcome: ScriptCallOutcome::Now { millis: 1_000 },
+                outcome: ScriptCallOutcome::Now {
+                    millis: 1_000,
+                    count: std::num::NonZeroU32::MIN,
+                },
             },
             resolved(1, json!({})),
         ],

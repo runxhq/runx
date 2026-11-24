@@ -251,7 +251,9 @@ JavaScript heap, 4 MiB JavaScript stack, 30 seconds of CPU time, and 4,096 queue
 jobs. A worker's CPU time defaults to two seconds. Module tools and script
 steps may declare `cpu_seconds` from 1 through 30. For a script, the budget
 applies to the initial exchange and each call result's continuation, both live
-and on replay. Waiting on a call does not spend this budget. Other package limits
+and on replay. Waiting on a call does not spend this budget. A script step may
+read `ctx.now()` 10,000 times apart from its calls; the read past that throws,
+and the step fails even if the script catches it. Other package limits
 may narrow but never widen the runtime ceiling. A worker that spends no CPU
 time and answers nothing for 60 seconds is discarded as unresponsive.
 The worker starts with a cleared environment, a non-workspace current

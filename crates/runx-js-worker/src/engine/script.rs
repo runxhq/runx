@@ -29,8 +29,9 @@ use super::{
     settle_module,
 };
 use crate::protocol::{
-    InvocationLimits, ReuseAsk, ScriptCall, ScriptCallOutcome, ScriptCallTarget, ScriptContext,
-    ScriptEnding, ScriptInputReference, ScriptReference, ScriptSettlement, WorkerFailureCode,
+    InvocationLimits, MAX_SCRIPT_CLOCK_READS, ReuseAsk, ScriptCall, ScriptCallOutcome,
+    ScriptCallTarget, ScriptContext, ScriptEnding, ScriptInputReference, ScriptReference,
+    ScriptSettlement, WorkerFailureCode,
 };
 
 /// What a script's `ctx` sees of the clock: nothing but `ctx.now()`, which
@@ -61,9 +62,16 @@ struct Ledger {
     next: u32,
     #[unsafe_ignore_trace]
     calls: Vec<ScriptCall>,
-    /// What each recorded `ctx.now()` read, by position.
+    /// What the recorded `ctx.now()` reads read: each range by its first
+    /// position, with the position after its last.
     #[unsafe_ignore_trace]
-    recorded_now: BTreeMap<u32, i64>,
+    recorded_now: BTreeMap<u32, (u32, i64)>,
+    /// The step's clock reads so far, recorded and new.
+    #[unsafe_ignore_trace]
+    clock_reads: u32,
+    /// A read past [`MAX_SCRIPT_CLOCK_READS`] threw.
+    #[unsafe_ignore_trace]
+    clock_limit_hit: bool,
     /// What a `ctx.now()` the record doesn't hold reads.
     #[unsafe_ignore_trace]
     now: i64,
@@ -170,17 +178,35 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
         )
     })?;
 
+    // The record's clock reads, as ranges in position order. Every one
+    // counts toward the step's limit, so a rebuilt script reaches it where
+    // the live one did.
+    let mut recorded_now = BTreeMap::new();
+    let mut clock_reads = 0_u32;
+    let mut after = 0;
+    for settled in request.settled {
+        if let ScriptCallOutcome::Now { millis, count } = settled.outcome {
+            let end = settled
+                .position
+                .checked_add(count.get())
+                .filter(|_| settled.position >= after)
+                .ok_or_else(|| {
+                    EngineError::new(
+                        WorkerFailureCode::InvalidRequest,
+                        "a replay's clock reads must be in position order and must not overlap",
+                    )
+                })?;
+            recorded_now.insert(settled.position, (end, millis));
+            clock_reads += count.get();
+            after = end;
+        }
+    }
     let ledger: Shared = Gc::new(GcRefCell::new(Ledger {
         next: 0,
         calls: Vec::new(),
-        recorded_now: request
-            .settled
-            .iter()
-            .filter_map(|settled| match settled.outcome {
-                ScriptCallOutcome::Now { millis } => Some((settled.position, millis)),
-                _ => None,
-            })
-            .collect(),
+        recorded_now,
+        clock_reads,
+        clock_limit_hit: false,
         now: request.now,
         pending: BTreeMap::new(),
         receipts: BTreeSet::new(),
@@ -193,7 +219,11 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
     let returned = match callable.call(&JsValue::undefined(), &[ctx, input], &mut context) {
         Ok(returned) => returned,
         Err(error) => {
+            // Reading what it threw can run the script, and read the clock.
             let message = thrown_message(&error.to_opaque(&mut context), &mut context);
+            if let Some(passed) = past_clock_limit(&ledger) {
+                return Ok((None, passed));
+            }
             return Ok((
                 None,
                 Passed {
@@ -203,7 +233,11 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
             ));
         }
     };
-    drain(&jobs, &mut context)?;
+    let drained = drain(&jobs, &mut context);
+    if let Some(passed) = past_clock_limit(&ledger) {
+        return Ok((None, passed));
+    }
+    drained?;
     collect_when_full(request.allocated);
     let mut live = LiveScript {
         context,
@@ -239,74 +273,124 @@ impl LiveScript {
     /// Deliver each settlement alone, draining the job queue after it, and
     /// report the calls made since the last report and how the script stands.
     fn deliver(&mut self, settled: &[ScriptSettlement]) -> Result<Passed, EngineError> {
-        let context = &mut self.context;
+        if let Some(passed) = past_clock_limit(&self.ledger) {
+            return Ok(passed);
+        }
         for settled in settled {
-            let value = match &settled.outcome {
-                ScriptCallOutcome::Now { .. } => continue,
-                ScriptCallOutcome::Resolved {
-                    value,
-                    references,
-                    receipt,
-                } => {
-                    let output = resolved(value, references, &self.ledger, context)?;
-                    if self.ledger.borrow_mut().receipts.remove(&settled.position) {
-                        let pin = receipt.as_ref().ok_or_else(|| {
-                            EngineError::new(
-                                WorkerFailureCode::InvalidRequest,
-                                "a recorded call returned no receipt",
-                            )
-                        })?;
-                        let pin = serde_json::to_value(pin).map_err(|error| {
-                            EngineError::new(WorkerFailureCode::InvalidRequest, error.to_string())
-                        })?;
-                        let pin = JsValue::from_json(&pin, context).map_err(|error| {
-                            engine_failure("materializing the call receipt", error)
-                        })?;
-                        Ok(ObjectInitializer::new(context)
-                            .property(js_string!("output"), output, Attribute::all())
-                            .property(js_string!("receipt"), pin, Attribute::all())
-                            .build()
-                            .into())
-                    } else {
-                        Ok(output)
-                    }
-                }
-                ScriptCallOutcome::Rejected {
-                    reason,
-                    code,
-                    message,
-                } => Err(rejection(
-                    serde_json::json!({ "reason": reason, "code": code, "message": message }),
-                    context,
-                )?),
-            };
-            let Some(resolvers) = self.ledger.borrow_mut().pending.remove(&settled.position) else {
-                return Ok(Passed {
-                    calls: take_calls(&self.ledger),
-                    ending: ScriptEnding::Diverged {
-                        position: settled.position,
-                    },
-                });
-            };
-            let (function, value) = match value {
-                Ok(value) => (resolvers.resolve, value),
-                Err(reason) => (resolvers.reject, reason),
-            };
-            // Each delivery drains under the job budget afresh: the budget
-            // bounds what one settlement sets running, not a script's length.
-            self.jobs.renew();
-            function
-                .call(&JsValue::undefined(), &[value], context)
-                .map_err(|error| engine_failure("settling a script call", error))?;
-            drain(&self.jobs, context)?;
+            // Giving the script a settlement can run it, and read the clock.
+            let delivered = self.deliver_one(settled);
+            if let Some(passed) = past_clock_limit(&self.ledger) {
+                return Ok(passed);
+            }
+            if let Some(diverged) = delivered? {
+                return Ok(diverged);
+            }
             collect_when_full(self.allocated);
         }
-        let ending = ending(self.returned.clone(), context)?;
+        let context = &mut self.context;
+        // Reading how it ended can run the script, and read the clock.
+        let ending = ending(self.returned.clone(), context);
+        if let Some(passed) = past_clock_limit(&self.ledger) {
+            return Ok(passed);
+        }
         Ok(Passed {
             calls: take_calls(&self.ledger),
-            ending,
+            ending: ending?,
         })
     }
+
+    /// Give the script one settlement and drain what it sets running. Some
+    /// when the record settles a call the script didn't make.
+    fn deliver_one(&mut self, settled: &ScriptSettlement) -> Result<Option<Passed>, EngineError> {
+        let context = &mut self.context;
+        let value = match &settled.outcome {
+            ScriptCallOutcome::Now { .. } => return Ok(None),
+            ScriptCallOutcome::Resolved {
+                value,
+                references,
+                receipt,
+            } => {
+                let output = resolved(value, references, &self.ledger, context)?;
+                if self.ledger.borrow_mut().receipts.remove(&settled.position) {
+                    let pin = receipt.as_ref().ok_or_else(|| {
+                        EngineError::new(
+                            WorkerFailureCode::InvalidRequest,
+                            "a recorded call returned no receipt",
+                        )
+                    })?;
+                    let pin = serde_json::to_value(pin).map_err(|error| {
+                        EngineError::new(WorkerFailureCode::InvalidRequest, error.to_string())
+                    })?;
+                    let pin = JsValue::from_json(&pin, context)
+                        .map_err(|error| engine_failure("materializing the call receipt", error))?;
+                    Ok(ObjectInitializer::new(context)
+                        .property(js_string!("output"), output, Attribute::all())
+                        .property(js_string!("receipt"), pin, Attribute::all())
+                        .build()
+                        .into())
+                } else {
+                    Ok(output)
+                }
+            }
+            ScriptCallOutcome::Rejected {
+                reason,
+                code,
+                message,
+            } => Err(rejection(
+                serde_json::json!({ "reason": reason, "code": code, "message": message }),
+                context,
+            )?),
+        };
+        let Some(resolvers) = self.ledger.borrow_mut().pending.remove(&settled.position) else {
+            return Ok(Some(Passed {
+                calls: take_calls(&self.ledger),
+                ending: ScriptEnding::Diverged {
+                    position: settled.position,
+                },
+            }));
+        };
+        let (function, value) = match value {
+            Ok(value) => (resolvers.resolve, value),
+            Err(reason) => (resolvers.reject, reason),
+        };
+        // Each delivery drains under the job budget afresh: the budget
+        // bounds what one settlement sets running, not a script's length.
+        self.jobs.renew();
+        function
+            .call(&JsValue::undefined(), &[value], context)
+            .map_err(|error| engine_failure("settling a script call", error))?;
+        drain(&self.jobs, context)?;
+        Ok(None)
+    }
+}
+
+/// A script that read the clock past its limit has thrown, even if it
+/// caught what `ctx.now()` threw: it reports the calls it made, and ends.
+/// That outcome stands over any later error of the script's jobs, so the
+/// record keeps what the script did before the refused read.
+fn past_clock_limit(ledger: &Shared) -> Option<Passed> {
+    let reached = ledger.borrow().clock_limit_hit;
+    reached.then(|| Passed {
+        calls: take_calls(ledger),
+        ending: ScriptEnding::Threw {
+            message: clock_limit_reached(),
+        },
+    })
+}
+
+/// Once a read passes the clock limit, the script's report is final: every
+/// later read and call throws without taking a position.
+fn refuse_past_clock_limit(ledger: &Ledger) -> JsResult<()> {
+    if ledger.clock_limit_hit {
+        return Err(JsNativeError::range()
+            .with_message(clock_limit_reached())
+            .into());
+    }
+    Ok(())
+}
+
+fn clock_limit_reached() -> String {
+    format!("the script reached its limit of {MAX_SCRIPT_CLOCK_READS} clock reads")
 }
 
 fn drain(jobs: &BoundedJobExecutor, context: &mut Context) -> Result<(), EngineError> {
@@ -750,13 +834,25 @@ fn now(
     _context: &mut Context,
 ) -> JsResult<JsValue> {
     let mut ledger = ledger.borrow_mut();
+    refuse_past_clock_limit(&ledger)?;
     let position = ledger.next;
-    ledger.next = position.saturating_add(1);
-    let millis = ledger
+    let recorded = ledger
         .recorded_now
-        .get(&position)
-        .copied()
-        .unwrap_or(ledger.now);
+        .range(..=position)
+        .next_back()
+        .filter(|(_, (end, _))| position < *end)
+        .map(|(_, (_, millis))| *millis);
+    let millis = if let Some(millis) = recorded {
+        millis
+    } else {
+        if ledger.clock_reads >= MAX_SCRIPT_CLOCK_READS {
+            ledger.clock_limit_hit = true;
+            refuse_past_clock_limit(&ledger)?;
+        }
+        ledger.clock_reads += 1;
+        ledger.now
+    };
+    ledger.next = position.saturating_add(1);
     ledger.calls.push(ScriptCall {
         position,
         target: ScriptCallTarget::Now { millis },
@@ -799,6 +895,7 @@ fn read(
     ledger: &Shared,
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    refuse_past_clock_limit(&ledger.borrow())?;
     let value = arguments.get_or_undefined(0).clone();
     let issued = value.as_object().and_then(|object| {
         ledger
@@ -817,6 +914,7 @@ fn read(
 /// Take the next position for `target`, and hand the script a promise only
 /// the pass settles.
 fn call(ledger: &Shared, target: ScriptCallTarget, context: &mut Context) -> JsResult<JsValue> {
+    refuse_past_clock_limit(&ledger.borrow())?;
     let (promise, resolvers) = JsPromise::new_pending(context);
     let mut ledger = ledger.borrow_mut();
     let position = ledger.next;

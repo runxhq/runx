@@ -7,8 +7,9 @@ use thiserror::Error;
 /// What a runtime and its worker agree on when the worker starts: the wire,
 /// and the helpers a module may call. A script step names no `requires`, so
 /// a worker without a helper the runtime's modules call is refused here, at
-/// its handshake, before any step runs. 5 added `Runx.sha256`.
-pub const PROTOCOL_VERSION: u16 = 5;
+/// its handshake, before any step runs. 5 added `Runx.sha256`, and 6 gives
+/// a replay its recorded clock reads as ranges.
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -43,6 +44,10 @@ impl WorkerApi {
 /// at this ceiling a call's result averages at most about 1 KiB inline in the
 /// worker's 10 MiB frame.
 pub const MAX_SCRIPT_CALLS: u32 = 10_000;
+/// The most `ctx.now()` reads one script step may make, apart from its
+/// calls. The record keeps each read as its own event (10,000 recorded in
+/// about 0.7 s on a debug build), and a replay is given them as ranges.
+pub const MAX_SCRIPT_CLOCK_READS: u32 = 10_000;
 
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -159,9 +164,11 @@ pub struct ScriptPassRequest {
     /// script that pages stops short of it and says what it left, since
     /// reaching it ends the step.
     pub max_calls: u32,
-    /// What the script's calls settled to, in the order they settled: a
-    /// replay's first, then the rest in `Settle` requests, so no frame holds
-    /// more than a bounded share of its record.
+    /// What the record's `ctx.now()` reads read, as ranges. The runtime
+    /// gives a replay its calls' settlements after this, in `Settle`
+    /// requests, one at a time in the order they settled, so each has its
+    /// own CPU budget and no frame holds more than a bounded share of the
+    /// record.
     pub settled: Vec<ScriptSettlement>,
     /// What a `ctx.now()` the record doesn't hold yet reads: milliseconds
     /// since the epoch.
@@ -228,8 +235,11 @@ pub enum ScriptCallOutcome {
         code: String,
         message: String,
     },
-    /// What `ctx.now()` read at this position.
-    Now { millis: i64 },
+    /// What `count` consecutive `ctx.now()` reads from this position read.
+    Now {
+        millis: i64,
+        count: std::num::NonZeroU32,
+    },
 }
 
 /// A pin to the exact completed call in the workspace's run record.

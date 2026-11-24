@@ -95,11 +95,10 @@ impl JavaScriptWorkerSupervisor {
         self.invoke_inner(invocation, || {})
     }
 
-    /// The digest the pool's worker for `worker_path` reports, from an idle
-    /// worker or one it starts now and keeps.
+    /// The digest the pool's worker for `worker_path` reports: the last one
+    /// started, or one it starts now and keeps.
     pub(super) fn worker_digest(&self, worker_path: Option<&str>) -> Result<String, RuntimeError> {
-        let mut lease = self.pool.acquire(worker_path)?;
-        Ok(lease.session_mut()?.source_digest.clone())
+        self.pool.digest(worker_path)
     }
 
     /// Run one pass of a script step from the beginning against its
@@ -231,9 +230,9 @@ impl JavaScriptWorkerSupervisor {
     }
 }
 
-/// A script holds a worker lease. It parks while waiting only if the pool
-/// has room for nested work. A parked script dropped before its output is
-/// drained discards the worker and can be rebuilt from its record.
+/// A script holds a worker lease. While it waits, its worker is parked in
+/// the pool, which lends it to another invocation only when the pool is
+/// full. A script whose worker was lent is rebuilt from its record.
 pub(super) struct LiveScript<'a> {
     lease: pool::WorkerLease<'a>,
     invocation_id: String,
@@ -246,8 +245,12 @@ pub(super) struct LiveScript<'a> {
 }
 
 impl LiveScript<'_> {
-    pub(super) fn park(&mut self) -> Result<bool, RuntimeError> {
+    pub(super) fn park(&mut self) -> Result<(), RuntimeError> {
         self.lease.park()
+    }
+
+    pub(super) fn resume(&mut self) -> Result<bool, RuntimeError> {
+        self.lease.resume()
     }
 
     /// Deliver further settlements, in the order they settled.
@@ -292,7 +295,6 @@ impl LiveScript<'_> {
     }
 
     fn exchange(&mut self, request: WorkerRequest) -> Result<WorkerInvocationResult, RuntimeError> {
-        self.lease.resume()?;
         let result = self.lease.session_mut()?.invoke(
             &self.invocation_id,
             request,

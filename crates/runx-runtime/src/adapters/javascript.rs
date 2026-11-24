@@ -69,8 +69,12 @@ pub(crate) struct LiveScript<'a> {
 }
 
 impl LiveScript<'_> {
-    pub(crate) fn park(&mut self) -> Result<bool, RuntimeError> {
+    pub(crate) fn park(&mut self) -> Result<(), RuntimeError> {
         self.script.park()
+    }
+
+    pub(crate) fn resume(&mut self) -> Result<bool, RuntimeError> {
+        self.script.resume()
     }
 
     /// Deliver further settlements, in the order they settled.

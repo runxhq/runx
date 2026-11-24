@@ -12,11 +12,12 @@
 //! replays the record and goes on from the first call it doesn't hold.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 
 use runx_contracts::javascript_worker::{
-    ScriptCall, ScriptCallOutcome, ScriptCallTarget, ScriptContext, ScriptEnding, ScriptReference,
-    ScriptRejection, ScriptSettlement,
+    MAX_SCRIPT_CLOCK_READS, ScriptCall, ScriptCallOutcome, ScriptCallTarget, ScriptContext,
+    ScriptEnding, ScriptReference, ScriptRejection, ScriptSettlement,
 };
 use runx_contracts::{ArtifactLabels, CallTarget, JsonObject, JsonValue, TurnCallOutcome};
 use runx_parser::ScriptStep;
@@ -295,7 +296,7 @@ where
     )?;
     let restart = |ledger: &CallLedger<'_, A>, at| {
         let mut settled = settlements(ledger, ledger.recorded()?)?;
-        settled.extend(clock_reads(ledger.clock()?));
+        settled.extend(clock_ranges(ledger.clock()?));
         runtime.javascript.start_script(
             prepared,
             (&given, references.clone()),
@@ -306,8 +307,12 @@ where
     let continue_script =
         |ledger: &CallLedger<'_, A>, live: &mut Option<LiveScript<'run>>, fresh, next_position| {
             let at = now()?;
-            if let Some(live) = live {
-                return live.settle(fresh, at);
+            // A worker the pool lent elsewhere while the script waited is
+            // rebuilt from the record, as a lost one is.
+            if let Some(worker) = live
+                && worker.resume()?
+            {
+                return worker.settle(fresh, at);
             }
             let (worker, mut replayed) = restart(ledger, at)?;
             matches_record(ledger, &replayed.calls)?;
@@ -334,14 +339,38 @@ where
         if calls > max {
             break Err(format!("the script reached its max_calls of {max_calls}"));
         }
+        // The clock reads this report adds to the record, by position. The
+        // worker ends a script at its clock limit, so new reads past it are
+        // the worker's fault, and none of them is recorded. A record from
+        // before the limit can hold more, and still replays.
+        let read = {
+            let clock = ledger.clock()?;
+            let read = passed
+                .calls
+                .iter()
+                .filter_map(|call| match call.target {
+                    ScriptCallTarget::Now { millis } if !clock.contains_key(&call.position) => {
+                        Some((call.position, millis))
+                    }
+                    _ => None,
+                })
+                .collect::<BTreeMap<_, _>>();
+            if !read.is_empty() && clock.len() + read.len() > MAX_SCRIPT_CLOCK_READS as usize {
+                return Err(RuntimeError::EngineInvariant {
+                    context: "recording a script's clock reads",
+                    message: format!(
+                        "script step {step_id} reported more than {MAX_SCRIPT_CLOCK_READS} clock reads"
+                    ),
+                });
+            }
+            read
+        };
         if let Some(last) = passed.calls.last() {
             next_position = last.position + 1;
         }
         if passed.ending == ScriptEnding::Waiting {
-            if let Some(worker) = live.as_mut()
-                && !worker.park()?
-            {
-                live = None;
+            if let Some(worker) = live.as_mut() {
+                worker.park()?;
             }
         } else {
             // A completed replay may still need to reconcile a child call.
@@ -372,18 +401,8 @@ where
         }
         // A clock read past the record is recorded at its position as the
         // script made it, before anything else the pass did.
-        let read = passed
-            .calls
-            .iter()
-            .filter_map(|call| match call.target {
-                ScriptCallTarget::Now { millis } => Some((call.position, millis)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
         for (position, millis) in read {
-            if !ledger.clock()?.contains_key(&position) {
-                ledger.record_clock(position, millis)?;
-            }
+            ledger.record_clock(position, millis)?;
         }
         // Only a call this report holds can be new: every earlier one was made
         // before the script was given its settlement.
@@ -824,12 +843,29 @@ where
     Ok(Ok(()))
 }
 
-/// What the script read of the clock, by position, as its replay takes it.
-fn clock_reads(clock: &BTreeMap<u32, i64>) -> impl Iterator<Item = ScriptSettlement> + '_ {
-    clock.iter().map(|(position, millis)| ScriptSettlement {
-        position: *position,
-        outcome: ScriptCallOutcome::Now { millis: *millis },
-    })
+/// What the script read of the clock, as its replay takes it: each run of
+/// consecutive positions that read the same time is one range. A call's
+/// position, or another time, starts the next.
+fn clock_ranges(clock: &BTreeMap<u32, i64>) -> Vec<ScriptSettlement> {
+    let mut ranges: Vec<(u32, NonZeroU32, i64)> = Vec::new();
+    for (&position, &millis) in clock {
+        if let Some((start, count, time)) = ranges.last_mut()
+            && *time == millis
+            && start.checked_add(count.get()) == Some(position)
+            && let Some(longer) = count.checked_add(1)
+        {
+            *count = longer;
+        } else {
+            ranges.push((position, NonZeroU32::MIN, millis));
+        }
+    }
+    ranges
+        .into_iter()
+        .map(|(position, count, millis)| ScriptSettlement {
+            position,
+            outcome: ScriptCallOutcome::Now { millis, count },
+        })
+        .collect()
 }
 
 /// What `calls` settled to, in the order they settled, as the script's
@@ -1277,4 +1313,32 @@ fn passed_on(
     });
     let only = matching.next()?;
     matching.next().is_none().then_some(only)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use runx_contracts::javascript_worker::ScriptCallOutcome;
+
+    use super::clock_ranges;
+
+    #[test]
+    fn a_replay_takes_each_run_of_one_time_as_one_range() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Position 1 is a call between reads of one time, and 4 read a later
+        // exchange's time.
+        let clock = BTreeMap::from([(0, 10), (2, 10), (3, 10), (4, 20), (5, 20)]);
+        let ranges = clock_ranges(&clock)
+            .into_iter()
+            .map(|settled| match settled.outcome {
+                ScriptCallOutcome::Now { millis, count } => {
+                    Ok((settled.position, count.get(), millis))
+                }
+                other => Err(format!("a clock range settled as {other:?}")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(ranges, [(0, 1, 10), (2, 2, 10), (4, 2, 20)]);
+        Ok(())
+    }
 }
