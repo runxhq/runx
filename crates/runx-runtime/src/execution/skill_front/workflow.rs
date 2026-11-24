@@ -223,10 +223,9 @@ impl BoundRun {
             None => crate::services::InputPaths::from_inputs(&workflow_inputs),
         };
         let runtime = self.runtime(
-            input_paths,
             &log,
             run_context,
-            (run_authority, stream_scope),
+            (run_authority, stream_scope, input_paths),
             prepared.as_ref(),
             host,
             javascript,
@@ -472,14 +471,18 @@ impl BoundRun {
     }
 
     /// The run's runtime for one pass: the skill's environment, the run's
-    /// identity, authority and prepared context, its log, the stops its host
-    /// brings, and the JavaScript session it started.
+    /// identity, its authority (its scope, and the inputs whose files it may
+    /// read) and prepared context, its log, the stops its host brings, and
+    /// the JavaScript session it started.
     fn runtime(
         &self,
-        input_paths: crate::services::InputPaths,
         log: &RunLog,
         context: CallerContext,
-        (run_authority, stream_scope): (Option<RunAuthority>, Option<crate::identity::StreamScope>),
+        (run_authority, stream_scope, input_paths): (
+            Option<RunAuthority>,
+            Option<crate::identity::StreamScope>,
+            crate::services::InputPaths,
+        ),
         prepared: Option<&PreparedContext>,
         host: &RunHost,
         javascript: crate::adapters::javascript::JavaScriptAdapter,

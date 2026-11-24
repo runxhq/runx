@@ -372,38 +372,6 @@ pub(crate) fn drive_limits(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{SCRIPTED_PROVIDER, accepts_provider};
-
-    /// A shipped build refuses `scripted` by name, and a build with a scripted
-    /// model runs it only at a loopback endpoint. Every other provider is a
-    /// real model's, whatever the build.
-    #[test]
-    fn only_a_scripted_model_build_runs_the_scripted_provider_and_only_at_loopback() {
-        let loopback = Some("http://127.0.0.1:4000/v1/chat/completions");
-        let refused = accepts_provider(SCRIPTED_PROVIDER, loopback, false)
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        assert!(refused.contains("only a test build"), "{refused}");
-        assert!(accepts_provider(SCRIPTED_PROVIDER, loopback, true).is_ok());
-        assert!(
-            accepts_provider(
-                SCRIPTED_PROVIDER,
-                Some("https://models.example.com/v1/chat/completions"),
-                true
-            )
-            .is_err()
-        );
-        assert!(accepts_provider(SCRIPTED_PROVIDER, None, true).is_err());
-        for built in [false, true] {
-            assert!(accepts_provider("ollama", loopback, built).is_ok());
-            assert!(accepts_provider("anthropic", None, built).is_ok());
-        }
-    }
-}
-
 /// Space for the conversation and workspace evidence a loop collects before
 /// it opens a turn. The driver measures these entries with its actual tools
 /// and may leave them behind locators if the whole opening is larger.
@@ -436,6 +404,38 @@ impl ConversationRoom {
             exchanges: exchange_share.max(1_200),
             exchange_text: (exchange_share / 3).max(480),
             workspace: (bytes / 8).max(1_600),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SCRIPTED_PROVIDER, accepts_provider};
+
+    /// A shipped build refuses `scripted` by name, and a build with a scripted
+    /// model runs it only at a loopback endpoint. Every other provider is a
+    /// real model's, whatever the build.
+    #[test]
+    fn only_a_scripted_model_build_runs_the_scripted_provider_and_only_at_loopback() {
+        let loopback = Some("http://127.0.0.1:4000/v1/chat/completions");
+        let refused = accepts_provider(SCRIPTED_PROVIDER, loopback, false)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(refused.contains("only a test build"), "{refused}");
+        assert!(accepts_provider(SCRIPTED_PROVIDER, loopback, true).is_ok());
+        assert!(
+            accepts_provider(
+                SCRIPTED_PROVIDER,
+                Some("https://models.example.com/v1/chat/completions"),
+                true
+            )
+            .is_err()
+        );
+        assert!(accepts_provider(SCRIPTED_PROVIDER, None, true).is_err());
+        for built in [false, true] {
+            assert!(accepts_provider("ollama", loopback, built).is_ok());
+            assert!(accepts_provider("anthropic", None, built).is_ok());
         }
     }
 }

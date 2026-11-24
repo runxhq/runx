@@ -820,9 +820,9 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         PersonRunStart::Opened(person_run.clone())
     );
     let changed = serde_json::Map::from_iter([("message".to_owned(), "different".into())]);
-    let error = reopened
-        .person_start(&asking, "write", changed, &kam(), while_waiting)
-        .expect_err("a different request cannot open the earlier approval");
+    let Err(error) = reopened.person_start(&asking, "write", changed, &kam(), while_waiting) else {
+        return Err("a different request opened the earlier approval".into());
+    };
     assert!(error.to_string().contains(person_run), "{error}");
     assert_eq!(reopened.state(&asking)?.people["write"].run, *person_run);
     assert_eq!(state.reservations[person_run].micro_usd, 100_000);
