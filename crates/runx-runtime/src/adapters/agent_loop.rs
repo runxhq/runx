@@ -1048,7 +1048,7 @@ where
             let final_tools = current_tools.filtered(|name| is_completion(config, executor, name));
             if round > 1 {
                 transcript.push(AgentTurn::User(
-                    "Your work round is over. Submit the final answer using the available evidence. If it is incomplete, give the best answer its limits support.".to_owned(),
+                    "Your work rounds are over: submit the final answer now, from what the recorded calls returned. If it is incomplete, say what was done and what wasn't; never give a result no call returned.".to_owned(),
                 ));
             }
             final_tools
@@ -1068,14 +1068,13 @@ where
             pricing: config.pricing,
             parts,
         };
-        // A turn that forwards its result completes through that tool alone.
-        let completion = executor
-            .forward_tool()
-            .is_none()
-            .then(|| config.final_result_tool.clone());
+        // Words complete the turn through its completion wherever that's
+        // offered, turn_forward beside it or not: a turn offers forwarding
+        // only beside its completion, never in its place.
+        let completion = Some(config.final_result_tool.as_str());
         let reply = match next_reply_resilient(
             (model, executor),
-            (&offered, completion.as_deref()),
+            (&offered, completion),
             (&mut transcript, &mut corrected),
             (
                 config.max_empty_turn_resamples,
@@ -2526,6 +2525,104 @@ mod tests {
         assert!(completed_in_words(&two, Some(FINAL), &words).is_none());
         assert!(completed_in_words(&finishing, None, &words).is_none());
         assert!(completed_in_words(&finishing, Some(FINAL), &ModelReply::default()).is_none());
+        Ok(())
+    }
+
+    /// A turn that offers turn_forward beside its completion, as every
+    /// working turn does, still takes its model's words as the answer: the
+    /// session's qwen3-8b answered with the digest it was asked for three
+    /// times and failed, never calling turn_complete.
+    #[test]
+    fn words_complete_a_turn_that_could_also_forward() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::execution::engine::turn::projection::AgentToolDefinition;
+        struct Forwarding(AgentToolNameMap);
+        impl ToolExecutor for Forwarding {
+            fn model_calling(&mut self, _: Option<u64>) -> Result<(), ModelMeterError> {
+                Ok(())
+            }
+            fn model_called(
+                &mut self,
+                _: runx_contracts::ModelCall,
+                _: Option<&ModelReply>,
+            ) -> Result<(), ModelMeterError> {
+                Ok(())
+            }
+            fn tools(&self) -> &AgentToolNameMap {
+                &self.0
+            }
+            fn forward_tool(&self) -> Option<&str> {
+                Some("turn_forward")
+            }
+            fn admitted_tool_name(&self, tool: &str) -> Option<String> {
+                Some(tool.to_owned())
+            }
+            fn execute(
+                &mut self,
+                _tool: &str,
+                _id: &str,
+                _input: &JsonValue,
+            ) -> Result<ToolOutcome, RuntimeError> {
+                Ok(tool_result("read"))
+            }
+        }
+        struct Answers;
+        impl ModelCaller for Answers {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                _transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                Ok(ModelReply {
+                    text: Some("The digest is sha256:7167.".to_owned()),
+                    ..unmetered(Vec::new())
+                })
+            }
+        }
+        let tool =
+            |name: &str, schema: serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
+                Ok(AgentToolDefinition {
+                    name: name.to_owned(),
+                    description: String::new(),
+                    input_schema: JsonValue::from_serialize(&schema)?,
+                })
+            };
+        let offered = AgentToolNameMap::new(vec![
+            tool(
+                FINAL,
+                serde_json::json!({"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}}),
+            )?,
+            tool(
+                "turn_forward",
+                serde_json::json!({"type": "object", "required": ["from"], "properties": {"from": {"type": "string"}}}),
+            )?,
+        ])?;
+        let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
+            pricing: None,
+            max_rounds: 2,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 2,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: None,
+            final_result_schema: None,
+            window: None,
+        };
+        let end = run_agent_loop(
+            &config,
+            &Answers,
+            &mut Forwarding(offered),
+            vec![AgentTurn::User("digest plum-4417".to_owned())],
+        )?;
+        assert_eq!(
+            end.answer,
+            Some(JsonValue::from_serialize(
+                &serde_json::json!({"summary": "The digest is sha256:7167."})
+            )?)
+        );
+        assert_eq!(end.telemetry.model_calls, Some(1));
         Ok(())
     }
 
