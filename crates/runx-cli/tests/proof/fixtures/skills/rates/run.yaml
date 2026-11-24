@@ -1,0 +1,10 @@
+minimum_runx: 0.12.0
+methods:
+  read:
+    description: Read one rates feed file.
+    inputs:
+      feed: {type: string, description: "The feed's path, such as feeds/base.csv."}
+    steps:
+      - id: read
+        tool: fs.read
+        inputs: {path: $input.feed}

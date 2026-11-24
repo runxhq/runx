@@ -1,0 +1,12 @@
+minimum_runx: 0.12.0
+methods:
+  write:
+    description: Write one line of verse about a topic.
+    inputs:
+      topic: {type: string, description: What the line is about.}
+    steps:
+      - id: write
+        agent: verse
+        inputs: {topic: $input.topic}
+        outputs:
+          line: {type: string, description: The line of verse.}

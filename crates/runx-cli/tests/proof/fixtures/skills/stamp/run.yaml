@@ -1,0 +1,12 @@
+minimum_runx: 0.12.0
+methods:
+  stamp:
+    description: Stamp one text with the desk's mark.
+    inputs:
+      text: {type: string, description: The text to stamp.}
+    steps:
+      - id: stamp
+        tool: {module: stamp.mjs, export: stamp}
+        inputs: {text: $input.text}
+        outputs:
+          stamp: {type: string, description: The stamped mark.}

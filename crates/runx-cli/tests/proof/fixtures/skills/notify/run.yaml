@@ -1,0 +1,18 @@
+minimum_runx: 0.12.0
+methods:
+  send:
+    description: Email one person a short note.
+    inputs:
+      to: {type: string, description: The address to write to.}
+      subject: {type: string, description: The subject line.}
+      body: {type: string, description: The note.}
+    steps:
+      - id: send
+        operation: mailsim/message.send
+        idempotency_key: notify-send
+        inputs:
+          to: $input.to
+          from_email: desk@studio.example
+          from_name: Studio desk
+          subject: $input.subject
+          body: $input.body

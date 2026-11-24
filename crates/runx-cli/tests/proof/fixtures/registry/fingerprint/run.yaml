@@ -1,0 +1,11 @@
+minimum_runx: 0.12.0
+category: data
+methods:
+  fingerprint:
+    description: The fingerprint of one text, its sha256 digest.
+    inputs:
+      text: {type: string, description: The text to fingerprint.}
+    steps:
+      - id: fingerprint
+        tool: data.digest
+        inputs: {value: $input.text, encoding: utf8_text}
