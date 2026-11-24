@@ -436,17 +436,8 @@ impl Default for Policy {
     }
 }
 
-/// What a met goal does to its loop.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Met {
-    /// The loop works on: most goals are rates over a window, and meeting
-    /// one doesn't end the job.
-    #[default]
-    GoOn,
-    /// The loop stops, saying its goal is met.
-    Stop,
-}
+/// What a met goal does to its loop, as its file writes it and its views say.
+pub use runx_contracts::loops::GoalMet as Met;
 
 /// What a loop is for (§19): checks a run apart from the work answers, over
 /// a window ending at each check. Without one, a loop is a playbook on a

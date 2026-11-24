@@ -200,9 +200,11 @@ pub fn today_part(
         })
         .collect::<Vec<_>>();
     next.sort_by(|left, right| left.at.cmp(&right.at));
+    // What the loops did: a check of a goal is none of their work.
     let ran = lanes
         .iter()
         .flat_map(|lane| &lane.wakes)
+        .filter(|wake| wake.woken_by.kind != runx_contracts::views::WakeKind::Check)
         .filter(|wake| {
             wake.ended
                 .as_ref()

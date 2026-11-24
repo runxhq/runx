@@ -2245,13 +2245,39 @@ methods:
         inputs: {{count: $steps.count.count, criteria: $steps.count.criteria, target: $input.target, subject: $input.subject, wrong_subject: $input.wrong_subject}}
         outputs:
           verdict: {{packet: runx.verdict.v1}}
+  measure_asking:
+    effects: none
+    inputs:
+      label: {{type: string}}
+      target: {{type: integer}}
+      subject: {{type: object}}
+      window: {{type: object}}
+    steps:
+      - id: ask
+        ask: {{gate: counter.judge, reason: "Is it going well?"}}
+      - id: count
+        script: {{module: counter.mjs, export: count}}
+        inputs: {{label: $input.label, target: $input.target}}
+        calls:
+          operations: [store/key.inspect]
+          tools: [verdict.criteria]
+        max_calls: 4
+        outputs:
+          count: {{type: integer}}
+          criteria: {{type: object}}
+      - id: verdict
+        tool: {{module: counter.mjs, export: verdict}}
+        inputs: {{count: $steps.count.count, criteria: $steps.count.criteria, target: $input.target, subject: $input.subject}}
+        outputs:
+          verdict: {{packet: runx.verdict.v1}}
   revise:
     inputs:
       label: {{type: string}}
+      missed: {{type: object, optional: true}}
     steps:
       - id: revise
         script: {{module: counter.mjs, export: revise}}
-        inputs: {{label: $input.label}}
+        inputs: {{label: $input.label, missed: $input.missed}}
         max_calls: 1
         outputs:
           loop: {{type: object}}
@@ -2266,6 +2292,9 @@ methods:
 
 export async function tick(ctx, { label }) {
   const wake = ctx.context.current.find((entry) => entry.type === "runx.loop.wake").data;
+  // How the goal was last checked is a run's finding, apart from the
+  // person's mandate.
+  const checked = ctx.context.current.find((entry) => entry.type === "runx.loop.goal");
   const version = await seen(ctx, label);
   const appended = await ctx.operation(
     "store/events.append",
@@ -2273,7 +2302,8 @@ export async function tick(ctx, { label }) {
     { idempotency_key: `tick:${label}:${wake.now}` },
   );
   const count = appended?.provider_operation?.result?.version ?? version + 1;
-  return { loop: { changed: true }, count, ...(wake.goal ? { goal: wake.goal } : {}) };
+  const goal = wake.goal ? { ...wake.goal, last_check: checked?.data.last_check ?? null, trust: checked?.labels.trust ?? null } : null;
+  return { loop: { changed: true }, count, ...(goal ? { goal } : {}) };
 }
 
 export async function count(ctx, { label, target, drift }) {
@@ -2300,9 +2330,10 @@ export function verdict({ count, criteria, target, subject, wrong_subject }) {
   };
 }
 
-export function revise(ctx, { label }) {
-  const missed = ctx.context.current.find((entry) => entry.type === "runx.loop.missed")?.data;
-  return { loop: { changed: false, notices: [{ text: `${label} revised after a miss` }] }, ...(missed ? { missed } : {}) };
+export function revise(ctx, { label, missed }) {
+  const told = ctx.context.current.find((entry) => entry.type === "runx.loop.missed")?.data;
+  if (!missed || !told) throw new Error("its revise wasn't given the miss");
+  return { loop: { changed: false, notices: [{ text: `${label} revised after a miss: ${missed.failures[0].actual}` }] }, missed };
 }
 "#,
     )?;
@@ -2364,6 +2395,29 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
         sealed(root, &last.run, "skills/counter", "measure")?["verdict"]["verdict"],
         "not_met"
     );
+    // Its runs show the check as one, and the day counts the loop's work
+    // alone.
+    let now = start + Duration::seconds(10);
+    let view = loop_view(&loops, "ws", &acme, &off(), now)?;
+    let kinds = view
+        .wakes
+        .iter()
+        .map(|wake| wake.woken_by.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [WakeKind::Manual, WakeKind::Check],
+        "{:?}",
+        view.wakes
+    );
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    assert_eq!(
+        today_part(&loops, "ws", &off(), day, None, now)?.tally.ran,
+        1
+    );
 
     // The next wake is told how the last check came out.
     loops.run_now(&acme, &kam())?;
@@ -2373,6 +2427,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     assert_eq!(told["count"], 2);
     assert_eq!(told["goal"]["says"], "Three ticks a day.");
     assert_eq!(told["goal"]["last_check"]["answer"], "not_met");
+    assert_eq!(told["goal"]["trust"], "untrusted_evidence");
     assert_eq!(
         told["goal"]["last_check"]["failures"][0]["actual"],
         "1 ticks"
@@ -2414,7 +2469,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
         state
             .notices
             .iter()
-            .any(|notice| notice.text == "acme revised after a miss"),
+            .any(|notice| notice.text == "acme revised after a miss: 2 ticks"),
         "{:?}",
         state.notices
     );
@@ -2426,7 +2481,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
             .state(&acme)?
             .notices
             .iter()
-            .filter(|notice| notice.text == "acme revised after a miss")
+            .filter(|notice| notice.text.starts_with("acme revised after a miss"))
             .count(),
         1
     );
@@ -2579,13 +2634,233 @@ fn a_goal_whose_evaluator_can_change_things_leaves_its_loop_not_ready() -> TestR
         named.contains("window is runx's to give each check"),
         "{named}"
     );
-    let edit = runx_contracts::control::from_tool(
-        "loop_edit",
-        serde_json::json!({"loop": "acme", "revision": "sha256:00", "goal": {"says": "more"}})
-            .as_object()
-            .cloned()
-            .ok_or("an object")?,
+    Ok(())
+}
+
+#[test]
+fn a_person_sets_and_takes_away_a_loops_goal_and_one_that_cant_be_checked_is_refused() -> TestResult
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/counter#tick\nbrief: Tick for Acme.\ninputs: {label: acme}\n",
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let goal = |evaluator: &str| -> TestResult<runx_loops::Edit<'static>> {
+        let goal = serde_json::json!({
+            "says": "Three ticks a day.",
+            "evaluator": evaluator,
+            "inputs": {"label": "acme", "target": 3},
+            "window": "1d",
+        });
+        Ok(runx_loops::Edit {
+            goal: Some(Some(goal.as_object().cloned().ok_or("a map")?)),
+            ..runx_loops::Edit::default()
+        })
+    };
+    // An evaluator its loop couldn't check is refused where it's written.
+    let revision = loops.written_file(&acme)?.ok_or("its file")?.revision;
+    let refused = loops
+        .edit(&acme, &revision, goal("./skills/counter#tick")?)
+        .err()
+        .ok_or("an unjudgeable goal was written")?;
+    assert_eq!(refused.field(), Some("/goal"));
+    assert!(refused.to_string().contains("effects: none"), "{refused}");
+    // One it can check is written, and its view shows it.
+    loops.edit(&acme, &revision, goal("./skills/counter#measure")?)?;
+    let file = runx_loops::LoopFile::parse(&std::fs::read(root.join("loops/acme.yaml"))?)?;
+    assert_eq!(
+        file.goal.as_ref().map(|goal| goal.says.as_str()),
+        Some("Three ticks a day.")
     );
-    assert!(edit.is_err(), "{edit:?}");
+    // Taken away, the loop has none.
+    let revision = loops.written_file(&acme)?.ok_or("its file")?.revision;
+    loops.edit(
+        &acme,
+        &revision,
+        runx_loops::Edit {
+            goal: Some(None),
+            ..runx_loops::Edit::default()
+        },
+    )?;
+    let file = runx_loops::LoopFile::parse(&std::fs::read(root.join("loops/acme.yaml"))?)?;
+    assert!(file.goal.is_none());
+    Ok(())
+}
+
+#[test]
+fn runx_off_longer_than_a_window_starts_the_miss_count_again() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::seconds(5))?;
+    assert_eq!(
+        loops
+            .state(&acme)?
+            .goal
+            .last
+            .as_ref()
+            .map(LastCheck::answer),
+        Some("not_met")
+    );
+
+    // runx was off for three days: the next check judges only the window
+    // ending at it, and nothing judged the days between, so no miss is told.
+    let back = start + Duration::days(3);
+    loops.pass(&acme, back)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(
+        state.goal.last.as_ref().map(LastCheck::answer),
+        Some("not_met")
+    );
+    assert_eq!(state.goal.missed, None, "{:?}", state.goal);
+    assert!(
+        !state
+            .notices
+            .iter()
+            .any(|notice| notice.text.contains("missed its goal")),
+        "{:?}",
+        state.notices
+    );
+
+    // Its checks a window apart, within its grace, span the window: a day
+    // on, with none met, it's missed.
+    loops.pass(&acme, back + Duration::days(1) + Duration::minutes(1))?;
+    let state = loops.state(&acme)?;
+    assert!(state.goal.missed.is_some(), "{:?}", state.goal);
+    Ok(())
+}
+
+#[test]
+fn a_check_that_waits_on_a_person_is_closed_and_the_next_one_runs() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(
+        root,
+        "acme",
+        &counter_loop("", "go_on").replace("counter#measure", "counter#measure_asking"),
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::seconds(5))?;
+    let state = loops.state(&acme)?;
+    // Nobody watches a check: one that asks is closed where it stands, and
+    // couldn't check, saying why; nothing is left open to hold the next.
+    let last = state.goal.last.clone().ok_or("no check")?;
+    assert_eq!(last.answer(), "couldnt_check");
+    assert!(
+        last.couldnt
+            .as_deref()
+            .is_some_and(|why| why.contains("waited on a person")),
+        "{last:?}"
+    );
+    assert!(state.goal.checking.is_none());
+    assert!(state.people.is_empty());
+    // The wakes go on, and the next check is tried on the retry ladder.
+    assert_eq!(state.status, Status::Running);
+    loops.run_now(&acme, &kam())?;
+    let again = loops.pass(&acme, start + Duration::minutes(3))?;
+    assert!(again.woke.is_some());
+    assert_eq!(loops.state(&acme)?.goal.couldnts, 2);
+    Ok(())
+}
+
+#[test]
+fn an_edited_goal_is_judged_afresh_and_a_new_evaluator_waits_for_a_start() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::seconds(5))?;
+    assert_eq!(
+        loops
+            .state(&acme)?
+            .goal
+            .last
+            .as_ref()
+            .map(LastCheck::answer),
+        Some("not_met")
+    );
+
+    // The person rewords the goal: it's another goal, which no check has
+    // judged, so its view and its next wake say nothing of the last.
+    write_loop(
+        root,
+        "acme",
+        &counter_loop("", "go_on").replace("Three ticks a day.", "Three good ticks a day."),
+    )?;
+    loops.pass(&acme, start + Duration::minutes(1))?;
+    let now = start + Duration::minutes(2);
+    let view = loop_view(&loops, "ws", &acme, &off(), now)?;
+    let goal = view.summary.goal.ok_or("its goal")?;
+    assert_eq!(goal.says, "Three good ticks a day.");
+    assert_eq!(
+        goal.standing,
+        runx_contracts::views::GoalStanding::Unchecked
+    );
+    loops.run_now(&acme, &kam())?;
+    let woke = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
+    let told = sealed(root, &woke, "skills/counter", "tick")?;
+    assert_eq!(told["goal"]["says"], "Three good ticks a day.");
+    assert_eq!(told["goal"]["last_check"], serde_json::Value::Null);
+
+    // Another evaluator runs under the loop's authority: it waits for a
+    // start, and the checks go on with the one it runs.
+    write_loop(
+        root,
+        "acme",
+        &counter_loop("", "go_on")
+            .replace("Three ticks a day.", "Three good ticks a day.")
+            .replace("counter#measure", "counter#measure_asking"),
+    )?;
+    loops.pass(&acme, now + Duration::minutes(1))?;
+    let state = loops.state(&acme)?;
+    assert!(
+        state.pending.is_some(),
+        "a new evaluator didn't wait for a start"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_met_check_of_a_loop_never_started_leaves_it_as_it_is() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(
+        root,
+        "acme",
+        &counter_loop(", target: 1", "stop").replace("target: 3, ", ""),
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    // The person's "run now" wakes a loop never started; nothing checks it
+    // by itself, and the person's own check, met, stops nothing.
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start)?;
+    assert_eq!(loops.state(&acme)?.goal.last, None);
+    let checked = loops.check_now(&acme, &kam(), start + Duration::minutes(1))?;
+    assert_eq!(checked.as_ref().map(LastCheck::answer), Some("met"));
+    assert_eq!(loops.state(&acme)?.status, Status::New);
     Ok(())
 }

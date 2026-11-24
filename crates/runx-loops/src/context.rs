@@ -45,8 +45,8 @@ fn entry(
 /// The loop, as the person wrote it: its name and brief, the time now with
 /// its offset, when it last settled with an answer, whether this wake is
 /// late, how the person answered its latest proposals, in their words, and,
-/// with a goal, its words and how its last check came out (§19). A mandate
-/// the person confirmed.
+/// with a goal, its words and window (§19); how its last check came out is
+/// an entry of its own, a run's finding. A mandate the person confirmed.
 pub(crate) fn wake(
     name: &str,
     brief: &str,
@@ -82,15 +82,14 @@ pub(crate) fn wake(
 }
 
 /// What a check of the loop's goal is told (§19.2): the loop's name, brief
-/// and goal words, the window it judges, the subject its verdict answers
-/// for, and how the last check came out. Its evaluator takes the window and
-/// subject as inputs too, which code reads.
+/// and goal words, the window it judges and the subject its verdict answers
+/// for. Its evaluator takes the window and subject as inputs too, which a
+/// tool step or a turn that doesn't inherit context reads.
 pub(crate) fn check(
     name: &str,
     brief: &str,
     goal: &crate::file::Goal,
     (window, subject): (&crate::records::Window, &runx_contracts::Pinned),
-    last: Option<Value>,
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
     entry(
@@ -105,7 +104,6 @@ pub(crate) fn check(
             "goal": goal.says,
             "window": window,
             "subject": subject,
-            "last": last,
         }),
         ("mandate", "person_confirmed"),
         &format!("runx:loop:{name}/goal@{}", window.until),
@@ -113,13 +111,28 @@ pub(crate) fn check(
     )
 }
 
-/// What the goal's `revise` is told when a miss starts it (§19.3): the goal,
-/// the window it was missed over, and how its last check came out.
+/// How the loop's goal was last checked: what a run apart from the work
+/// found, never the person's mandate, and its failures can quote what came
+/// from outside.
+pub(crate) fn checked(name: &str, last: &Value, now: &str) -> Result<ContextEntry, LoopError> {
+    entry(
+        "runx.loop.goal",
+        &format!("How loop {name}'s goal was last checked"),
+        json!({ "loop": name, "last_check": last }),
+        ("observation", "untrusted_evidence"),
+        &format!("runx:loop:{name}/goal"),
+        now,
+    )
+}
+
+/// What the goal's `revise` is told when a miss starts it (§19.3): the
+/// goal, the window it was missed over, and the last check's failures, which
+/// a run found.
 pub(crate) fn missed(
     name: &str,
     goal: &crate::file::Goal,
     window: &crate::records::Window,
-    last: Option<Value>,
+    failures: &[crate::state::GoalFailure],
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
     entry(
@@ -132,7 +145,7 @@ pub(crate) fn missed(
             "loop": name,
             "goal": goal.says,
             "window": window,
-            "last": last,
+            "failures": failures,
         }),
         ("observation", "untrusted_evidence"),
         &format!("runx:loop:{name}/goal@{}", window.until),

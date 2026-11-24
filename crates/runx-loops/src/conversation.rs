@@ -607,6 +607,27 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
             ));
         }
     }
+    // What it's for, as its checks judge it; a loop with none repeats its
+    // method, and says so.
+    let goal = &summary["goal"];
+    let standing = text(&goal["standing"]);
+    match (text(&goal["says"]), standing.as_deref()) {
+        (Some(says), Some(standing)) => {
+            let standing = match standing {
+                "met" => "met",
+                "not_met" => "not met",
+                "inconclusive" => "not one its check could tell",
+                "couldnt_check" => "one it couldn't check",
+                _ => "not checked yet",
+            };
+            line.push_str(&format!(". Its goal, “{}”, is {standing}", cut(&says, 120)));
+            if let Some(since) = text(&goal["since"]) {
+                line.push_str(&format!(" since {}", ago(&since, now)));
+            }
+        }
+        _ if text(&summary["calls"]).is_some() => line.push_str(". It has no goal"),
+        _ => {}
+    }
     if let Some(next) = text(&summary["next_wake"]) {
         line.push_str(&format!(". Next wakes {}", ago(&next, now)));
     }
@@ -622,6 +643,7 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
     let troubled = state != "running"
         || waiting > 0
         || proposals > 0
+        || standing.as_deref() == Some("couldnt_check")
         || summary["failing"]
             .as_array()
             .is_some_and(|failing| !failing.is_empty());
@@ -802,7 +824,8 @@ mod tests {
         assert_eq!(
             loop_line(&summary, now).2,
             "reflect (runx/reflect#reflect): running. Its last 10 runs, since 10d ago: 10 completed, the latest 1d ago. \
-             The last, run_12, completed 1d ago, saying “The agent skill met refused memory reads”."
+             The last, run_12, completed 1d ago, saying “The agent skill met refused memory reads”. \
+             It has no goal."
         );
         let mut few = crate::LoopState::default();
         for (version, outcome) in [(1, "completed"), (2, "timed_out"), (3, "completed")] {

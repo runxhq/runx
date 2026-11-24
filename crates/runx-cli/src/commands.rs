@@ -201,18 +201,23 @@ pub(crate) fn execute(
             on,
             authority,
             per_day_usd,
+            goal,
             why,
         }) => {
             let name = loop_name(name)?;
+            // What a loop is for, and what it may act and spend under, are
+            // the person's: no run or agent changes them, so no run grades
+            // its own work.
             let control_field = authority
                 .as_ref()
                 .map(|_| "/authority")
-                .or_else(|| per_day_usd.map(|_| "/per_day_usd"));
+                .or_else(|| per_day_usd.map(|_| "/per_day_usd"))
+                .or_else(|| goal.as_ref().map(|_| "/goal"));
             if let Some(field) = control_field
                 && !matches!(&giver, Giver::Person(_))
             {
                 return Err(ControlRefusal {
-                    why: "Only the operator can change a loop's authority and daily spend."
+                    why: "Only the operator can change a loop's authority, daily spend and goal."
                         .to_owned(),
                     field: Some(field.to_owned()),
                 });
@@ -270,6 +275,7 @@ pub(crate) fn execute(
                                 .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
                             authority: authority.as_deref(),
                             per_day_usd: *per_day_usd,
+                            goal: goal.as_ref().map(goal_written),
                         },
                     )
                     .map_err(fail)?;
@@ -545,6 +551,40 @@ fn method_of(workspace: &WorkspaceEnv, run: &str) -> Result<String, String> {
 /// What loop `name`'s open proposal `id` proposes, read before it's
 /// answered, so the command says what it did by what it was. None when
 /// there's no such proposal, which its answer refuses.
+/// A goal as the person set it, as its loop's file writes it: none for an
+/// empty `says`, which takes the goal away.
+fn goal_written(
+    goal: &runx_contracts::control::GoalArgs,
+) -> Option<serde_json::Map<String, Value>> {
+    if goal.says.trim().is_empty() {
+        return None;
+    }
+    let mut written = serde_json::Map::new();
+    written.insert("says".to_owned(), Value::String(goal.says.clone()));
+    if let Some(evaluator) = &goal.evaluator {
+        written.insert("evaluator".to_owned(), Value::String(evaluator.0.clone()));
+    }
+    if let Some(inputs) = &goal.inputs {
+        written.insert(
+            "inputs".to_owned(),
+            serde_json::to_value(inputs).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(window) = &goal.window {
+        written.insert("window".to_owned(), Value::String(window.clone()));
+    }
+    if let Some(met) = goal.met {
+        written.insert(
+            "met".to_owned(),
+            serde_json::to_value(met).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(revise) = &goal.revise {
+        written.insert("revise".to_owned(), Value::String(revise.0.clone()));
+    }
+    Some(written)
+}
+
 /// How loop `name`'s goal check came out, in a line.
 fn checked(name: &LoopName, last: &runx_loops::LastCheck) -> String {
     let failures = last

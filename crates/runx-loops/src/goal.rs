@@ -15,10 +15,16 @@ use runx_runtime::{HostEvents, HostName, StreamScope};
 use serde_json::{Map, Value, json};
 
 use crate::file::{CHECK_INPUTS, Calls, Goal, LoopFile, LoopName, Met, digest};
-use crate::pass::{Bound, Driven, Judged, Passed, Waiting, stamp};
+use crate::pass::{Bound, Driven, Judged, Passed, Waiting, declared_inputs, stamp};
 use crate::records::{Ending, GoalRun, RecordEvent, Window};
-use crate::state::{LastCheck, LoopState, Status};
+use crate::state::{GoalFailure, LastCheck, LoopState, Status};
 use crate::{LoopError, Loops, context};
+
+/// The input a goal's `revise` may declare to be given the miss that
+/// started it: the window, the goal's words and the last check's failures.
+const MISSED: &str = "missed";
+/// The most failures a notice names; the loop's view holds them all.
+const TOLD_FAILURES: usize = 5;
 
 /// The output a check reads its verdict from.
 const VERDICT: &str = "verdict";
@@ -120,21 +126,85 @@ impl Loops {
             crate::pass::stored_inputs(&inputs).map_err(|error| refuse(error.to_string()))?;
         runx_runtime::check_method_inputs(&bound.skill_path, &goal.evaluator.method, &inputs)
             .map_err(|why| refuse(format!("its inputs don't validate: {why}")))?;
+        // A check runs with nobody watching and may spend nothing: a turn it
+        // opens runs only on a model that costs nothing.
+        if runx_runtime::method_opens_turns(
+            &self.env,
+            &self.cwd,
+            &goal.evaluator.skill,
+            &goal.evaluator.method,
+        )
+        .map_err(refuse)?
+        {
+            match self.bounded_model() {
+                Ok(pricing) if pricing == runx_runtime::Pricing::default() => {}
+                Ok(_) => {
+                    return Err(refuse(
+                        "it opens a model's turn, and a check runs only on a model that costs nothing, such as one served on this machine".to_owned(),
+                    ));
+                }
+                Err(why) => return Err(refuse(format!("it opens a model's turn, and {why}"))),
+            }
+        }
         if let Some(revise) = &goal.revise {
-            let calls = Calls {
-                skill: file.calls.skill.clone(),
-                method: revise.clone(),
-            };
-            let skill = self
-                .skill_path(&calls)
-                .map_err(|why| format!("its goal's revise {calls}: {why}"))?;
-            runx_runtime::check_method_launch(&skill, revise, SkillLaunch::LoopAction)
-                .map_err(|why| format!("its goal's revise {calls}: {why}"))?;
+            self.revise_ready(file, revise)
+                .map_err(|why| format!("its goal's revise {}#{revise}: {why}", file.calls.skill))?;
         }
         Ok(Evaluator {
             bound,
             criteria_packet,
         })
+    }
+
+    /// Whether the goal's `revise`, a method of the loop's skill, can start
+    /// as a person's run on the loop: an action on it, taking the loop's
+    /// inputs it declares and, when it declares it, the miss.
+    fn revise_ready(&self, file: &LoopFile, method: &str) -> Result<(), String> {
+        let calls = Calls {
+            skill: file.calls.skill.clone(),
+            method: method.to_owned(),
+        };
+        let skill = self.skill_path(&calls)?;
+        runx_runtime::check_method_launch(&skill, method, SkillLaunch::LoopAction)?;
+        let declared = declared_inputs(&skill, method)?;
+        let mut inputs = file.inputs.clone();
+        inputs.retain(|key, _| declared.contains(key.as_str()));
+        if declared.contains(MISSED) {
+            let example = Window {
+                from: "2026-01-01T00:00:00.000Z".to_owned(),
+                until: "2026-01-15T00:00:00.000Z".to_owned(),
+            };
+            inputs.insert(MISSED.to_owned(), missed_input(&example, "", &[]));
+        }
+        let inputs = crate::pass::stored_inputs(&inputs).map_err(|error| error.to_string())?;
+        runx_runtime::check_method_inputs(&skill, method, &inputs)
+            .map_err(|why| format!("its inputs don't validate: {why}"))
+    }
+
+    /// End check run `run` where it stands, as runx: it changed nothing, so
+    /// nothing is left half done.
+    pub(crate) fn close_check(&self, run: &str) -> Result<(), LoopError> {
+        self.orchestrator
+            .resume(&runx_runtime::orchestrator::ResumeRequest {
+                run_id: run.to_owned(),
+                answers: runx_runtime::Answers {
+                    document: runx_contracts::ResumeDocument {
+                        close: Some(runx_contracts::RunClose {
+                            outcome: runx_contracts::CloseOutcome::Declined,
+                        }),
+                        ..runx_contracts::ResumeDocument::default()
+                    },
+                    by: runx_contracts::Answerers::runx(),
+                },
+                receipt_dir: None,
+                env: self.env.clone(),
+                cwd: self.cwd.clone(),
+                drive: DrivePolicy::HostDriven,
+                package_digest: None,
+                closure_digest: None,
+            })
+            .map(|_| ())
+            .map_err(|error| LoopError::Runtime(format!("closing check {run}: {error}")))
     }
 
     /// When loop `name`'s goal is next checked, at `state`: once
@@ -242,9 +312,20 @@ impl Loops {
                 LoopError::Refused(format!("loop {name}'s file doesn't validate"))
             })?;
             let goal = file.goal.as_ref().ok_or_else(|| {
-                LoopError::Refused(format!(
-                    "loop {name} has no goal to check: its file's goal says what success looks like"
-                ))
+                // A goal its file gained widens the loop, and waits for a start.
+                let pending = state
+                    .pending
+                    .as_ref()
+                    .and_then(|pending| state.revisions.get(pending))
+                    .and_then(|(bytes, _)| LoopFile::parse(bytes.as_bytes()).ok())
+                    .is_some_and(|pending| pending.goal.is_some());
+                LoopError::Refused(if pending {
+                    format!("loop {name}'s goal waits for a start: `runx start {name}` takes it")
+                } else {
+                    format!(
+                        "loop {name} has no goal to check: its file's goal says what success looks like"
+                    )
+                })
             })?;
             let evaluator = self.evaluator(&file, goal).map_err(LoopError::Refused)?;
             let started = self.start_check(
@@ -293,22 +374,20 @@ impl Loops {
         };
         let subject = subject(name, state.version, &window)?;
         let (day, _, _) = file.day_zone().day_bounds(now)?;
-        let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
         // A run of the loop's own skill reads the memory its file declares;
         // another skill's evaluator acts under the loop's authority alone.
+        // Either way it changes nothing and spends nothing: it reserves none
+        // of the day's budget, which stays the wakes'.
         let owner =
             (goal.evaluator.skill == file.calls.skill).then_some(evaluator.bound.owner.as_str());
         let authority = self
-            .authority(file, owner, reserved, now)
+            .authority(file, owner, 0, now)
             .map_err(LoopError::Refused)?
             .map(|mut authority| {
                 authority.effects = Effects::None;
                 authority
             });
-        let reserved = authority
-            .as_ref()
-            .and_then(|authority| authority.max_spend_micro_usd)
-            .unwrap_or_default();
+        let reserved = 0;
         let run = runx_runtime::run_record::mint_run_id(&goal.evaluator.skill)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
         let ran = RecordEvent::Ran {
@@ -325,14 +404,14 @@ impl Loops {
             }),
         };
         let now_text = stamp(now);
-        let current_context = vec![context::check(
+        let mut current_context = vec![context::check(
             name.as_str(),
             &file.brief,
             goal,
             (&window, &subject),
-            goal_context(state, file),
             &now_text,
         )?];
+        current_context.extend(last_checked(name, state, file, &now_text)?);
         let mut inputs = goal.inputs.clone();
         inputs.extend(check_inputs(
             &window,
@@ -423,6 +502,22 @@ impl Loops {
             ended += chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
             judged = self.judge(&checking.run)?;
         }
+        // A check never waits on anyone, and one that can't be taken on
+        // would hold every check after it: either is closed where it stands,
+        // and couldn't check, saying why.
+        let stuck = match (&judged, &evaluator) {
+            (Judged::Open(Waiting::Person | Waiting::Stranded), _) => {
+                Some("it waited on a person, and a check runs with nobody watching".to_owned())
+            }
+            (Judged::Open(waiting), Err(why)) if self.drives_on(waiting, now) => {
+                Some(format!("it couldn't be taken on: {why}"))
+            }
+            _ => None,
+        };
+        if stuck.is_some() {
+            self.close_check(&checking.run)?;
+            judged = self.judge(&checking.run)?;
+        }
         let (ending, spent) = match judged {
             Judged::Open(waiting) => {
                 if let Waiting::Until(at) = waiting {
@@ -433,6 +528,7 @@ impl Loops {
             Judged::Ended { ending, spent, .. } => (ending, spent),
         };
         let outcome: Outcome = match (&ending, &evaluator) {
+            (_, _) if stuck.is_some() => Err(stuck.clone().unwrap_or_default()),
             (_, Err(why)) => Err(why.clone()),
             (Ending::Answered { .. }, Ok(evaluator)) => {
                 self.decide(&checking.run, evaluator, state, &checking)
@@ -475,10 +571,15 @@ impl Loops {
         let mut after = state.clone();
         after.apply(state.version + 1, &record[0]);
         after.apply(state.version + 2, &checked);
-        record.extend(over_window(name, &goal, &after, &checking.run, ended));
+        // A check counts at the end of the window it judged, however long it
+        // took to finish.
+        let counts_at = instant(&checking.window.until).unwrap_or(ended);
+        record.extend(over_window(name, &goal, &after, &checking.run, counts_at));
+        // A met goal stops a loop that runs on it; one never started, or the
+        // person stopped, stays as it is.
         if decided == Some(VerdictAnswer::Met)
             && goal.met == Met::Stop
-            && !matches!(state.status, Status::Stopped { .. })
+            && matches!(state.status, Status::Running | Status::Paused { .. })
         {
             record.push(RecordEvent::Stopped {
                 by: Actor::Runx,
@@ -539,8 +640,10 @@ impl Loops {
     }
 
     /// Start the goal's `revise` a miss owes, once, as a person's run its
-    /// host drives (§10), told the miss. What it proposes waits for the
-    /// person.
+    /// host drives (§10), told the miss, and given it when it declares
+    /// `missed`. What it proposes waits for the person. A miss of a goal
+    /// edited since owes nothing; one whose revise can't start says why
+    /// once and is owed no longer.
     pub(crate) fn revise_when_owed(
         &self,
         name: &LoopName,
@@ -548,32 +651,95 @@ impl Loops {
         file: &LoopFile,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let (Some(window), Some(goal)) = (state.goal.revise_owed.clone(), &file.goal) else {
+        let (Some(owed), Some(goal)) = (state.goal.revise_owed.clone(), &file.goal) else {
             return Ok(());
         };
         let Some(method) = &goal.revise else {
             return Ok(());
         };
+        if owed.goal != goal.digest() {
+            return Ok(());
+        }
         // One already open takes the miss up when it ends.
         if state.people.contains_key(method) {
             return Ok(());
         }
-        let told = context::missed(
+        let failures = state
+            .goal
+            .last
+            .as_ref()
+            .map(|last| last.failures.clone())
+            .unwrap_or_default();
+        let now_text = stamp(now);
+        let mut told = vec![context::missed(
             name.as_str(),
             goal,
-            &window,
-            goal_context(state, file),
-            &stamp(now),
-        )?;
-        self.start_person_run_for(
-            name,
-            method,
-            &Map::new(),
-            &Actor::Runx,
-            now,
-            Driven::ByItsHost,
-            (vec![told], Some(GoalRun::Revise { window })),
-        )?;
+            &owed.window,
+            &failures,
+            &now_text,
+        )?];
+        told.extend(last_checked(name, state, file, &now_text)?);
+        let started = self
+            .revise_ready(file, method)
+            .map_err(LoopError::Refused)
+            .and_then(|()| {
+                let skill = self
+                    .skill_path(&Calls {
+                        skill: file.calls.skill.clone(),
+                        method: method.clone(),
+                    })
+                    .map_err(LoopError::Refused)?;
+                let mut given = Map::new();
+                if declared_inputs(&skill, method)
+                    .map_err(LoopError::Refused)?
+                    .contains(MISSED)
+                {
+                    given.insert(
+                        MISSED.to_owned(),
+                        missed_input(&owed.window, &goal.says, &failures),
+                    );
+                }
+                self.start_person_run_for(
+                    name,
+                    method,
+                    &given,
+                    &Actor::Runx,
+                    now,
+                    Driven::ByItsHost,
+                    (
+                        told,
+                        Some(GoalRun::Revise {
+                            window: owed.window.clone(),
+                        }),
+                    ),
+                )
+            });
+        match started {
+            Ok(_) => {}
+            Err(
+                error @ (LoopError::Refused(_)
+                | LoopError::Invalid(_)
+                | LoopError::At { .. }
+                | LoopError::Unknown(_)),
+            ) => {
+                let why = error.to_string();
+                self.commit(
+                    name,
+                    state,
+                    &[RecordEvent::Unrevised {
+                        run: owed.run.clone(),
+                        window: owed.window.clone(),
+                        told: format!(
+                            "{name} missed its goal, and its revise {method} couldn't start: {why}"
+                        ),
+                        why,
+                        at: now_text,
+                    }],
+                    None,
+                )?;
+            }
+            Err(error) => return Err(error),
+        }
         *state = self.read(name)?;
         Ok(())
     }
@@ -637,17 +803,32 @@ fn over_window(
     })
 }
 
-/// Each failure in a line: what was expected, and what happened.
-fn failures_line(failures: &[crate::state::GoalFailure]) -> String {
-    failures
+/// The first failures in a line, what was expected and what happened, and
+/// how many more there are: the loop's view holds them all.
+fn failures_line(failures: &[GoalFailure]) -> String {
+    let mut line = failures
         .iter()
+        .take(TOLD_FAILURES)
         .map(|failure| match (&failure.expected, &failure.actual) {
             (Some(expected), Some(actual)) => {
                 format!(" {}: expected {expected}, got {actual}.", failure.criterion)
             }
             _ => format!(" {}: couldn't tell.", failure.criterion),
         })
-        .collect()
+        .collect::<String>();
+    if failures.len() > TOLD_FAILURES {
+        line.push_str(&format!(" And {} more.", failures.len() - TOLD_FAILURES));
+    }
+    line
+}
+
+/// The miss as a `revise` that declares `missed` is given it.
+fn missed_input(window: &Window, says: &str, failures: &[GoalFailure]) -> Value {
+    json!({
+        "window": {"from": window.from, "until": window.until},
+        "says": says,
+        "failures": failures,
+    })
 }
 
 /// Why a run that didn't answer ended, in a phrase.
@@ -692,26 +873,47 @@ fn check_inputs(window: &Window, (reference, revision): (&str, &str)) -> Map<Str
     ])
 }
 
-/// The goal as a wake is told it (§6): its words, its window, and how its
-/// last check came out, with since when; none when the loop's file has no
-/// goal.
-pub(crate) fn goal_context(state: &LoopState, file: &LoopFile) -> Option<Value> {
+/// The goal as the person wrote it, as a wake's mandate holds it (§6): its
+/// words and its window; none when the loop's file has no goal.
+pub(crate) fn goal_words(file: &LoopFile) -> Option<Value> {
     let goal = file.goal.as_ref()?;
+    Some(json!({
+        "says": goal.says,
+        "window": goal.window.to_string(),
+    }))
+}
+
+/// How the goal's last check came out, with since when, as its own context
+/// entry: what a check found is evidence from a run, never the person's
+/// mandate, and its failures can quote what came from outside. None before
+/// the goal, as its file has it now, is checked.
+pub(crate) fn last_checked(
+    name: &LoopName,
+    state: &LoopState,
+    file: &LoopFile,
+    now: &str,
+) -> Result<Option<runx_contracts::ContextEntry>, LoopError> {
+    let Some(goal) = &file.goal else {
+        return Ok(None);
+    };
     // A check of a goal edited since says nothing of this one.
-    let current = state.goal.of.as_deref() == Some(goal.digest().as_str());
-    let last = state.goal.last.as_ref().filter(|_| current).map(|last| {
-        json!({
+    if state.goal.of.as_deref() != Some(goal.digest().as_str()) {
+        return Ok(None);
+    }
+    let Some(last) = &state.goal.last else {
+        return Ok(None);
+    };
+    context::checked(
+        name.as_str(),
+        &json!({
             "answer": last.answer(),
             "at": last.at,
             "since": state.goal.since,
             "window": last.window,
             "failures": last.failures,
             "couldnt": last.couldnt,
-        })
-    });
-    Some(json!({
-        "says": goal.says,
-        "window": goal.window.to_string(),
-        "last_check": last,
-    }))
+        }),
+        now,
+    )
+    .map(Some)
 }

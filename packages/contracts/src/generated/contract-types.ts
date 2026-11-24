@@ -1544,6 +1544,9 @@ export type GitStatusContract = {
   readonly repository: string;
 };
 
+/** What a met goal does to its loop (loop.md §19). */
+export type GoalMetContract = "go_on" | "stop";
+
 /** How a goal's last check came out. */
 export type GoalStandingContract = "unchecked" | "met" | "not_met" | "inconclusive" | "couldnt_check";
 
@@ -1933,12 +1936,18 @@ export type LoopGoalContract = {
   readonly checked_at?: string;
   /** The check under way. */
   readonly checking?: string;
+  /** The method that judges it, `<skill>#<method>`. */
+  readonly evaluator: string;
   /** Each criterion its last check found not met or couldn't answer, with what was expected and what happened. */
   readonly failures?: readonly LoopGoalFailureContract[];
+  /** What a met goal does to the loop. */
+  readonly met: GoalMetContract;
   /** The latest window it was missed over. */
   readonly missed?: GoalWindowContract;
   /** When it's next checked by itself. */
   readonly next_check?: string;
+  /** The method of the loop's skill a miss starts, when it names one. */
+  readonly revise?: string;
   /** The goal in the person's words. */
   readonly says: string;
   /** Since when that has held; absent before its first check. */
@@ -5732,7 +5741,7 @@ export type WakeEndContract = {
 };
 
 /** The kinds of what wakes a loop. */
-export type WakeKindContract = "clock" | "proposed" | "feed" | "gap" | "webhook" | "message" | "manual" | "person";
+export type WakeKindContract = "clock" | "proposed" | "feed" | "gap" | "webhook" | "message" | "manual" | "person" | "check";
 
 export type WakeUsageContract = {
   readonly calls: number;

@@ -173,9 +173,42 @@ pub struct EditArgs {
     /// The daily spending limit in USD. Zero forbids spending.
     #[serde(default)]
     pub per_day_usd: Option<f64>,
+    /// What the loop is for, judged by a check apart from its work. Only the
+    /// person sets it.
+    #[serde(default)]
+    pub goal: Option<GoalArgs>,
     /// Why, in the person's terms: a run's change waits for them with it.
     #[serde(default)]
     pub why: Option<NonEmptyString>,
+}
+
+/// A loop's goal as the person sets it (loop.md §19): what success looks
+/// like, the method that judges it apart from the work, and over what
+/// window. An empty `says` takes the goal away.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GoalArgs {
+    /// What success looks like, in the person's words. Empty, the loop has
+    /// no goal.
+    pub says: String,
+    /// The method that judges it, `<skill>#<method>`: it declares effects
+    /// none, takes the window and subject each check gives it, and returns
+    /// a runx.verdict.v1 with its criteria.
+    #[serde(default)]
+    pub evaluator: Option<CallsText>,
+    /// The evaluator's inputs.
+    #[serde(default)]
+    pub inputs: Option<JsonObject>,
+    /// How far back each check looks, such as 14d.
+    #[serde(default)]
+    pub window: Option<String>,
+    /// What a met goal does: go_on, or stop.
+    #[serde(default)]
+    pub met: Option<crate::loops::GoalMet>,
+    /// A method of the loop's own skill, `<skill>#<method>`, started when the
+    /// goal is missed over a window.
+    #[serde(default)]
+    pub revise: Option<CallsText>,
 }
 
 /// Answers to what a paused run waits on, as a resume document holds them:

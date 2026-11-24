@@ -30,6 +30,8 @@ pub struct Edit<'a> {
     /// An empty name restores the workspace's standing authority.
     pub authority: Option<&'a str>,
     pub per_day_usd: Option<f64>,
+    /// The goal, as its file writes it; `Some(None)` takes it away.
+    pub goal: Option<Option<serde_json::Map<String, Value>>>,
 }
 
 impl Loops {
@@ -156,9 +158,23 @@ impl Loops {
             })?;
             spend.insert("per_day_usd".to_owned(), json(&amount)?);
         }
+        match edit.goal {
+            Some(Some(goal)) => {
+                map.insert("goal".to_owned(), Value::Object(goal));
+            }
+            Some(None) => {
+                map.remove("goal");
+            }
+            None => {}
+        }
         let next = runx_parser::write_yaml_document(&document)
             .map_err(|error| LoopError::Invalid(error.to_string()))?;
         let file = LoopFile::parse(next.as_bytes())?;
+        // A goal its loop couldn't check is refused where it's written.
+        if let Some(goal) = &file.goal {
+            self.evaluator(&file, goal)
+                .map_err(|why| LoopError::at("/goal", why))?;
+        }
         let skill = self
             .skill_path(&file.calls)
             .map_err(|why| LoopError::at("/calls", why))?;
@@ -181,6 +197,13 @@ impl Loops {
         let mut state = self.state(name)?;
         if matches!(state.status, Status::Running | Status::Paused { .. }) {
             state = self.stop(name, by, "the person removed it", now)?;
+        }
+        // A check of its goal under way changed nothing and judges a loop
+        // that's going: it's closed, and its record says so, since no pass
+        // takes a removed loop's runs further.
+        if let Some(checking) = state.goal.checking.clone() {
+            self.close_check(&checking.run)?;
+            self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
         }
         let path = name.path(self.cwd());
         match std::fs::remove_file(&path) {

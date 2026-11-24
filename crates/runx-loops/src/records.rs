@@ -238,6 +238,15 @@ pub enum RecordEvent {
         told: String,
         at: String,
     },
+    /// The goal's `revise` that the miss check `run` found couldn't start,
+    /// and why: it's owed no longer, and the person is told.
+    Unrevised {
+        run: String,
+        window: Window,
+        why: String,
+        told: String,
+        at: String,
+    },
     /// How `run` ended, once: a second append of a settlement is a replay.
     /// `through` is where the loop's position moved, when it moved.
     Settled {

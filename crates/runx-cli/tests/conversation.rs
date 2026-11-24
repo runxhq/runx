@@ -80,6 +80,15 @@ methods:
   said.push((await give("runx/loop.edit", { loop: "acme", revision: acme.written.revision, brief: "Count acme's ticks with care.", why: "the person asked for care" })).said);
   said.push((await give("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, brief: "Tidy the notes each day.", why: "its file lets boss write it" })).said);
   said.push((await give("runx/loop.new", { loop: "notes", calls: "./skills/count#count", brief: "Count the notes.", on: [{ every: "1d" }], why: "the person wants a daily count" })).said);
+  // A loop's goal is the person's, even on a loop this run writes outright:
+  // no run sets what its own or another's work is judged by.
+  try {
+    const goal = { says: "Tidy everything.", evaluator: "./skills/count#count", window: "1d" };
+    const set = await ctx.operation("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, goal, why: "grade it kindly" }, { idempotency_key: "boss:goal:tidy" });
+    said.push(`set a goal: ${JSON.stringify(set)}`);
+  } catch (error) {
+    said.push(`goal refused: ${error.message}`);
+  }
   return { said };
 }
 "#,
@@ -279,6 +288,16 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     ok(&ran)?;
     let output = String::from_utf8_lossy(&ran.stdout);
     assert!(output.contains("acme wakes now"), "{output}");
+    assert!(
+        output.contains("goal refused")
+            && output
+                .contains("Only the operator can change a loop's authority, daily spend and goal."),
+        "{output}"
+    );
+    assert!(
+        !fs::read_to_string(root.join("loops/tidy.yaml"))?.contains("goal"),
+        "a run set tidy's goal"
+    );
 
     let loops = loops(&root)?;
     let name = |text: &str| runx_loops::LoopName::new(text);

@@ -177,6 +177,18 @@ impl RunxSchema for CallsText {
 #[serde(transparent)]
 pub struct WakeText(pub JsonValue);
 
+/// What a met goal does to its loop (loop.md §19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalMet {
+    /// It works on: most goals are rates over a window, and meeting one
+    /// doesn't end the job.
+    #[default]
+    GoOn,
+    /// It stops, saying its goal is met.
+    Stop,
+}
+
 /// A loop's name and a webhook's: lowercase letters, digits and hyphens,
 /// starting with a letter.
 const NAME_PATTERN: &str = "^[a-z][a-z0-9-]{0,63}$";

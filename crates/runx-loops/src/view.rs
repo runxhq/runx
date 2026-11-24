@@ -288,7 +288,13 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
     let last = state.goal.last.as_ref().filter(|_| current);
     Some(LoopGoal {
         says: goal.says.clone(),
+        evaluator: goal.evaluator.to_string(),
         window: goal.window.to_string(),
+        met: goal.met,
+        revise: goal
+            .revise
+            .as_ref()
+            .map(|method| format!("{}#{method}", file.calls.skill)),
         standing: match last.map(|last| last.decided) {
             None => GoalStanding::Unchecked,
             Some(Some(VerdictAnswer::Met)) => GoalStanding::Met,

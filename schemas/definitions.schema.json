@@ -3853,6 +3853,15 @@
       "title": "GitCommit",
       "type": "object"
     },
+    "GoalMet": {
+      "description": "What a met goal does to its loop (loop.md §19).",
+      "enum": [
+        "go_on",
+        "stop"
+      ],
+      "title": "GoalMet",
+      "type": "string"
+    },
     "GoalStanding": {
       "description": "How a goal's last check came out.",
       "enum": [
@@ -5230,6 +5239,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "evaluator": {
+          "description": "The method that judges it, `<skill>#<method>`.",
+          "type": "string"
+        },
         "failures": {
           "description": "Each criterion its last check found not met or couldn't answer, with what was expected and what happened.",
           "items": {
@@ -5238,12 +5251,20 @@
           "minItems": 1,
           "type": "array"
         },
+        "met": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GoalMet",
+          "description": "What a met goal does to the loop."
+        },
         "missed": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GoalWindow",
           "description": "The latest window it was missed over."
         },
         "next_check": {
           "description": "When it's next checked by itself.",
+          "type": "string"
+        },
+        "revise": {
+          "description": "The method of the loop's skill a miss starts, when it names one.",
           "type": "string"
         },
         "says": {
@@ -5269,7 +5290,9 @@
       },
       "required": [
         "says",
+        "evaluator",
         "window",
+        "met",
         "standing"
       ],
       "title": "LoopGoal",
@@ -15345,7 +15368,8 @@
         "webhook",
         "message",
         "manual",
-        "person"
+        "person",
+        "check"
       ],
       "title": "WakeKind",
       "type": "string"

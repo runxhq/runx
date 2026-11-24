@@ -558,9 +558,10 @@ impl Loops {
             &revision,
             &now_text,
             (state.last_answered_at.as_deref(), late),
-            (&state.answers, crate::goal::goal_context(state, file)),
+            (&state.answers, crate::goal::goal_words(file)),
             (&day, &stamp(start), &stamp(end)),
         )?);
+        current_context.extend(crate::goal::last_checked(name, state, file, &now_text)?);
         current_context.push(context::batch(
             name.as_str(),
             batch,
@@ -1168,7 +1169,7 @@ impl Loops {
     /// What unattended wakes' model costs, when runx can bound it: priced
     /// by the operator, or served on this machine (control.md §3). The
     /// runtime checks it again at every turn.
-    fn bounded_model(&self) -> Result<runx_runtime::Pricing, String> {
+    pub(crate) fn bounded_model(&self) -> Result<runx_runtime::Pricing, String> {
         let config = runx_runtime::load_drive_config(&self.env, &self.cwd)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| {
@@ -1705,9 +1706,12 @@ impl Loops {
             state.active.as_deref().unwrap_or_default(),
             &now_text,
             (state.last_answered_at.as_deref(), None),
-            (&state.answers, crate::goal::goal_context(&state, &file)),
+            (&state.answers, crate::goal::goal_words(&file)),
             (&day, &stamp(start), &stamp(end)),
         )?];
+        if told.is_empty() {
+            current_context.extend(crate::goal::last_checked(name, &state, &file, &now_text)?);
+        }
         current_context.extend_from_slice(told);
         // A run a person drives at their terminal is theirs, driven on the
         // model they have; one its host drives, nobody watches.

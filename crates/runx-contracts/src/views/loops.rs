@@ -137,8 +137,15 @@ pub struct LoopSummary {
 pub struct LoopGoal {
     /// The goal in the person's words.
     pub says: String,
+    /// The method that judges it, `<skill>#<method>`.
+    pub evaluator: String,
     /// How far back each check looks, as its file writes it.
     pub window: String,
+    /// What a met goal does to the loop.
+    pub met: crate::loops::GoalMet,
+    /// The method of the loop's skill a miss starts, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revise: Option<String>,
     /// How its last check came out.
     pub standing: GoalStanding,
     /// Since when that has held; absent before its first check.

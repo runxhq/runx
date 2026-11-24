@@ -186,8 +186,10 @@ pub struct GoalState {
     pub criteria: BTreeMap<String, runx_contracts::Pinned>,
     /// Checks in a row that couldn't check, which space the next.
     pub couldnts: u32,
-    /// The first check counted toward a miss: since the goal was set, or
-    /// since its last miss or the last window nobody could judge it over.
+    /// The first check counted toward a miss: since the goal was set, its
+    /// last miss, the last window nobody could judge it over, or a gap
+    /// between checks longer than its window. A check counts at the end of
+    /// the window it judged, whenever it finished.
     pub counting_from: Option<String>,
     pub last_met: Option<String>,
     pub last_not_met: Option<String>,
@@ -195,8 +197,18 @@ pub struct GoalState {
     pub last_judged: Option<String>,
     /// The latest window it was missed over.
     pub missed: Option<Window>,
-    /// The revision a miss owes, until it starts.
-    pub revise_owed: Option<Window>,
+    /// The revision a miss owes, until it starts or can't.
+    pub revise_owed: Option<OwedRevise>,
+}
+
+/// The goal's `revise` a miss owes: the check that found the miss, the
+/// window, and the digest of the goal it was missed under, so an edit of the
+/// goal since owes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwedRevise {
+    pub run: String,
+    pub window: Window,
+    pub goal: String,
 }
 
 /// The most notices a loop's state keeps: the record keeps them all.
@@ -641,7 +653,9 @@ impl LoopState {
             } => {
                 self.goal.checking.take_if(|checking| checking.run == *run);
                 // A goal edited since the last check is judged afresh.
-                let of = self.goal_digest(revision);
+                let file = self.file_of(revision);
+                let goal = file.as_ref().and_then(|file| file.goal.as_ref());
+                let of = goal.map(crate::file::Goal::digest);
                 if self.goal.of != of {
                     self.goal = GoalState {
                         checking: self.goal.checking.take(),
@@ -680,15 +694,38 @@ impl LoopState {
                 } else {
                     self.goal.couldnts.saturating_add(1)
                 };
-                self.goal.counting_from.get_or_insert_with(|| at.clone());
+                // It counts at the end of the window it judged. Each check
+                // judges the window ending at it, so checks no further apart
+                // than a window, and the loop's grace for lateness, judge
+                // every moment between them. A longer gap, as when runx was
+                // off, starts the count again: a miss is counted only over
+                // checks that spanned the window.
+                let counts_at = window.until.clone();
+                let spanned = goal
+                    .zip(file.as_ref())
+                    .map(|(goal, file)| goal.window.0 + file.policy.grace.0);
+                let gap = |before: &LastCheck| match (
+                    instant(&before.window.until),
+                    instant(&counts_at),
+                    spanned,
+                ) {
+                    (Some(before), Some(now), Some(spanned)) => now - before > spanned,
+                    _ => false,
+                };
+                if self.goal.last.as_ref().is_some_and(gap) {
+                    self.goal.counting_from = None;
+                }
+                self.goal
+                    .counting_from
+                    .get_or_insert_with(|| counts_at.clone());
                 match decided {
                     Some(VerdictAnswer::Met) => {
-                        self.goal.last_met = Some(at.clone());
-                        self.goal.last_judged = Some(at.clone());
+                        self.goal.last_met = Some(counts_at.clone());
+                        self.goal.last_judged = Some(counts_at);
                     }
                     Some(VerdictAnswer::NotMet) => {
-                        self.goal.last_not_met = Some(at.clone());
-                        self.goal.last_judged = Some(at.clone());
+                        self.goal.last_not_met = Some(counts_at.clone());
+                        self.goal.last_judged = Some(counts_at);
                     }
                     _ => {}
                 }
@@ -706,8 +743,12 @@ impl LoopState {
             } => {
                 self.goal.counting_from = None;
                 self.goal.missed = Some(window.clone());
-                if *revises {
-                    self.goal.revise_owed = Some(window.clone());
+                if *revises && let Some(goal) = self.goal.of.clone() {
+                    self.goal.revise_owed = Some(OwedRevise {
+                        run: run.clone(),
+                        window: window.clone(),
+                        goal,
+                    });
                 }
                 self.notice(&format!("{run}/missed"), run, told, None, at);
             }
@@ -715,17 +756,18 @@ impl LoopState {
                 self.goal.counting_from = None;
                 self.notice(&format!("{run}/unjudged"), run, told, None, at);
             }
+            RecordEvent::Unrevised { run, told, at, .. } => {
+                self.goal.revise_owed = None;
+                self.notice(&format!("{run}/unrevised"), run, told, None, at);
+            }
         }
     }
 
-    /// The digest of the goal revision `revision` of the loop's file sets,
-    /// none when it sets none.
-    fn goal_digest(&self, revision: &str) -> Option<String> {
+    /// Revision `revision` of the loop's file, when the record holds it and
+    /// it validates.
+    fn file_of(&self, revision: &str) -> Option<crate::file::LoopFile> {
         let (bytes, _) = self.revisions.get(revision)?;
-        crate::file::LoopFile::parse(bytes.as_bytes())
-            .ok()?
-            .goal
-            .map(|goal| goal.digest())
+        crate::file::LoopFile::parse(bytes.as_bytes()).ok()
     }
 
     fn reserve(&mut self, run: &str, day: &str, micro_usd: u64) {

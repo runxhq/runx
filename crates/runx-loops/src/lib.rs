@@ -45,7 +45,7 @@ pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, Rec
 pub use schedule::{Range, schedule_lanes, told, wake_of};
 pub use state::{
     Answer, Checking, Frontier, GoalFailure, GoalState, Last, LastCheck, Live, LoopState, Notice,
-    Pending, PersonRun, ProposedWake, Reservation, Status,
+    OwedRevise, Pending, PersonRun, ProposedWake, Reservation, Status,
 };
 pub use today::{ready_standalone_runs, today_part};
 pub use view::{Host, Trouble, loop_view, loops_view};

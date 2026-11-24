@@ -176,6 +176,8 @@ pub enum WakeKind {
     Manual,
     /// A person's run of a method on the loop.
     Person,
+    /// A check of the loop's goal, a run apart from its work (loop.md §19).
+    Check,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

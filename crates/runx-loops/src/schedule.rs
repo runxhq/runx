@@ -43,6 +43,8 @@ struct Woke {
     /// run of a method.
     batch: Option<(u64, u64)>,
     person: Option<(String, Actor)>,
+    /// Whether it's a check of the loop's goal.
+    check: bool,
     ended: Option<(String, Ending)>,
     /// Who retried the failed batch it runs again.
     retried_by: Option<Actor>,
@@ -132,6 +134,7 @@ pub(crate) fn lane(
                         started: at,
                         batch: Some((from, through)),
                         person: None,
+                        check: false,
                         ended: None,
                         retried_by: retried.by.take(),
                     },
@@ -142,6 +145,7 @@ pub(crate) fn lane(
                 method,
                 by,
                 at,
+                goal,
                 ..
             } => {
                 order.push(run.clone());
@@ -152,6 +156,7 @@ pub(crate) fn lane(
                         started: at,
                         batch: None,
                         person: Some((method, by)),
+                        check: matches!(goal, Some(crate::records::GoalRun::Check { .. })),
                         ended: None,
                         retried_by: None,
                     },
@@ -374,6 +379,7 @@ pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWa
                             started: at,
                             batch: Some((from, through)),
                             person: None,
+                            check: false,
                             ended: None,
                             retried_by,
                         });
@@ -384,6 +390,7 @@ pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWa
                     method,
                     by,
                     at,
+                    goal,
                     ..
                 } if ran == run => {
                     found = Some(Woke {
@@ -391,6 +398,7 @@ pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWa
                         started: at,
                         batch: None,
                         person: Some((method, by)),
+                        check: matches!(goal, Some(crate::records::GoalRun::Check { .. })),
                         ended: None,
                         retried_by: None,
                     });
@@ -446,7 +454,11 @@ fn woken_by(
     if let Some((method, by)) = &woke.person {
         return Ok((
             WokenBy {
-                kind: WakeKind::Person,
+                kind: if woke.check {
+                    WakeKind::Check
+                } else {
+                    WakeKind::Person
+                },
                 name: Some(method.clone()),
                 by: Some(by.clone()),
                 events: 0,
