@@ -15,7 +15,8 @@
 //! (`at_login`); `runx off` asks it to stop, after which no loop claims a
 //! wake and a wake in hand has a grace to end; `runx status` says what it's
 //! doing. While it's on it keeps the configured local model up
-//! (`local_model`).
+//! (`local_model`). A home removed while it's on takes it off, within the
+//! minute: it serves nothing there, and no one is left to say `runx off`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
@@ -989,6 +990,12 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 unattended = why;
             }
         }
+        if !holds_home(&dir, &lock)
+            && let Ok(mut state) = bell.0.lock()
+        {
+            log("its home is gone: going off");
+            state.off = true;
+        }
         if off(&bell) {
             drain(&bell);
             let deadline = std::time::Instant::now() + OFF_GRACE;
@@ -1199,6 +1206,27 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let _ = std::fs::remove_file(dir.join("state.json"));
     log("off");
     Ok(String::new())
+}
+
+/// Whether `lock`, the file this runx locked, is still its home's lock: a
+/// home removed, or put back new, has none of this runx's.
+fn holds_home(dir: &Path, lock: &std::fs::File) -> bool {
+    let Ok(there) = std::fs::metadata(dir.join("lock")) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        lock.metadata()
+            .is_ok_and(|held| (held.dev(), held.ino()) == (there.dev(), there.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        // Here a file held open can't be removed or replaced, so its being
+        // there is enough.
+        let _ = (lock, there);
+        true
+    }
 }
 
 /// When the always-on runx in `dir` last noted it was running.

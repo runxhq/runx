@@ -204,6 +204,25 @@ pub fn unsigned_runx_command_at(root: &Path) -> Command {
     command
 }
 
+/// The always-on runx of the home under `root`, which a test turns on: it
+/// goes off when the test ends, however it ends, so a failed check never
+/// leaves it running.
+pub struct AlwaysOn(PathBuf);
+
+impl AlwaysOn {
+    pub fn of(root: &Path) -> Self {
+        Self(root.to_path_buf())
+    }
+}
+
+impl Drop for AlwaysOn {
+    fn drop(&mut self) {
+        let mut off = unsigned_runx_command_at(&self.0);
+        isolate_project(&mut off);
+        let _ = off.arg("off").output();
+    }
+}
+
 pub fn apply_fixture_signing(command: &mut Command, signing_key_id: &str) {
     command.env("RUNX_RECEIPT_SIGN_KID", signing_key_id);
     command.env(

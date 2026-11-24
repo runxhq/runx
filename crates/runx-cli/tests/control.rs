@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::support::port_client::PortClient;
-use crate::support::{temp_root, unsigned_runx_command_at};
+use crate::support::{AlwaysOn, temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -160,6 +160,7 @@ fn observe_twice(root: &Path) -> TestResult<String> {
 #[test]
 fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestResult {
     let root = temp_root("runx-control");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     write_paying_skill(&root)?;
@@ -196,6 +197,7 @@ fn an_agent_reads_the_day_as_it_changes_and_is_refused_a_persons_acts() -> TestR
 #[test]
 fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
     let root = temp_root("runx-answered");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     // A started loop, so runx serves the workspace.
     write_asking_loop(&root)?;
@@ -289,6 +291,56 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
     Ok(())
 }
 
+/// A home removed while runx is on takes it off: nothing is left there for
+/// it to serve, and no one to say `runx off`. Rung, it sees so at once.
+#[test]
+fn a_removed_home_takes_runx_off() -> TestResult {
+    use std::io::BufRead as _;
+
+    let root = temp_root("runx-home-gone");
+    fs::create_dir_all(&root)?;
+    let mut on = Killed(
+        runx(&root, &["on", "--foreground"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()?,
+    );
+    let mut said = std::io::BufReader::new(on.0.stdout.take().ok_or("its log")?).lines();
+    let port = loop {
+        let line = said.next().ok_or("it ended before it was on")??;
+        if let Some((_, port)) = line.split_once(", port ") {
+            break port.trim().parse::<u16>()?;
+        }
+    };
+    fs::remove_dir_all(root.join("home"))?;
+    let mut ring = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    std::io::Write::write_all(
+        &mut ring,
+        b"POST /ring HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )?;
+    let rest = said.collect::<Result<Vec<_>, _>>()?;
+    assert!(on.0.wait()?.success(), "{rest:?}");
+    assert!(
+        rest.iter()
+            .any(|line| line.ends_with("its home is gone: going off")),
+        "{rest:?}"
+    );
+    assert!(
+        rest.last().is_some_and(|line| line.ends_with(" off")),
+        "{rest:?}"
+    );
+    Ok(())
+}
+
+/// A runx process a test started, ended with the test however it ends.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A served workspace runx can't read, one removed or whose store doesn't
 /// read, is Not ready in the person's day, and every other workspace's day
 /// is read as before; and a list of the served workspaces that can't be
@@ -296,6 +348,7 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
 #[test]
 fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads() -> TestResult {
     let root = temp_root("runx-unread");
+    let _on = AlwaysOn::of(&root);
     let (work, gone, broken) = (root.join("work"), root.join("gone"), root.join("broken"));
     // One home serving three workspaces, each keeping its own store.
     let runx_in = |workspace: &Path, args: &[&str]| {
@@ -691,6 +744,7 @@ fn watch_sim_until<T>(
 #[test]
 fn sim_mode_takes_each_due_time_as_now_without_waiting() -> TestResult {
     let root = temp_root("runx-sim");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_ticking_loop(&root)?;
     let started = runx(&root, &["start", "hourly"]).output()?;
@@ -745,6 +799,7 @@ fn sim_mode_takes_each_due_time_as_now_without_waiting() -> TestResult {
 #[test]
 fn sim_mode_holds_while_the_person_has_something_to_answer() -> TestResult {
     let root = temp_root("runx-sim-hold");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     write_ticking_loop(&root)?;
@@ -815,6 +870,7 @@ fn write_noting_loop(root: &Path, advisory: bool) -> TestResult {
 #[test]
 fn sim_mode_holds_on_a_notice_until_the_person_runs_its_action() -> TestResult {
     let root = temp_root("runx-sim-notice");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_noting_loop(&root, false)?;
     let started = runx(&root, &["start", "noting"]).output()?;
@@ -860,6 +916,7 @@ fn sim_mode_holds_on_a_notice_until_the_person_runs_its_action() -> TestResult {
 #[test]
 fn advisory_action_stays_visible_while_sim_time_continues() -> TestResult {
     let root = temp_root("runx-sim-advisory");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_noting_loop(&root, true)?;
     write_ticking_loop(&root)?;

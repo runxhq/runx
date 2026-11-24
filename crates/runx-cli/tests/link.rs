@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 use crate::registry_fixture::{LoopbackRegistry, Publication};
-use crate::support::{temp_root, unsigned_runx_command_at};
+use crate::support::{AlwaysOn, temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Socket = WebSocket<TcpStream>;
@@ -327,6 +327,7 @@ impl Session {
 #[test]
 fn a_linked_client_can_wake_a_loop_after_simulation_advances() -> TestResult {
     let root = temp_root("runx-link-sim");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     crate::control::write_ticking_loop(&root)?;
     assert!(runx(&root, &["start", "hourly"]).output()?.status.success());
@@ -361,6 +362,7 @@ fn a_linked_client_can_wake_a_loop_after_simulation_advances() -> TestResult {
 #[test]
 fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> TestResult {
     let root = temp_root("runx-link");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     for words in [["start", "asking"], ["run", "asking"]] {
@@ -593,6 +595,7 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
 #[test]
 fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult {
     let root = temp_root("runx-link-skill-run");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     assert!(runx(&root, &["start", "asking"]).status()?.success());
@@ -680,6 +683,7 @@ fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult
 #[test]
 fn a_linked_person_installs_and_removes_a_registry_skill() -> TestResult {
     let root = temp_root("runx-link-registry");
+    let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
     // A started loop makes the workspace one runx serves.
     write_asking_loop(&root)?;
