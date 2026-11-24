@@ -20,9 +20,15 @@ methods:
     result_from: [read]
     steps:
       - id: recall
-        skill: runx/memory#index
-        inputs:
-          levels: [{level: personal}, {level: workspace}]
+        # The workspace's documents described before memory is read, as the
+        # conversation's recall does, so a person's page is found under them.
+        script: {module: converse.mjs, export: recall}
+        calls:
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
+        effects: none
+        outputs:
+          entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
       - id: read
         agent: read
         context:
@@ -50,9 +56,15 @@ methods:
     result_from: [write]
     steps:
       - id: recall
-        skill: runx/memory#index
-        inputs:
-          levels: [{level: personal}, {level: workspace}]
+        # The workspace's documents described before memory is read, as the
+        # conversation's recall does, so a person's page is found under them.
+        script: {module: converse.mjs, export: recall}
+        calls:
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
+        effects: none
+        outputs:
+          entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
       - id: write
         agent: write
         context:

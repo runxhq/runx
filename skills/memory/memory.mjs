@@ -266,8 +266,8 @@ export async function grounded(ctx, { sources, quote }) {
   if (files.length === 0) return { grounded: null };
   throw new Error(
     quote === undefined
-      ? `${files[0]} is a file, so say what in it this rests on: read it, and give quote, a passage copied from it exactly`
-      : `${files.join(" and ")} ${files.length === 1 ? "doesn't" : "don't"} hold the passage given as quote: read ${files[0]} and copy the passage this rests on, a line of at least ${QUOTED_WORDS} words`,
+      ? `${files[0]} is a file, so say what in it this rests on: read the file itself, and give quote, a passage copied from it exactly`
+      : `${files.join(" and ")} ${files.length === 1 ? "doesn't" : "don't"} hold the passage given as quote. Memory's line for a document says what it covers, and isn't the document: read ${files[0]} itself and copy the passage this rests on, a line of at least ${QUOTED_WORDS} words`,
   );
 }
 
