@@ -420,7 +420,12 @@ mod supervised {
             let finished = running.is_finished();
             let read = reader.read(&id, Reach::Person, 0, 1024)?;
             if read.chunks.iter().any(|chunk| chunk.text.contains("one")) {
-                assert_eq!(read.state, ProcessState::Running, "{read:?}");
+                // A read takes the state before the output, so the read that
+                // first holds the line can still say it was starting. Its
+                // start is recorded before any of its output, so the next
+                // read says it runs.
+                let after = reader.read(&id, Reach::Person, 0, 1024)?;
+                assert_eq!(after.state, ProcessState::Running, "{after:?}");
                 break;
             }
             assert!(!finished, "the output arrived while it ran: {read:?}");
