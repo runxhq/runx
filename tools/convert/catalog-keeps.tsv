@@ -52,3 +52,36 @@ cloud	.	(?:\.\./oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)
 fieldwork	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block an older fixture writes
 fieldwork	^docs/decisions\.md$		Fieldwork's dated decision log, as each decision was written
 fieldwork	.	(?:\.\./runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
+frantic	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
+frantic	^(packages/core/src/mail/|packages/db/src/mail-delivery\.ts$|src/lib/nitrosend\.ts$|apps/api/src/(delivery-status-mail|nitrosend-message|operator-mail|operator-milestones|poster-mail)(\.test)?\.ts$|packages/core/src/(advisory-review\.test|exception-alert)\.ts$|docs/(email-plan|hire-an-agent)\.md$)	[Cc]atalog	Frantic's message catalog, its own word for the emails it sends
+frantic	^(apps/api/src/scheduled(\.pg)?(\.test)?\.ts$|packages/db/src/scheduler\.pg\.test\.ts$|docs/data-layer\.md$)	[Cc]atalog	Frantic's application job catalog, its own word
+frantic	^(src/lib/board/badges\.ts|src/components/LiveBadges\.astro|src/lib/live-hydration\.ts|docs/sworn-(system|handoff)\.md)$	[Cc]atalog	Frantic's badge catalog, its own word
+frantic	^packages/core/src/launch-roster\.ts$	price catalog	Frantic's price catalog, its own word
+frantic	^src/lib/x402-bazaar\.ts$	[Cc]atalog	Coinbase's x402 Bazaar catalog
+frantic	^runx/skills/frantic-operator/SKILL\.md$	cataloged|Coinbase's catalog|catalog:pr:	Coinbase's x402 Bazaar catalog, and a review of the Catalog repository's pull request
+frantic	^runx/skills/frantic-operator/context/vendor-work/SKILL\.md$	[Cc]atalog	a vendor's own product, Catalog
+frantic	^runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/	[Cc]atalog	bounties as each was posted
+frantic	^runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/nitrosend-oss-v1\.mjs$	Stripe Projects catalog	Stripe's own catalog
+frantic	(^|/)archive/		archived records, as each was written
+frantic	^\.plans/		Frantic's plans, as each was written
+frantic	^docs/(v[0-9]+-bounties|agency-skills-bounties|frantic-board-github-seed-data)\.md$		bounties as each was posted
+frantic	^\.runx/dogfood/		a dogfood run's files, as it ran
+frantic	(^|/)process\.bundle\.mjs$		a bundled tool's vendored code
+frantic	^packages/db/drizzle/		applied migrations
+frantic	.	\bai-catalog\b	the ARD spec's own word: its file is an ai-catalog manifest
+frantic	^src/pages/launch\.json\.ts$	\bard_catalog\b	the public launch file's field for the ARD file, named as the ARD spec names it
+frantic	^runx/skills/frantic-operator/tools/frantic/wallet/vendor-fund(\.test)?\.mjs$	[Cc]atalog	Coinbase's x402 Bazaar catalog
+frantic	^(scripts/x402-surface-probe\.mjs|src/lib/x402-[a-z-]+(\.test)?\.ts|src/pages/openapi\.json\.ts)$	[Cc]atalog	the x402 discovery catalog Coinbase's Bazaar keeps
+frantic	^src/lib/badge-glyphs\.ts$	[Cc]atalog	Frantic's badge catalog, its own word
+frantic	^packages/core/src/mail/catalog(\.test)?\.ts$		Frantic's message catalog, its own word for the emails it sends
+frantic	^packages/db/src/migrations\.generated\.ts$		generated from applied migrations
+frantic	.	(?:\.\./runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
+frantic-board	^verify/05-check-runx-skill-package\.sh$	catalog:?( block)?	a posted bounty's verifier, as it was posted
+runx-action	^\.github/workflows/smoke\.yml$	catalog:(?=\s*\n\s*kind:)	step 7: a smoke fixture's block, written in the format before 0.12
+ausca	^(?!runx/)		Ausca's own product, whose catalog is the list of offers it sells
+ausca	^runx/	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
+ausca	^runx/	(?:Ausca's|active|live|linked|the) catalog(?: revision| offer| limit)?|catalog (?:revision|offer)s?|catalog/source/offers\.yaml|[Tt]he catalog and linked schemas|offer's live catalog limit	Ausca's offer catalog, the offers it sells
+nitrosend	^(?!(?:skills|connectors|\.runx)/|\.agents/skills/support/|(?:.*/)?runx-[^/]*$)		Nitrosend's own product, outside its runx skills and connectors
+nitrosend	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
+nitrosend	^skills/nitrosend/	filter_catalog_json|plan catalog|billing-status catalog|current catalog exposes|catalog together\.|catalog; unsupported filters	Nitrosend's own plan and segment filter catalogs
+nitrosend	^skills/nitrosend/mcp-authoring-quality/	[Cc]atalog	Nitrosend's MCP composition contract and its own binding catalog

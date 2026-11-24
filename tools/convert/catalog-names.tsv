@@ -219,3 +219,8 @@ cloud	*	catalog_digest	map_digest	knowledge-router's knowledge map, by digest
 fieldwork	registry/build.mjs	catalog	entries	the skills Fieldwork publishes, by name
 fieldwork	rehearsal/	catalog	connectors	the connectors a rehearsal's workspace may bind
 fieldwork	*	catalog-presentation	registry-presentation	the presentation's schema
+frantic	*	ArdCatalog	ArdDocument	the ARD document Frantic serves, the spec's ai-catalog manifest
+frantic	*	ardCatalog	ardDocument	the ARD document Frantic serves, the spec's ai-catalog manifest
+frantic	*	ard-catalog	ard-document	the ARD document Frantic serves, the spec's ai-catalog manifest
+ausca	*	catalog-presentation	registry-presentation	the presentation's schema
+nitrosend	*	catalog-presentation	registry-presentation	the presentation's schema
