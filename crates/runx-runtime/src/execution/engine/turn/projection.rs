@@ -445,7 +445,12 @@ pub(crate) fn waited(result: &TurnCallResult) -> Option<Read> {
             }
             ResolutionRequest::Retry { .. } => "a retry runx makes itself",
             ResolutionRequest::Wait { .. } => "a time it waits until",
-            ResolutionRequest::Turn { .. } => "a model to work a turn of its own",
+            // A turn of a call's own child, which only a driver the person
+            // chose works.
+            ResolutionRequest::Turn { .. } => {
+                theirs = true;
+                "a model to work a turn of its own, which no driver here is set to work"
+            }
         });
     }
     let on = on.into_iter().collect::<Vec<_>>().join(" and ");

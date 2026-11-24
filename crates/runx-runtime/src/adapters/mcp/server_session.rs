@@ -53,6 +53,10 @@ pub struct McpSession {
     made: AtomicU64,
     /// Each call still running, by its tool and input.
     running: Mutex<BTreeMap<String, Arc<Answer>>>,
+    /// Each call that last came back waiting, by its tool and input, with
+    /// the id it was made under: sent again, it is that call, read as it now
+    /// stands, never a second one.
+    waiting: Mutex<BTreeMap<String, String>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The host, as its initialize named it, which the session's answer
     /// records.
@@ -131,6 +135,7 @@ impl McpSession {
             given: Mutex::new(BTreeSet::new()),
             made: AtomicU64::new(0),
             running: Mutex::new(BTreeMap::new()),
+            waiting: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(Vec::new()),
             host: Mutex::new(None),
         })
@@ -203,7 +208,7 @@ impl McpSession {
             let settles = Arc::clone(&answer);
             let named = name.to_owned();
             let thread = std::thread::spawn(move || {
-                let result = session.make(&named, input);
+                let result = session.make(&key, &named, input);
                 lock(&session.running).remove(&key);
                 settles.give(result);
             });
@@ -261,9 +266,19 @@ impl McpSession {
     }
 
     /// Make one call through the session's turn, and read it as its host
-    /// reads it.
-    fn make(&self, name: &str, input: JsonObject) -> McpToolResult {
-        let id = format!("session-{}", self.made.fetch_add(1, Ordering::SeqCst) + 1);
+    /// reads it. A call `key` names that last came back waiting is made
+    /// again under its own id, so it is read as it now stands.
+    fn make(&self, key: &str, name: &str, input: JsonObject) -> McpToolResult {
+        let pinned = lock(&self.waiting).get(key).cloned();
+        let id = pinned
+            .unwrap_or_else(|| format!("session-{}", self.made.fetch_add(1, Ordering::SeqCst) + 1));
+        let waits = |result: &TurnCallResult| {
+            matches!(
+                result.outcome,
+                runx_contracts::TurnCallOutcome::Pending { .. }
+            )
+        };
+        let mut waited = false;
         let mut caller = InSession {
             session: &self.session,
             turn: &self.turn,
@@ -274,6 +289,7 @@ impl McpSession {
             Some(SKILL_CALL_TOOL) => {
                 projection::skill_call(&self.offered, &mut caller, &id, &input).and_then(|called| {
                     let (result, read) = projection::skill_called(called, &mut lock(&self.given))?;
+                    waited = result.as_deref().is_some_and(waits);
                     Ok(read
                         .or_else(|| result.as_deref().and_then(projection::waited))
                         .unwrap_or_else(|| Read::unread(name)))
@@ -285,13 +301,25 @@ impl McpSession {
                         return refused(format!("{name} takes an object"));
                     };
                     caller
-                        .call(id, tool, projection::meant(Some(&tool.input_schema), input))
-                        .and_then(|result| self.read_of(&result, name))
+                        .call(
+                            id.clone(),
+                            tool,
+                            projection::meant(Some(&tool.input_schema), input),
+                        )
+                        .and_then(|result| {
+                            waited = waits(&result);
+                            self.read_of(&result, name)
+                        })
                 }
                 None => return refused(format!("this session offers no tool {name}")),
             },
             None => return refused(format!("this session offers no tool {name}")),
         };
+        if waited {
+            lock(&self.waiting).insert(key.to_owned(), id);
+        } else {
+            lock(&self.waiting).remove(key);
+        }
         match read {
             Ok(read) => answered(read),
             Err(error) => refused(error.to_string()),

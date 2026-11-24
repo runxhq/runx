@@ -1564,6 +1564,49 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     Ok(())
 }
 
+/// A call that waits on the person says so, and sent again it is that
+/// call, read as it stands: never a second one.
+#[test]
+fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::support::temp_root("runx-mcp-session-waits");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+    command
+        .current_dir(&workspace)
+        .env("RUNX_CWD", &workspace)
+        .env("RUNX_HOME", root.join("home"))
+        .env("RUNX_PROJECT_DIR", root.join("project"))
+        .arg("mcp");
+    let mut server = spawn_stdio(command)?;
+    write_frame(server.stdin_mut()?, &initialize_request(1))?;
+    server.read_response("initialize")?;
+    write_frame(server.stdin_mut()?, &initialized_notification())?;
+    let mut said = Vec::new();
+    for id in [2, 3] {
+        write_frame(
+            server.stdin_mut()?,
+            &request(
+                id,
+                "tools/call",
+                json!({"name": "runx__skill_install", "arguments": {"skill": "acme/echo"}}),
+            ),
+        )?;
+        let answer = server.read_response("runx__skill_install")?;
+        said.push(path_text(&answer, &["result", "content", "0", "text"])?.to_owned());
+    }
+    assert!(
+        said[0].starts_with(
+            "call:0 waits on the person's approval. Calling it again changes nothing."
+        ),
+        "{said:?}"
+    );
+    assert_eq!(said[0], said[1], "the same call, read again");
+    server.close_stdin();
+    assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);
+    Ok(())
+}
+
 fn spawn_mcp_server(args: &[String]) -> Result<McpProcess, Box<dyn std::error::Error>> {
     let repo_root = repo_root()?;
     spawn_mcp_server_at(args, &repo_root, Some(&repo_root))
