@@ -11,7 +11,7 @@ use runx_runtime::adapters::agent_loop::{
     AgentLoopConfig, AgentTurn, ModelMeterError, ModelReply, ToolExecutor, ToolOutcome,
     run_agent_loop,
 };
-use runx_runtime::adapters::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap};
+use runx_runtime::engine::turn::projection::{AgentToolDefinition, AgentToolNameMap};
 use runx_runtime::{
     DrivePolicy, LocalOrchestrator, ReqwestHttpTransport, RuntimeError, SkillRunRequest,
 };

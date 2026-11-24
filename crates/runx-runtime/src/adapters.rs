@@ -18,9 +18,6 @@ pub mod agent_chat_completions;
 pub mod agent_openai_responses;
 
 #[cfg(feature = "agent")]
-pub mod agent_tool_definitions;
-
-#[cfg(feature = "agent")]
 pub(crate) mod drive;
 
 #[cfg(feature = "agent")]

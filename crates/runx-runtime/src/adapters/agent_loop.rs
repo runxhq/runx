@@ -30,7 +30,7 @@ use runx_contracts::{
 };
 
 use super::agent::{AgentExecutionTelemetry, AgentToolExecutionTrace};
-use super::agent_tool_definitions::AgentToolNameMap;
+use crate::execution::engine::turn::projection::AgentToolNameMap;
 use crate::RuntimeError;
 use crate::config::{DriveLimits, Pricing};
 use crate::execution::run_record::joined_model_usage;
@@ -2485,7 +2485,7 @@ mod tests {
     #[test]
     fn words_complete_a_turn_whose_one_required_field_is_text()
     -> Result<(), Box<dyn std::error::Error>> {
-        use super::super::agent_tool_definitions::AgentToolDefinition;
+        use crate::execution::engine::turn::projection::AgentToolDefinition;
         let tool = |name: &str,
                     schema: serde_json::Value|
          -> Result<AgentToolDefinition, Box<dyn std::error::Error>> {
@@ -2641,7 +2641,7 @@ mod tests {
     /// went to the person as the reply. Such words complete nothing.
     #[test]
     fn a_retry_after_tool_results_can_finish_in_words() -> Result<(), Box<dyn std::error::Error>> {
-        use super::super::agent_tool_definitions::AgentToolDefinition;
+        use crate::execution::engine::turn::projection::AgentToolDefinition;
         struct Finishing(AgentToolNameMap);
         impl ToolExecutor for Finishing {
             fn model_calling(&mut self, _: Option<u64>) -> Result<(), ModelMeterError> {

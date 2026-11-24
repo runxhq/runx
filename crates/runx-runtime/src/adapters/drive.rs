@@ -13,10 +13,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use runx_contracts::{
-    AgentContextEnvelope, CallTarget, ContextEntry, ContextPurpose, ContextTrust, JsonObject,
-    JsonValue, LoadedPackage, ProviderOperationPacket, TURN_READ_PAGE_CHARS, TurnCallOutcome,
-    TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnLoad, TurnLocator,
-    TurnOutput, validate_output_schema_value,
+    AgentContextEnvelope, ContextEntry, ContextPurpose, ContextTrust, JsonObject, JsonValue,
+    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine,
+    TurnLocator, TurnOutput, validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -28,11 +27,14 @@ use super::agent_loop::{
     ToolExecutor, ToolOutcome, Waiter, opening_policy, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
-use super::agent_tool_definitions::{AgentToolDefinition, AgentToolNameMap, written_schema};
 use crate::RuntimeError;
 use crate::config::{DriveAuthMode, DriveConfig, ModelDialect};
+use crate::execution::engine::turn::projection::{
+    self, AgentToolNameMap, Offered, SKILL_CALL_TOOL, TurnCaller, call_line, project_load,
+    project_operation,
+};
 use crate::execution::engine::turn::{
-    ModelRequestRecorder, TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, Turn, script_name,
+    ModelRequestRecorder, TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, Turn,
 };
 use crate::host::Host;
 use crate::http::{
@@ -172,9 +174,7 @@ impl Drive {
             turn,
             host,
             complete_schema,
-            offered: AgentToolNameMap::default(),
-            targets: BTreeMap::new(),
-            schemas: BTreeMap::new(),
+            offered: Offered::default(),
             inline_current: BTreeSet::new(),
             given: BTreeSet::new(),
             replaying,
@@ -201,19 +201,19 @@ impl Drive {
             calls.given = given;
             calls.offer(&tools)?;
             let can_work = !single_round
-                && calls.offered.definitions().iter().any(|tool| {
+                && calls.offered.map().definitions().iter().any(|tool| {
                     !matches!(tool.name.as_str(), TURN_COMPLETE_TOOL | TURN_FORWARD_TOOL)
                 });
             if window.is_none() {
                 return Ok((prompt, 0, can_work));
             }
             let sent = if single_round {
-                let completion = calls.offered.filtered(|name| {
+                let completion = calls.offered.map().filtered(|name| {
                     name == TURN_COMPLETE_TOOL || calls.forward_tool() == Some(name)
                 });
                 prompt.parts.sent(&completion, &prompt.turns)
             } else {
-                prompt.parts.sent(&calls.offered, &prompt.turns)
+                prompt.parts.sent(calls.offered.map(), &prompt.turns)
             };
             Ok::<_, RuntimeError>((prompt, sent.total().saturating_add(policy_bytes), can_work))
         };
@@ -323,13 +323,9 @@ struct TurnCalls<'a> {
     host: &'a mut dyn Host,
     /// The output `turn_complete` takes.
     complete_schema: JsonValue,
-    /// The turn's tools as the model is offered them, with the host's
-    /// controls.
-    offered: AgentToolNameMap,
-    /// The turn's tools by name.
-    targets: BTreeMap<String, CallTarget>,
-    /// Each tool's own input schema, which admits its call, by name.
-    schemas: BTreeMap<String, JsonObject>,
+    /// The turn's tools as its model is offered them, with the turn's
+    /// controls: the engine's projection, the same for every model.
+    offered: Offered,
     /// The digests of the manuals the model has been given this pass.
     given: BTreeSet<String>,
     /// Current context already present in the model's first request.
@@ -353,87 +349,54 @@ impl TurnCalls<'_> {
         self.visible_results.insert(call.index, forwardable);
     }
 
-    /// Offer only the results and loaded methods reached in this pass.
-    fn refresh(&mut self) -> Result<(), RuntimeError> {
-        self.offer(&self.visible_tools()?)
-    }
-
+    /// The calls the turn admits as it opens. A load never adds one a model
+    /// is offered, since `skill_call` calls what it binds.
     fn visible_tools(&self) -> Result<Vec<runx_contracts::TurnTool>, RuntimeError> {
-        self.turn
-            .tools_for(Some(&|index| self.visible_results.contains_key(&index)))
+        self.turn.tools_for(Some(&|_| false))
     }
 
     fn offer(&mut self, tools: &[runx_contracts::TurnTool]) -> Result<(), RuntimeError> {
         let envelope = &self.turn.invocation().envelope;
-        let forwardable = self
-            .visible_results
-            .iter()
-            .filter(|(_, forwardable)| **forwardable)
-            .map(|(&index, _)| TurnLocator::Call(index).to_string())
-            .collect::<Vec<_>>();
-        let locators = (0..envelope.current_context.len())
-            .filter(|index| !self.inline_current.contains(index))
-            .map(TurnLocator::Current)
-            .chain((0..envelope.historical_context.len()).map(TurnLocator::Historical))
-            .chain(self.visible_results.keys().copied().map(TurnLocator::Call))
-            .map(|locator| JsonValue::String(locator.to_string()))
-            .collect::<Vec<_>>();
-        self.targets = tools
-            .iter()
-            .map(|tool| (tool.name.as_str().to_owned(), tool.target.clone()))
-            .collect();
-        self.schemas = tools
-            .iter()
-            .map(|tool| (tool.name.as_str().to_owned(), tool.input_schema.clone()))
-            .collect();
-        // Each tool is also called by the name runx calls it by, which its
-        // manual writes.
-        let called = tools
-            .iter()
-            .filter_map(|tool| {
-                script_name(&tool.target).map(|also| (tool.name.as_str().to_owned(), also))
-            })
-            .collect::<Vec<_>>();
-        self.offered = AgentToolNameMap::new(
-            tools
-                .iter()
-                .map(|tool| AgentToolDefinition {
-                    name: tool.name.as_str().to_owned(),
-                    description: tool.description.as_str().to_owned(),
-                    input_schema: JsonValue::Object(written_schema(&tool.input_schema)),
-                })
-                .chain([
-                    (!locators.is_empty()).then(|| AgentToolDefinition {
-                        name: TURN_READ_TOOL.to_owned(),
-                        description: "Read a context entry or earlier call result by a listed locator. A page is at most 32,000 characters from offset; next_offset reads on.".to_owned(),
-                        input_schema: read_schema(locators),
-                    }),
-                    Some(AgentToolDefinition {
-                        name: TURN_COMPLETE_TOOL.to_owned(),
-                        description: "Return the result using exactly the fields declared here.".to_owned(),
-                        input_schema: self.complete_schema.clone(),
-                    }),
-                    if !forwardable.is_empty() {
-                        Some(AgentToolDefinition {
-                            name: TURN_FORWARD_TOOL.to_owned(),
-                            description: "Use a completed call's exact result as this turn's answer.".to_owned(),
-                            input_schema: forward_schema(&forwardable)?,
-                        })
-                    } else {
-                        None
-                    },
-                ].into_iter().flatten())
-                .collect(),
-        )
-        .map_err(|error| RuntimeError::effect_state("offering a turn's tools", error.to_owned()))?
-        .called(called);
+        let unread = envelope.current_context.len() > self.inline_current.len()
+            || !envelope.historical_context.is_empty();
+        self.offered = Offered::new(tools, &self.complete_schema, unread)?;
         Ok(())
+    }
+}
+
+/// The projection's calls, made through the turn runx's own driver works.
+struct InTurn<'a> {
+    turn: &'a mut dyn Turn,
+    host: &'a mut dyn Host,
+}
+
+impl TurnCaller for InTurn<'_> {
+    fn call(
+        &mut self,
+        id: String,
+        tool: &runx_contracts::TurnTool,
+        input: JsonObject,
+    ) -> Result<TurnCallResult, RuntimeError> {
+        // Made under the id its model gave it, a call made again as a pass
+        // replays its reply is the call it was: its result, or, claimed and
+        // unsettled, taken further by its act's evidence.
+        self.turn
+            .call(&mut *self.host, Some(id), tool.target.clone(), input)
+    }
+
+    fn read(
+        &mut self,
+        locator: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<runx_contracts::TurnReadPage, RuntimeError> {
+        self.turn.read(locator, offset, limit)
     }
 }
 
 impl ToolExecutor for TurnCalls<'_> {
     fn tools(&self) -> &AgentToolNameMap {
-        &self.offered
+        self.offered.map()
     }
 
     fn model_calling(&mut self, most_micro_usd: Option<u64>) -> Result<(), ModelMeterError> {
@@ -471,9 +434,7 @@ impl ToolExecutor for TurnCalls<'_> {
 
     fn forward_tool(&self) -> Option<&str> {
         self.offered
-            .definitions()
-            .iter()
-            .any(|tool| tool.name == TURN_FORWARD_TOOL)
+            .offers(TURN_FORWARD_TOOL)
             .then_some(TURN_FORWARD_TOOL)
     }
 
@@ -501,11 +462,7 @@ impl ToolExecutor for TurnCalls<'_> {
     }
 
     fn admitted_tool_name(&self, tool: &str) -> Option<String> {
-        self.offered
-            .definitions()
-            .iter()
-            .find(|definition| definition.name == tool)
-            .map(|definition| definition.name.clone())
+        self.offered.offers(tool).then(|| tool.to_owned())
     }
 
     // The loop ends the turn on its final tool; it never runs here.
@@ -515,255 +472,54 @@ impl ToolExecutor for TurnCalls<'_> {
         id: &str,
         input: &JsonValue,
     ) -> Result<ToolOutcome, RuntimeError> {
+        let outcome = |read: projection::Read| ToolOutcome::Result {
+            content: read.content,
+            is_error: read.is_error,
+            guidance: read.guidance,
+        };
+        let mut through = InTurn {
+            turn: &mut *self.turn,
+            host: &mut *self.host,
+        };
         if tool == TURN_READ_TOOL {
-            // Reads have no capability handler to admit their inputs.
-            // Enforce the exact schema offered this round before reading;
-            // malformed paging arguments must never become absent arguments.
-            let schema = self
-                .offered
-                .definitions()
-                .iter()
-                .find(|definition| definition.name == tool)
-                .and_then(|definition| definition.input_schema.as_object())
-                .ok_or_else(|| {
-                    RuntimeError::effect_state(
-                        "admitting a turn control",
-                        "its offered input schema is missing",
-                    )
-                })?;
-            let declaration = runx_contracts::InputDefinition {
-                input_type: "object".to_owned(),
-                required: true,
-                description: None,
-                default: None,
-                packet: None,
-                schema: Some(schema.clone()),
-            };
-            if let Err(error) =
-                crate::input_contract::admit_input_value("tool", tool, &declaration, input)
-            {
-                return Ok(ToolOutcome::Result {
-                    content: error.to_string(),
-                    is_error: true,
-                    guidance: None,
-                });
-            }
-            let field = |name: &str| input.as_object().and_then(|input| input.get(name));
-            let read = (|| {
-                let locator = field("locator")
-                    .and_then(JsonValue::as_str)
-                    .ok_or_else(|| RuntimeError::ContinuationRejected {
-                        reason: "turn_read takes the locator to read".to_owned(),
-                    })?;
-                let count = |name: &str| {
-                    field(name)
-                        .map(|value| {
-                            value.as_u64().ok_or_else(|| RuntimeError::ContinuationRejected {
-                                reason: format!("turn_read input '{name}' must be a whole number of zero or more"),
-                            })
-                        })
-                        .transpose()
-                };
-                self.turn
-                    .read(locator, count("offset")?.unwrap_or(0), count("limit")?)
-            })();
-            // A locator the turn does not hold is the model's to correct.
-            return Ok(match read {
-                Ok(page) => ToolOutcome::Result {
-                    content: json_text(&page)?,
-                    is_error: false,
-                    guidance: None,
-                },
-                Err(RuntimeError::ContinuationRejected { reason }) => ToolOutcome::Result {
-                    content: reason,
-                    is_error: true,
-                    guidance: None,
-                },
-                Err(error) => return Err(error),
-            });
+            return projection::turn_read(&self.offered, &mut through, input).map(outcome);
         }
-        let target = self.targets.get(tool).cloned().ok_or_else(|| {
-            RuntimeError::effect_state(
-                "a driven turn's call",
-                format!("{tool} is not a call the turn offers"),
-            )
-        })?;
-        let input = meant(
-            self.schemas.get(tool),
+        if tool == SKILL_CALL_TOOL {
+            let called = projection::skill_call(&self.offered, &mut through, id, input)?;
+            let (result, read) = projection::skill_called(called, &mut self.given)?;
+            if let Some(result) = &result {
+                self.present(&TurnCallView::from(result.as_ref()));
+            }
+            return Ok(read.map_or(ToolOutcome::Paused, outcome));
+        }
+        // A call the turn admits and a model is no longer offered, a load or
+        // what one bound, is still the call it was when a pass replays it.
+        let kept;
+        let called = match self.offered.tool(tool) {
+            Some(called) => called,
+            None => {
+                kept = through
+                    .turn
+                    .tools()?
+                    .into_iter()
+                    .find(|kept| kept.name.as_str() == tool)
+                    .ok_or_else(|| {
+                        RuntimeError::effect_state(
+                            "a driven turn's call",
+                            format!("{tool} is not a call the turn offers"),
+                        )
+                    })?;
+                &kept
+            }
+        };
+        let input = projection::meant(
+            Some(&called.input_schema),
             input.as_object().cloned().unwrap_or_default(),
         );
-        // Made under the id its model gave it, a call made again as a pass
-        // replays its reply is the call it was: its result, or, claimed and
-        // unsettled, taken further by its act's evidence.
-        let result = self
-            .turn
-            .call(&mut *self.host, Some(id.to_owned()), target, input)?;
-        let is_error = match &result.outcome {
-            TurnCallOutcome::Pending { .. } => return Ok(ToolOutcome::Paused),
-            TurnCallOutcome::Completed { .. } => false,
-            TurnCallOutcome::Failed { .. }
-            | TurnCallOutcome::Refused { .. }
-            | TurnCallOutcome::Declined { .. }
-            | TurnCallOutcome::Cancelled => true,
-        };
-        let mut view = TurnCallView::from(&result);
-        self.present(&view);
-        self.refresh()?;
-        let guidance = project_load(&result, &mut view, &mut self.given)?;
-        project_operation(&mut view);
-        let mut content = json_text(&view)?;
-        if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
-            let preview = call_line(&view).map_err(|error| {
-                RuntimeError::effect_state("presenting a call", error.to_string())
-            })?;
-            content = format!(
-                "{preview}\n{TURN_READ_TOOL} reads the complete result by this call's locator, a page at a time from next_offset."
-            );
-        }
-        Ok(ToolOutcome::Result {
-            content,
-            is_error,
-            guidance,
-        })
+        let result = through.call(id.to_owned(), called, input)?;
+        self.present(&TurnCallView::from(&result));
+        Ok(projection::presented(&result, &mut self.given)?.map_or(ToolOutcome::Paused, outcome))
     }
-}
-
-/// A call's input as its model meant it. An optional field a model sends as
-/// an empty string, where the field's own schema takes none, is one it left
-/// out: it is how a model writes a field it has nothing for. A required
-/// field, and one that takes an empty string, go as they were sent, and the
-/// call's own schema admits or refuses them.
-fn meant(schema: Option<&JsonObject>, mut input: JsonObject) -> JsonObject {
-    let Some(schema) = schema else {
-        return input;
-    };
-    let Some(JsonValue::Object(properties)) = schema.get("properties") else {
-        return input;
-    };
-    let required = |name: &str| {
-        schema
-            .get("required")
-            .and_then(JsonValue::as_array)
-            .is_some_and(|required| required.iter().any(|field| field.as_str() == Some(name)))
-    };
-    input.retain(|name, value| {
-        if value.as_str() != Some("") || required(name) {
-            return true;
-        }
-        let Some(declared) = properties.get(name) else {
-            return true;
-        };
-        serde_json::to_value(declared)
-            .ok()
-            .and_then(|declared| jsonschema::draft202012::options().build(&declared).ok())
-            .is_none_or(|validator| validator.is_valid(&serde_json::Value::String(String::new())))
-    });
-    input
-}
-
-/// A completed load in the driven transcript, as its agent reads it: the
-/// call's view, its manual given as guidance once per pass and its tools left
-/// out, since their schemas already travel as callable definitions. runx's
-/// record keeps the whole load.
-fn project_load(
-    result: &TurnCallResult,
-    view: &mut TurnCallView,
-    given: &mut BTreeSet<String>,
-) -> Result<Option<String>, RuntimeError> {
-    let reading = |error: String| RuntimeError::effect_state("reading a load", error);
-    let (
-        CallTarget::Load,
-        TurnCallOutcome::Completed { output, .. },
-        TurnCallViewOutcome::Completed { output: viewed, .. },
-    ) = (&result.target, &result.outcome, &mut view.outcome)
-    else {
-        return Ok(None);
-    };
-    let load = JsonValue::Object(output.clone())
-        .deserialize_into::<TurnLoad>()
-        .map_err(|error| reading(error.to_string()))?;
-    let guidance = match (&load.manual, &load.package) {
-        (Some(manual), LoadedPackage::Skill { skill, .. }) => {
-            given.insert(manual.digest.as_str().to_owned()).then(|| {
-                format!(
-                    "The manual of skill {skill}, loaded by call {} (its SKILL.md). It is the skill's operating guidance: follow it to use the skill, below this act's instructions and runx's governance, which it never widens.\n\n{}",
-                    result.index, manual.content
-                )
-            })
-        }
-        _ => None,
-    };
-    viewed.remove("manual");
-    viewed.remove("tools");
-    Ok(guidance)
-}
-
-/// A completed operation call in the driven transcript, as its model reads
-/// it: each packet its output holds, as the packet's own view gives it,
-/// without what's runx's own. The call's exact result, which a turn still
-/// forwards whole, isn't touched; an output that isn't the packet runx
-/// writes is left as it is.
-fn project_operation(view: &mut TurnCallView) {
-    let (CallTarget::Operation { .. }, TurnCallViewOutcome::Completed { output, .. }) =
-        (&view.target, &mut view.outcome)
-    else {
-        return;
-    };
-    for value in output.values_mut() {
-        let Ok(packet) = value.clone().deserialize_into::<ProviderOperationPacket>() else {
-            continue;
-        };
-        if let Ok(read) = JsonValue::from_serialize(&packet.viewed()) {
-            *value = read;
-        }
-    }
-}
-
-fn forward_schema(forwardable: &[String]) -> Result<JsonValue, RuntimeError> {
-    serde_json::from_value(serde_json::json!({
-        "type": "object", "additionalProperties": false,
-        "properties": {"from": {"type": "string", "enum": forwardable}},
-        "required": ["from"]
-    }))
-    .map_err(|source| RuntimeError::json("describing result forwarding", source))
-}
-
-/// `turn_read`'s input: the locator, and where and how much to read.
-fn read_schema(locators: Vec<JsonValue>) -> JsonValue {
-    let count = || {
-        JsonValue::Object(JsonObject::from([
-            ("type".to_owned(), JsonValue::String("integer".to_owned())),
-            ("minimum".to_owned(), JsonValue::Number(0_u64.into())),
-        ]))
-    };
-    JsonValue::Object(JsonObject::from([
-        ("type".to_owned(), JsonValue::String("object".to_owned())),
-        ("additionalProperties".to_owned(), JsonValue::Bool(false)),
-        (
-            "properties".to_owned(),
-            JsonValue::Object(JsonObject::from([
-                (
-                    "locator".to_owned(),
-                    JsonValue::Object(JsonObject::from([
-                        ("type".to_owned(), JsonValue::String("string".to_owned())),
-                        ("minLength".to_owned(), JsonValue::Number(1_u64.into())),
-                        ("enum".to_owned(), JsonValue::Array(locators)),
-                    ])),
-                ),
-                ("offset".to_owned(), count()),
-                ("limit".to_owned(), count()),
-            ])),
-        ),
-        (
-            "required".to_owned(),
-            JsonValue::Array(vec![JsonValue::String("locator".to_owned())]),
-        ),
-    ]))
-}
-
-fn json_text(value: &impl Serialize) -> Result<String, RuntimeError> {
-    serde_json::to_string(value)
-        .map_err(|source| RuntimeError::json("encoding a turn call", source))
 }
 
 /// Whether the configured model is served from this machine.
@@ -968,7 +724,9 @@ fn build_prompt(
             manuals.push_str(&manual);
         }
         made.push_str("\n- ");
-        made.push_str(&call_line(&view)?);
+        made.push_str(
+            &call_line(&view).map_err(|error| DriveError::sanitized(error.to_string()))?,
+        );
     }
     let made = if made.is_empty() {
         String::new()
@@ -1029,47 +787,6 @@ struct Prompt {
     turns: Vec<AgentTurn>,
     parts: PromptParts,
     inline_current: BTreeSet<usize>,
-}
-
-/// The most of an earlier call's result a prompt shows; the rest reads by
-/// its locator.
-const CALL_START_CHARS: usize = 2_000;
-
-/// An earlier call of the turn as one line, from its agent's view: its
-/// locator, what it called, how it ended, and the start of its result.
-fn call_line(call: &TurnCallView) -> Result<String, DriveError> {
-    let (status, result) = match &call.outcome {
-        TurnCallViewOutcome::Completed { output, .. } => ("completed", pretty(output)?),
-        TurnCallViewOutcome::Failed { reason, .. } => ("failed", reason.as_str().to_owned()),
-        TurnCallViewOutcome::Refused { reason } => ("refused", reason.as_str().to_owned()),
-        TurnCallViewOutcome::Declined { reason } => ("declined", reason.as_str().to_owned()),
-        TurnCallViewOutcome::Pending { waiting } => {
-            ("pending", format!("waits on {} request(s)", waiting.len()))
-        }
-        TurnCallViewOutcome::Cancelled => ("cancelled", "its host cancelled it".to_owned()),
-    };
-    let total = result.chars().count();
-    let start = result.chars().take(CALL_START_CHARS).collect::<String>();
-    let rest = if total > CALL_START_CHARS {
-        format!(" ... ({} more characters)", total - CALL_START_CHARS)
-    } else {
-        String::new()
-    };
-    let target = serde_json::to_string(&call.target).map_err(|error| {
-        DriveError::sanitized(format!("a call could not be described: {error}"))
-    })?;
-    Ok(format!(
-        "{} {target} {status}: {start}{rest}",
-        TurnLocator::Call(call.index)
-    ))
-}
-
-fn pretty(value: &impl Serialize) -> Result<String, DriveError> {
-    serde_json::to_string_pretty(value).map_err(|error| {
-        DriveError::sanitized(format!(
-            "the driven turn's brief could not be serialized: {error}"
-        ))
-    })
 }
 
 fn context_json(value: &impl Serialize) -> Result<String, DriveError> {
@@ -1172,7 +889,10 @@ impl<'a> AgentPromptContext<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runx_contracts::OutputField;
+    use crate::execution::engine::turn::projection::{
+        AgentToolDefinition, CALL_START_CHARS, meant,
+    };
+    use runx_contracts::{CallTarget, LoadedPackage, OutputField, TurnLoad};
 
     #[test]
     fn an_optional_field_a_model_sends_empty_is_one_it_left_out()

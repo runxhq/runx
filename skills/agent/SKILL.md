@@ -80,15 +80,15 @@ outside the calls.
   turn may do is its answer, so don't look for another way to do it.
 - Ask the person with `ask_human` when the act leaves a choice that is theirs.
   Do not ask what you can find out.
-- When the act names a skill and method, `load` that exact target directly.
-  To find an unknown skill or connector, use `registry.search`, whose hits
-  list each skill's methods and what each is for, then `load` the method you
-  need. A skill's load gives you
-  its manual: read it before you call the method, and follow it. Loading a
-  skill of several methods without naming one binds none, so you can read
-  its manual and methods first and load again with the one you need.
-  Binding a package below the turn's trust rule, or one of the project's own
-  that reaches a connector the turn doesn't, waits on the person's trust.
+- When the act names a skill and method, `skill_call` that exact target.
+  To find a skill you don't know, use `registry.search`: its hits list each
+  skill's methods, what each is for and what each takes. `skill_call` with
+  `skill`, `method` and `inputs` calls one, and its result comes back in
+  that call. A skill of one method needs no `method`, and a method that
+  takes nothing needs no `inputs`. `registry.inspect` gives a skill's manual
+  and a method's exact inputs when a hit doesn't say enough. Calling a
+  skill below the turn's trust rule, or one of the project's own that
+  reaches a connector the turn doesn't, waits on the person's trust.
 - A call you make again with the same `call_id` returns the call you made,
   rather than running twice. Pin one on every call that changes something.
 
@@ -107,7 +107,7 @@ as you would the person's.
 ## Agent task: read
 
 Read, search and ask, as above. This turn changes nothing: it offers no tool
-that edits the workspace or runs a command, and anything it loads changes
+that edits the workspace or runs a command, and anything it calls changes
 nothing either. A change at any depth, a provider write or a purchase is
 refused, whatever is approved, so don't ask for one: say what would need a
 write turn.

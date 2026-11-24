@@ -1,0 +1,633 @@
+//! What a model is given of a turn: its tools as it can write them, a call's
+//! input as it meant it, and a settled call as it reads it. It is built here
+//! once, for runx's own driver and for a turn served to a model outside
+//! runx's process, so no two models are given one turn differently
+//! (`plans/0.12/contracts/surface.md`).
+//!
+//! A turn's tools are fixed when it opens. A found skill is never bound as a
+//! new tool: `skill_call` loads it and calls what the load bound, each its
+//! own recorded call, so what the kernel admits and records is what it was.
+//!
+//! A driver keeps what exists only once it acts: its provider's request, its
+//! window and what it selects to fit, its transcript, its retries and its
+//! last round's rules.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use runx_contracts::{
+    CallTarget, JsonObject, JsonValue, LoadedPackage, ProviderOperationPacket,
+    TURN_READ_PAGE_CHARS, TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome,
+    TurnLoad, TurnLocator, TurnReadPage, TurnTool,
+};
+use serde::Serialize;
+
+use super::{TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, script_name};
+use crate::RuntimeError;
+
+mod tools;
+
+pub use tools::{AgentToolDefinition, AgentToolNameMap, wire_tool_name, written_schema};
+
+/// The one call a turn runs a found skill's method by.
+pub(crate) const SKILL_CALL_TOOL: &str = "skill_call";
+
+const SKILL_CALL_SAYS: &str = "Call a method of a skill registry_search found: {skill, method, inputs}. inputs holds the method's inputs, each by its name, as the hit or registry_inspect lists them. It runs as a child of this turn and returns the method's result. A skill of one method needs no method. A skill below this turn's trust rule waits on the person's trust first.";
+
+const TURN_READ_SAYS: &str = "Read a context entry or an earlier call's whole result by its locator: current:<n> or historical:<n> for context, call:<n> for a call. A page is at most 32,000 characters from offset; next_offset reads on.";
+
+const TURN_COMPLETE_SAYS: &str = "Return the result using exactly the fields declared here.";
+
+const TURN_FORWARD_SAYS: &str =
+    "Use a completed call's exact result as this turn's answer, by its locator, call:<n>.";
+
+/// A turn's tools as its model is offered them, the same from its first
+/// request to its last.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Offered {
+    /// The definitions a model is sent, and every spelling each is called by.
+    map: AgentToolNameMap,
+    /// Each tool of the turn's own that a model is offered, by name: its
+    /// target, and the schema that admits its call.
+    tools: BTreeMap<String, TurnTool>,
+    /// The load `skill_call` binds through, where the turn may load.
+    load: Option<TurnTool>,
+}
+
+impl Offered {
+    /// What a model is offered of `admitted`, the calls its turn admits as it
+    /// opens, with the turn's own controls. `complete` is the output its
+    /// answer takes, and `unread` says the turn holds context its model
+    /// hasn't been shown whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns why two of its tools would be called by one name.
+    pub(crate) fn new(
+        admitted: &[TurnTool],
+        complete: &JsonValue,
+        unread: bool,
+    ) -> Result<Self, RuntimeError> {
+        let load = admitted
+            .iter()
+            .find(|tool| matches!(tool.target, CallTarget::Load))
+            .cloned();
+        let tools = admitted
+            .iter()
+            .filter(|tool| !matches!(tool.target, CallTarget::Load))
+            .map(|tool| (tool.name.as_str().to_owned(), tool.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let works = load.is_some() || !tools.is_empty();
+        let definition = |name: &str, says: &str, input_schema: JsonValue| AgentToolDefinition {
+            name: name.to_owned(),
+            description: says.to_owned(),
+            input_schema,
+        };
+        // Each tool is also called by the name runx calls it by, which its
+        // manual writes.
+        let called = admitted
+            .iter()
+            .filter(|tool| !matches!(tool.target, CallTarget::Load))
+            .filter_map(|tool| {
+                script_name(&tool.target).map(|also| (tool.name.as_str().to_owned(), also))
+            })
+            .collect::<Vec<_>>();
+        let map = AgentToolNameMap::new(
+            admitted
+                .iter()
+                .filter(|tool| !matches!(tool.target, CallTarget::Load))
+                .map(|tool| {
+                    definition(
+                        tool.name.as_str(),
+                        tool.description.as_str(),
+                        JsonValue::Object(written_schema(&tool.input_schema)),
+                    )
+                })
+                .chain(
+                    [
+                        load.is_some()
+                            .then(|| definition(SKILL_CALL_TOOL, SKILL_CALL_SAYS, skill_call_schema())),
+                        (works || unread)
+                            .then(|| definition(TURN_READ_TOOL, TURN_READ_SAYS, read_schema())),
+                        Some(definition(
+                            TURN_COMPLETE_TOOL,
+                            TURN_COMPLETE_SAYS,
+                            complete.clone(),
+                        )),
+                        works.then(|| {
+                            definition(TURN_FORWARD_TOOL, TURN_FORWARD_SAYS, forward_schema())
+                        }),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                )
+                .collect(),
+        )
+        .map_err(|error| RuntimeError::effect_state("offering a turn's tools", error.to_owned()))?
+        .called(called);
+        Ok(Self { map, tools, load })
+    }
+
+    /// The definitions a model is sent, and every spelling each is called by.
+    pub(crate) fn map(&self) -> &AgentToolNameMap {
+        &self.map
+    }
+
+    /// The turn's own tool a model is offered as `name`.
+    pub(crate) fn tool(&self, name: &str) -> Option<&TurnTool> {
+        self.tools.get(name)
+    }
+
+    /// Whether a model is offered `name`, a tool of the turn's or a control.
+    pub(crate) fn offers(&self, name: &str) -> bool {
+        self.map
+            .definitions()
+            .iter()
+            .any(|definition| definition.name == name)
+    }
+}
+
+/// How the projection makes a turn's calls and reads what it holds: through
+/// the turn itself in runx's own driver, by the turn's address in a session.
+pub(crate) trait TurnCaller {
+    /// Make the call `tool` names under `id`. Made again under it, the
+    /// recorded call returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the run couldn't admit, execute or record it.
+    fn call(
+        &mut self,
+        id: String,
+        tool: &TurnTool,
+        input: JsonObject,
+    ) -> Result<TurnCallResult, RuntimeError>;
+
+    /// A page of what the turn holds at `locator`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ContinuationRejected` for a locator the turn doesn't hold.
+    fn read(
+        &mut self,
+        locator: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<TurnReadPage, RuntimeError>;
+}
+
+/// What a model reads back from a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub content: String,
+    pub is_error: bool,
+    /// A manual its model follows from here on, given once.
+    pub guidance: Option<String>,
+}
+
+impl Read {
+    fn refused(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+            guidance: None,
+        }
+    }
+}
+
+/// How a `skill_call` went.
+pub(crate) enum SkillCalled {
+    /// It made no call: what was wrong with how it was asked, for its model.
+    Unasked(String),
+    /// The call that decided it: the load, where the load bound nothing to
+    /// call yet, else the method's own. `takes` is the method's input schema
+    /// where its call didn't complete, so its model can ask again rightly.
+    Made {
+        result: Box<TurnCallResult>,
+        takes: Option<JsonObject>,
+    },
+}
+
+/// `skill_call`: load the skill, then call the method the load bound, each
+/// its own recorded call under an id made from `id`, so a call made again is
+/// the call it was. A second call of a skill in a run uses the binding the
+/// run already holds.
+///
+/// # Errors
+///
+/// Returns why the run couldn't make either call, or that the turn may not
+/// load.
+pub(crate) fn skill_call(
+    offered: &Offered,
+    caller: &mut dyn TurnCaller,
+    id: &str,
+    input: &JsonValue,
+) -> Result<SkillCalled, RuntimeError> {
+    let unasked = |why: &str| Ok(SkillCalled::Unasked(why.to_owned()));
+    let Some(load) = &offered.load else {
+        return Err(RuntimeError::effect_state(
+            "a turn's skill call",
+            "the turn loads nothing, so it calls only the skills its method names",
+        ));
+    };
+    let Some(input) = input.as_object() else {
+        return unasked("skill_call takes {skill, method, inputs}.");
+    };
+    let text = |name: &str| {
+        input
+            .get(name)
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let Some(skill) = text("skill") else {
+        return unasked(
+            "skill_call names the skill it calls: skill, as registry_search gave its package.",
+        );
+    };
+    // A method that takes nothing is called with no inputs at all.
+    let inputs = match input.get("inputs") {
+        None | Some(JsonValue::Null) => JsonObject::new(),
+        Some(JsonValue::Object(inputs)) => inputs.clone(),
+        Some(_) => return unasked("inputs is an object of the method's inputs, each by its name."),
+    };
+    let mut asked = JsonObject::from([("skill".to_owned(), JsonValue::String(skill.clone()))]);
+    if let Some(method) = text("method") {
+        asked.insert("method".to_owned(), JsonValue::String(method));
+    }
+    let loaded = caller.call(format!("{id}.load"), load, asked)?;
+    let TurnCallOutcome::Completed { output, .. } = &loaded.outcome else {
+        return Ok(SkillCalled::Made {
+            result: Box::new(loaded),
+            takes: None,
+        });
+    };
+    let load = JsonValue::Object(output.clone())
+        .deserialize_into::<TurnLoad>()
+        .map_err(|error| RuntimeError::effect_state("reading a load", error.to_string()))?;
+    if matches!(load.package, LoadedPackage::Connector { .. }) {
+        return unasked(
+            "that is a connector, and a turn calls a skill: call a skill that uses it, or an operation this turn already offers.",
+        );
+    }
+    let Some(bound) = load.tools.first() else {
+        let methods = load
+            .methods
+            .iter()
+            .map(|method| method.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(SkillCalled::Unasked(format!(
+            "{skill} has several methods and a call runs one: give method, one of {methods}."
+        )));
+    };
+    let called = caller.call(
+        id.to_owned(),
+        bound,
+        meant(Some(&bound.input_schema), inputs),
+    )?;
+    let takes = (!matches!(
+        called.outcome,
+        TurnCallOutcome::Completed { .. } | TurnCallOutcome::Pending { .. }
+    ))
+    .then(|| written_schema(&bound.input_schema));
+    Ok(SkillCalled::Made {
+        result: Box::new(called),
+        takes,
+    })
+}
+
+/// `turn_read`: a page of what the turn holds at a locator, admitted against
+/// the schema its model was offered, so a malformed offset is never taken as
+/// one left out.
+///
+/// # Errors
+///
+/// Returns why the turn couldn't be read, other than a locator it doesn't
+/// hold, which is its model's to correct.
+pub(crate) fn turn_read(
+    offered: &Offered,
+    caller: &mut dyn TurnCaller,
+    input: &JsonValue,
+) -> Result<Read, RuntimeError> {
+    let schema = offered
+        .map
+        .definitions()
+        .iter()
+        .find(|definition| definition.name == TURN_READ_TOOL)
+        .and_then(|definition| definition.input_schema.as_object())
+        .ok_or_else(|| {
+            RuntimeError::effect_state(
+                "admitting a turn control",
+                "its offered input schema is missing",
+            )
+        })?;
+    let declaration = runx_contracts::InputDefinition {
+        input_type: "object".to_owned(),
+        required: true,
+        description: None,
+        default: None,
+        packet: None,
+        schema: Some(schema.clone()),
+    };
+    if let Err(error) =
+        crate::input_contract::admit_input_value("tool", TURN_READ_TOOL, &declaration, input)
+    {
+        return Ok(Read::refused(error.to_string()));
+    }
+    let field = |name: &str| input.as_object().and_then(|input| input.get(name));
+    let read = (|| {
+        let locator = field("locator").and_then(JsonValue::as_str).ok_or_else(|| {
+            RuntimeError::ContinuationRejected {
+                reason: "turn_read takes the locator to read".to_owned(),
+            }
+        })?;
+        let count = |name: &str| {
+            field(name)
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .ok_or_else(|| RuntimeError::ContinuationRejected {
+                            reason: format!(
+                                "turn_read input '{name}' must be a whole number of zero or more"
+                            ),
+                        })
+                })
+                .transpose()
+        };
+        caller.read(locator, count("offset")?.unwrap_or(0), count("limit")?)
+    })();
+    match read {
+        Ok(page) => Ok(Read {
+            content: json_text(&page)?,
+            is_error: false,
+            guidance: None,
+        }),
+        Err(RuntimeError::ContinuationRejected { reason }) => Ok(Read::refused(reason)),
+        Err(error) => Err(error),
+    }
+}
+
+/// A call as its model reads it: its view, a page at most, with a load's
+/// manual as guidance the first time `given` sees it. None while the call
+/// waits on a person.
+///
+/// # Errors
+///
+/// Returns why the call couldn't be read or written out.
+pub(crate) fn presented(
+    result: &TurnCallResult,
+    given: &mut BTreeSet<String>,
+) -> Result<Option<Read>, RuntimeError> {
+    let is_error = match &result.outcome {
+        TurnCallOutcome::Pending { .. } => return Ok(None),
+        TurnCallOutcome::Completed { .. } => false,
+        TurnCallOutcome::Failed { .. }
+        | TurnCallOutcome::Refused { .. }
+        | TurnCallOutcome::Declined { .. }
+        | TurnCallOutcome::Cancelled => true,
+    };
+    let mut view = TurnCallView::from(result);
+    let guidance = project_load(result, &mut view, given)?;
+    project_operation(&mut view);
+    let mut content = json_text(&view)?;
+    if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
+        let preview = call_line(&view)?;
+        content = format!(
+            "{preview}\n{TURN_READ_TOOL} reads the complete result by this call's locator, a page at a time from next_offset."
+        );
+    }
+    Ok(Some(Read {
+        content,
+        is_error,
+        guidance,
+    }))
+}
+
+/// A `skill_call` as its model reads it. None while its call waits on a
+/// person.
+///
+/// # Errors
+///
+/// Returns why its call couldn't be read or written out.
+pub(crate) fn skill_called(
+    called: SkillCalled,
+    given: &mut BTreeSet<String>,
+) -> Result<(Option<Box<TurnCallResult>>, Option<Read>), RuntimeError> {
+    match called {
+        SkillCalled::Unasked(why) => Ok((None, Some(Read::refused(why)))),
+        SkillCalled::Made { result, takes } => {
+            let mut read = presented(&result, given)?;
+            if let (Some(read), Some(takes)) = (&mut read, takes) {
+                read.content = format!(
+                    "{}\nThe method's inputs, as it takes them: {}",
+                    read.content,
+                    json_text(&takes)?
+                );
+            }
+            Ok((Some(result), read))
+        }
+    }
+}
+
+/// A call's input as its model meant it. An optional field a model sends as
+/// an empty string, where the field's own schema takes none, is one it left
+/// out: it is how a model writes a field it has nothing for. A required
+/// field, and one that takes an empty string, go as they were sent, and the
+/// call's own schema admits or refuses them.
+pub(crate) fn meant(schema: Option<&JsonObject>, mut input: JsonObject) -> JsonObject {
+    let Some(schema) = schema else {
+        return input;
+    };
+    let Some(JsonValue::Object(properties)) = schema.get("properties") else {
+        return input;
+    };
+    let required = |name: &str| {
+        schema
+            .get("required")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|required| required.iter().any(|field| field.as_str() == Some(name)))
+    };
+    input.retain(|name, value| {
+        if value.as_str() != Some("") || required(name) {
+            return true;
+        }
+        let Some(declared) = properties.get(name) else {
+            return true;
+        };
+        serde_json::to_value(declared)
+            .ok()
+            .and_then(|declared| jsonschema::draft202012::options().build(&declared).ok())
+            .is_none_or(|validator| validator.is_valid(&serde_json::Value::String(String::new())))
+    });
+    input
+}
+
+/// A completed load as its model reads it: the call's view, its manual given
+/// as guidance once and its tools left out, since a model calls what a load
+/// bound through `skill_call`. runx's record keeps the whole load.
+///
+/// # Errors
+///
+/// Returns why the load's own output couldn't be read.
+pub(crate) fn project_load(
+    result: &TurnCallResult,
+    view: &mut TurnCallView,
+    given: &mut BTreeSet<String>,
+) -> Result<Option<String>, RuntimeError> {
+    let reading = |error: String| RuntimeError::effect_state("reading a load", error);
+    let (
+        CallTarget::Load,
+        TurnCallOutcome::Completed { output, .. },
+        TurnCallViewOutcome::Completed { output: viewed, .. },
+    ) = (&result.target, &result.outcome, &mut view.outcome)
+    else {
+        return Ok(None);
+    };
+    let load = JsonValue::Object(output.clone())
+        .deserialize_into::<TurnLoad>()
+        .map_err(|error| reading(error.to_string()))?;
+    let guidance = match (&load.manual, &load.package) {
+        (Some(manual), LoadedPackage::Skill { skill, .. }) => {
+            given.insert(manual.digest.as_str().to_owned()).then(|| {
+                format!(
+                    "The manual of skill {skill}, loaded by call {} (its SKILL.md). It is the skill's operating guidance: follow it to use the skill, below this act's instructions and runx's governance, which it never widens.\n\n{}",
+                    result.index, manual.content
+                )
+            })
+        }
+        _ => None,
+    };
+    viewed.remove("manual");
+    viewed.remove("tools");
+    Ok(guidance)
+}
+
+/// A completed operation call as its model reads it: each packet its output
+/// holds, as the packet's own view gives it, without what's runx's own. The
+/// call's exact result, which a turn still forwards whole, isn't touched; an
+/// output that isn't the packet runx writes is left as it is.
+pub(crate) fn project_operation(view: &mut TurnCallView) {
+    let (CallTarget::Operation { .. }, TurnCallViewOutcome::Completed { output, .. }) =
+        (&view.target, &mut view.outcome)
+    else {
+        return;
+    };
+    for value in output.values_mut() {
+        let Ok(packet) = value.clone().deserialize_into::<ProviderOperationPacket>() else {
+            continue;
+        };
+        if let Ok(read) = JsonValue::from_serialize(&packet.viewed()) {
+            *value = read;
+        }
+    }
+}
+
+/// The most of an earlier call's result a line shows; the rest reads by its
+/// locator.
+pub(crate) const CALL_START_CHARS: usize = 2_000;
+
+/// An earlier call of the turn as one line, from its model's view: its
+/// locator, what it called, how it ended, and the start of its result.
+///
+/// # Errors
+///
+/// Returns why the call couldn't be written out.
+pub(crate) fn call_line(call: &TurnCallView) -> Result<String, RuntimeError> {
+    let written = |source| RuntimeError::json("describing a turn call", source);
+    let (status, result) = match &call.outcome {
+        TurnCallViewOutcome::Completed { output, .. } => (
+            "completed",
+            serde_json::to_string_pretty(output).map_err(written)?,
+        ),
+        TurnCallViewOutcome::Failed { reason, .. } => ("failed", reason.as_str().to_owned()),
+        TurnCallViewOutcome::Refused { reason } => ("refused", reason.as_str().to_owned()),
+        TurnCallViewOutcome::Declined { reason } => ("declined", reason.as_str().to_owned()),
+        TurnCallViewOutcome::Pending { waiting } => {
+            ("pending", format!("waits on {} request(s)", waiting.len()))
+        }
+        TurnCallViewOutcome::Cancelled => ("cancelled", "its host cancelled it".to_owned()),
+    };
+    let total = result.chars().count();
+    let start = result.chars().take(CALL_START_CHARS).collect::<String>();
+    let rest = if total > CALL_START_CHARS {
+        format!(" ... ({} more characters)", total - CALL_START_CHARS)
+    } else {
+        String::new()
+    };
+    let target = serde_json::to_string(&call.target).map_err(written)?;
+    Ok(format!(
+        "{} {target} {status}: {start}{rest}",
+        TurnLocator::Call(call.index)
+    ))
+}
+
+fn json_text(value: &impl Serialize) -> Result<String, RuntimeError> {
+    serde_json::to_string(value)
+        .map_err(|source| RuntimeError::json("encoding a turn call", source))
+}
+
+fn text_schema() -> JsonValue {
+    JsonValue::Object(JsonObject::from([
+        ("type".to_owned(), JsonValue::String("string".to_owned())),
+        ("minLength".to_owned(), JsonValue::Number(1_u64.into())),
+    ]))
+}
+
+fn object_schema(properties: JsonObject, required: &[&str]) -> JsonValue {
+    JsonValue::Object(JsonObject::from([
+        ("type".to_owned(), JsonValue::String("object".to_owned())),
+        ("additionalProperties".to_owned(), JsonValue::Bool(false)),
+        ("properties".to_owned(), JsonValue::Object(properties)),
+        (
+            "required".to_owned(),
+            JsonValue::Array(
+                required
+                    .iter()
+                    .map(|name| JsonValue::String((*name).to_owned()))
+                    .collect(),
+            ),
+        ),
+    ]))
+}
+
+/// `turn_forward`'s input: the completed call whose result answers the turn.
+fn forward_schema() -> JsonValue {
+    object_schema(JsonObject::from([("from".to_owned(), text_schema())]), &["from"])
+}
+
+/// `turn_read`'s input: the locator, and where and how much to read.
+fn read_schema() -> JsonValue {
+    let count = || {
+        JsonValue::Object(JsonObject::from([
+            ("type".to_owned(), JsonValue::String("integer".to_owned())),
+            ("minimum".to_owned(), JsonValue::Number(0_u64.into())),
+        ]))
+    };
+    object_schema(
+        JsonObject::from([
+            ("locator".to_owned(), text_schema()),
+            ("offset".to_owned(), count()),
+            ("limit".to_owned(), count()),
+        ]),
+        &["locator"],
+    )
+}
+
+/// `skill_call`'s input: flat, with the method's own inputs as one object.
+fn skill_call_schema() -> JsonValue {
+    object_schema(
+        JsonObject::from([
+            ("skill".to_owned(), text_schema()),
+            ("method".to_owned(), text_schema()),
+            (
+                "inputs".to_owned(),
+                JsonValue::Object(JsonObject::from([(
+                    "type".to_owned(),
+                    JsonValue::String("object".to_owned()),
+                )])),
+            ),
+        ]),
+        &["skill"],
+    )
+}

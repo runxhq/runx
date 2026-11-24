@@ -177,7 +177,7 @@ impl AgentToolNameMap {
         &self.definitions
     }
 
-    pub(super) fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
         Self {
             definitions: self
                 .definitions

@@ -28,6 +28,8 @@ use runx_parser::{
     SkillTarget, StepKind, ToolTarget, WorkflowStep,
 };
 
+pub mod projection;
+
 use super::super::run_record::{
     Answer, CallOutcome, CallRecord, ModelHistory, PendingRequest, RecordedCall, call_step_id,
     request_digest,

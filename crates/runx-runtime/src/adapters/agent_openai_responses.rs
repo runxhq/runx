@@ -8,7 +8,7 @@ use super::agent_loop::{
     AgentToolUse, AgentTurn, CallUsage, ModelAsk, ModelCaller, ModelReply, model_transport_failed,
     offered_name, provider_failed, provider_response_failed, reply_cut,
 };
-use super::agent_tool_definitions::{AgentToolNameMap, wire_tool_name};
+use crate::execution::engine::turn::projection::{AgentToolNameMap, wire_tool_name};
 use crate::RuntimeError;
 use crate::credentials::SecretString;
 use crate::http::{HttpMethod, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpTransport};
@@ -279,7 +279,7 @@ mod tests {
     };
     use super::*;
     use crate::adapters::agent_loop::AgentToolResult;
-    use crate::adapters::agent_tool_definitions::AgentToolDefinition;
+    use crate::execution::engine::turn::projection::AgentToolDefinition;
     use crate::http::{RuntimeHttpError, RuntimeHttpResponse};
     use std::cell::RefCell;
 
