@@ -891,14 +891,28 @@ fn page(
     json!({"versions": listed, "has_more": next.is_some(), "next_cursor": next})
 }
 
+/// Whether `texts` answer the search, as the hosted registry's does
+/// (`listingSearchTerms`, `listingConditions`): any of the query's words
+/// begins a word they hold.
 fn matches(query: &BTreeMap<String, String>, texts: &[&Value]) -> bool {
-    let Some(needle) = query.get("q").map(|q| q.to_lowercase()) else {
+    let words = |text: &str| {
+        text.to_lowercase()
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let Some(terms) = query.get("q").map(|q| words(q)) else {
         return true;
     };
-    texts
+    let held = texts
         .iter()
         .filter_map(|text| text.as_str())
-        .any(|text| text.to_lowercase().contains(&needle))
+        .flat_map(words)
+        .collect::<Vec<_>>();
+    terms
+        .iter()
+        .any(|term| held.iter().any(|word| word.starts_with(term.as_str())))
 }
 
 fn limit(query: &BTreeMap<String, String>) -> usize {

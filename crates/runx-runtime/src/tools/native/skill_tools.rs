@@ -101,7 +101,14 @@ fn search(
                     {
                         continue;
                     }
-                    skills.push((0, registry_hit(result)));
+                    // Ranked by the query's words it holds, as a held
+                    // skill is, so the registry's best answer isn't put
+                    // below a held skill that shares one word with it.
+                    let mut texts = vec![result.skill_id.as_str(), result.name.as_str()];
+                    texts.extend(result.summary.as_deref());
+                    texts.extend(result.method_names.iter().map(String::as_str));
+                    let score = query.score(&texts).unwrap_or(0);
+                    skills.push((score, registry_hit(result)));
                 }
                 None
             }
