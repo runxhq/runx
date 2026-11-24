@@ -2375,6 +2375,19 @@ fn a_returned_local_only_descriptor_no_call_of_the_step_returned_fails_the_step(
             && why.as_str().contains("at prepare)."),
         "{why}"
     );
+    // Its row in the listing says the same, so a reader of the runs is told
+    // why without reading each.
+    let listing = runx_runtime::run_record::list_runs(
+        &env(temp.path()),
+        temp.path(),
+        &runx_runtime::run_record::RunFilter::default(),
+    )?;
+    let row = listing
+        .runs
+        .iter()
+        .find(|row| row.run_id.as_str() == run_id)
+        .ok_or("the failed run is listed")?;
+    assert_eq!(row.why.as_ref(), Some(why));
     Ok(())
 }
 

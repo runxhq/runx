@@ -1286,7 +1286,7 @@ pub fn stopped(
 
 /// What stopped a run whose standing event is `latest`: the failure it
 /// sealed with, else, when it failed, its last step's.
-fn stop(
+pub(super) fn stop(
     store: &KernelStore,
     run_id: &str,
     latest: &RunEvent,
@@ -1345,7 +1345,7 @@ fn failed_at(outcome: &StepOutcome, step_id: &str) -> NonEmptyString {
 }
 
 /// A recorded reason, which is never empty on the wire.
-fn reason(text: String) -> NonEmptyString {
+pub(super) fn reason(text: String) -> NonEmptyString {
     NonEmptyString::new(text).unwrap_or_else(|| "the call gave no reason".into())
 }
 

@@ -12298,6 +12298,11 @@ export const runxSchemaArtifacts = {
           "updated_at": {
             "minLength": 1,
             "type": "string"
+          },
+          "why": {
+            "description": "What stopped a sealed run that didn't succeed, in one line, as `run.read` says it.",
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [

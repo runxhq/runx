@@ -48,6 +48,10 @@ pub struct RunListEntry {
     pub state: RunState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<RunOutcome>,
+    /// What stopped a sealed run that didn't succeed, in one line, as
+    /// `run.read` says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<NonEmptyString>,
     /// The request a paused run's step is held on: its turn's act, or what
     /// it asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]

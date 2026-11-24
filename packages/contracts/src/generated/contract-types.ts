@@ -3962,6 +3962,8 @@ export type RunListEntryContract = {
   readonly skill: string;
   readonly state: RunStateContract;
   readonly updated_at: string;
+  /** What stopped a sealed run that didn't succeed, in one line, as `run.read` says it. */
+  readonly why?: string;
 };
 
 export type RunListSchemaContract = "runx.run.list.v1";

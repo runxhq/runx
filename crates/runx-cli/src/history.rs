@@ -222,6 +222,9 @@ fn render_history(listing: &RunListing, query: Option<&str>, receipt_dir: Option
             .as_ref()
             .map_or(run.state.label(), |outcome| outcome.label());
         lines.push(format!("  {status}  {}  {}", run.skill, run.run_id));
+        if let Some(why) = &run.why {
+            lines.push(format!("     why  {why}"));
+        }
         if let Some(receipt_id) = &run.receipt_id {
             lines.push(format!("     receipt  {receipt_id}"));
         }

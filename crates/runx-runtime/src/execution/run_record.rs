@@ -3910,7 +3910,9 @@ pub fn paused_run(
 }
 
 // Function rationale: a listing row reads only the run's first and latest
-// events, so a page costs the same however long its runs are.
+// events, so a page costs the same however long its runs are; a failed run
+// that sealed with no failure of its own also reads back to its last step,
+// as `run.read` does, so its row says why.
 fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, RunRecordError> {
     let Some(first) = store.first::<RunEvent>(&head.key)? else {
         return Ok(None);
@@ -3922,6 +3924,7 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
         return Ok(None);
     };
     let (state, outcome, receipt_id) = standing(&latest.event);
+    let why = read::stop(store, &head.key, &latest.event)?;
     let pending_request_id = match latest.event {
         RunEvent::Suspended(_) => held(store, &head.key)?.map(|held| held.request.id),
         _ => None,
@@ -3932,6 +3935,7 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
         method: started.method.into(),
         state,
         outcome,
+        why: why.map(|stop| read::reason(stop.to_string())),
         pending_request_id: pending_request_id.map(Into::into),
         receipt_id: receipt_id.map(Into::into),
         created_at: started.created_at.into(),
