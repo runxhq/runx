@@ -32,7 +32,7 @@ The dependency direction is one way:
 
     hosted Connect grant -> bounded provider driver -> provider
 
-There is one production owner for every contract and behavior. Catalog views,
+There is one production owner for every contract and behavior. Registry views,
 CLI commands, SDKs, generated schemas, exported agent shims, and documentation
 consume those owners; none is a parallel implementation.
 
@@ -87,7 +87,7 @@ perform HTTP, filesystem, subprocess, credential, packet, or receipt mechanics
 that runx already owns.
 
 The current skill's complete manual is digest-bound into the acting context and
-resume envelope. Declared `context.skills` contribute bounded catalog summaries
+resume envelope. Declared `context.skills` contribute bounded skill summaries
 until invoked; the invoked skill then supplies its own complete manual. A chain
 must neither hide the target instructions nor preload and duplicate every
 manual.
@@ -117,7 +117,7 @@ Each target has one meaning and one authority boundary:
   configured credentials never imply consent.
 - **Native capability:** trusted, product-neutral Rust behavior registered from
   one typed definition that owns schema, defaults, dispatch, authority, effect,
-  and catalog metadata.
+  and what inspection and search show of it.
 - **Worker tool (`tool: { module: ... }`):** an isolated
   `(JSON, { environment }) -> JSON` computation. It has no ambient filesystem,
   network, process environment, credential, host clock, or host randomness
@@ -312,7 +312,7 @@ The registered native capability owns the effect classification, admission,
 approval policy, execution boundary, and finality preparation. Workflow, skill,
 method, and tool manifests do not redeclare `mutation`, `mutating`, or an
 `effect_family`; those parallel claims inevitably drift from the code that can
-actually perform the effect. Catalog approval metadata is an operator-facing
+actually perform the effect. A tool's approval metadata is an operator-facing
 promise, not an enforcement source.
 
 A scoped grant answers **may this principal call this provider operation?** It

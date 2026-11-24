@@ -1,7 +1,7 @@
 # CLI Feature Parity Matrix
 
-Rust's `CommandSpec` catalog is the sole source of command syntax and help.
-`tests/cli-feature-parity-contract.ts` reads that catalog directly from
+Rust's `CommandSpec` list is the sole source of command syntax and help.
+`tests/cli-feature-parity-contract.ts` reads those specs directly from
 `runx --help --json`, then binds test-only effect, surface, and oracle
 annotations in memory.
 
@@ -10,7 +10,7 @@ annotations in memory.
 The one executed runtime fixture is a test of the echo fixture package,
 `fixtures/skills/echo/tests/cli-parity-echo-skill.yaml`, since a test lives in
 the package it tests. Command metadata and derived parity cases are not
-checked in, so they cannot drift from the native catalog.
+checked in, so they cannot drift from the native specs.
 
 ## Parity Rules
 

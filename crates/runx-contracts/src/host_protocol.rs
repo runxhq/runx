@@ -619,10 +619,10 @@ impl TurnRequirement {
 pub struct TurnAllowance {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<AllowedOperation>,
-    /// Catalog tool names.
+    /// Tool names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<NonEmptyString>,
-    /// Child skills by ref, and the catalog rules a load is admitted under.
+    /// Child skills by ref, and the load rules a load is admitted under.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SkillAllowance>,
     /// Whether the turn may ask the human.
@@ -652,7 +652,7 @@ impl TurnAllowance {
         })
     }
 
-    /// The catalog rules a load is admitted under.
+    /// The load rules a load is admitted under.
     pub fn rules(&self) -> impl Iterator<Item = &CatalogRule> {
         self.skills.iter().filter_map(|entry| match entry {
             SkillAllowance::Rule(rule) => Some(rule),
@@ -661,7 +661,7 @@ impl TurnAllowance {
     }
 }
 
-/// One entry of an allowance's `skills`: a child skill by name, or a catalog
+/// One entry of an allowance's `skills`: a child skill by name, or a load
 /// rule, which admits the skills and connectors a `load` call finds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(untagged)]
@@ -696,7 +696,7 @@ impl CatalogRule {
     /// One kind of rule.
     pub fn check(&self) -> Result<(), String> {
         if self.catalog.is_some() == self.project {
-            return Err("a catalog rule is exactly one of catalog and project: true".to_owned());
+            return Err("a load rule is exactly one of `catalog` and `project: true`".to_owned());
         }
         Ok(())
     }
@@ -739,7 +739,7 @@ pub enum CallTarget {
     /// The call's input is `{reason}`; the human approves or declines it.
     Ask,
     /// The call's input is `{skill, method?}` or `{connector}`: a package a
-    /// catalog rule admits, whose methods or operations the turn offers from
+    /// load rule admits, whose methods or operations the turn offers from
     /// then on.
     Load,
     /// The call's input is `{source, inputs?}`: one ECMAScript module the
@@ -1174,7 +1174,7 @@ pub struct TurnStatus {
 
 /// A turn as its agent reads it. What the act allows it shows
 /// once, as the status's tools, by the names a call takes: the act's declared
-/// allowance names a catalog tool as the catalog does (`fs.read`), which is
+/// allowance names a tool as its definition does (`fs.read`), which is
 /// not the name a call takes (`fs_read`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]

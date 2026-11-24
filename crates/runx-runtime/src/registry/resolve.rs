@@ -262,21 +262,21 @@ pub fn search(
     })
 }
 
-/// One page of the catalog of the registry `target` names, matching `query`
+/// One page of what the registry `target` names lists, matching `query`
 /// from `cursor`, at most `limit` skills: each as the registry view shows
 /// it, before runx says where it's installed.
 ///
 /// # Errors
 ///
 /// Returns an error when the registry cannot be reached or read.
-pub fn catalog(
+pub fn registry_page(
     query: &str,
     cursor: Option<&str>,
     limit: usize,
     target: &RegistryTarget,
     env: &BTreeMap<String, String>,
 ) -> Result<(Vec<runx_contracts::views::RegistrySkill>, Option<String>), ResolveError> {
-    let page = registry_client(&target.registry_url, env)?.catalog_page(query, cursor, limit)?;
+    let page = registry_client(&target.registry_url, env)?.listed_page(query, cursor, limit)?;
     let base = target.registry_url.trim_end_matches('/');
     let skills = page
         .skills

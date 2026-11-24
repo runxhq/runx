@@ -25,7 +25,7 @@ use crate::adapters::javascript::JavaScriptAdapter;
 /// How a run of `workflow` reaches the worker.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Worker {
-    /// Never: nothing it runs is JavaScript. A catalog tool, by a step or by
+    /// Never: nothing it runs is JavaScript. A named tool, by a step or by
     /// a call a step declares, is native or a manifest's process; an
     /// operation is its connector's; a skill step's child decides from its
     /// own method.

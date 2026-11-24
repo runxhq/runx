@@ -1,0 +1,63 @@
+name: prior-art-recommends-skill-reuse
+# It runs in the fixture workspace, a project laid out with its own skills.
+workspace: fixtures/workspace
+inputs:
+  objective: Add a Moltbook opportunity scan to an existing governed pipeline.
+  source_paths:
+    - skills/moltbook/run.yaml
+  decomposition:
+    objective_summary: Add a Moltbook opportunity scan step.
+    orchestration_steps:
+      - id: scan
+        skill: ../moltbook
+        method: scan
+    required_skills:
+      - name: moltbook
+        exists: true
+host:
+  answers:
+    research:
+      prior_art_draft:
+        decision: ready
+        findings:
+          - claim: The selected fixture declares a scan method with a data.digest step.
+            source: skills/moltbook/run.yaml
+            relevance: This binds the finding to the inspected fixture, without proving a production opportunity scanner.
+            confidence: verified
+        skill_fit:
+          decision: reuse
+          adjacent_skills:
+            - moltbook
+          rationale: The selected fixture exposes a scan entry; production opportunity scanning is outside this fixture.
+        quality_bar:
+          audience: runx skill maintainers
+          artifact: A source-bound reuse decision.
+          evidence: Cite the inspected manifest.
+          stop_conditions:
+            - Stop if the method cannot be verified.
+        recommended_flow:
+          - step: scan
+            rationale: Reuse the selected fixture entry for this bounded composition check.
+        sources:
+          - path: skills/moltbook/run.yaml
+            kind: skill-manifest
+        risks: []
+expect:
+  status: sealed
+  steps: [capture, analyze]
+  step_outputs:
+    analyze:
+      subset:
+        decision: ready
+        skill_fit:
+          decision: reuse
+          adjacent_skills:
+            - moltbook
+        evidence:
+          cited_paths:
+            - skills/moltbook/run.yaml
+        validation:
+          status: pass
+          findings: []
+  receipt:
+    schema: runx.receipt.v1

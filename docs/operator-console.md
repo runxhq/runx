@@ -2,7 +2,7 @@
 
 The operator console is the manager surface for a project, workspace, product,
 or account. It is not a second control plane. It is a projection plus an action
-catalog over the same governed lanes an agent can use.
+registry over the same governed lanes an agent can use.
 
 See [Operator Skills](./operator-skills.md) for the reusable skill boundary:
 operator skills reason, gate, route, and verify; the CLI, hosted API, workflow,

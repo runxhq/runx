@@ -32,7 +32,7 @@ export function indexSources(inputs) {
     "authoring_context",
   );
   const bundle = record(inputs.file_read_bundle);
-  const catalog = records(authoring.catalog_skills)
+  const skills = records(authoring.catalog_skills)
     .map((entry) => ({
       name: stringValue(entry.name),
       path: stringValue(entry.path),
@@ -67,7 +67,7 @@ export function indexSources(inputs) {
     evidence_index: {
       schema: "runx/prior-art.evidence_index.v1",
       workspace: "local",
-      catalog,
+      skills,
       inspected_sources: inspectedSources,
       missing_sources: missingSources,
       limits,
@@ -96,16 +96,16 @@ export function validatePriorArt(inputs) {
     ["ready", "needs_more_evidence"],
     "decision",
   );
-  const catalog = records(index.catalog);
+  const skills = records(index.skills);
   const inspected = records(index.inspected_sources);
   const missing = records(index.missing_sources);
   const allowedPaths = new Set(
-    [...catalog, ...inspected]
+    [...skills, ...inspected]
       .map((entry) => stringValue(entry.path))
       .filter(Boolean),
   );
-  const catalogNames = new Set(
-    catalog.map((entry) => stringValue(entry.name)).filter(Boolean),
+  const skillNames = new Set(
+    skills.map((entry) => stringValue(entry.name)).filter(Boolean),
   );
   const validationFindings = missing.map((entry) => ({
     code: "source.missing",
@@ -148,14 +148,14 @@ export function validatePriorArt(inputs) {
     };
   });
 
-  const catalogFit = requiredRecord(draft.catalog_fit, "catalog_fit");
-  const adjacentSkills = strings(catalogFit.adjacent_skills);
+  const skillFit = requiredRecord(draft.skill_fit, "skill_fit");
+  const adjacentSkills = strings(skillFit.adjacent_skills);
   for (const skill of adjacentSkills) {
-    if (!catalogNames.has(skill))
+    if (!skillNames.has(skill))
       validationFindings.push({
-        code: "catalog.unknown_skill",
+        code: "skills.unknown_skill",
         path: skill,
-        message: "Adjacent skill is absent from the inspected catalog.",
+        message: "Adjacent skill is absent from the inspected skills.",
       });
   }
   const sources = records(draft.sources).map((entry, position) => {
@@ -179,14 +179,14 @@ export function validatePriorArt(inputs) {
   return {
     decision,
     findings,
-    catalog_fit: {
+    skill_fit: {
       decision: enumValue(
-        catalogFit.decision,
+        skillFit.decision,
         ["reuse", "amend", "new_work", "stop"],
-        "catalog_fit.decision",
+        "skill_fit.decision",
       ),
       adjacent_skills: adjacentSkills,
-      rationale: requiredString(catalogFit.rationale, "catalog_fit.rationale"),
+      rationale: requiredString(skillFit.rationale, "skill_fit.rationale"),
     },
     quality_bar: record(draft.quality_bar),
     recommended_flow: records(draft.recommended_flow),
@@ -200,8 +200,8 @@ export function validatePriorArt(inputs) {
         ]),
       ].sort(),
       inspected_sources: inspected,
-      catalog_entries: adjacentSkills
-        .map((name) => catalog.find((entry) => entry.name === name))
+      skill_entries: adjacentSkills
+        .map((name) => skills.find((entry) => entry.name === name))
         .filter(Boolean),
     },
     validation: {

@@ -381,7 +381,7 @@ struct PluginConnectors {
     connectors: BTreeMap<ConnectorName, PluginConnector>,
 }
 
-/// Source connector indexes shared by the skill walks of one catalog read.
+/// Source connector indexes shared by the skill walks of one read of the workspace's skills.
 #[derive(Default)]
 pub(crate) struct PluginIndexes(BTreeMap<PathBuf, Arc<PluginConnectors>>);
 

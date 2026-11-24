@@ -17,7 +17,7 @@
       "type": "object"
     },
     "name": {
-      "description": "The catalog name a step's `tool:` uses.",
+      "description": "The name a step's `tool:` uses.",
       "type": "string"
     },
     "outputs": {

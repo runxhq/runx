@@ -1,7 +1,7 @@
 name: code-plan-runtime-context-regression
 method: code-plan-agent
 inputs:
-  objective: Prove native catalog and agent output context reach validation intact.
+  objective: Prove native skills index and agent output context reach validation intact.
   run_context:
     regression: workflow-context-materialization
     sentinel: preserved-through-validation
@@ -24,11 +24,11 @@ host:
           shared_invariants: []
           success_criteria:
             - Native and agent-produced context remains addressable.
-        objective_summary: Prove native catalog and agent output context reach validation intact.
+        objective_summary: Prove native skills index and agent output context reach validation intact.
         workspace_change_plan:
           plan_id: plan-context-regression
           change_set_id: change-set-context-regression
-          objective_summary: Prove native catalog and agent output context reach validation intact.
+          objective_summary: Prove native skills index and agent output context reach validation intact.
           shared_invariants: []
           success_criteria:
             - Native and agent-produced context remains addressable.
@@ -39,7 +39,7 @@ host:
               parallelizable: false
               repo_change_requests: []
           integration_checks:
-            - The final packet contains the native catalog and supplied sentinel.
+            - The final packet contains the native skills index and supplied sentinel.
           open_questions: []
         orchestration_steps: []
         required_skills: []

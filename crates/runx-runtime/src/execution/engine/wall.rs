@@ -251,9 +251,7 @@ impl<A> Wall<'_, A> {
                     found,
                 )?;
             }
-            StepKind::Tool(ToolTarget::Catalog(tool)) => {
-                self.tool(workflow_dir, tool, at, found)?
-            }
+            StepKind::Tool(ToolTarget::Named(tool)) => self.tool(workflow_dir, tool, at, found)?,
             StepKind::Tool(ToolTarget::Process(process)) => found.push(Change {
                 what: format!(
                     "running {}",
@@ -299,7 +297,7 @@ impl<A> Wall<'_, A> {
         Ok(())
     }
 
-    /// What a call of catalog tool `tool` would change: a core tool that
+    /// What a call of the named tool `tool` would change: a core tool that
     /// changes something, or a tool runx runs as a process.
     fn tool(
         &self,
@@ -309,11 +307,11 @@ impl<A> Wall<'_, A> {
         found: &mut Vec<Change>,
     ) -> Result<(), RuntimeError> {
         let options = &self.runtime.options;
-        let what = if crate::tool_catalogs::native::is_core_tool(tool) {
-            if crate::tool_catalogs::native::only_reads(tool) {
+        let what = if crate::tools::native::is_core_tool(tool) {
+            if crate::tools::native::only_reads(tool) {
                 return Ok(());
             }
-            match crate::tool_catalogs::native::execution_boundary(tool, &options.effects) {
+            match crate::tools::native::execution_boundary(tool, &options.effects) {
                 Some(ExecutionBoundaryKind::TrustedHostProcess) => {
                     format!("the {tool} tool, which runs a command")
                 }
@@ -322,7 +320,7 @@ impl<A> Wall<'_, A> {
         } else {
             // A tool runx can't resolve runs nothing, and its call is
             // refused when it's made.
-            let Ok(inspected) = crate::tool_catalogs::dispatch::inspect_catalog_tool(
+            let Ok(inspected) = crate::tools::dispatch::inspect_tool(
                 tool,
                 &options.env,
                 workflow_dir,

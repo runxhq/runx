@@ -3,9 +3,9 @@ export function prepareHistory(inputs) {
   const scope = stringValue(inputs.scope) || "workspace";
   const limit = inputs.limit;
   const historyReplay = Array.isArray(inputs.runs);
-  const catalogReplay = Array.isArray(inputs.catalog_items);
-  if (historyReplay !== catalogReplay) {
-    throw new Error("runs and catalog_items must be supplied together for replay");
+  const skillsReplay = Array.isArray(inputs.skills);
+  if (historyReplay !== skillsReplay) {
+    throw new Error("runs and skills must be supplied together for replay");
   }
   if (historyReplay && (stringValue(inputs.period) || stringValue(inputs.as_of))) {
     throw new Error("Replay summarizes already-windowed projections; apply period/as_of through run.list before capturing them, or omit replay inputs for a live filtered report.");
@@ -30,14 +30,14 @@ export function prepareHistory(inputs) {
 export function finalizeHistory(inputs) {
   const prepared = requiredRecord(inputs.history_context, "history_context");
   const historyOverride = prepared.path === "replay";
-  const catalogOverride = prepared.path === "replay";
-  const nativeCatalog = record(inputs.authoring_context);
+  const skillsOverride = prepared.path === "replay";
+  const authoring = record(inputs.authoring_context);
   const listedRuns = historyOverride
     ? records(inputs.runs)
     : records(record(inputs.run_list).runs);
-  const catalogItems = catalogOverride
-    ? records(inputs.catalog_items)
-    : records(nativeCatalog.catalog_skills);
+  const skills = skillsOverride
+    ? records(inputs.skills)
+    : records(authoring.catalog_skills);
   const matchesSkill = (name) =>
     !prepared.skill_filter || stringValue(name)?.toLowerCase().includes(prepared.skill_filter.toLowerCase());
   const matchingRuns = historyOverride ? listedRuns.filter((row) => matchesSkill(row.skill)) : listedRuns;
@@ -45,12 +45,12 @@ export function finalizeHistory(inputs) {
   const unreadable = historyOverride ? [] : records(record(inputs.run_list).unreadable);
   const sealed = runs.filter((row) => row.state === "sealed");
   const pending = runs.filter((row) => row.state === "paused");
-  const filteredCatalog = catalogItems.filter((row) => matchesSkill(row.name));
+  const matchingSkills = skills.filter((row) => matchesSkill(row.name));
   const outcomes = countBy(sealed, (row) => stringValue(row.outcome) || "unknown");
   const terminalCount = sealed.length;
   const refusalCount = (outcomes.blocked || 0) + (outcomes.declined || 0);
-  const testedCatalogEntries = filteredCatalog.filter((item) => numberValue(item.fixtures) + numberValue(item.test_cases) > 0).length;
-  const untestedCatalogEntries = filteredCatalog.length - testedCatalogEntries;
+  const testedSkills = matchingSkills.filter((item) => numberValue(item.fixtures) + numberValue(item.test_cases) > 0).length;
+  const untestedSkills = matchingSkills.length - testedSkills;
   const decision = unreadable.length > 0 || (terminalCount === 0 && pending.length === 0)
     ? "needs_more_evidence" : "ready";
 
@@ -68,7 +68,7 @@ export function finalizeHistory(inputs) {
       },
       sources: {
         history: historyOverride ? "supplied_replay" : "run.list",
-        catalog: catalogOverride ? "supplied_replay" : "runx.skill.inspect",
+        skills: skillsOverride ? "supplied_replay" : "runx.skill.inspect",
       },
       runs: {
         terminal_count: terminalCount,
@@ -79,16 +79,16 @@ export function finalizeHistory(inputs) {
         refusal_rate: rate(refusalCount, terminalCount),
         top_subjects: topCounts(sealed, (row) => stringValue(row.skill) || "unknown", 10),
       },
-      catalog: {
-        entry_count: filteredCatalog.length,
-        tested_entry_count: testedCatalogEntries,
-        untested_entry_count: untestedCatalogEntries,
-        coverage_rate: rate(testedCatalogEntries, filteredCatalog.length),
+      skills: {
+        entry_count: matchingSkills.length,
+        tested_entry_count: testedSkills,
+        untested_entry_count: untestedSkills,
+        coverage_rate: rate(testedSkills, matchingSkills.length),
       },
-      recommendations: recommendations({ decision, outcomes, refusalCount, untestedCatalogEntries, unreadableCount: unreadable.length }),
+      recommendations: recommendations({ decision, outcomes, refusalCount, untestedSkills, unreadableCount: unreadable.length }),
       limitations: [
         "The run list exposes each run's state and sealed outcome, not its execution bodies.",
-        "Catalog coverage proves declared fixtures or inline cases, not live provider behavior.",
+        "Test coverage proves declared fixtures or inline cases, not live provider behavior.",
         "Rates describe only this bounded selection of sealed runs; active states are outside the sealed/paused metrics.",
         ...(unreadable.length > 0 ? [`${unreadable.length} unreadable run record${unreadable.length === 1 ? " remains" : "s remain"} listed and excluded from outcome rates.`] : []),
         ...(!historyOverride && (prepared.skill_filter || prepared.period || prepared.as_of) ? ["Native skill/time filters cannot attribute unreadable records to this selection; this report does not establish their absence."] : []),
@@ -100,7 +100,7 @@ export function finalizeHistory(inputs) {
   };
 }
 
-function recommendations({ decision, outcomes, refusalCount, untestedCatalogEntries, unreadableCount }) {
+function recommendations({ decision, outcomes, refusalCount, untestedSkills, unreadableCount }) {
   if (decision === "needs_more_evidence" && unreadableCount === 0) {
     return [{ lane: "none", action: "Run governed skills before treating an empty ledger as platform health." }];
   }
@@ -114,8 +114,8 @@ function recommendations({ decision, outcomes, refusalCount, untestedCatalogEntr
   if (refusalCount > 0) {
     items.push({ lane: "receipt-audit", action: "Sample the receipts of blocked or declined runs to confirm the governance boundary is behaving as intended." });
   }
-  if (untestedCatalogEntries > 0) {
-    items.push({ lane: "skill-lab test", action: `Add public-contract coverage to ${untestedCatalogEntries} catalog entr${untestedCatalogEntries === 1 ? "y" : "ies"} with no declared fixture or inline case.` });
+  if (untestedSkills > 0) {
+    items.push({ lane: "skill-lab test", action: `Add public-contract coverage to ${untestedSkills} skill${untestedSkills === 1 ? "" : "s"} with no declared fixture or inline case.` });
   }
   return items;
 }

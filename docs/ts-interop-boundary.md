@@ -51,7 +51,7 @@ Rust runtime. Each crossing has a contract surface that owns the wire shape.
 4. **Language-neutral extension protocols.** Anything the Rust runtime launches
    or calls outside the trusted local runtime. This is a family of protocols, not
    one catch-all plugin API: skill subprocess ABI, source-event ingress,
-   hosted/embedded runtime binding, and tool catalog/read model access are
+   hosted/embedded runtime binding, and tools and read-model access are
    distinct lanes. The contract is the lane-specific language-neutral protocol
    and manifest shape, not a TypeScript package API or an in-process Rust trait.
    External authors can implement these protocols in TypeScript, Python, Rust,

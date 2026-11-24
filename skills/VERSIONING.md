@@ -28,6 +28,6 @@ RUNX_RUST_CLI_BIN=<runx> pnpm skills:published:check
 
 It reads each skill from the registry's public API, computes its content
 digest with `runx registry package`, and names every skill whose version
-doesn't follow the rule, with the version it should state. The catalog's
+doesn't follow the rule, with the version it should state. The version check's
 static checks, a quoted version and each method's purpose among them, run in
 CI and in `verify:fast`.

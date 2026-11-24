@@ -309,7 +309,7 @@ pub enum ScriptCallTarget {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         context: Vec<ScriptContext>,
     },
-    /// `ctx.tool(name, inputs)`: a catalog tool.
+    /// `ctx.tool(name, inputs)`: a tool by name.
     Tool {
         name: String,
         inputs: serde_json::Value,

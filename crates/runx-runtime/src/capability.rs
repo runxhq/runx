@@ -14,7 +14,7 @@ use crate::RuntimeError;
 mod schema;
 
 use schema::{
-    catalog_inputs, decode_inputs, effective_schema, normalize_inputs, output_schema,
+    declared_inputs, decode_inputs, effective_schema, normalize_inputs, output_schema,
     schema_properties, validate_output,
 };
 
@@ -111,8 +111,8 @@ pub trait CapabilityContract: Send + Sync {
         validate_output(self.definition(), output)
     }
 
-    fn catalog_inputs(&self) -> Result<BTreeMap<String, ToolInput>, RuntimeError> {
-        catalog_inputs(self.definition(), &self.input_schema()?, &self.defaults())
+    fn declared_inputs(&self) -> Result<BTreeMap<String, ToolInput>, RuntimeError> {
+        declared_inputs(self.definition(), &self.input_schema()?, &self.defaults())
     }
 }
 
@@ -170,7 +170,7 @@ pub(crate) fn validate_capability_contract(
     validate_capability_artifacts(definition)?;
     validate_capability_fields(definition, &contract.input_schema()?)?;
     validate_capability_output_schema(definition, &contract.output_schema())?;
-    contract.catalog_inputs()?;
+    contract.declared_inputs()?;
     Ok(())
 }
 

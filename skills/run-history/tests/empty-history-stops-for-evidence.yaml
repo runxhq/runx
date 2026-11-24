@@ -2,7 +2,7 @@ name: empty-history-stops-for-evidence
 inputs:
   objective: Show how our skills are doing.
   runs: []
-  catalog_items: []
+  skills: []
 expect:
   status: sealed
   output:

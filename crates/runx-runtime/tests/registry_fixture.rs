@@ -908,7 +908,7 @@ fn limit(query: &BTreeMap<String, String>) -> usize {
         .unwrap_or(20)
 }
 
-/// One page of the catalog, as the registry's search answers it: each
+/// One page of what the registry lists, as its search answers it: each
 /// skill's card, and the cursor of the next page, an offset here.
 fn search_skills(
     state: &State,

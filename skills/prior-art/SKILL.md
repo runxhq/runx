@@ -1,6 +1,6 @@
 ---
 name: prior-art
-description: Inspect bounded local repository and runx catalog evidence before a design, draft, or operator decision, then produce citation-bound findings and a reuse, amendment, new-work, or stop recommendation. Use when existing tools, skills, standards, or project patterns must constrain downstream work; use research or web-fetch first for external sources.
+description: Inspect bounded local repository and evidence of the workspace's skills before a design, draft, or operator decision, then produce citation-bound findings and a reuse, amendment, new-work, or stop recommendation. Use when existing tools, skills, standards, or project patterns must constrain downstream work; use research or web-fetch first for external sources.
 ---
 
 # Prior Art
@@ -30,7 +30,7 @@ turn bounded discovery into a repository-wide grep.
    search repeatedly or cycle through unrelated skills.
 
 Routine local discovery and reads use the host's normal authenticated tools and
-need no approval. runx adds the catalog projection, digest-bound source bundle,
+need no approval. runx adds the skills projection, digest-bound source bundle,
 citation validation, reusable packet, and receipt. If runx is unavailable,
 preserve the selected paths and findings in the documented output shape so the
 operator can continue locally without repeating discovery; do not claim a runx
@@ -43,7 +43,7 @@ the repository root and any decomposition. Pass its returned `artifact`
 descriptor as `snapshot` to `analyze`, together with the objective and optional
 decision context. Reuse the same descriptor for further analysis in the same
 runx project. `analyze` opens the retained artifact; it does not inspect the
-catalog, reopen source paths, or repeat discovery. Changed workspace files do
+skills, reopen source paths, or repeat discovery. Changed workspace files do
 not replace captured bytes. Paths and caller-authored source summaries are not
 a capture.
 
@@ -56,7 +56,7 @@ does not independently prove the truth of its contents or grant authority.
 
 1. Supply a bounded `objective`, optional code-plan `decomposition`, and the
    repo-relative `source_paths` selected by direct discovery or a parent chain.
-2. In `capture`, native `runx.skill.inspect` indexes the local runx catalog and
+2. In `capture`, native `runx.skill.inspect` indexes the workspace's runx skills and
    `fs.read_bundle` reads and hashes at most sixteen requested files under the
    workspace boundary. Missing files are recorded; escaping, duplicate, or
    oversized paths fail closed. `artifact.store` retains both complete native
@@ -66,11 +66,11 @@ does not independently prove the truth of its contents or grant authority.
    retain their packet contracts.
 3. Read the exact `inspected_bundle.files[].contents` delivered with the task.
    It is the same native read whose whole-file digests appear in the evidence
-   index; do not read those files again. Catalog descriptions help identify an
+   index; do not read those files again. Skill descriptions help identify an
    owner, but do not establish uninspected implementation details. A truncated
    or missing requested source holds the result.
    Read only the indexed sources needed for the objective. State each finding as `claim`, `source`, `relevance`, and `confidence` (`verified`, `likely`, or `unverified`).
-4. Name adjacent catalog skills and the boundary each already owns. Recommend `reuse`, `amend`, `new_work`, or `stop`; do not create a duplicate primitive because an existing package is imperfect.
+4. Name adjacent skills and the boundary each already owns. Recommend `reuse`, `amend`, `new_work`, or `stop`; do not create a duplicate primitive because an existing package is imperfect.
 5. The domain validator checks every verified citation and adjacent skill
    against those native projections. Unknown citation paths or missing requested
    sources force `needs_more_evidence`. A bound citation does not establish that
@@ -88,7 +88,7 @@ findings:
     source: repo-relative path
     relevance: string
     confidence: verified | likely | unverified
-catalog_fit:
+skill_fit:
   decision: reuse | amend | new_work | stop
   adjacent_skills: array
   rationale: string
@@ -107,10 +107,10 @@ accepts `snapshot`, `objective` and the optional decision context.
 
 ## Agent task: prior-art-research
 
-Use the retained native source text in `inspected_bundle` and the catalog descriptions in
+Use the retained native source text in `inspected_bundle` and the skill descriptions in
 `evidence_index`. No direct filesystem tools are needed in this judgment phase.
-Do not reopen a path and substitute changed bytes for its admitted snapshot. Return prior_art_draft with decision, findings, catalog_fit, quality_bar,
+Do not reopen a path and substitute changed bytes for its admitted snapshot. Return prior_art_draft with decision, findings, skill_fit, quality_bar,
 recommended_flow, sources, and risks. Cite repo-relative paths exactly. Mark a finding verified
-only when its source appears in inspected_sources or the catalog index. Prefer reuse or
+only when its source appears in inspected_sources or the skills index. Prefer reuse or
 amendment over duplicate primitives. Return needs_more_evidence when requested sources are
 missing.

@@ -302,7 +302,7 @@ fn change<A>(
 }
 
 /// What `step` with `inputs` would change or run, when it is a local effect:
-/// a core tool that changes something, describing itself; a catalog tool runx
+/// a core tool that changes something, describing itself; a named tool runx
 /// runs as a process; a workflow's process step.
 fn local_effect<A>(
     runtime: &Runtime<A>,
@@ -313,10 +313,8 @@ fn local_effect<A>(
     let options = &runtime.options;
     let reach = crate::kernel::authority::step_reach(options.run_authority.as_ref(), step);
     match &step.kind {
-        StepKind::Tool(ToolTarget::Catalog(tool))
-            if crate::tool_catalogs::native::is_core_tool(tool) =>
-        {
-            crate::tool_catalogs::native::local_effect(
+        StepKind::Tool(ToolTarget::Named(tool)) if crate::tools::native::is_core_tool(tool) => {
+            crate::tools::native::local_effect(
                 tool,
                 inputs.clone(),
                 &options.env,
@@ -326,8 +324,8 @@ fn local_effect<A>(
                 &options.input_paths,
             )
         }
-        StepKind::Tool(ToolTarget::Catalog(tool)) => {
-            let inspected = crate::tool_catalogs::dispatch::inspect_catalog_tool(
+        StepKind::Tool(ToolTarget::Named(tool)) => {
+            let inspected = crate::tools::dispatch::inspect_tool(
                 tool,
                 &options.env,
                 workflow_dir,

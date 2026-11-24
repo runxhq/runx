@@ -695,9 +695,9 @@ expect:
     fn publish_test_preserves_local_sibling_closure() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         fs::write(temp.path().join("pnpm-workspace.yaml"), "packages: []\n")?;
-        let catalog = temp.path().join("skills");
-        let root = catalog.join("root");
-        let sibling = catalog.join("sibling");
+        let skills = temp.path().join("skills");
+        let root = skills.join("root");
+        let sibling = skills.join("sibling");
         fs::create_dir_all(&root)?;
         fs::create_dir_all(&sibling)?;
         fs::write(
@@ -759,7 +759,7 @@ methods:
         )?;
         // The sibling reads a packet a third workspace package owns, and
         // owns its own; a workspace build output is never a packet source.
-        let provider = catalog.join("provider");
+        let provider = skills.join("provider");
         fs::create_dir_all(provider.join("packets"))?;
         fs::write(
             provider.join("SKILL.md"),
@@ -977,9 +977,9 @@ expect:
     fn materialized_registry_bundle_repackages_without_drift()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
-        let catalog = temp.path().join("skills");
-        let root = catalog.join("root");
-        let sibling = catalog.join("sibling");
+        let skills = temp.path().join("skills");
+        let root = skills.join("root");
+        let sibling = skills.join("sibling");
         fs::create_dir_all(&root)?;
         fs::create_dir_all(&sibling)?;
         fs::write(

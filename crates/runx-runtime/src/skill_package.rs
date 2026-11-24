@@ -22,6 +22,7 @@ pub use weighed::{
 };
 
 pub use inspection::inspect_connector_readiness;
+pub(crate) use inspection::inspect_loaded_closure_binding;
 pub(crate) use inspection::{
     CaseClosureTarget, LocalClosure, case_closure_connectors, closure_registry_refs,
     inspect_loaded_local_closure, unheld_loaded_registry_refs,
@@ -29,7 +30,6 @@ pub(crate) use inspection::{
 pub use inspection::{
     SkillInspectionError, inspect_skill_package, inspect_skill_readiness, unheld_registry_refs_at,
 };
-pub(crate) use inspection::inspect_loaded_closure_binding;
 pub use resolve::resolve_local_skill_reference;
 
 pub(crate) const MAX_PACKAGE_FILES: usize = 500;
@@ -44,7 +44,7 @@ pub struct LoadedSkillPackage {
     pub package_root: PathBuf,
     pub profile_path: Option<String>,
     pub package: ValidatedSkillPackage,
-    /// Exact catalog documents admitted for packet-valued inputs. Inspection
+    /// Exact packet schema documents admitted for packet-valued inputs. Inspection
     /// and publication reuse these bytes instead of rereading mutable files.
     pub(crate) resolved_input_packet_schemas:
         BTreeMap<runx_contracts::PacketId, crate::packet_schemas::PacketSchemaEntry>,
@@ -64,13 +64,11 @@ impl LoadedSkillPackage {
 }
 
 /// Each method `manifest` declares, as a model chooses it from an index.
-pub(crate) fn catalog_methods(
-    manifest: &SkillMethodManifest,
-) -> Vec<runx_contracts::CatalogMethod> {
+pub(crate) fn hit_methods(manifest: &SkillMethodManifest) -> Vec<runx_contracts::SkillHitMethod> {
     manifest
         .methods
         .values()
-        .map(|method| runx_contracts::CatalogMethod {
+        .map(|method| runx_contracts::SkillHitMethod {
             name: method.name.clone(),
             purpose: method.description.clone(),
             inputs: Vec::new(),
@@ -275,12 +273,11 @@ pub(crate) fn refuse_inputs_no_tool_takes(
     for manifest in package.profiles.values() {
         for method in manifest.methods.values() {
             for step in &method.workflow.steps {
-                let runx_parser::StepKind::Tool(runx_parser::ToolTarget::Catalog(tool)) =
-                    &step.kind
+                let runx_parser::StepKind::Tool(runx_parser::ToolTarget::Named(tool)) = &step.kind
                 else {
                     continue;
                 };
-                let Some(takes) = crate::tool_catalogs::native::input_names(tool) else {
+                let Some(takes) = crate::tools::native::input_names(tool) else {
                     continue;
                 };
                 if let Some(input) = step
@@ -377,9 +374,9 @@ pub(crate) fn read_tool_package(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>,
 /// Discover executable skill-package roots in a workspace.
 ///
 /// A repository may carry a root `SKILL.md` as its native operator manual while
-/// also owning a `skills/` catalog. That manual is exportable agent context, not
+/// also owning a `skills/` directory of packages. That manual is exportable agent context, not
 /// a package boundary around the entire repository. A standalone root remains a
-/// package, as does an explicit root `run.yaml` package in a catalog workspace.
+/// package, as does an explicit root `run.yaml` package in a workspace of skills.
 pub(crate) fn discover_workspace_skill_package_dirs(
     root: &Path,
 ) -> Result<Vec<PathBuf>, RuntimeError> {
@@ -675,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_workspace_does_not_wrap_root_manual_around_repository() {
+    fn skill_discovery_does_not_wrap_root_manual_around_repository() {
         let temp = tempfile::tempdir().expect("temporary workspace");
         let root = temp.path();
         let child = root.join("skills/demo");
@@ -700,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_discovery_excludes_nested_test_fixture_packages() {
+    fn skill_discovery_excludes_nested_test_fixture_packages() {
         let temp = tempfile::tempdir().expect("temporary workspace");
         let root = temp.path();
         let public = root.join("skills/prior-art");
@@ -715,7 +712,7 @@ mod tests {
     }
 
     #[test]
-    fn installed_package_dependencies_are_not_independent_catalog_entries() {
+    fn installed_package_dependencies_are_not_independent_workspace_skills() {
         let temp = tempfile::tempdir().expect("temporary workspace");
         let root = temp.path();
         let parent = root.join("skills/runx/receipt-audit/sha-parent");

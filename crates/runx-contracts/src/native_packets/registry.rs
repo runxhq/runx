@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::RunxSchema;
 
-/// What a skill or connector is, as the catalog lists it.
+/// What a registry package is: a skill or a connector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum CatalogPackageKind {
+pub enum PackageKind {
     Skill,
     Connector,
 }
@@ -16,7 +16,7 @@ pub enum CatalogPackageKind {
 /// or runx bundles it in its binary, named `runx/<name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum CatalogSource {
+pub enum SkillSource {
     Registry,
     Project,
     Bundled,
@@ -25,13 +25,13 @@ pub enum CatalogSource {
 /// One package `registry.search` found.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CatalogHit {
+pub struct SkillHit {
     /// What a load and `registry.inspect` take: the registry package
     /// (`<publisher>/<name>@<version>`), or the project package's path in
     /// the workspace.
     pub package: String,
-    pub kind: CatalogPackageKind,
-    pub source: CatalogSource,
+    pub kind: PackageKind,
+    pub source: SkillSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,7 +40,7 @@ pub struct CatalogHit {
     pub summary: Option<String>,
     /// A skill's methods, each with its purpose when its source states one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub methods: Vec<CatalogMethod>,
+    pub methods: Vec<SkillHitMethod>,
     /// Whether the skill ships a loop to start from. Absent where its
     /// source doesn't say, as a registry's hit doesn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,7 +52,7 @@ pub struct CatalogHit {
 /// spends, so a caller can run it from here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CatalogMethod {
+pub struct SkillHitMethod {
     pub name: String,
     /// What it does and when to use it, as its package states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,7 +81,7 @@ pub struct CatalogMethod {
 )]
 pub struct RegistrySearchPacket {
     pub query: String,
-    pub hits: Vec<CatalogHit>,
+    pub hits: Vec<SkillHit>,
     /// Why the registry couldn't be searched, when it couldn't: what the
     /// project and runx hold was searched all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,7 +111,7 @@ pub struct ConnectorInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub description: String,
-    pub source: CatalogSource,
+    pub source: SkillSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_tier: Option<crate::TrustTier>,
     pub operations: Vec<InspectedOperation>,

@@ -22,7 +22,7 @@ const job = {
       {
         id: "registry-pages",
         kind: "docs",
-        summary: "Catalog product presentation and review status.",
+        summary: "Registry product presentation and review status.",
         locator: "docs/core-skill-review.md",
       },
     ],
@@ -66,7 +66,7 @@ const proposal = {
   ],
   owner_recommendation: {
     owner_id: "native-runtime",
-    rationale: "This catalog assigns artifact-lifetime to the native runtime owner.",
+    rationale: "This map assigns artifact-lifetime to the native runtime owner.",
     escalation_required: false,
   },
   next_skill: {
@@ -76,8 +76,8 @@ const proposal = {
 };
 const digest = "sha256:" + "a".repeat(64);
 const run = (p = proposal, constraints = job.constraints) =>
-  validateRoute({ ...job, constraints, route_proposal: p, catalog_digest: digest }).knowledge_route;
-test("routes the exact catalog and preserves the declared owner and follow-up", () => {
+  validateRoute({ ...job, constraints, route_proposal: p, map_digest: digest }).knowledge_route;
+test("routes through the exact map and preserves the declared owner and follow-up", () => {
   const result = run();
   assert.equal(result.verdict, "routed");
   assert.deepEqual(result.route.source_ids, proposal.route.source_ids);
@@ -91,7 +91,7 @@ test("selection limits are enforced, including an explicitly empty allowlist", (
     { excluded_sources: ["artifact-store"] },
     { allowed_owners: [] },
     { allowed_skills: [] },
-    { allowed_sources: ["not-in-catalog"] },
+    { allowed_sources: ["not-in-the-map"] },
   ]) {
     const result = run(proposal, constraints);
     assert.equal(result.verdict, "refused");
@@ -135,16 +135,16 @@ test("honest missing context selects nothing", () => {
   };
   assert.equal(run(p, {}).verdict, "needs_more_context");
 });
-test("limits naming an entry outside the catalog refuse whatever is proposed", () => {
+test("limits naming an entry outside the map refuse whatever is proposed", () => {
   for (const constraints of [
-    { allowed_sources: ["not-in-catalog"] },
-    { excluded_sources: ["not-in-catalog"] },
-    { allowed_owners: ["not-in-catalog"] },
-    { allowed_skills: ["not-in-catalog"] },
+    { allowed_sources: ["not-in-the-map"] },
+    { excluded_sources: ["not-in-the-map"] },
+    { allowed_owners: ["not-in-the-map"] },
+    { allowed_skills: ["not-in-the-map"] },
   ]) {
     const refusal = limitsRefusal({ ...job, constraints }).knowledge_route;
     assert.equal(refusal.verdict, "refused");
-    assert.match(refusal.route.rationale, /^selection limits must reference entries in the supplied catalog: \w+ names not-in-catalog, which the catalog doesn't supply$/);
+    assert.match(refusal.route.rationale, /^selection limits must reference entries in the supplied map: \w+ names not-in-the-map, which the map doesn't supply$/);
     const invented = structuredClone(proposal);
     invented.route.source_ids.push("invented-docs");
     invented.source_matches.push({ source_id: "invented-docs", matching_signal: "lifetime", reason: "Invented." });
@@ -172,7 +172,7 @@ const scripted = (proposals) => {
   };
 };
 const routeInputs = (changes = {}) => ({ question: job.question, available_sources: job.available_sources,
-  constraints: job.constraints, catalog_digest: digest, ...changes });
+  constraints: job.constraints, map_digest: digest, ...changes });
 test("a refused proposal goes back as feedback, and its revision routes", async () => {
   const invented = structuredClone(proposal);
   invented.route.source_ids = ["artifact-store", "invented-docs"];
@@ -184,7 +184,7 @@ test("a refused proposal goes back as feedback, and its revision routes", async 
   assert.equal("feedback" in calls[0].inputs, false);
   assert.deepEqual(calls[1].inputs.feedback, {
     proposal: invented,
-    reason: "route contains references outside the supplied catalog, in route.source_ids and source_matches",
+    reason: "route contains references outside the supplied map, in route.source_ids and source_matches",
     unknown_entries: [{ kind: "source", id: "invented-docs" }],
   });
 });
@@ -192,7 +192,7 @@ test("two retries, and the third refusal is the result", async () => {
   const { ctx, calls } = scripted([0, 1, 2].map((n) => {
     const p = structuredClone(proposal);
     p.route.source_ids = ["registry-pages"];
-    p.source_matches = [{ source_id: "registry-pages", matching_signal: "catalog", reason: "Attempt " + n }];
+    p.source_matches = [{ source_id: "registry-pages", matching_signal: "registry", reason: "Attempt " + n }];
     return p;
   }));
   const { knowledge_route } = await route(ctx, routeInputs());
@@ -204,14 +204,14 @@ test("two retries, and the third refusal is the result", async () => {
   );
   assert.equal(calls[2].inputs.feedback.proposal.source_matches[0].reason, "Attempt 1");
 });
-test("limits outside the catalog refuse before any proposal", async () => {
+test("limits outside the map refuse before any proposal", async () => {
   const { ctx, calls } = scripted([]);
-  const { knowledge_route } = await route(ctx, routeInputs({ constraints: { allowed_owners: ["not-in-catalog"] } }));
+  const { knowledge_route } = await route(ctx, routeInputs({ constraints: { allowed_owners: ["not-in-the-map"] } }));
   assert.equal(calls.length, 0);
   assert.equal(knowledge_route.verdict, "refused");
   assert.equal(
     knowledge_route.route.rationale,
-    "selection limits must reference entries in the supplied catalog: allowed_owners names not-in-catalog, which the catalog doesn't supply",
+    "selection limits must reference entries in the supplied map: allowed_owners names not-in-the-map, which the map doesn't supply",
   );
 });
 test("each refusal names the field to change", () => {
@@ -222,7 +222,7 @@ test("each refusal names the field to change", () => {
   };
   for (const [change, rationale] of [
     [(p) => { p.next_skill.skill = "invented-skill"; },
-      "route contains references outside the supplied catalog, in next_skill"],
+      "route contains references outside the supplied map, in next_skill"],
     [(p) => { p.route.source_ids = []; p.source_matches = []; },
       "a routed verdict requires at least one validated source reference, and route.source_ids is empty"],
     [(p) => { p.verdict = "needs_more_context"; p.next_skill = null; },

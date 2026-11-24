@@ -9,7 +9,7 @@
     },
     {
       "id": 2,
-      "prompt": "Assess this skill from the native evidence already collected by the catalog review.",
+      "prompt": "Assess this skill from the native evidence already collected by the skill review.",
       "expected_output": "Reuse inspection and test evidence without rerunning provider effects or rebuilding the skill.",
       "files": [
         "evals/files/review-subject-evidence.json"

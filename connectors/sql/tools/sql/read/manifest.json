@@ -2,7 +2,7 @@
   "schema": "runx.tool.manifest.v1",
   "name": "sql.read",
   "version": "0.1.0",
-  "description": "Read the selected SQL source's declared query catalog or execute one parameterized query through its installed SQLAlchemy dialect and driver.",
+  "description": "Read the selected SQL source's declared queries or execute one parameterized query through its installed SQLAlchemy dialect and driver.",
   "process": {
     "command": "python3",
     "args": ["./read.py"],

@@ -91,7 +91,7 @@ fn dispatch(action: RouterAction, workspace: Option<&runx_runtime::WorkspaceEnv>
             write_json_failure(&plan.message, &plan.code, plan.exit_code)
         }
         RouterAction::PrintHelp => write_stdout(&help_text()),
-        RouterAction::PrintHelpJson => write_command_catalog(),
+        RouterAction::PrintHelpJson => write_command_specs(),
         RouterAction::PrintCommandHelp(command) => {
             write_stdout(&command_help_text(command).unwrap_or_else(help_text))
         }
@@ -480,12 +480,12 @@ fn write_stdout(message: &str) -> ExitCode {
     }
 }
 
-fn write_command_catalog() -> ExitCode {
-    match runx_cli::command_spec::catalog_json() {
-        Ok(catalog) => write_stdout(&catalog),
+fn write_command_specs() -> ExitCode {
+    match runx_cli::command_spec::specs_json() {
+        Ok(specs) => write_stdout(&specs),
         Err(error) => {
             let _ignored = write_stderr_line(&format!(
-                "runx: failed to serialize the command catalog: {error}"
+                "runx: failed to serialize the command specs: {error}"
             ));
             ExitCode::from(1)
         }

@@ -1,6 +1,6 @@
 ---
 name: code-plan
-description: Compile a bounded objective or code-intake change set into a dependency-safe runx execution plan, with deterministic checks for evidence preservation, mutation boundaries, catalog references, and skill-package ownership. Use before multi-step or cross-surface work; this skill plans but does not execute.
+description: Compile a bounded objective or code-intake change set into a dependency-safe runx execution plan, with deterministic checks for evidence preservation, mutation boundaries, skills references, and skill-package ownership. Use before multi-step or cross-surface work; this skill plans but does not execute.
 ---
 
 # Code Plan
@@ -15,9 +15,9 @@ Turn one objective into a plan that downstream methods can consume without reint
 4. Declare ordered phases and repo change requests. Parallel work must have no dependency or shared mutation target.
 5. Declare orchestration steps with exact skill references, scopes, mutation flags, inputs, and prior-step context references.
 6. Return `blocked` when a question must be answered before mutation. Never turn uncertainty into an executable plan.
-7. Native catalog inspection supplies the actual installed skill set. The
+7. Native inspection of the workspace's skills supplies the actual installed skill set. The
    domain validator then verifies source preservation, ordered DAGs, mutation
-   declarations, context references, catalog ownership, and the `skill-lab`
+   declarations, context references, skill ownership, and the `skill-lab`
    boundary. Invalid candidates are withheld and returned as a blocked packet.
 
 Planning is permitted by the operator request, not by a model-authored commencement field. Upstream recommendation fields, when present, are preserved as context and never treated as authority.
@@ -58,7 +58,7 @@ supplied change_set exactly. Split at authority, mutation, dependency, and revie
 not split for cognitive convenience. Every phase, repo request, and orchestration step needs an
 id, ordered dependencies, and an explicit mutation flag. A ready plan has no blocking open
 questions. Use only the supplied native catalog_skills for required_skills and
-orchestration routes; a skill absent from that catalog cannot be claimed available.
+orchestration routes; a skill absent from those skills cannot be claimed available.
 Route ordinary application edits to an available repository implementation lane,
 such as github-issue-to-pr. Reserve skill-lab for runx skill-package authoring.
 Use plan_kind skill_package for runx skill authoring and route that work through

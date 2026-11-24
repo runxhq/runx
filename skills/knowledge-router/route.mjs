@@ -7,12 +7,12 @@ const RETRIES = 2;
 
 // Propose a route, validate it, and send a refused proposal back with the
 // validator's findings, until one validates or the retries run out; the last
-// refusal is then the result. Limits that name an entry outside the catalog
+// refusal is then the result. Limits that name an entry outside the map
 // are the caller's, so they are refused before any proposal. A revision that
 // repeats the proposal it revises ends the loop too: the same feedback would
 // go back again, and a model answering it the same way would only repeat.
 export default async function route(ctx, inputs) {
-  const { question, available_sources, constraints, catalog_digest } = inputs;
+  const { question, available_sources, constraints, map_digest } = inputs;
   const refusal = limitsRefusal(inputs);
   if (refusal) return refusal;
   let feedback;
@@ -24,7 +24,7 @@ export default async function route(ctx, inputs) {
       ...(feedback === undefined ? {} : { feedback }),
     });
     const route_proposal = await ctx.read(proposed.route_proposal);
-    const { knowledge_route } = validateRoute({ available_sources, constraints, route_proposal, catalog_digest });
+    const { knowledge_route } = validateRoute({ available_sources, constraints, route_proposal, map_digest });
     const repeated = feedback !== undefined && canonical(route_proposal) === canonical(feedback.proposal);
     if (knowledge_route.validation.valid || retry === RETRIES || repeated) return { knowledge_route };
     feedback = {

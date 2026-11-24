@@ -10,7 +10,7 @@ methods:
     inputs:
       objective:
         type: string
-        description: Capability to design or place in the current catalog.
+        description: Capability to design or place in the registry.
       package_name:
         type: string
         description: The name a new package takes, its SKILL.md name.

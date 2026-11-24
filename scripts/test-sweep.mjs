@@ -214,7 +214,7 @@ async function runSelfTests() {
   assertFailures(
     sweepFailures({ ...defaults, failed: [], expectedSkillCount: 3 }),
     ["expected 3 runx-maintained skills, discovered 2"],
-    "--expected-count must catch catalog drift",
+    "--expected-count must catch skill drift",
   );
   // POSIX process groups are owned directly by this sweep. On Windows, the
   // spawned runx binary owns the kernel Job Object and its focused Rust tests
@@ -554,7 +554,7 @@ function resolveRunxBinary(options) {
 
 // The named skills and every core skill whose methods or context name one of
 // them, by package path or registry ref: a change to a skill is proven by its
-// own tests and its core dependants', not the whole catalog.
+// own tests and its core dependants', not every skill.
 function selectSkills(skills, names) {
   if (!names) return skills;
   const selected = new Set(names);

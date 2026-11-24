@@ -1,5 +1,5 @@
 export default function validateWorkPlan(inputs) {
-  const catalogNames = new Set(records(inputs.catalog_skills).map((entry) => normalizedSkillName(entry.name)).filter(Boolean));
+  const skillNames = new Set(records(inputs.catalog_skills).map((entry) => normalizedSkillName(entry.name)).filter(Boolean));
   const findings = [];
   const draft = record(inputs.work_plan_draft);
   const sourceChangeSet = sourceChangeSetFromInputs(inputs);
@@ -12,7 +12,7 @@ export default function validateWorkPlan(inputs) {
   let normalized = emptyPlan();
 
   try {
-    normalized = validateDraft(draft, { inputs, findings, catalogNames,
+    normalized = validateDraft(draft, { inputs, findings, skillNames,
       sourceChangeSet, sourceChangeSetPreserved, sourceThreadLocatorPreserved });
   } catch (error) {
     findings.push({
@@ -58,7 +58,7 @@ export default function validateWorkPlan(inputs) {
 }
 
 function validateDraft(value, state) {
-  const { inputs, findings, catalogNames,
+  const { inputs, findings, skillNames,
     sourceChangeSet, sourceChangeSetPreserved, sourceThreadLocatorPreserved } = state;
   const objective = requiredString(inputs.objective, "objective");
   const decision = enumValue(value.decision, ["ready", "blocked"], "decision");
@@ -87,13 +87,13 @@ function validateDraft(value, state) {
     sourceChangeSet,
     projectContext: optionalString(inputs.project_context),
   });
-  const requiredSkills = validateRequiredSkills(value.required_skills, catalogNames, findings);
-  const steps = validateOrchestration(value.orchestration_steps, requiredSkills, catalogNames, findings);
+  const requiredSkills = validateRequiredSkills(value.required_skills, skillNames, findings);
+  const steps = validateOrchestration(value.orchestration_steps, requiredSkills, skillNames, findings);
   const routedSkills = new Set(steps.map((step) => normalizedSkillName(step.skill)));
   for (const required of requiredSkills) {
     if (required.name !== "approval" && !routedSkills.has(required.name)) {
       findings.push({
-        code: "catalog.required_skill_unrouted",
+        code: "skills.required_skill_unrouted",
         path: "required_skills",
         message: `Required skill '${required.name}' is declared but no orchestration step routes to it.`,
       });
@@ -207,17 +207,17 @@ function validateWorkspacePlan(value, changeSet, objectiveSummary, findings, con
   };
 }
 
-function validateRequiredSkills(value, catalogNames, findings) {
+function validateRequiredSkills(value, skillNames, findings) {
   return records(value, "required_skills").map((entry, index) => {
     const name = normalizedSkillName(requiredString(entry.name, `required_skills[${index}].name`));
     const exists = requiredBoolean(entry.exists, `required_skills[${index}].exists`);
-    const actual = catalogNames.has(name);
-    if (exists !== actual) findings.push({ code: "catalog.existence_mismatch", path: `required_skills[${index}].exists`, message: "The declared skill existence does not match the local catalog." });
+    const actual = skillNames.has(name);
+    if (exists !== actual) findings.push({ code: "skills.existence_mismatch", path: `required_skills[${index}].exists`, message: "The declared skill existence does not match the local skills." });
     return { name, exists };
   });
 }
 
-function validateOrchestration(value, requiredSkills, catalogNames, findings) {
+function validateOrchestration(value, requiredSkills, skillNames, findings) {
   const requiredNames = new Set(requiredSkills.map((entry) => entry.name));
   const seen = new Set();
   return records(value, "orchestration_steps").map((step, index) => {
@@ -226,8 +226,8 @@ function validateOrchestration(value, requiredSkills, catalogNames, findings) {
     if (seen.has(id)) findings.push({ code: "step.duplicate_id", path: `${stepPath}.id`, message: "Orchestration step ids must be unique." });
     const skill = requiredString(step.skill, `${stepPath}.skill`);
     const skillName = normalizedSkillName(skill);
-    if (skillName !== "approval" && !catalogNames.has(skillName)) findings.push({ code: "catalog.unknown_skill", path: `${stepPath}.skill`, message: "The referenced skill is absent from the local catalog." });
-    if (skillName !== "approval" && !requiredNames.has(skillName)) findings.push({ code: "catalog.undeclared_skill", path: `${stepPath}.skill`, message: "Every referenced skill must appear in required_skills." });
+    if (skillName !== "approval" && !skillNames.has(skillName)) findings.push({ code: "skills.unknown_skill", path: `${stepPath}.skill`, message: "The referenced skill is absent from the local skills." });
+    if (skillName !== "approval" && !requiredNames.has(skillName)) findings.push({ code: "skills.undeclared_skill", path: `${stepPath}.skill`, message: "Every referenced skill must appear in required_skills." });
     const scopes = strings(step.scopes, `${stepPath}.scopes`);
     const mutating = requiredBoolean(step.mutating, `${stepPath}.mutating`);
     if (mutating && scopes.length === 0) findings.push({ code: "step.mutation_scope_missing", path: `${stepPath}.scopes`, message: "A future mutating step must declare its required scopes." });

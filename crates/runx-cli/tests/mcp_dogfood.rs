@@ -193,7 +193,7 @@ fn runx_turn_serves_a_runs_open_turns_and_completes_one() -> Result<(), Box<dyn 
         "{opened}"
     );
     // What the turn allows it shows only by the names a call takes: never
-    // the catalog's `data.digest` beside them.
+    // the native `data.digest` beside them.
     assert_eq!(
         opened["result"]["structuredContent"]["invocation"].get("allowance"),
         None,

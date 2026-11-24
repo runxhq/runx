@@ -31,7 +31,7 @@ operations:
           - http_method: GET
             url: {"$concat": ["https://api.weather.gov/points/", {"$argument": "/lat"}, ",", {"$argument": "/lon"}]}
             headers:
-              user-agent: "runx-weather-catalog/0.1 (https://github.com/runxhq/runx)"
+              user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
               accept: "application/geo+json, application/json"
   forecast.read:
     description: Read the forecast for one NWS office gridpoint.
@@ -56,5 +56,5 @@ operations:
           - http_method: GET
             url: {"$concat": ["https://api.weather.gov/gridpoints/", {"$argument": "/office"}, "/", {"$argument": "/grid_x"}, ",", {"$argument": "/grid_y"}, "/forecast"]}
             headers:
-              user-agent: "runx-weather-catalog/0.1 (https://github.com/runxhq/runx)"
+              user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
               accept: "application/geo+json, application/json"

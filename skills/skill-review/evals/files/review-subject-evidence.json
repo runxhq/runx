@@ -1,5 +1,5 @@
 {
-  "about": "The native evidence the catalog review already collected for one subject package: its inspection and its test.",
+  "about": "The native evidence the skill review already collected for one subject package: its inspection and its test.",
   "skill": "review-subject",
   "objective": "Decide whether the subject has bounded evidence and stop behavior",
   "test_constraints": "Run only local read-only tests.",

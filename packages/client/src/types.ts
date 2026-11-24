@@ -289,7 +289,7 @@ export interface RunxClient {
     /**
      * `runx registry install --records -`: installs signed skill version
      * records a host already holds, such as an operation's closure, each
-     * verified against the keys trusted for `registry` (the runx catalog by
+     * verified against the keys trusted for `registry` (runx's registry by
      * default) into the project. The records travel on stdin as one JSON
      * array, never in a file. It accepts `signal` as every operation does.
      */

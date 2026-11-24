@@ -153,7 +153,7 @@ pub struct RegistrySkillVersion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maturity: Option<Maturity>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub catalog_visibility: Option<String>,
+    pub visibility: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_metadata: Option<RegistrySourceMetadata>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

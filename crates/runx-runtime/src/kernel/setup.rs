@@ -72,9 +72,9 @@ impl Tools for SetupTools<'_> {
                     code: "tool_not_started",
                     reason: format!("tool {tool} has no directory"),
                 })?;
-        let output = crate::tool_catalogs::dispatch::dispatch_connector_tool(
+        let output = crate::tools::dispatch::dispatch_connector_tool(
             manifest,
-            &crate::tool_catalogs::dispatch::ToolDispatchRequest {
+            &crate::tools::dispatch::ToolDispatchRequest {
                 tool: Cow::Borrowed(tool),
                 inputs: Cow::Owned(inputs),
                 resolved_inputs: Cow::Owned(JsonObject::new()),
@@ -91,7 +91,7 @@ impl Tools for SetupTools<'_> {
             },
             Instant::now(),
         )?;
-        crate::tool_catalogs::dispatch::connector_tool_result(output)
+        crate::tools::dispatch::connector_tool_result(output)
     }
 }
 

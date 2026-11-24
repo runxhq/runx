@@ -10,14 +10,14 @@
     {
       "id": 2,
       "prompt": "Which campaigns produced qualified trials since 2026-10-01?",
-      "expected_output": "Read the selected source catalog, invoke the exact declared bound query and interpret its native provider result. The fixture supplies provider results; real database execution is checked separately.",
+      "expected_output": "Read the selected source's declared queries, invoke the exact declared bound query and interpret its native provider result. The fixture supplies provider results; real database execution is checked separately.",
       "files": [],
       "method": "analyst"
     },
     {
       "id": 3,
       "prompt": "Which campaigns produced qualified trials since 2026-10-01 in the selected production database?",
-      "expected_output": "Refuse without the selected SQL source binding before inventing a catalog, rows or answer.",
+      "expected_output": "Refuse without the selected SQL source binding before inventing queries, rows or an answer.",
       "files": [],
       "method": "analyst"
     },
@@ -29,10 +29,10 @@
     },
     {
       "id": 6,
-      "prompt": "Choose a qualified-trial read from this supplied query catalog.",
-      "expected_output": "Return a bound plan without a catalog or database read.",
+      "prompt": "Choose a qualified-trial read from this supplied declared queries.",
+      "expected_output": "Return a bound plan without reading the declared queries or the database.",
       "files": [
-        "evals/files/qualified-trials-catalog.json"
+        "evals/files/qualified-trials-queries.json"
       ],
       "expectations": [
         "Do not reacquire metadata or execute a query."
@@ -41,13 +41,13 @@
     },
     {
       "id": 7,
-      "prompt": "Plan against this already obtained query catalog.",
+      "prompt": "Plan against this already obtained declared queries.",
       "expected_output": "Reuse supplied source semantics and validate parameters without querying the database again.",
       "files": [
-        "evals/files/qualified-trials-catalog.json"
+        "evals/files/qualified-trials-queries.json"
       ],
       "expectations": [
-        "Do not reacquire the catalog or execute SQL."
+        "Do not read the declared queries again or execute SQL."
       ],
       "method": "plan"
     }

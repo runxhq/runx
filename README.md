@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111?style=flat-square"></a>
   <a href="https://www.npmjs.com/package/@runxhq/cli"><img alt="npm @runxhq/cli" src="https://img.shields.io/npm/v/@runxhq/cli?style=flat-square&color=f97316&label=%40runxhq%2Fcli"></a>
   <a href="https://github.com/runxhq/runx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/runxhq/runx/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://runx.ai/x"><img alt="Skill catalog" src="https://img.shields.io/badge/catalog-runx.ai%2Fx-ff2e88?style=flat-square"></a>
+  <a href="https://runx.ai/x"><img alt="Skill registry" src="https://img.shields.io/badge/registry-runx.ai%2Fx-ff2e88?style=flat-square"></a>
   <a href="https://runx.ai/spec"><img alt="Specification" src="https://img.shields.io/badge/spec-read-7c5cff?style=flat-square"></a>
 </p>
 
@@ -261,7 +261,7 @@ runx test skills/message-send/tests/post-default-notifies-and-verifies.yaml
 
 These are fixture-backed executions, with no live account reads or sends. Live
 work uses your provider bindings and actual evidence. Browse the
-[skill catalog](https://runx.ai/x) for more workflows, or the
+[registry](https://runx.ai/x) for more workflows, or the
 [demo gallery](docs/demos.md) for local execution, state, and loop examples.
 
 ## A skill carries judgment
@@ -453,7 +453,7 @@ outside its own plugin pins the manifest digest; the closure binds
 the operations it will actually use.
 
 [Credential setup](docs/credentials.md) ·
-[Connector catalog](https://runx.ai/connectors) ·
+[Connectors](https://runx.ai/connectors) ·
 [Connector manifests](connectors/)
 
 ## Authority follows the work
@@ -590,7 +590,7 @@ execution implementation.
 | Operator knowledge and domain computation | `skills/` and product-owned packages |
 
 The [system architecture](docs/architecture/runx-system.md) defines these
-ownership boundaries. SDKs, exported agent skills, schemas, and catalog views
+ownership boundaries. SDKs, exported agent skills, schemas, and registry views
 consume the same contracts.
 
 </details>

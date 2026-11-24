@@ -29,7 +29,7 @@ test("replay cannot silently relabel rows with an unapplied time window", () => 
         limit: 1000,
         period: "7d",
         runs: [],
-        catalog_items: [],
+        skills: [],
       }),
     /already-windowed/,
   );
@@ -40,7 +40,7 @@ test("scope filtering precedes the replay bound and coverage remains explicit", 
     scope: "target",
     limit: 1,
     runs: [],
-    catalog_items: [],
+    skills: [],
   }).history_context;
   const r = finalizeHistory({
     history_context: context,
@@ -48,7 +48,7 @@ test("scope filtering precedes the replay bound and coverage remains explicit", 
       { skill: "other", state: "sealed", outcome: "failed" },
       { skill: "target", state: "sealed", outcome: "completed" },
     ],
-    catalog_items: [],
+    skills: [],
   }).history_report;
   assert.equal(r.runs.terminal_count, 1);
   assert.deepEqual(r.runs.outcomes, { completed: 1 });

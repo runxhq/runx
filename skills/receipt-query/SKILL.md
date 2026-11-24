@@ -55,7 +55,7 @@ a live proof path.
 It retrieves evidence across many runs; `receipt-audit` assesses governance
 against an exact receipt and its authority baseline. Its nearest neighbor is
 `run-history`, which also reads the ledger but returns deterministic platform
-outcome and catalog-coverage metrics and routes them to governance
+outcome and test-coverage metrics and routes them to governance
 lanes. `receipt-query` answers one precise audit question with the receipt ids that
 match and a verified chain walk, not an aggregate health report.
 

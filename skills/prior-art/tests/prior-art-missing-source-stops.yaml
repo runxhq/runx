@@ -15,7 +15,7 @@ host:
             source: docs/does-not-exist.md
             relevance: It would constrain the design if it existed.
             confidence: verified
-        catalog_fit:
+        skill_fit:
           decision: new_work
           adjacent_skills: []
           rationale: No reusable package was identified.

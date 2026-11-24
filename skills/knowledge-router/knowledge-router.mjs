@@ -1,26 +1,26 @@
-// The catalog collection each selection limit names entries of.
+// The map's collection each selection limit names entries of.
 const LIMITS = {allowed_sources: "sources", excluded_sources: "sources",
   allowed_owners: "owners", allowed_skills: "skills"};
 
 export default function validateRoute(inputs) {
-  const catalog = indexes(inputs.available_sources);
-  return refusedLimits(catalog, inputs) ?? checkedRoute(catalog, inputs);
+  const known = indexes(inputs.available_sources);
+  return refusedLimits(known, inputs) ?? checkedRoute(known, inputs);
 }
 
-// The refusal that selection limits naming an entry outside the catalog earn,
+// The refusal that selection limits naming an entry outside the map earn,
 // or null. Such limits are the caller's, so no proposal can satisfy them.
 export function limitsRefusal(inputs) {
   return refusedLimits(indexes(inputs.available_sources), inputs);
 }
 
-function refusedLimits(catalog, inputs) {
+function refusedLimits(known, inputs) {
   const constraints = inputs.constraints ?? {};
   for (const [field, kind] of Object.entries(LIMITS)) {
     if (!Object.hasOwn(constraints, field)) continue;
-    const outside = constraints[field].find(id => !catalog[kind].has(id));
+    const outside = constraints[field].find(id => !known[kind].has(id));
     if (outside !== undefined) {
-      return rejected("selection limits must reference entries in the supplied catalog: " + field + " names " +
-        outside + ", which the catalog doesn't supply", [], inputs.constraints);
+      return rejected("selection limits must reference entries in the supplied map: " + field + " names " +
+        outside + ", which the map doesn't supply", [], inputs.constraints);
     }
   }
   return null;
@@ -48,7 +48,7 @@ function checkedRoute({sources, owners, skills}, inputs) {
     }
   }
   if (unknownEntries.length) {
-    return rejected("route contains references outside the supplied catalog, in " + listed(unknownIn),
+    return rejected("route contains references outside the supplied map, in " + listed(unknownIn),
       unknownEntries, inputs.constraints);
   }
   if (proposal.verdict === "routed" && sourceIds.length === 0) {
@@ -100,7 +100,7 @@ function checkedRoute({sources, owners, skills}, inputs) {
   return {knowledge_route: {
     schema: "runx/knowledge-router.route.v1",
     ...proposal,
-    validation: {valid: true, catalog_digest: inputs.catalog_digest,
+    validation: {valid: true, map_digest: inputs.map_digest,
       unknown_entries: [], constraints_applied: inputs.constraints ?? null},
   }};
 }
@@ -110,9 +110,9 @@ function listed(fields) {
   return fields.length < 2 ? fields.join("") : fields.slice(0, -1).join(", ") + " and " + fields.at(-1);
 }
 
-function indexes(catalog) {
-  return {sources: indexed(catalog.sources, "source"), owners: indexed(catalog.owners, "owner"),
-    skills: indexed(catalog.skills, "skill")};
+function indexes(known) {
+  return {sources: indexed(known.sources, "source"), owners: indexed(known.owners, "owner"),
+    skills: indexed(known.skills, "skill")};
 }
 
 function indexed(entries, label) {
@@ -130,7 +130,7 @@ function rejected(reason, findings, constraints) {
     verdict: "refused",
     route: {domain: null, rationale: reason, source_ids: []},
     source_matches: [], owner_recommendation: null, next_skill: null,
-    validation: {valid: false, catalog_digest: null, unknown_entries: findings,
+    validation: {valid: false, map_digest: null, unknown_entries: findings,
       constraints_applied: constraints ?? null},
   }};
 }

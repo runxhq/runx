@@ -116,7 +116,7 @@ call, or null when unavailable. Use the provider packet artifact in the call
 result, not a new descriptor, model-authored counts, a result digest or a receipt
 id. Preserve actual read failures and ambiguity in notes. Respect explicit ids;
 otherwise use saved-insight metadata search/paging to select a relevant funnel
-or retention query. Do not continue an unbounded catalog scan. Stop and ask for
+or retention query. Do not continue an unbounded scan of the dimensions and metrics. Stop and ask for
 a more precise chart when context or the admitted turn budget is insufficient.
 Do not read a supplied aggregate again or silently refresh a cached result. A
 failed optional baseline must not discard an acquired current source.

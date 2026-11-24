@@ -11,7 +11,7 @@ shared_inputs:
     minLength: 1
   available_sources:
     type: object
-    description: The maintained bounded index selected by this host. Exact source, owner/domain and follow-up skill records; selected source locators are resolved against this same catalog.
+    description: The maintained bounded index selected by this host. Exact source, owner/domain and follow-up skill records; selected source locators are resolved against this same known.
     additionalProperties: false
     required:
       - sources
@@ -128,7 +128,7 @@ shared_inputs:
     optional: true
 methods:
   route:
-    description: Route one question or source event through the supplied catalog to validated source, owner, escalation and follow-up skill references. A proposal the validator refuses goes back to propose with the validator's findings, at most twice, and the last refusal is the result.
+    description: Route one question or source event through the supplied map to validated source, owner, escalation and follow-up skill references. A proposal the validator refuses goes back to propose with the validator's findings, at most twice, and the last refusal is the result.
     inputs:
       question: {}
       available_sources: {}
@@ -146,7 +146,7 @@ methods:
           question: $input.question
           available_sources: $input.available_sources
           constraints: $input.constraints
-          catalog_digest: $steps.digest.digest_result.digest
+          map_digest: $steps.digest.digest_result.digest
         calls:
           skills: [.#propose]
         max_calls: 6
@@ -176,7 +176,7 @@ methods:
             - id: research
               purpose: Resolve a bounded source-backed question.
   propose:
-    description: Propose one route through the supplied catalog, unvalidated, revising the refused proposal its feedback names. route validates what it proposes; call route for a validated route.
+    description: Propose one route through the supplied map, unvalidated, revising the refused proposal its feedback names. route validates what it proposes; call route for a validated route.
     inputs:
       question: {}
       available_sources: {}
@@ -196,7 +196,7 @@ methods:
             description: The validator's reason for refusing it.
           unknown_entries:
             type: array
-            description: The references it named outside the catalog, each with its kind and id.
+            description: The references it named outside the map, each with its kind and id.
             items:
               type: object
               additionalProperties: false

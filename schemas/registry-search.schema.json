@@ -6,7 +6,7 @@
   "properties": {
     "hits": {
       "items": {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogHit"
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHit"
       },
       "type": "array"
     },

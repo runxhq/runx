@@ -59,7 +59,7 @@ fn a_text_that_is_not_its_type_or_not_declared_is_refused() {
 }
 
 /// A run starts a worker exactly when its own method can run JavaScript: a
-/// run of a catalog tool starts none and records none, and a run of a worker
+/// run of a named tool starts none and records none, and a run of a worker
 /// tool starts one, which also runs the tool, and records its digest.
 #[test]
 fn a_run_starts_a_worker_only_when_its_method_can_run_javascript() {

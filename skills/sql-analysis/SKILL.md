@@ -1,6 +1,6 @@
 ---
 name: sql-analysis
-description: Answer a data question by selecting and executing a declared parameterized SQL read, then interpret the actual rows with source identity and measurement limits intact. Plan against a supplied query catalog when execution is not wanted.
+description: Answer a data question by selecting and executing a declared parameterized SQL read, then interpret the actual rows with source identity and measurement limits intact. Plan against declared queries you supply when execution is not wanted.
 ---
 
 # SQL Analysis
@@ -31,7 +31,7 @@ database session for exploratory SQL, writes or schema changes.
 The default `analyst` method takes `question`, the exact logical `source`,
 and an optional `max_rows` ceiling, then:
 
-1. Reads the selected source's query catalog without opening a database.
+1. Reads the selected source's declared queries without opening a database.
 2. Chooses the smallest relevant query and supplies values from the question or
    caller context. Missing dates, definitions or filters are reasons to stop.
 3. Checks the complete parameter contract using native `data.validate`.
@@ -47,11 +47,11 @@ that read and rank its actual result. It must preserve that a missing campaign
 is unattributed and that association does not establish causal credit.
 “Why did revenue fall?” cannot be answered from this trial-count read alone.
 
-The explicit `plan` method accepts an already supplied `catalog` and performs
+The explicit `plan` method takes the source's declared queries, already read, as `declared`, and performs
 steps two and three only. It returns `runx/sql-analysis.plan.v1` with
 `executed: false`: a ready plan validates a declared query and its values, not
 execution or an answer. It does not contact the database or reacquire supplied
-evidence. Supplied catalog metadata is caller context, not independently
+evidence. Supplied query metadata is caller context, not independently
 verified provider access.
 
 ## Evidence, authority and limits
@@ -91,7 +91,7 @@ to obtain another narrative.
 
 ## Stops and recovery
 
-`no_suitable_query` means the catalog or supplied context cannot support the
+`no_suitable_query` means the declared queries or supplied context cannot support the
 question. `invalid_parameters` means the values fail the source contract. Both
 retain the proposed plan and report `executed: false`.
 

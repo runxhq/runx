@@ -299,7 +299,7 @@ pub struct SkillValidation {
 }
 
 /// What `runx.skill.inspect` returns: the workspace a skill change is
-/// authored in, its target package as it stands, and the catalog it can
+/// authored in, its target package as it stands, and the skills and tools it can
 /// reuse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
@@ -317,10 +317,10 @@ pub struct SkillAuthoringContext {
     /// The existing target's inspection, or why it would not inspect; null
     /// when the target does not exist.
     pub target_inspection: Option<JsonObject>,
-    /// Where catalog skills live, from the workspace root.
+    /// Where the workspace's skills live, from its root.
     pub catalog_root: NonEmptyString,
-    pub catalog_skills: Vec<SkillCatalogEntry>,
-    pub core_tools: Vec<SkillCatalogEntry>,
+    pub catalog_skills: Vec<ReusableEntry>,
+    pub core_tools: Vec<ReusableEntry>,
 }
 
 /// What a skill's author is given of the workspace (rule 1): the target's
@@ -344,10 +344,10 @@ pub struct SkillAuthoringBrief {
     /// inspect; absent when the target does not exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<SkillTargetBrief>,
-    /// Where catalog skills live.
+    /// Where the workspace's skills live.
     pub catalog_root: NonEmptyString,
-    pub catalog_skills: Vec<SkillCatalogEntry>,
-    pub core_tools: Vec<SkillCatalogEntry>,
+    pub catalog_skills: Vec<ReusableEntry>,
+    pub core_tools: Vec<ReusableEntry>,
 }
 
 /// The existing target as its author reads it.
@@ -467,7 +467,7 @@ pub struct SkillPackageFile {
 /// One skill or tool an authored skill can reuse.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SkillCatalogEntry {
+pub struct ReusableEntry {
     pub name: NonEmptyString,
     pub kind: RunxListItemKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

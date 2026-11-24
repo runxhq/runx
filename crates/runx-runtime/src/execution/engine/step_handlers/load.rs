@@ -1,5 +1,5 @@
 //! A turn's load (agent-sessions §4.1). The package a call names resolves as
-//! `runx skill` and `runx connector` resolve it; the turn's catalog rules
+//! `runx skill` and `runx connector` resolve it; the turn's load rules
 //! admit it by who it is, as binding sets it (D30), and its tier; and what it
 //! binds must agree with the connectors the turn already reaches. A load adds
 //! no capability by where a file sits (D12): the project's own is admitted
@@ -44,7 +44,7 @@ use crate::registry::resolve::{
 enum Ruling {
     Admitted,
     /// The person trusts it, or the load is refused: it is below every
-    /// catalog rule's tier, or it is the project's own and reaches what the
+    /// load rule's tier, or it is the project's own and reaches what the
     /// turn does not. `reason` is what the person is asked.
     AsksTrust {
         reason: String,
@@ -605,7 +605,7 @@ fn ruling(
     let project = identity.is_project();
     match tier.filter(|_| !project) {
         None if !rules.iter().any(|rule| rule.project) => Ruling::Refused(format!(
-            "{what} is the project's own, and the turn's rules admit only the catalog"
+            "{what} is the project's own, and the turn's rules admit only the registry's packages"
         )),
         // Where a file sits adds no capability (D12): the project's own that
         // reaches only what the turn already reaches adds none.
@@ -895,7 +895,7 @@ mod tests {
 
     use super::*;
 
-    fn catalog(trust: TrustTier) -> CatalogRule {
+    fn registry(trust: TrustTier) -> CatalogRule {
         CatalogRule {
             catalog: Some(CatalogTrust { trust }),
             project: false,
@@ -961,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_rule_admits_by_identity_and_tier() {
-        let rules = [catalog(TrustTier::Verified), PROJECT];
+        let rules = [registry(TrustTier::Verified), PROJECT];
         assert_eq!(
             ruling(&project(), None, &[], &rules, "it"),
             Ruling::Admitted
@@ -1013,7 +1013,7 @@ mod tests {
                 &signed(),
                 Some(TrustTier::Verified),
                 &reached,
-                &[catalog(TrustTier::Verified)],
+                &[registry(TrustTier::Verified)],
                 "skill x"
             ),
             Ruling::Admitted
@@ -1108,7 +1108,7 @@ mod tests {
                 &identity,
                 tier,
                 &[],
-                &[catalog(TrustTier::Verified)],
+                &[registry(TrustTier::Verified)],
                 &format!("connector {name}"),
             ))
         };
@@ -1154,8 +1154,11 @@ mod tests {
                 Ruling::Refused(reason) => reason,
                 other => format!("not refused: {other:?}"),
             };
-        let reason = refused(&project(), None, catalog(TrustTier::Community));
-        assert!(reason.contains("admit only the catalog"), "{reason}");
+        let reason = refused(&project(), None, registry(TrustTier::Community));
+        assert!(
+            reason.contains("admit only the registry's packages"),
+            "{reason}"
+        );
         let reason = refused(&signed(), Some(TrustTier::FirstParty), PROJECT);
         assert!(reason.contains("admit only the project's own"), "{reason}");
     }

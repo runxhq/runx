@@ -1,5 +1,5 @@
-//! Contract types for tool manifests and tool catalog JSON surfaces.
-// Module rationale: tool catalog contracts keep their serde shapes together.
+//! Contract types for tool manifests and the tools' JSON surfaces.
+// Module rationale: the tools' contracts keep their serde shapes together.
 
 use std::collections::BTreeMap;
 
@@ -37,7 +37,7 @@ pub enum ToolInspectOrigin {
 #[runx_schema(id = "runx.tool.manifest.v1")]
 pub struct ToolManifest {
     pub schema: ToolManifestSchema,
-    /// The catalog name a step's `tool:` uses.
+    /// The name a step's `tool:` uses.
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -92,7 +92,7 @@ pub struct RuntimeCommand {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolCatalogSearchResult {
+pub struct ToolSearchResult {
     pub tool_id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,15 +102,15 @@ pub struct ToolCatalogSearchResult {
     pub namespace: String,
     pub external_name: String,
     pub tags: Vec<String>,
-    pub catalog_id: String,
+    pub qualified_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolCatalogSearchReport {
+pub struct ToolSearchReport {
     pub query: String,
     pub source: String,
-    pub results: Vec<ToolCatalogSearchResult>,
+    pub results: Vec<ToolSearchResult>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,7 +148,7 @@ pub struct ToolInspectProvenance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub catalog_id: Option<String>,
+    pub qualified_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,8 +158,8 @@ pub struct ToolInspectProvenance {
 #[cfg(test)]
 mod tests {
     use super::{
-        ToolCatalogSearchResult, ToolCommandInputMode, ToolInspectOrigin, ToolInspectProvenance,
-        ToolInspectResult, ToolManifest, ToolManifestSchema, ToolProcess,
+        ToolCommandInputMode, ToolInspectOrigin, ToolInspectProvenance, ToolInspectResult,
+        ToolManifest, ToolManifestSchema, ToolProcess, ToolSearchResult,
     };
     use std::collections::BTreeMap;
 
@@ -254,8 +254,8 @@ mod tests {
     }
 
     #[test]
-    fn tool_catalog_search_result_uses_executor_json_shape() -> Result<(), serde_json::Error> {
-        let result: ToolCatalogSearchResult = serde_json::from_str(
+    fn tool_search_result_uses_executor_json_shape() -> Result<(), serde_json::Error> {
+        let result: ToolSearchResult = serde_json::from_str(
             r#"{
               "tool_id": "runx-runtime/filesystem/fs.read",
               "name": "fs.read",
@@ -265,11 +265,11 @@ mod tests {
               "namespace": "fs",
               "external_name": "read",
               "tags": ["native"],
-              "catalog_id": "runx-runtime/filesystem:fs.read"
+              "qualified_id": "runx-runtime/filesystem:fs.read"
             }"#,
         )?;
 
-        assert_eq!(result.catalog_id, "runx-runtime/filesystem:fs.read");
+        assert_eq!(result.qualified_id, "runx-runtime/filesystem:fs.read");
         Ok(())
     }
 
@@ -286,7 +286,7 @@ mod tests {
                 "origin": "native",
                 "source": "runx-runtime/filesystem",
                 "source_label": "runx-runtime/filesystem",
-                "catalog_id": "runx-runtime/filesystem:fs.read"
+                "qualified_id": "runx-runtime/filesystem:fs.read"
               }
             }"#,
         )?;
@@ -300,7 +300,7 @@ mod tests {
                 source_label: Some("runx-runtime/filesystem".to_owned()),
                 namespace: None,
                 external_name: None,
-                catalog_id: Some("runx-runtime/filesystem:fs.read".to_owned()),
+                qualified_id: Some("runx-runtime/filesystem:fs.read".to_owned()),
                 tool_id: None,
                 tags: None,
             }

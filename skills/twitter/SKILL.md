@@ -12,7 +12,7 @@ description: >-
 One account, three lanes: read evidence, plan typed acts, execute an approved
 plan.
 
-This is the public branded X (Twitter) catalog skill for the `message-send` action
+This is the public branded X (Twitter) skill for the `message-send` action
 family. Its core invariant: the agent may read, audit, draft, and plan freely,
 but every act that publishes to a public timeline or mutates the account stops
 at a human approval gate, and the sealed receipt proves which acts ran, against

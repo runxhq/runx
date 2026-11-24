@@ -1,23 +1,19 @@
 #![cfg(feature = "mcp")]
 
 #[cfg(feature = "mcp")]
-use std::fs;
 use std::io::Cursor;
 #[cfg(feature = "mcp")]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use runx_contracts::{JsonObject, JsonValue};
 #[cfg(feature = "mcp")]
-use runx_contracts::{ReceiptSchema, RunOutcome};
+use runx_contracts::RunOutcome;
+use runx_contracts::{JsonObject, JsonValue};
 use runx_runtime::adapters::mcp::{
     McpContent, McpServerOptions, McpServerTool, McpServerToolBehavior, McpToolResult,
     mcp_tool_result_from_run_result, serve_mcp_json_rpc,
 };
-#[cfg(feature = "mcp")]
-use runx_runtime::receipts::store::LocalReceiptStore;
 
-const FIXTURE_CREATED_AT: &str = "2026-05-18T00:00:00Z";
 #[test]
 #[cfg(feature = "mcp")]
 fn mcp_server_initializes_lists_and_calls_tools() -> Result<(), Box<dyn std::error::Error>> {
@@ -373,7 +369,7 @@ fn run_server(requests: Vec<JsonValue>) -> Result<Vec<JsonValue>, Box<dyn std::e
 
 fn run_server_with_options(
     requests: Vec<JsonValue>,
-    mut options: McpServerOptions,
+    options: McpServerOptions,
 ) -> Result<Vec<JsonValue>, Box<dyn std::error::Error>> {
     let prepend_handshake = !matches!(request_method(requests.first()), Some("initialize"));
     let mut framed_requests = Vec::new();
@@ -658,69 +654,12 @@ fn assert_no_json_rpc_error(message: &JsonValue) {
     );
 }
 
-#[cfg(feature = "mcp")]
-fn assert_result_not_error(message: &JsonValue) {
-    assert!(
-        matches!(
-            path(message, &["result", "isError"]),
-            None | Some(JsonValue::Bool(false))
-        ),
-        "unexpected MCP tool error result: {message:?}"
-    );
-}
-
 fn runx_status(status: &str) -> JsonObject {
     [("status".to_owned(), JsonValue::String(status.to_owned()))].into()
 }
 
 fn runx_content(status: &str) -> JsonObject {
     [("runx".to_owned(), JsonValue::Object(runx_status(status)))].into()
-}
-
-/// The server's output, which opens `gate` once it holds the answer to request
-/// `id`. Both ends of the gate are opened without waiting and held while the
-/// output lives, so the script reading it gets its line whenever it gets
-/// there.
-#[cfg(unix)]
-struct OpenGateOnAnswer {
-    bytes: Arc<Mutex<Vec<u8>>>,
-    gate: PathBuf,
-    id: i64,
-    opened: Option<(fs::File, fs::File)>,
-}
-
-#[cfg(unix)]
-impl std::io::Write for OpenGateOnAnswer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut bytes = self
-            .bytes
-            .lock()
-            .map_err(|_| std::io::Error::other("MCP test output lock failed"))?;
-        bytes.extend_from_slice(buf);
-        let answered = bytes
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice::<JsonValue>(line).ok())
-            .any(|message| response_id(&message) == Some(self.id));
-        if answered && self.opened.is_none() {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let nonblocking = rustix::fs::OFlags::NONBLOCK.bits() as i32;
-            let reader = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(nonblocking)
-                .open(&self.gate)?;
-            let mut writer = fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(nonblocking)
-                .open(&self.gate)?;
-            writer.write_all(b"go\n")?;
-            self.opened = Some((reader, writer));
-        }
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Clone)]

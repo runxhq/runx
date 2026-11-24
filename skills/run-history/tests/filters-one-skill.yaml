@@ -11,7 +11,7 @@ inputs:
       skill: research
       state: sealed
       outcome: failed
-  catalog_items: []
+  skills: []
 expect:
   status: sealed
   receipt:

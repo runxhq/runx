@@ -400,7 +400,7 @@ fn registry_target_error_diagnostic(message: &str) -> DoctorDiagnostic {
         repairs: vec![manual_env_repair(
             "runx.registry.target.configure_env",
             &["RUNX_REGISTRY_URL"],
-            "Set RUNX_REGISTRY_URL to a hosted registry's http(s) URL, or unset it for the runx catalog.",
+            "Set RUNX_REGISTRY_URL to a hosted registry's http(s) URL, or unset it for runx's registry.",
             DoctorRepairRisk::Low,
         )],
     }

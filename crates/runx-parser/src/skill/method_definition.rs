@@ -403,7 +403,7 @@ fn parse_method_examples(
 
 /// Validate already-parsed, copy-valid examples against the canonical input
 /// contract. Runtime packet hydration calls this same function after replacing
-/// packet references with their catalog-owned schemas.
+/// packet references with the schemas their packets own.
 pub fn validate_input_examples(
     field: &str,
     examples: &[JsonObject],

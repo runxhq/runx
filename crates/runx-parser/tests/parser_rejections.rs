@@ -382,7 +382,7 @@ fn strict_skill_validation_rejects_runx_frontmatter() -> Result<(), String> {
     let raw = parse_skill_markdown(
         r#"---
 name: bad-runx
-description: Catalog metadata belongs in run.yaml.
+description: Visibility and category belong in run.yaml.
 runx: invalid
 ---
 Body

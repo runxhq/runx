@@ -87,7 +87,7 @@ fn validate_input_schema(input: &SkillInput, field: &str) -> Result<(), Validati
         }
         if input.schema.is_some() {
             return Err(FIELDS.validation_error(format!(
-                "{field}.packet and {field}.schema are mutually exclusive; the packet catalog owns the schema"
+                "{field}.packet and {field}.schema are mutually exclusive; a packet's schema is the packet's own"
             )));
         }
         if input.default.is_some() {

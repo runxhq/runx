@@ -184,7 +184,7 @@ fn validation_checks(test_status: &str) -> Vec<SkillValidationCheck> {
         ),
         passed_check(
             "authored_package",
-            "the package states its catalog and keeps the name its mode keeps",
+            "the package states its visibility and keeps the name its mode keeps",
         ),
     ]
 }

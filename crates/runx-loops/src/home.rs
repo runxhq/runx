@@ -471,7 +471,7 @@ fn registry(home: &dyn Home, query: &BTreeMap<String, String>) -> Result<Registr
         None => REGISTRY_PAGE,
     };
     let q = query.get("q").cloned().unwrap_or_default();
-    let (mut skills, next) = runx_runtime::registry::resolve::catalog(
+    let (mut skills, next) = runx_runtime::registry::resolve::registry_page(
         &q,
         query.get("cursor").map(String::as_str),
         limit,

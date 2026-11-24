@@ -8,10 +8,10 @@ description: Canonical runx skill-authoring implementation. Use for designing, c
 Build and improve runx skills through one authoring surface. A package's files
 are its contract: `SKILL.md`, `run.yaml`, its modules, tests and fixtures, and
 for a public package its eval files. One author turn reads the package and the
-catalog, decides, and writes the change; runx checks the package it makes:
+skills it can reuse, decides, and writes the change; runx checks the package it makes:
 
 ```text
-inspect the target package, the catalog and the native tools
+inspect the target package, the skills and native tools it can reuse
 → one author turn: decide, and write the change with its summary
 → bind the change to the inspected package, its decision checked against the mode
 → stage the package it makes, then parse, inspect and safely replay its tests
@@ -209,7 +209,7 @@ unless the failure shows that they need to change.
   named integrations as evidence about the intended capability, not binding
   architecture. Preserve the real user outcome and compatibility obligations;
   replace stale ownership, unnecessary providers, and accidental workflow
-  shapes when the current catalog has a cleaner canonical route.
+  shapes when the registry has a cleaner canonical route.
 - Treat `SKILL.md` as the product manual for both the human operator and the
   operating agent. A person opening it cold must understand what the capability
   does, why and when to use it, what happens end to end, and where it stops.
@@ -252,7 +252,7 @@ unless the failure shows that they need to change.
   creation goes through the operator's selected task adapter. n8n, Zapier, or
   any other automation provider is optional unless the requested capability is
   explicitly about that provider.
-- Search the catalog by operator outcome and authority owner, not only by words
+- Search the registry by operator outcome and authority owner, not only by words
   present in the request. Consider every material result independently: a
   workflow may need different next lanes for a message, task proposal, payment,
   publication, or unresolved ambiguity. Reuse the canonical capability at each
@@ -324,7 +324,7 @@ unless the failure shows that they need to change.
   permission request. Put exact non-secret environment names and runtime
   metadata on their canonical step and tool fields, never under `runx`, in
   prose, or in a package loader; credentials belong to the connectors the
-  method calls, and a catalog tool's scopes come from the tool. runx resolves
+  method calls, and a native tool's scopes come from the tool. runx resolves
   and records those declarations without inventing a scope vocabulary; the
   native capability or provider that owns a scope enforces it.
 - Make every public method contract recursively complete at the authoring
@@ -357,7 +357,7 @@ unless the failure shows that they need to change.
 - Make permission claims executable through the package's own tests.
   Permission-bearing native and provider paths need a realistic admitted test
   and, where a test can exercise that owner, a refusal test with the
-  required scope or grant withheld. A test must call the same catalog,
+  required scope or grant withheld. A test must call the same tools,
   dispatcher, and capability/provider implementation as a real run; never add
   a mock permission evaluator, scope vocabulary, or parallel verification
   report. This proves enforcement owned by runx capabilities and providers. It
@@ -367,14 +367,14 @@ unless the failure shows that they need to change.
   resolved manifest and pass declared packets through the production packet
   verifier. An output with a `packet` is already verified from the declaration,
   so do not assert it again through a second path in the test.
-- Search the inspected native-tool and skill catalogs before designing files.
+- Search the inspected native tools and skills before designing files.
   Prefer an existing core tool or canonical skill over executable package code.
 - Make every public method input constructible from inspection. A field is
   its own JSON Schema, so write a method-owned nested value's properties on the
   field itself. A field is required unless it says `optional: true`; JSON
   Schema's `required` keeps its one meaning, the properties an object must
   have. When an input takes an artifact of exactly one canonical runx packet,
-  name its `packet: <packet-id>` and let the runtime resolve the catalog-owned
+  name its `packet: <packet-id>` and let the runtime resolve the packet-owned
   schema into inspection, validation, exports, registry bundles, and tests.
   Never copy that packet schema into the consumer. If the canonical schema is too weak to make the input usable,
   improve the producing packet contract first; a packet reference is not a
@@ -543,7 +543,7 @@ unless the failure shows that they need to change.
 - Review the documentation diff for semantic loss. A shorter `SKILL.md` is an
   improvement only when the removed material was false, duplicated, or
   irrelevant and the remaining document still passes the cold-operator test.
-- Treat the catalog's manual check as an anti-stub backstop, not a writing
+- Treat the skills audit's manual check as an anti-stub backstop, not a writing
   target. The structural title/section/prose floor does not prove a guide is
   substantive. Do not pad prose to satisfy a word floor or turn natural
   operating guidance into a template checklist.
@@ -596,8 +596,8 @@ proposed result:
    and the declared provider-selection boundary without reconstructing lost
    context?
 5. Does one clear owner hold each decision, approval, mutation, and readback?
-6. Would this still be the design chosen from scratch against the current runx
-   catalog?
+6. Would this still be the design chosen from scratch against runx's current
+   skills?
 7. Can a cold agent actually invoke every public method from inspection alone,
    using local or remote evidence appropriate to the job, without source-diving,
    guessed JSON, or an unnecessary provider dependency?
@@ -634,7 +634,7 @@ do not compensate with more fixtures, prose padding, or a bespoke wrapper.
   failure evidence, including the stable packet from `diagnose-skill-run`.
   `test_output` carries a test run's sanitized output.
 
-Read the target package and the catalog, decide, and return one
+Read the target package and the skills it can reuse, decide, and return one
 `change_draft`: `{"change_draft": <draft>}`, using
 `runx.skill.change_draft.v1`. Its `decision` is `write`, `no_change`,
 `no_skill` or `needs_core`; its `summary` says why, and for `needs_core` names
@@ -749,7 +749,7 @@ an `act`.
 
 Put static operating knowledge and task-specific agent rules in `SKILL.md` and
 execution structure in `run.yaml`. Reuse runx's native capabilities and the
-catalog's skills first, and write code only where none fits, keeping a module
+workspace's skills first, and write code only where none fits, keeping a module
 inside its one computation. Ensure the manual explains what each route is for,
 what context crosses it, and what remains unperformed. Include focused proof
 for a useful path and a stop, refusal or regression path, each a

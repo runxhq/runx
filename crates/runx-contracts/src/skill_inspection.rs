@@ -1,6 +1,6 @@
 //! A skill package's inspection (`runx.skill.inspect.v1`, N12): what `runx
 //! skill inspect` and a turn's `registry.inspect` report of a package, by
-//! method, without running it. The closure and the catalog's
+//! method, without running it. The closure and the package's
 //! semantic report keep the shapes their owners give them.
 use std::collections::BTreeMap;
 
@@ -87,7 +87,7 @@ pub struct SkillInspection {
     pub entry_provenance: Option<JsonObject>,
 }
 
-/// How a catalog files the package.
+/// How the package is filed: its visibility, category and tags.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillCatalog {

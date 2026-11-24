@@ -1,6 +1,6 @@
 ---
 name: github-issue-to-pr
-description: Minimal catalog fixture proving that a governed issue-to-PR execution lane is available.
+description: Minimal skills fixture proving that a governed issue-to-PR execution lane is available.
 ---
 
 # Issue to PR fixture
@@ -8,5 +8,5 @@ description: Minimal catalog fixture proving that a governed issue-to-PR executi
 ## Agent task: github-issue-to-pr-fixture
 
 This test-only package represents the existing issue-to-PR lane. It lets the
-code-plan test validate catalog references inside an isolated workspace
-without depending on the operator's installed skill catalog.
+code-plan test validate skill references inside an isolated workspace
+without depending on the operator's installed skills.

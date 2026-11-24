@@ -11,7 +11,7 @@
 - [Releasing](docs/releasing.md)
 - [Operator Console](docs/operator-console.md)
 - [Skill Author Runtime Contract](docs/skill-author-runtime-contract.md)
-- [Skill Catalog](docs/skill-catalog.md)
+- [Finding skills](docs/skill-discovery.md)
 - [Security Authority Proof](docs/security-authority-proof.md)
 - [runx System Architecture](docs/architecture/runx-system.md)
 - [Act Model](docs/act-model.md)

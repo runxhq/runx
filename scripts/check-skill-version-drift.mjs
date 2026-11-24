@@ -16,7 +16,7 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
-const staticFindings = checkCurrentCatalog();
+const staticFindings = checkCurrentSkills();
 // A skill's version is one patch above what the registry published once it
 // changes, and nothing more until it's published again (Kam, 15 November).
 // Only the registry knows what it published, so the comparison runs where
@@ -32,9 +32,9 @@ if (findings.length > 0) {
 }
 
 const comparison = registry ? ` and each version against what ${registry} published` : "";
-console.log(`skill catalog checks ok${comparison}`);
+console.log(`skill version checks ok${comparison}`);
 
-function checkCurrentCatalog() {
+function checkCurrentSkills() {
   const findings = [];
   const skillsRoot = path.join(root, "skills");
   const documents = [];
@@ -169,7 +169,7 @@ function runSelfTests() {
       .join(",") === "write,blank",
     "each method of several states its purpose",
   );
-  console.log("skill catalog check self-tests ok");
+  console.log("skill version check self-tests ok");
 }
 
 function assert(condition, message) {

@@ -6,7 +6,7 @@ use runx_parser::OutputArtifacts;
 
 use crate::RuntimeError;
 use crate::observations::PacketCheck;
-use crate::packet_schemas::PacketSchemaCatalog;
+use crate::packet_schemas::PacketSchemas;
 
 /// Verify each artifact a step holds against the packet its contract
 /// declares. `held` is the step's artifacts by name, each in its envelope.
@@ -22,7 +22,7 @@ pub(crate) fn verify_declared_packets(
 
     let package_root = crate::skill_package::find_owning_package_root(skill_directory)
         .unwrap_or_else(|| skill_directory.to_path_buf());
-    let schemas = PacketSchemaCatalog::for_package(
+    let schemas = PacketSchemas::for_package(
         &package_root,
         bindings.iter().map(|binding| &binding.packet),
     )
@@ -37,7 +37,7 @@ pub(crate) fn verify_declared_packets(
 
 fn verify_packet_binding(
     binding: PacketBinding,
-    schemas: &PacketSchemaCatalog,
+    schemas: &PacketSchemas,
 ) -> Result<(String, PacketCheck), RuntimeError> {
     let schema = schemas
         .get(&binding.packet)

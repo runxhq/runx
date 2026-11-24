@@ -1,0 +1,51 @@
+repo	paths	text	why
+oss	^crates/runx-cli/tests/corpus/		stored runs, as each run wrote them
+oss	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher)\b)	step 7: the two run.yaml keys a kept package holds, a skill's catalog block and the load rule's catalog
+oss	.	\b(?:CatalogRule|CatalogTrust|SkillCatalog|CatalogVisibility|CatalogMetadata|validate_catalog_metadata|parse_catalog_tags|inspect_catalog|registry_catalog|insert_catalog_summary|CATALOG_FIELDS|catalogVisibility)(?:Contract)?\b	step 7: the types of the two keys, renamed with them
+oss	.	\b(?:catalog_visibility_defaults_to_public_when_absent|catalog_metadata_parses_to_typed_enums|unknown_catalog_values_fail_closed|catalog_carries_category_and_tags|catalog_rejects_repeated_tags|catalog_enforcement_keeps_explicit_internal_mock_methods_admissible|a_skills_entry_is_a_ref_or_a_catalog_rule|a_catalog_skill_loads_under_its_rule_and_runs_as_it_was_bound|an_authored_package_states_its_catalog_keeps_its_name_and_its_new_turns_read_memory|parser_catalog)\b	step 7: the tests of the two keys, renamed with them
+oss	^(?!crates/runx-runtime/src/(?:tool_catalogs|tools)/native/authoring/handlers\.rs$|crates/runx-runtime/src/packet_schemas\.rs$)	\bcatalog_(?:root|skills)\b	step 7: the authoring context's fields, which a kept package's code and bindings read
+oss	^crates/runx-parser/src/skill/catalog\.rs$		step 7: the parser of a skill's catalog block
+oss	^crates/runx-parser/tests/parser_catalog\.rs$		step 7: the tests of a skill's catalog block
+oss	^fixtures/doctor/skill-frontmatter-invalid/		step 7: the fixture of a catalog block in a manual
+oss	^scripts/generate-rust-doctor-fixtures\.ts$	[Cc]atalog	step 7: the fixture of a catalog block in a manual
+oss	.	\bcatalog\.(?:category|visibility|tags|publisher)\b	step 7: the keys, written as a path
+oss	.	`catalog:?`	step 7: the key, named in prose
+oss	^crates/runx-contracts/src/host_protocol\.rs$	\bcatalog\b	step 7: the load rule's `catalog` field
+oss	^crates/runx-contracts/src/skill_authoring\.rs$	\bcatalog\b	step 7: an authored package's `catalog` block
+oss	^crates/runx-contracts/src/skill_inspection\.rs$	\bcatalog\b	step 7: inspection's `catalog` block
+oss	^crates/runx-parser/src/manifest\.rs$	\bcatalog\b	step 7: the parser of run.yaml's `catalog` key
+oss	^crates/runx-parser/src/skill\.rs$	\bcatalog\b	step 7: the parser's `catalog` module
+oss	^crates/runx-parser/tests/parser_fixtures\.rs$	\bcatalog\b	step 7: a test of the `catalog` block
+oss	^crates/runx-parser/tests/parser_turn_limits\.rs$	\bcatalog\b	step 7: a test of the load rule's `catalog` field
+oss	^crates/runx-runtime/src/doctor\.rs$	\bcatalog\b	step 7: doctor's read of the `catalog` block
+oss	^crates/runx-runtime/src/execution/engine/step_handlers/load\.rs$	\bcatalog\b	step 7: the load rule's `catalog` field
+oss	^crates/runx-runtime/src/execution/skill_context\.rs$	\bcatalog\b	step 7: the skill context's `catalog` key
+oss	^crates/runx-runtime/src/list\.rs$	\bcatalog\b	step 7: the list's read of the `catalog` block
+oss	^crates/runx-runtime/src/registry/package_metadata\.rs$	\bcatalog\b	step 7: publication's read of the `catalog` block
+oss	^crates/runx-runtime/src/services/skill_packages/validation\.rs$	\bcatalog\b	step 7: authoring's check of the `catalog` block
+oss	^crates/runx-runtime/src/skill_package/inspection\.rs$	\bcatalog\b	step 7: inspection's read of the `catalog` block
+oss	^crates/runx-runtime/src/skill_package/inspection/closure\.rs$	\bcatalog\b	step 7: the closure's name for a load rule, `catalog:<tier>`
+oss	^crates/runx-runtime/src/skill_package/weighed\.rs$	\bcatalog\b	step 7: the skills view's read of the `catalog` block
+oss	^crates/runx-runtime/tests/skill_manual_context\.rs$	\bcatalog\b	step 7: a test of the skill context's `catalog` key
+oss	^tests/product/(runx-maintained-skills|payment-skill-profile-validation)\.test\.ts$	\bcatalog\b	step 7: a test of each skill's `catalog` block
+oss	^scripts/lib/skills\.mjs$	\bcatalog\b	step 7: the skills list's read of the `catalog` block
+oss	^scripts/audit-core-skills\.mjs$	\bcatalog\b	step 7: the audit's read of inspection's `catalog` block
+oss	.	(?<=load:)catalog(?=:)	step 7: the closure's name for a load rule, `catalog:<tier>`
+cloud	.	\bpg_catalog\b	Postgres's own system catalog
+cloud	^pnpm-workspace\.yaml$	\bcatalog:?	pnpm's catalog, which holds the adopted CLI's version
+cloud	(^|/)package\.json$	"catalog:"	pnpm's catalog protocol for the adopted CLI's version
+cloud	^deploy/adopted-cli-version\.mjs$		pnpm's catalog, which holds the adopted CLI's version
+cloud	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher)\b)	step 7: the two run.yaml keys a kept package holds, a skill's catalog block and the load rule's catalog
+cloud	.	\b(?:CatalogRule|CatalogTrust|SkillCatalog)(?:Contract)?\b	step 7: the types of the two keys, renamed with them
+cloud	.	\bcatalog_(?:root|skills)\b	step 7: the authoring context's fields, which a kept package's code and bindings read
+cloud	.	\bcatalog\.(?:category|visibility|tags|publisher)\b	step 7: the keys, written as a path
+cloud	.	`catalog:?`	step 7: the key, named in prose
+cloud	^tests/site-skill-references\.test\.ts$	\bcatalog\b	step 7: the test's read of each skill's catalog block
+cloud	.	pnpm catalog|"catalog:"|as catalog:	pnpm's catalog, which holds the adopted CLI's version
+cloud	^packages/receipts-store/src/postgres\.ts$	one catalog row	Postgres's system catalog
+cloud	^packages/api/src/execution-package-composition\.test\.ts$	"catalog:",	step 7: a test package's catalog block
+cloud	^packages/db/src/migrations\.test\.ts$	catalog_visibility|runx\.catalog-presentation\.v1|references/catalog\.md|catalog_kind	the test of migration 0109, which moves the names a stored version held
+cloud	^packages/registry/src/store\.ts$	references/catalog\.md	the file a version published before runx 0.12 holds its presentation in
+oss	^skills/extract/fixtures/rfc9110-http-semantics\.html$		RFC 9110 as the IETF published it, a test document
+oss	.	tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
+cloud	.	(?:\.\./oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file

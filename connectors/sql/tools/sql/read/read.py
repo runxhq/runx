@@ -57,7 +57,7 @@ INPUT_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["action", "source"],
     "properties": {
-        "action": {"enum": ["catalog", "query"]},
+        "action": {"enum": ["list", "query"]},
         "source": ID,
         "query_id": ID,
         "parameters": {"type": "object", "maxProperties": 64},
@@ -143,11 +143,11 @@ def read(inputs, config):
     if inputs["source"] != config["source"]:
         raise ReadError("sql.source_mismatch")
     common = {"source": config["source"], "dialect": config["dialect"]}
-    if inputs["action"] == "catalog":
+    if inputs["action"] == "list":
         if set(inputs) != {"action", "source"}:
-            raise ReadError("sql.invalid_catalog_input")
+            raise ReadError("sql.invalid_list_input")
         return {
-            **common, "status": "catalog", "executed": False,
+            **common, "status": "declared", "executed": False,
             "max_rows": config.get("max_rows", 100),
             "queries": [{"id": name, **{key: query[key] for key in (
                 "description", "parameters_schema", "result_description"

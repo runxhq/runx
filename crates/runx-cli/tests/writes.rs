@@ -9,8 +9,8 @@
 //! approvals unless the test gives one, in a scratch project with its own runx
 //! home and no credentials, its turn driven over `runx mcp --run`. A provider
 //! write stays on loopback, at a Connect that records each provider call it is
-//! asked to perform, and the catalog's Slack connector is installed from a
-//! loopback registry, as a catalog connector is.
+//! asked to perform, and runx's Slack connector is installed from a
+//! loopback registry, as a registry connector is.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -138,7 +138,7 @@ fn a_turns_own_call_never_appends_to_a_stream_at_any_effects() -> TestResult {
 // D25: under `effects: ask`, every write with no approval of its own waits on
 // a person, and `effects: none` refuses every write.
 
-/// The catalog's Slack connector, installed into the project from a loopback
+/// runx's Slack connector, installed into the project from a loopback
 /// registry, and a loopback Connect holding one grant for it, which records
 /// every provider call it is asked to perform and answers it as Slack would.
 struct Slack {
@@ -149,13 +149,13 @@ struct Slack {
 
 impl Slack {
     fn serve(root: &Path) -> TestResult<Self> {
-        let catalog = crate::support::repo_root()?.join("connectors/slack");
+        let slack = crate::support::repo_root()?.join("connectors/slack");
         let registry = crate::registry_fixture::LoopbackRegistry::serve()?;
-        registry.publish_connector(&catalog, "1.0.0", runx_contracts::TrustTier::Verified)?;
-        // Connect binds its grant to the catalog's bytes, the bytes the
+        registry.publish_connector(&slack, "1.0.0", runx_contracts::TrustTier::Verified)?;
+        // Connect binds its grant to the registry's bytes, the bytes the
         // project installs.
         let bound = root.join("connect");
-        crate::support::copy_dir(&catalog, &bound.join("connectors/slack"))?;
+        crate::support::copy_dir(&slack, &bound.join("connectors/slack"))?;
         let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
         let recorded = Arc::clone(&sent);
         let connect = crate::support::MockConnect::with_operations(

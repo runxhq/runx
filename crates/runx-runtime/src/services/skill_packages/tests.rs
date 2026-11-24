@@ -339,7 +339,7 @@ fn skill_authoring_invalid_candidate_does_not_touch_target()
     Ok(())
 }
 
-/// A written package states its catalog, so its visibility is never a
+/// A written package states its visibility, so it is never a
 /// default; a change to a package keeps its name, since a rename is the
 /// person's own act; and every turn a change writes reads the person's
 /// memory, while a turn that stood already is the person's to change. Each
@@ -347,7 +347,7 @@ fn skill_authoring_invalid_candidate_does_not_touch_target()
 #[test]
 fn an_authored_package_states_its_catalog_keeps_its_name_and_its_new_turns_read_memory()
 -> Result<(), Box<dyn std::error::Error>> {
-    let no_catalog = VALID_MANIFEST.replacen("catalog:\n  visibility: public\n", "", 1);
+    let no_visibility = VALID_MANIFEST.replacen("catalog:\n  visibility: public\n", "", 1);
     let empty = tempfile::tempdir()?;
     let base = package_snapshot(&empty.path().join("skills/demo"))?.digest;
     let bundle = change_bundle(
@@ -355,13 +355,16 @@ fn an_authored_package_states_its_catalog_keeps_its_name_and_its_new_turns_read_
         SkillChangeDecision::Write,
         &[
             ("skills/demo/SKILL.md", VALID_MANUAL),
-            ("skills/demo/run.yaml", &no_catalog),
+            ("skills/demo/run.yaml", &no_visibility),
         ],
         &[],
     );
     let error = apply(empty.path(), SkillAuthoringMode::Build, &bundle)
-        .expect_err("a package with no catalog is refused");
-    assert!(error.to_string().contains("states its catalog"), "{error}");
+        .expect_err("a package that states no visibility is refused");
+    assert!(
+        error.to_string().contains("states its visibility"),
+        "{error}"
+    );
     assert!(!empty.path().join("skills/demo").exists());
 
     let internal = VALID_MANIFEST.replace("visibility: public", "visibility: internal");
@@ -610,8 +613,8 @@ fn skill_authoring_apply_states_the_package_and_distribution_digests_of_what_it_
 /// other mode writes any path in the package, a README among them.
 #[test]
 fn a_test_changes_only_tests_and_fixtures() -> Result<(), Box<dyn std::error::Error>> {
-    assert_mode_path("tests/reads-the-catalog.yaml", SkillAuthoringMode::Test)?;
-    assert_mode_path("fixtures/catalog.json", SkillAuthoringMode::Test)?;
+    assert_mode_path("tests/reads-the-workspace.yaml", SkillAuthoringMode::Test)?;
+    assert_mode_path("fixtures/skills.json", SkillAuthoringMode::Test)?;
     assert!(assert_mode_path("SKILL.md", SkillAuthoringMode::Test).is_err());
     assert!(assert_mode_path("tests/nested/case.yaml", SkillAuthoringMode::Test).is_err());
     assert_mode_path("README.md", SkillAuthoringMode::Improve)?;

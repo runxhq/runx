@@ -86,7 +86,7 @@ fn validate_tool_identity(path: &str, tool: &ValidatedTool) -> Result<(), SkillP
         return Err(SkillPackageError::invalid(
             format!("{path}.name"),
             format!(
-                "bundled tool name {:?} must match its catalog path {expected:?}",
+                "bundled tool name {:?} must match its path under tools/ {expected:?}",
                 tool.name
             ),
         ));

@@ -3,7 +3,7 @@ method: design
 inputs:
   objective: Add a governed release-notes skill
   target_dir: skills/release-notes
-  project_context: runx OSS first-party catalog
+  project_context: runx OSS first-party skills
 host:
   answers:
     author:

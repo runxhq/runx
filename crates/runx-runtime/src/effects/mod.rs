@@ -122,7 +122,7 @@ mod tests {
         let result = registry.admit(EffectStepRequest {
             step: &step,
             target: ResolvedEffectTarget {
-                tool: step.catalog_tool(),
+                tool: step.named_tool(),
             },
             inputs: &inputs,
             env: &env,
@@ -170,7 +170,7 @@ mod tests {
         let result = registry.admit(EffectStepRequest {
             step: &step,
             target: ResolvedEffectTarget {
-                tool: step.catalog_tool(),
+                tool: step.named_tool(),
             },
             inputs: &inputs,
             env: &env,
@@ -217,7 +217,7 @@ mod tests {
         let result = registry.admit(EffectStepRequest {
             step: &step,
             target: ResolvedEffectTarget {
-                tool: step.catalog_tool(),
+                tool: step.named_tool(),
             },
             inputs: &inputs,
             env: &env,
@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_rejects_effect_tool_collision_with_runtime_catalog() {
+    fn registry_rejects_effect_tool_collision_with_native_tools() {
         struct CollidingEffect;
 
         impl RuntimeEffect for CollidingEffect {
@@ -291,7 +291,7 @@ mod tests {
                 Err(RuntimeEffectError::InvalidMetadata { ref family, ref message })
                     if family == "colliding-deploy"
                         && message.contains("fs.read")
-                        && message.contains("runtime-owned")
+                        && message.contains("native tool")
             ),
             "unexpected core-collision result: {result:?}"
         );
@@ -370,7 +370,7 @@ mod tests {
     fn test_step(tool: &str) -> WorkflowStep {
         WorkflowStep {
             id: "ship".to_owned(),
-            kind: StepKind::Tool(ToolTarget::Catalog(tool.to_owned())),
+            kind: StepKind::Tool(ToolTarget::Named(tool.to_owned())),
             artifacts: None,
             outputs: None,
             inputs: JsonObject::new(),

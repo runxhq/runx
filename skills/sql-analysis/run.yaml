@@ -30,10 +30,10 @@ methods:
     - question: Which campaigns produced the most qualified trials since 2026-10-01?
       source: analytics
     steps:
-    - id: catalog
-      operation: sql/catalog.read
+    - id: declared
+      operation: sql/queries.list
       inputs:
-        action: catalog
+        action: list
         source: $input.source
     - id: plan
       skill: .#plan
@@ -41,7 +41,7 @@ methods:
         question: $input.question
         source: $input.source
         max_rows: $input.max_rows
-        catalog: $steps.catalog.provider_operation.result
+        declared: $steps.declared.provider_operation.result
     - id: stopped
       when:
         value: $steps.plan.sql_analysis_plan.decision
@@ -113,7 +113,7 @@ methods:
       outputs:
         analysis_result: {type: object}
   plan:
-    description: Plan the read for a question against a query catalog you supply, without running it.
+    description: Plan the read for a question against the declared queries you supply, without running it.
     inputs:
       question:
         type: string
@@ -130,9 +130,9 @@ methods:
         minimum: 1
         maximum: 1000
         optional: true
-      catalog:
+      declared:
         type: object
-        description: Already supplied source query catalog. Its metadata is caller context, not proof of database access.
+        description: The source's declared queries, already supplied. Its metadata is caller context, not proof of database access.
         additionalProperties: false
         required:
         - source
@@ -150,7 +150,7 @@ methods:
             minLength: 1
             maxLength: 64
           status:
-            const: catalog
+            const: declared
           executed:
             const: false
           max_rows:
@@ -190,7 +190,7 @@ methods:
       inputs:
         question: $input.question
         source: $input.source
-        catalog: $input.catalog
+        declared: $input.declared
         max_rows: $input.max_rows
       outputs:
         choice:
@@ -231,7 +231,7 @@ methods:
       inputs:
         question: $input.question
         source: $input.source
-        catalog: $input.catalog
+        declared: $input.declared
         choice: $steps.choose.choice
         max_rows: $input.max_rows
       outputs:

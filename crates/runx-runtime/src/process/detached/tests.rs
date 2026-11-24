@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::record::{self, ProcessEvent, Started};
 use super::{ProcessError, Processes, Reach, Start, process_id};
-use crate::tool_catalogs::ToolCall;
+use crate::tools::ToolCall;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -367,7 +367,7 @@ mod supervised {
         ),
         Box<dyn std::error::Error>,
     > {
-        let call = crate::tool_catalogs::ToolCall {
+        let call = crate::tools::ToolCall {
             run_id: "test-run".to_owned(),
             key: key.to_owned(),
             actor: None,

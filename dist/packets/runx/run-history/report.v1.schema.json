@@ -4,7 +4,7 @@
   "x-runx-packet-id": "runx/run-history.report.v1",
   "additionalProperties": false,
   "properties": {
-    "catalog": {
+    "skills": {
       "additionalProperties": false,
       "properties": {
         "coverage_rate": {
@@ -190,7 +190,7 @@
     "sources": {
       "additionalProperties": false,
       "properties": {
-        "catalog": {
+        "skills": {
           "enum": [
             "supplied_replay",
             "runx.skill.inspect"
@@ -207,7 +207,7 @@
       },
       "required": [
         "history",
-        "catalog"
+        "skills"
       ],
       "type": "object"
     }
@@ -219,7 +219,7 @@
     "query",
     "sources",
     "runs",
-    "catalog",
+    "skills",
     "recommendations",
     "limitations"
   ],

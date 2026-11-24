@@ -49,7 +49,7 @@ before they may be added to `deny.toml`.
   project initialization, generic authority gating, and the adapter set. Every
   runtime carries the governed HTTP client (reqwest over rustls, no redirect
   following, bounded request and connect timeouts), process tools and the tool
-  catalog. The opt-in features are `mcp`, `mcp-http-server`, `agent` and
+  listing. The opt-in features are `mcp`, `mcp-http-server`, `agent` and
   `store`.
 
 Pure crates (`runx-contracts`, `runx-core`, `runx-parser` and `runx-receipts`) carry no async, HTTP, or process-spawn

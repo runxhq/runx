@@ -77,7 +77,7 @@ pub mod saved_authorities;
 #[cfg(feature = "scripted-model")]
 #[doc(hidden)]
 pub mod scripted_model;
-pub mod tool_catalogs;
+pub mod tools;
 pub mod work_counts;
 
 /// What a performance probe lays down before it counts, and what only a probe
@@ -127,7 +127,7 @@ pub use execution::skill_front;
 pub use execution::skill_front::TurnSession;
 pub use execution::test;
 pub use execution_environment::environment_requirement_statuses;
-pub use tool_catalogs::native::{NativeCapabilitySnapshot, native_capability_snapshot};
+pub use tools::native::{NativeCapabilitySnapshot, native_capability_snapshot};
 
 pub mod adapters;
 pub use identity::{StreamScope, stream_owner};
@@ -258,8 +258,8 @@ pub use test::{
     TestProcesses, TestReplayError, TestReplayOutput, load_test_fixture, replay_test_fixture,
     run_test_fixture, run_test_fixture_with_adapter,
 };
-pub use tool_catalogs::{
-    ToolCatalogError, ToolInspectOptions, ToolSearchOptions, inspect_tool_with_effects,
+pub use tools::{
+    ToolError, ToolInspectOptions, ToolSearchOptions, inspect_tool_with_effects,
     search_tools_with_effects,
 };
 

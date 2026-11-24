@@ -3,7 +3,7 @@ inputs:
   objective: Do not relabel supplied rows as a fresh 7-day view.
   period: 7d
   runs: []
-  catalog_items: []
+  skills: []
 expect:
   status: failure
   receipt:

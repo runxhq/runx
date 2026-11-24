@@ -1,20 +1,20 @@
 // Relevance and evidence binding belong to the skill. The connector owns SQL
 // and drivers; native data.validate owns full parameter-schema validation.
-export function bindChoice({ question, source, catalog, choice, max_rows }) {
-  if (catalog.source !== source || catalog.status !== "catalog" || catalog.executed !== false) {
-    throw new Error("The query catalog does not belong to this source or is not a catalog read.");
+export function bindChoice({ question, source, declared, choice, max_rows }) {
+  if (declared.source !== source || declared.status !== "declared" || declared.executed !== false) {
+    throw new Error("The declared queries does not belong to this source or is not a read of declared queries.");
   }
-  const query = catalog.queries.find((item) => item.id === choice.query_id);
+  const query = declared.queries.find((item) => item.id === choice.query_id);
   const ready = choice.decision === "ready" && Boolean(query);
   return {
     candidate: {
       decision: ready ? "ready" : "no_suitable_query",
-      question, source, dialect: catalog.dialect,
+      question, source, dialect: declared.dialect,
       query_id: ready ? query.id : "",
       parameters: ready ? choice.parameters : {},
-      max_rows: Math.min(max_rows, catalog.max_rows),
+      max_rows: Math.min(max_rows, declared.max_rows),
       reason: ready ? choice.reason : choice.decision === "ready"
-        ? "The selected query is absent from the declared source catalog." : choice.reason,
+        ? "The selected query is absent from the source's declared queries." : choice.reason,
       missing_context: choice.missing_context,
       result_description: ready ? query.result_description : "",
       executed: false,

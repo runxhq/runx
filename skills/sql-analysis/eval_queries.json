@@ -14,9 +14,9 @@
   {"query": "Where does activation stall for October signups? Pick the right declared query and explain the rows.", "should_trigger": true},
   {"query": "Plan which declared query would answer 'top accounts by usage this quarter', without running it.", "should_trigger": true},
   {"query": "Answer from the production replica: how many orders shipped late last week, by region?", "should_trigger": true},
-  {"query": "Using our query catalog, what were weekly active accounts for the last eight weeks?", "should_trigger": true},
+  {"query": "Using our declared queries, what were weekly active accounts for the last eight weeks?", "should_trigger": true},
   {"query": "Run the right declared read for customers who churned in Q3, and tell me what the rows actually show.", "should_trigger": true},
   {"query": "If none of our declared queries can answer 'revenue by referral partner', tell me what's missing.", "should_trigger": true},
   {"query": "From the warehouse source, which plans have the highest refund rate this year? Cap it at 50 rows.", "should_trigger": true},
-  {"query": "Against this supplied query catalog, which read and parameters fit the question 'trial conversions by channel since September'?", "should_trigger": true}
+  {"query": "Against this supplied declared queries, which read and parameters fit the question 'trial conversions by channel since September'?", "should_trigger": true}
 ]

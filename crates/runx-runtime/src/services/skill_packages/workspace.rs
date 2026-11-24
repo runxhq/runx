@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use runx_contracts::{
-    Digest, JsonObject, JsonValue, SkillAuthoringContext, SkillCatalogEntry, SkillPackageFile,
+    Digest, JsonObject, JsonValue, ReusableEntry, SkillAuthoringContext, SkillPackageFile,
     SkillPackageMetrics,
 };
 
@@ -34,7 +34,7 @@ pub(crate) fn inspect_skill_workspace(
     } else {
         "."
     };
-    let catalog_skills = catalog_inventory(&workspace, RunxListRequestedKind::Skills)?;
+    let catalog_skills = reusable_entries(&workspace, RunxListRequestedKind::Skills)?;
     let core_tools = core_tool_inventory(&workspace, effects)?;
 
     Ok(SkillAuthoringContext {
@@ -114,10 +114,10 @@ fn inspect_target(
 fn core_tool_inventory(
     workspace: &Path,
     effects: &crate::RuntimeEffectRegistry,
-) -> Result<Vec<SkillCatalogEntry>, RuntimeError> {
-    let mut core_tools = catalog_inventory(workspace, RunxListRequestedKind::Tools)?;
+) -> Result<Vec<ReusableEntry>, RuntimeError> {
+    let mut core_tools = reusable_entries(workspace, RunxListRequestedKind::Tools)?;
     {
-        let native_tools = crate::tool_catalogs::native::inventory(effects);
+        let native_tools = crate::tools::native::inventory(effects);
         let native_names = native_tools
             .iter()
             .map(|tool| tool.name.clone())
@@ -176,19 +176,19 @@ fn inventory_directory(
     Ok(())
 }
 
-fn catalog_inventory(
+fn reusable_entries(
     workspace: &Path,
     requested_kind: RunxListRequestedKind,
-) -> Result<Vec<SkillCatalogEntry>, RuntimeError> {
+) -> Result<Vec<ReusableEntry>, RuntimeError> {
     let report = crate::list_authoring_primitives(&RunxListOptions {
         root: workspace.to_path_buf(),
         requested_kind,
     })?;
-    Ok(report.items.into_iter().map(catalog_entry).collect())
+    Ok(report.items.into_iter().map(reusable_entry).collect())
 }
 
-fn catalog_entry(item: RunxListItem) -> SkillCatalogEntry {
-    SkillCatalogEntry {
+fn reusable_entry(item: RunxListItem) -> ReusableEntry {
+    ReusableEntry {
         name: item.name.into(),
         kind: item.kind,
         description: item

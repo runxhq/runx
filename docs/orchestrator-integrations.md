@@ -369,14 +369,14 @@ Before submitting listings, runx needs stable public pages:
 - `https://runx.ai/security`
 - `https://runx.ai/support`
 
-These pages should be seeded alongside the existing provider-catalog integration
+These pages should be seeded alongside the existing provider integration
 pages, not bolted on as a second website section. The cloud site already has a
-public integrations catalog fed by the generated provider snapshot. Keep that
+public integrations list fed by the generated provider snapshot. Keep that
 snapshot as the long-tail provider list and add runx-owned orchestration pages as
 an explicit custom overlay:
 
 - custom overlay leads the integration wall by `featured_rank`
-- provider-catalog entries remain searchable and listed
+- provider entries remain searchable and listed
 - custom pages upsert by slug when a provider entry already exists, so
   `/integrations/zapier`, `/integrations/make`, and `/integrations/pipedream`
   can explain runx handoff rather than generic provider authentication

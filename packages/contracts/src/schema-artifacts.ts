@@ -2424,7 +2424,7 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "The call's input is `{skill, method?}` or `{connector}`: a package a catalog rule admits, whose methods or operations the turn offers from then on.",
+            "description": "The call's input is `{skill, method?}` or `{connector}`: a package a load rule admits, whose methods or operations the turn offers from then on.",
             "properties": {
               "kind": {
                 "const": "load",
@@ -2491,93 +2491,6 @@ export const runxSchemaArtifacts = {
         "description": "What a call names, a turn's or a script's, as its step's ledger admits and records it. A turn is offered a tool, an operation or a skill its allowance lists, `ask` and `load` where its step allows them, and `script` where it offers a tool, an operation or a skill; a script is offered a tool, an operation or a skill its step's `calls` lists, `wait` and `read`.",
         "title": "CallTarget"
       },
-      "CatalogHit": {
-        "additionalProperties": false,
-        "description": "One package `registry.search` found.",
-        "properties": {
-          "kind": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogPackageKind"
-          },
-          "methods": {
-            "description": "A skill's methods, each with its purpose when its source states one.",
-            "items": {
-              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogMethod"
-            },
-            "minItems": 1,
-            "type": "array"
-          },
-          "package": {
-            "description": "What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace.",
-            "type": "string"
-          },
-          "publisher": {
-            "type": "string"
-          },
-          "ships_loop": {
-            "description": "Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't.",
-            "type": "boolean"
-          },
-          "source": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogSource"
-          },
-          "summary": {
-            "type": "string"
-          },
-          "trust_tier": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier"
-          }
-        },
-        "required": [
-          "package",
-          "kind",
-          "source"
-        ],
-        "title": "CatalogHit",
-        "type": "object"
-      },
-      "CatalogMethod": {
-        "additionalProperties": false,
-        "description": "One method of a skill, as a model chooses it from an index: what it's for, what it takes, and whether a run of it waits on the person or spends, so a caller can run it from here.",
-        "properties": {
-          "inputs": {
-            "description": "Each input it takes, when its source states them.",
-            "items": {
-              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MethodInput"
-            },
-            "minItems": 1,
-            "type": "array"
-          },
-          "name": {
-            "type": "string"
-          },
-          "pauses": {
-            "description": "Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does.",
-            "type": "boolean"
-          },
-          "purpose": {
-            "description": "What it does and when to use it, as its package states it.",
-            "type": "string"
-          },
-          "spends": {
-            "description": "Whether a run of it can spend money. Absent where its source doesn't say, which is never a claim that it spends nothing.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "title": "CatalogMethod",
-        "type": "object"
-      },
-      "CatalogPackageKind": {
-        "description": "What a skill or connector is, as the catalog lists it.",
-        "enum": [
-          "skill",
-          "connector"
-        ],
-        "title": "CatalogPackageKind",
-        "type": "string"
-      },
       "CatalogRule": {
         "additionalProperties": false,
         "description": "What a load admits: exactly one of `catalog`, the registry's packages at a trust tier or above, and `project: true`, the packages the project authored that reach only the connectors the turn already reaches; one that reaches another waits on the person's trust. A registry package the project installed keeps its registry identity, so only `catalog` admits it.",
@@ -2592,16 +2505,6 @@ export const runxSchemaArtifacts = {
         },
         "title": "CatalogRule",
         "type": "object"
-      },
-      "CatalogSource": {
-        "description": "Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`.",
-        "enum": [
-          "registry",
-          "project",
-          "bundled"
-        ],
-        "title": "CatalogSource",
-        "type": "string"
       },
       "CatalogTrust": {
         "additionalProperties": false,
@@ -2928,7 +2831,7 @@ export const runxSchemaArtifacts = {
             "type": "array"
           },
           "source": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogSource"
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillSource"
           },
           "trust_tier": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier"
@@ -9169,6 +9072,15 @@ export const runxSchemaArtifacts = {
         "title": "PackageEval",
         "type": "object"
       },
+      "PackageKind": {
+        "description": "What a registry package is: a skill or a connector.",
+        "enum": [
+          "skill",
+          "connector"
+        ],
+        "title": "PackageKind",
+        "type": "string"
+      },
       "PaidSkillMethodOffer": {
         "additionalProperties": false,
         "description": "One immutable, registry-resolved method offer.",
@@ -11189,6 +11101,46 @@ export const runxSchemaArtifacts = {
         "title": "RequiredLease",
         "type": "object"
       },
+      "ReusableEntry": {
+        "additionalProperties": false,
+        "description": "One skill or tool an authored skill can reuse.",
+        "properties": {
+          "description": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "fixtures": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxListItemKind"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxListStatus"
+          },
+          "test_cases": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "path",
+          "status"
+        ],
+        "title": "ReusableEntry",
+        "type": "object"
+      },
       "ReuseDecision": {
         "anyOf": [
           {
@@ -12580,7 +12532,7 @@ export const runxSchemaArtifacts = {
           "methods": {
             "description": "A skill's methods, each with its purpose when its `run.yaml` states one.",
             "items": {
-              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogMethod"
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHitMethod"
             },
             "type": "array"
           },
@@ -12613,7 +12565,7 @@ export const runxSchemaArtifacts = {
           },
           "visibility": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxListVisibility",
-            "description": "A skill's catalog visibility; public when its manifest declares none."
+            "description": "A skill's visibility; public when its manifest declares none."
           }
         },
         "required": [
@@ -13286,7 +13238,7 @@ export const runxSchemaArtifacts = {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogRule"
           }
         ],
-        "description": "One entry of an allowance's `skills`: a child skill by name, or a catalog rule, which admits the skills and connectors a `load` call finds.",
+        "description": "One entry of an allowance's `skills`: a child skill by name, or a load rule, which admits the skills and connectors a `load` call finds.",
         "title": "SkillAllowance"
       },
       "SkillApplyResultSchema": {
@@ -13308,7 +13260,7 @@ export const runxSchemaArtifacts = {
       },
       "SkillCatalog": {
         "additionalProperties": false,
-        "description": "How a catalog files the package.",
+        "description": "How the package is filed: its visibility, category and tags.",
         "properties": {
           "category": {
             "type": "string"
@@ -13328,46 +13280,6 @@ export const runxSchemaArtifacts = {
           "visibility"
         ],
         "title": "SkillCatalog",
-        "type": "object"
-      },
-      "SkillCatalogEntry": {
-        "additionalProperties": false,
-        "description": "One skill or tool an authored skill can reuse.",
-        "properties": {
-          "description": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "fixtures": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "kind": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxListItemKind"
-          },
-          "name": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "path": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "status": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxListStatus"
-          },
-          "test_cases": {
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "name",
-          "kind",
-          "path",
-          "status"
-        ],
-        "title": "SkillCatalogEntry",
         "type": "object"
       },
       "SkillChangeBundleSchema": {
@@ -13434,6 +13346,84 @@ export const runxSchemaArtifacts = {
           "contents"
         ],
         "title": "SkillFileWrite",
+        "type": "object"
+      },
+      "SkillHit": {
+        "additionalProperties": false,
+        "description": "One package `registry.search` found.",
+        "properties": {
+          "kind": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/PackageKind"
+          },
+          "methods": {
+            "description": "A skill's methods, each with its purpose when its source states one.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHitMethod"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "package": {
+            "description": "What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace.",
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "ships_loop": {
+            "description": "Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't.",
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillSource"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "trust_tier": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier"
+          }
+        },
+        "required": [
+          "package",
+          "kind",
+          "source"
+        ],
+        "title": "SkillHit",
+        "type": "object"
+      },
+      "SkillHitMethod": {
+        "additionalProperties": false,
+        "description": "One method of a skill, as a model chooses it from an index: what it's for, what it takes, and whether a run of it waits on the person or spends, so a caller can run it from here.",
+        "properties": {
+          "inputs": {
+            "description": "Each input it takes, when its source states them.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MethodInput"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pauses": {
+            "description": "Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does.",
+            "type": "boolean"
+          },
+          "purpose": {
+            "description": "What it does and when to use it, as its package states it.",
+            "type": "string"
+          },
+          "spends": {
+            "description": "Whether a run of it can spend money. Absent where its source doesn't say, which is never a claim that it spends nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SkillHitMethod",
         "type": "object"
       },
       "SkillInspectionSchema": {
@@ -13714,6 +13704,16 @@ export const runxSchemaArtifacts = {
         ],
         "title": "SkillRegression",
         "type": "object"
+      },
+      "SkillSource": {
+        "description": "Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`.",
+        "enum": [
+          "registry",
+          "project",
+          "bundled"
+        ],
+        "title": "SkillSource",
+        "type": "string"
       },
       "SkillTestWrite": {
         "additionalProperties": false,
@@ -15677,7 +15677,7 @@ export const runxSchemaArtifacts = {
             "type": "boolean"
           },
           "skills": {
-            "description": "Child skills by ref, and the catalog rules a load is admitted under.",
+            "description": "Child skills by ref, and the load rules a load is admitted under.",
             "items": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillAllowance"
             },
@@ -15685,7 +15685,7 @@ export const runxSchemaArtifacts = {
             "type": "array"
           },
           "tools": {
-            "description": "Catalog tool names.",
+            "description": "Tool names.",
             "items": {
               "minLength": 1,
               "type": "string"
@@ -16262,7 +16262,7 @@ export const runxSchemaArtifacts = {
       },
       "TurnView": {
         "additionalProperties": false,
-        "description": "A turn as its agent reads it. What the act allows it shows once, as the status's tools, by the names a call takes: the act's declared allowance names a catalog tool as the catalog does (`fs.read`), which is not the name a call takes (`fs_read`).",
+        "description": "A turn as its agent reads it. What the act allows it shows once, as the status's tools, by the names a call takes: the act's declared allowance names a tool as its definition does (`fs.read`), which is not the name a call takes (`fs_read`).",
         "properties": {
           "context_kinds": {
             "description": "The kinds of context the turn asks its host to supply.",
@@ -19152,7 +19152,7 @@ export const runxSchemaArtifacts = {
     "properties": {
       "hits": {
         "items": {
-          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogHit"
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHit"
         },
         "type": "array"
       },
@@ -19944,7 +19944,7 @@ export const runxSchemaArtifacts = {
     "$id": "https://schemas.runx.ai/runx/skill-lab/authoring-context/v1.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "What `runx.skill.inspect` returns: the workspace a skill change is authored in, its target package as it stands, and the catalog it can reuse.",
+    "description": "What `runx.skill.inspect` returns: the workspace a skill change is authored in, its target package as it stands, and the skills and tools it can reuse.",
     "properties": {
       "base_digest": {
         "description": "The digest a change to the target binds to.",
@@ -19953,19 +19953,19 @@ export const runxSchemaArtifacts = {
         "type": "string"
       },
       "catalog_root": {
-        "description": "Where catalog skills live, from the workspace root.",
+        "description": "Where the workspace's skills live, from its root.",
         "minLength": 1,
         "type": "string"
       },
       "catalog_skills": {
         "items": {
-          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillCatalogEntry"
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
         },
         "type": "array"
       },
       "core_tools": {
         "items": {
-          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillCatalogEntry"
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
         },
         "type": "array"
       },
@@ -20721,7 +20721,7 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "name": {
-        "description": "The catalog name a step's `tool:` uses.",
+        "description": "The name a step's `tool:` uses.",
         "type": "string"
       },
       "outputs": {

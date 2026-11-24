@@ -107,7 +107,7 @@
     },
     {
       "id": "runx/knowledge-router.route.v1",
-      "digest": "sha256:44741addd76f9c4ac7dbc6f41dd90845911cbb3517be13dfbb5db0f7c7837bb0"
+      "digest": "sha256:10db754fb0fd952b521606fd803dadcfd279196798c1e76d8b6ecc78c38eae38"
     },
     {
       "id": "runx/lead-enrichment.enrichment.v1",
@@ -163,7 +163,7 @@
     },
     {
       "id": "runx/prior-art.report.v1",
-      "digest": "sha256:0c23a711b49143bd6f9ca53007f4ca748f4ac98dfd38638e19d9f8e99a59dd52"
+      "digest": "sha256:fc0d5d104f0a05481518dfa0f6183ad9a58bf9392e16b49fbebbd8ae24e3b998"
     },
     {
       "id": "runx/privacy-request-review.verdict.v1",
@@ -203,7 +203,7 @@
     },
     {
       "id": "runx/run-history.report.v1",
-      "digest": "sha256:732157cc8045216d54a7636c598b5eb6131e62407ff88d28a5fb1ae998293248"
+      "digest": "sha256:8cfc9069e6ba5930668bc9e88c06c2b6c9d017c77e701949cb90f620d5fca7f8"
     },
     {
       "id": "runx/sbom-generate.inventory.v1",

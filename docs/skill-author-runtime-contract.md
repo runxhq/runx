@@ -173,12 +173,12 @@ An `agent` step's turn may call only what its step's `calls` names: `tools`,
 `operations` as `<connector>/<operation>`, and `skills` with `#method`. Naming a
 call grants nothing, because each call is still admitted under the run's
 `effects` and `reach`. Before the model runs, runx resolves every tool name
-through the same native-and-local catalog used for execution. The model receives
-the catalog description and exact input schema, including required fields, typed
+through the same native and local tools used for execution. The model receives
+the tool's description and exact input schema, including required fields, typed
 defaults, and `additionalProperties: false`; runx does not substitute a
 permissive guessed schema. An unresolved tool fails before a provider call.
 
-Invocation then returns through that same catalog path, so a tool cannot be
+Invocation then returns through that same path, so a tool cannot be
 described from one implementation and executed by another. Native tools retain
 their runtime effect, credential, artifact, and receipt boundaries. Local tool
 manifests retain the subprocess ABI below. The owning `SKILL.md` and any
@@ -205,7 +205,7 @@ whether a person approves first, its `reach` says where its tools may go, and
 a provider operation runs under its instance's grant, whose scopes come only
 from the grant's evidence. A native capability owns its effect
 classification, and the production dispatcher admits a call only within those
-bounds. The package test uses that same catalog and dispatcher, so a path that
+bounds. The package test uses those same tools and dispatcher, so a path that
 changes something should include an admitted case and a refused one: under
 `effects: none`, outside its `reach`, or with its grant withheld. There is no
 test-only permission evaluator.

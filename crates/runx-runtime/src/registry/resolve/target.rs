@@ -30,7 +30,7 @@ impl RegistryTarget {
 }
 
 /// The registry `registry` names (`--registry`), else `RUNX_REGISTRY_URL`,
-/// else the hosted catalog: the runx API this runtime talks to. A registry
+/// else the hosted registry: the runx API this runtime talks to. A registry
 /// is a hosted service, named by its URL; a private registry is another
 /// hosted registry, with its own key.
 ///
@@ -61,7 +61,7 @@ pub fn resolve_registry_target(
     })
 }
 
-/// The hosted catalog: the runx API this runtime talks to.
+/// The hosted registry: the runx API this runtime talks to.
 fn hosted_registry_url(env: &BTreeMap<String, String>) -> String {
     env.get(crate::HOSTED_API_BASE_URL_ENV)
         .map(|value| value.trim())
@@ -87,13 +87,13 @@ mod tests {
     }
 
     #[test]
-    fn the_hosted_catalog_serves_when_nothing_names_a_registry() -> Result<(), String> {
+    fn the_hosted_registry_serves_when_nothing_names_one() -> Result<(), String> {
         assert_eq!(target(None, &[])?.registry_url, "https://api.runx.ai");
         Ok(())
     }
 
     #[test]
-    fn the_hosted_catalog_follows_the_runtime_api_base() -> Result<(), String> {
+    fn the_hosted_registry_follows_the_runtime_api_base() -> Result<(), String> {
         assert_eq!(
             target(
                 None,

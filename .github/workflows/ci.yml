@@ -52,6 +52,12 @@ jobs:
           git archive --format=tar HEAD | tar -xf - -C "$scan_dir"
           "$RUNNER_TEMP/gitleaks" dir --redact --verbose --exit-code 1 "$scan_dir"
 
+      # The word runx retired fails here anywhere but where
+      # tools/convert/catalog-keeps.tsv keeps it, each with its reason. It reads
+      # the tree alone, so it needs no install.
+      - name: One word for each thing
+        run: node tools/convert/catalog.mjs check oss .
+
       - name: Classify affected proofs
         id: changes
         shell: bash
@@ -257,7 +263,7 @@ jobs:
           fi
           node scripts/audit-core-skills.mjs --check --json --runx-bin crates/target/debug/runx \
             --skills "${{ needs.classify.outputs.core_skills }}" > /dev/null
-          pnpm exec tsx scripts/check-skill-catalog.ts --runx-bin crates/target/debug/runx
+          pnpm exec tsx scripts/check-skill-presentation.ts --runx-bin crates/target/debug/runx
           node scripts/test-sweep.mjs --runx-bin crates/target/debug/runx --no-build \
             --skills "${{ needs.classify.outputs.core_skills }}"
 

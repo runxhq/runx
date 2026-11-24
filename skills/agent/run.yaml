@@ -17,7 +17,7 @@ methods:
         optional: true
     examples:
       - {}
-    description: Work a turn that reads, searches and asks, across the workspace's files and git history, the web and the catalog, and changes nothing.
+    description: Work a turn that reads, searches and asks, across the workspace's files and git history, the web and the registry, and changes nothing.
     effects: none
     result_from: [read]
     steps:

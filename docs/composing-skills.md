@@ -57,7 +57,7 @@ as it fetches a top-level ref, into the project's
 run resolves the step from there, so the runtime itself never reaches a
 registry. A ref with no version names the one version the project holds.
 `--registry <url>` or `RUNX_REGISTRY_URL` names another hosted registry instead
-of the runx catalog.
+of runx's registry.
 
 ## Skill Context For Agents
 
@@ -84,7 +84,7 @@ name, digest, and `SKILL.md` content. It does not create a domain schema for the
 skill; the skill remains an abstract context/capability document.
 
 Local path refs resolve relative to the package's directory and must stay
-inside it. Use registry refs for cataloged skills shared across packages.
+inside it. Use registry refs for registry skills shared across packages.
 Registry refs must be explicit (`registry:<publisher>/<name>[@<version>]`) and
 arrive as executable registry steps do: `runx skill` fetches each one the
 project does not hold before the run, and the turn reads it from the project's

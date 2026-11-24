@@ -911,7 +911,7 @@ expect:
     }
 
     #[test]
-    fn package_test_keeps_workspace_tool_catalogs_after_cwd_isolation()
+    fn package_test_keeps_workspace_tools_after_cwd_isolation()
     -> Result<(), Box<dyn std::error::Error>> {
         let operator_workspace = unique_test_root("tool-roots")?;
         let skill_dir = operator_workspace.join("skills/demo");

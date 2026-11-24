@@ -387,7 +387,7 @@ fn fixture_packages(loaded: &LoadedSkillPackage) -> BTreeSet<String> {
         .collect()
 }
 
-/// A catalog rule as a closure names it.
+/// A load rule as a closure names it.
 fn load_rule_label(rule: &runx_contracts::CatalogRule) -> String {
     match rule.catalog {
         Some(catalog) => format!("catalog:{}", catalog.trust.as_str()),
@@ -489,7 +489,7 @@ pub(crate) struct ClosureInspector<'a> {
     /// parses every connector manifest the project holds.
     connector_scopes: BTreeMap<PathBuf, Arc<crate::kernel::connectors::ConnectorScope>>,
     plugin_indexes: Option<&'a mut crate::kernel::connectors::PluginIndexes>,
-    /// The resolved child edges for one catalog read, shared by its methods.
+    /// The resolved child edges for one read of the workspace's skills, shared by its methods.
     /// Admission still resolves and verifies its own package closure.
     resolved_skills: Option<BTreeMap<SkillEdge, ResolvedStepSkill>>,
     /// Whether the walk binds a run, and so sets who each package is.
@@ -973,7 +973,7 @@ impl<'a> ClosureInspector<'a> {
             }
             record_reach(context.directory, &step.kind, walk.closure);
             match &step.kind {
-                StepKind::Tool(ToolTarget::Catalog(tool)) => {
+                StepKind::Tool(ToolTarget::Named(tool)) => {
                     walk.closure.components.insert(format!("tool:{tool}"));
                 }
                 StepKind::Tool(ToolTarget::Worker(worker)) => {

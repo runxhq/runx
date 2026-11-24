@@ -4,10 +4,10 @@ inputs:
   question: Which campaigns produced qualified trials since 2026-10-01?
   source: analytics:production
   max_rows: 100
-  catalog:
+  declared:
     source: analytics:production
     dialect: snowflake
-    status: catalog
+    status: declared
     executed: false
     max_rows: 50
     queries:

@@ -5,9 +5,8 @@ use runx_contracts::connector::ConnectorName;
 
 use super::connector_install::RegistryConnectorVersion;
 use super::payload::{
-    CatalogPage, VersionPage, parse_acquire, parse_catalog, parse_connector,
-    parse_connector_package, parse_connector_search, parse_read, parse_record, parse_search,
-    parse_versions,
+    ListedPage, VersionPage, parse_acquire, parse_connector, parse_connector_package,
+    parse_connector_search, parse_listed, parse_read, parse_record, parse_search, parse_versions,
 };
 use super::types::{
     AcquiredRegistrySkill, RegistryConnectorDetail, RegistryConnectorSearchResult,
@@ -57,16 +56,16 @@ impl<T: Transport> RegistryClient<T> {
         parse_search(&route, &body)
     }
 
-    /// One page of the catalog matching `query`, from `cursor` when given:
-    /// each skill as the catalog's card shows it.
-    pub fn catalog_page(
+    /// One page of what the registry lists matching `query`, from `cursor`
+    /// when given: each skill as its card shows it.
+    pub fn listed_page(
         &self,
         query: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<CatalogPage, RegistryClientError> {
+    ) -> Result<ListedPage, RegistryClientError> {
         let (route, body) = self.list_skills(query, cursor, limit)?;
-        parse_catalog(&route, &body)
+        parse_listed(&route, &body)
     }
 
     /// The registry's skills matching `query`: the route read, and its

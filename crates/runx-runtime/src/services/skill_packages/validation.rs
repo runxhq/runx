@@ -62,7 +62,7 @@ pub(super) fn validate_candidate(
 }
 
 /// What an authored package must say of itself, beyond loading: its
-/// catalog, which states its visibility; where a package stood at its
+/// visibility; where a package stood at its
 /// target, the name it had, which a change to it keeps; and that every turn
 /// the change writes reads the person's memory. The turns that stood
 /// already, by method and step, are the person's to change.
@@ -122,12 +122,12 @@ impl Authored {
                 package.skill.name
             )));
         }
-        // The package loader enforces a public catalog's readiness; an
-        // authored package states its catalog rather than leaving its
-        // visibility to a default.
+        // The package loader enforces a public package's readiness; an
+        // authored package states its visibility rather than leaving it
+        // to a default.
         let Some(manifest) = manifest.filter(|manifest| manifest.catalog.is_some()) else {
             return Err(invalid_skill_change(
-                "an authored package states its catalog in run.yaml, its visibility public or internal",
+                "an authored package states its visibility in run.yaml, public or internal, under `catalog`",
             ));
         };
         for (method, turn) in turns(manifest) {

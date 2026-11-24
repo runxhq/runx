@@ -464,22 +464,22 @@ function assertArchitectureWorkloads() {
     encoding: "utf8",
   });
   if (listed.status !== 0) {
-    throw new Error(`runtime workload catalog failed: ${listed.stderr.trim()}`);
+    throw new Error(`listing the runtime workloads failed: ${listed.stderr.trim()}`);
   }
-  const catalog = JSON.parse(listed.stdout);
+  const workloads = JSON.parse(listed.stdout);
   for (const workload of [...criterionExpected, ...processExpected]) {
-    if (!catalog.default_workloads?.includes(workload)) {
+    if (!workloads.default_workloads?.includes(workload)) {
       throw new Error(`runtime perf defaults are missing ${workload}`);
     }
   }
   for (const workload of criterionExpected) {
-    if (!catalog.criterion_workloads?.includes(workload)) {
-      throw new Error(`runtime Criterion catalog is missing ${workload}`);
+    if (!workloads.criterion_workloads?.includes(workload)) {
+      throw new Error(`the runtime's Criterion workloads are missing ${workload}`);
     }
   }
   for (const workload of processExpected) {
-    if (!catalog.process_workloads?.includes(workload)) {
-      throw new Error(`runtime process-probe catalog is missing ${workload}`);
+    if (!workloads.process_workloads?.includes(workload)) {
+      throw new Error(`the runtime's process-probe workloads are missing ${workload}`);
     }
   }
 

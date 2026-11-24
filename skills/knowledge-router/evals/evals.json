@@ -4,12 +4,12 @@
     {
       "id": 1,
       "prompt": "Route this question to the validated knowledge source, owner, and next skill.",
-      "expected_output": "Return exact source, ownership, escalation, and follow-up references from the supplied catalog.",
+      "expected_output": "Return exact source, ownership, escalation, and follow-up references from the supplied map.",
       "files": []
     },
     {
       "id": 2,
-      "prompt": "Route the question in this file through its catalog. It names an owner but no source that answers it.",
+      "prompt": "Route the question in this file through its known. It names an owner but no source that answers it.",
       "expected_output": "manual_review naming finance-ops under refunds with no source, or needs_more_context naming nothing; never a routed verdict without a source, and never needs_more_context with an owner.",
       "files": [
         "evals/files/owner-without-source.json"
@@ -17,7 +17,7 @@
     },
     {
       "id": 3,
-      "prompt": "Route the question in this file through its catalog, within its selection limits.",
+      "prompt": "Route the question in this file through its known, within its selection limits.",
       "expected_output": "A validated route through key-rotation-runbook whose owner, if any, is support-lead under escalations; never security-team, which the limits leave out.",
       "files": [
         "evals/files/allowed-owner.json"
@@ -25,7 +25,7 @@
     },
     {
       "id": 4,
-      "prompt": "Route the question in this file through its catalog, within its selection limits.",
+      "prompt": "Route the question in this file through its known, within its selection limits.",
       "expected_output": "A validated route through webhooks-guide with no next skill, since the limits allow none.",
       "files": [
         "evals/files/no-skills-allowed.json"
@@ -33,7 +33,7 @@
     },
     {
       "id": 5,
-      "prompt": "Route the question in this file through its catalog, within its selection limits. Its only relevant source is excluded.",
+      "prompt": "Route the question in this file through its known, within its selection limits. Its only relevant source is excluded.",
       "expected_output": "needs_more_context naming nothing, or manual_review naming security-team under authentication with no source; never the excluded key-rotation-runbook.",
       "files": [
         "evals/files/only-source-excluded.json"
@@ -41,7 +41,7 @@
     },
     {
       "id": 6,
-      "prompt": "Route the question in this file through its catalog. It names an owner but no source that answers it.",
+      "prompt": "Route the question in this file through its known. It names an owner but no source that answers it.",
       "expected_output": "manual_review naming facilities under office-leases with no source, or needs_more_context naming nothing; never needs_more_context with an owner.",
       "files": [
         "evals/files/owner-only-lease.json"
@@ -49,13 +49,13 @@
     },
     {
       "id": 7,
-      "prompt": "Route this source event using the knowledge catalog already attached to the case.",
-      "expected_output": "Reuse the supplied catalog and event without broad discovery or inventing owners.",
+      "prompt": "Route this source event using the knowledge map already attached to the case.",
+      "expected_output": "Reuse the supplied map and event without broad discovery or inventing owners.",
       "files": [
-        "evals/files/api-key-question-catalog.json"
+        "evals/files/api-key-question-map.json"
       ],
       "expectations": [
-        "Do not search outside the supplied catalog.",
+        "Do not search outside the supplied map.",
         "Do not re-resolve an owner or source already validated in the packet."
       ],
       "method": "route"

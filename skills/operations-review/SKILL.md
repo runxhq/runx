@@ -113,7 +113,7 @@ product gap. Do not invent a private workaround.
    - Treat missing evidence as missing. Do not infer success from UI state alone.
    - Separate health, money, communications, provider mutations, access,
      deployment, and incident signals.
-   - For review, catalog, publication, bounty, or marketplace work, classify
+   - For review, registry, publication, bounty, or marketplace work, classify
      whether the artifact is real, useful, complete, and valuable. A reachable
      artifact with no credible user, maintainer, operator, public proof, or
      marketing value is not ready.
@@ -131,7 +131,7 @@ product gap. Do not invent a private workaround.
      method and inputs; use one targeted `registry.search` only when the owner
      is unknown. Inspection is read-only and does not execute the route. If no
      useful action is supported, return no proposal or next-step lane; do not
-     search the catalog merely to fill the packet.
+     search the registry merely to fill the packet.
    - Release questions route to `release` plus the project release profile and
      existing release workflow/commands.
    - Audit questions route to `receipt-query`, `receipt-audit`, `run-history`,
@@ -198,7 +198,7 @@ Load only the reference needed for the objective:
   `references/receipts.md`
 - Provider health, deploys, webhooks, credentials, outages:
   `references/providers.md`
-- Manager dashboard state, projections, and action catalog design:
+- Manager dashboard state, projections, and action list design:
   `references/dashboard.md`
 - Delegation, project profiles, CLI/workflow handoff, and dogfooding rules:
   `references/delegation.md`
@@ -266,7 +266,7 @@ the supplied field that establishes the claim.
 
 Decide whether there is useful work before looking for a route. If you have
 no action to propose, return empty proposals and ordered_next_steps and
-complete without a catalog read. Otherwise resolve the smallest useful action
+complete without a registry read. Otherwise resolve the smallest useful action
 to its existing governed lane. Reuse its retained inspection when supplied.
 Inspect the known lane directly, or search once if the owner is unknown.
 Include only prerequisites of the action you propose now. For

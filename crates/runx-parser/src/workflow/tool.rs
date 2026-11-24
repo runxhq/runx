@@ -1,4 +1,4 @@
-//! Tool step targets: a catalog reference, a deterministic worker module, or a
+//! Tool step targets: a tool by name, a deterministic worker module, or a
 //! trusted host process.
 
 use runx_contracts::javascript_worker::{MAX_CPU_MILLISECONDS, MAX_INPUT_BYTES};
@@ -43,11 +43,11 @@ pub(super) fn validate_tool_target(
             let admission = admit_agent_tool(reference);
             if !admission.allowed {
                 return Err(validation_error(format!(
-                    "{field} {reference:?} is not an admissible catalog tool name: {}.",
+                    "{field} {reference:?} is not an admissible tool name: {}.",
                     admission.reason
                 )));
             }
-            Ok(ToolTarget::Catalog(reference.clone()))
+            Ok(ToolTarget::Named(reference.clone()))
         }
         JsonValue::Object(tool) => {
             match (tool.contains_key("module"), tool.contains_key("command")) {
@@ -59,7 +59,7 @@ pub(super) fn validate_tool_target(
             }
         }
         _ => Err(validation_error(format!(
-            "{field} must be a catalog tool name or a worker or process declaration."
+            "{field} must be a tool name, or a worker or process declaration."
         ))),
     }
 }

@@ -288,7 +288,7 @@ where
         let effect_request = EffectStepRequest {
             step,
             target: ResolvedEffectTarget {
-                tool: step.catalog_tool(),
+                tool: step.named_tool(),
             },
             inputs: &inputs,
             env: &runtime.options.env,
@@ -1214,7 +1214,7 @@ where
     let mut run = match &step.kind {
         StepKind::Ask(ask) => run_approval_step(request, ask)?,
         StepKind::Agent(_) => run_agent_task(request)?,
-        StepKind::Tool(ToolTarget::Catalog(_)) => run_tool_step(request)?,
+        StepKind::Tool(ToolTarget::Named(_)) => run_tool_step(request)?,
         StepKind::Tool(ToolTarget::Worker(_) | ToolTarget::Process(_)) => {
             run_executable_tool_step(request)?
         }
@@ -1754,18 +1754,18 @@ where
         script: _,
         claim: _,
     } = request;
-    let tool = step.catalog_tool().ok_or_else(|| {
+    let tool = step.named_tool().ok_or_else(|| {
         RuntimeError::step_failed(step.id.clone(), "tool step missing tool name".to_owned())
     })?;
-    let call = crate::tool_catalogs::ToolCall::new(
+    let call = crate::tools::ToolCall::new(
         runtime.options.run.run_id(),
         &step.id,
         attempt,
         runtime.options.run_authority.as_ref(),
         given,
     );
-    // A catalog tool resolves before it runs.
-    let inspected = crate::tool_catalogs::dispatch::inspect_catalog_tool(
+    // A named tool resolves before it runs.
+    let inspected = crate::tools::dispatch::inspect_tool(
         tool,
         &runtime.options.env,
         workflow_dir,
@@ -1776,8 +1776,8 @@ where
     // changes it holds it alone, a file change for its digest check and its
     // write. A tool runx runs as a process holds it alone for as long as it
     // runs, with a runx it starts joining it. Any other takes nothing.
-    let mode = match crate::tool_catalogs::native::is_core_tool(tool) {
-        true => crate::tool_catalogs::native::workspace_lock_mode(tool),
+    let mode = match crate::tools::native::is_core_tool(tool) {
+        true => crate::tools::native::workspace_lock_mode(tool),
         false => (inspected.execution == "process").then_some(LockMode::Alone),
     };
     let lock = mode
@@ -1787,7 +1787,7 @@ where
         || runtime.options.env.clone(),
         |lock| lock.environment(&runtime.options.env),
     );
-    let tool_request = crate::tool_catalogs::dispatch::ToolDispatchRequest {
+    let tool_request = crate::tools::dispatch::ToolDispatchRequest {
         input_paths: &runtime.options.input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Owned(inputs),
@@ -1805,11 +1805,9 @@ where
     // What the tool says it returns, so its outputs, and the artifact the
     // dispatcher folds into the claim (e.g. `digest_result`), are exposed at
     // the outer step, an artifact as `<step>.<output>.data`.
-    let tool_result = crate::tool_catalogs::dispatch::resolve_tool_result(
-        &tool_request,
-        &runtime.options.effects,
-    )?;
-    let output = crate::tool_catalogs::dispatch::dispatch_tool(
+    let tool_result =
+        crate::tools::dispatch::resolve_tool_result(&tool_request, &runtime.options.effects)?;
+    let output = crate::tools::dispatch::dispatch_tool(
         tool_request,
         &runtime.options.effects,
         &runtime.options.clock.now(),
@@ -1850,19 +1848,19 @@ pub(crate) fn read_now(
     reach: runx_contracts::Reach,
     input_paths: &crate::services::InputPaths,
 ) -> Result<JsonObject, RuntimeError> {
-    let tool = step.catalog_tool().ok_or_else(|| {
+    let tool = step.named_tool().ok_or_else(|| {
         RuntimeError::step_failed(
             step.id.clone(),
             "only a tool step reads through a tool".to_owned(),
         )
     })?;
-    let lock = crate::tool_catalogs::native::workspace_lock_mode(tool)
+    let lock = crate::tools::native::workspace_lock_mode(tool)
         .map(|mode| options.workspace_lock(workflow_dir, mode))
         .transpose()?;
     let env = lock
         .as_ref()
         .map_or_else(|| env.clone(), |lock| lock.environment(env));
-    let tool_request = crate::tool_catalogs::dispatch::ToolDispatchRequest {
+    let tool_request = crate::tools::dispatch::ToolDispatchRequest {
         input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Borrowed(&step.inputs),
@@ -1877,9 +1875,8 @@ pub(crate) fn read_now(
         reach,
         call: None,
     };
-    let tool_result =
-        crate::tool_catalogs::dispatch::resolve_tool_result(&tool_request, &options.effects)?;
-    let output = crate::tool_catalogs::dispatch::dispatch_tool(
+    let tool_result = crate::tools::dispatch::resolve_tool_result(&tool_request, &options.effects)?;
+    let output = crate::tools::dispatch::dispatch_tool(
         tool_request,
         &options.effects,
         &options.clock.now(),
@@ -2079,9 +2076,9 @@ where
         delivery: &crate::credentials::CredentialDelivery,
     ) -> Result<runx_contracts::JsonValue, crate::kernel::operation::confirm::Unperformed> {
         let directory = manifest.parent().unwrap_or(self.workflow_dir);
-        let output = crate::tool_catalogs::dispatch::dispatch_connector_tool(
+        let output = crate::tools::dispatch::dispatch_connector_tool(
             manifest,
-            &crate::tool_catalogs::dispatch::ToolDispatchRequest {
+            &crate::tools::dispatch::ToolDispatchRequest {
                 input_paths: &crate::services::InputPaths::default(),
                 tool: Cow::Borrowed(tool),
                 inputs: Cow::Owned(inputs),
@@ -2112,7 +2109,7 @@ where
                 })?;
             }
         }
-        crate::tool_catalogs::dispatch::connector_tool_result(output)
+        crate::tools::dispatch::connector_tool_result(output)
     }
 }
 

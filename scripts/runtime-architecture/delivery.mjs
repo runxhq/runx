@@ -14,24 +14,24 @@ import {
 export function checkCliCommandOwnership(findings) {
   const commandSpecPath = path.join(workspaceRoot, "crates/runx-cli/src/command_spec.rs");
   const commandSpec = existsSync(commandSpecPath) ? readFileSync(commandSpecPath, "utf8") : "";
-  if (!/pub fn catalog_json\(\)/u.test(commandSpec) || !/CommandCatalog/u.test(commandSpec)) {
-    findings.push(`${relative(commandSpecPath)} must project the native help catalog as JSON`);
+  if (!/pub fn specs_json\(\)/u.test(commandSpec) || !/CommandSpecs/u.test(commandSpec)) {
+    findings.push(`${relative(commandSpecPath)} must project the native help specs as JSON`);
   }
 
-  const catalogPath = path.join(workspaceRoot, "crates/runx-cli/src/command_spec/catalog.rs");
-  const catalog = existsSync(catalogPath) ? readFileSync(catalogPath, "utf8") : "";
-  if (!/ROOT_COMMAND_SPEC/u.test(catalog) || !/--secret name/u.test(catalog)) {
-    findings.push(`${relative(catalogPath)} must own root help and the complete native option catalog`);
+  const specsPath = path.join(workspaceRoot, "crates/runx-cli/src/command_spec/specs.rs");
+  const specs = existsSync(specsPath) ? readFileSync(specsPath, "utf8") : "";
+  if (!/ROOT_COMMAND_SPEC/u.test(specs) || !/--secret name/u.test(specs)) {
+    findings.push(`${relative(specsPath)} must own root help and the complete native option list`);
   }
 
   const parityPath = path.join(workspaceRoot, "tests/cli-feature-parity-contract.ts");
   const parity = existsSync(parityPath) ? readFileSync(parityPath, "utf8") : "";
   for (const required of [
     'spawnSync(runx, ["--help", "--json"]',
-    "bindNativeCommands(readNativeCommandCatalog(runx), commandAnnotations)",
+    "bindNativeCommands(readNativeCommandSpecs(runx), commandAnnotations)",
   ]) {
     if (!parity.includes(required)) {
-      findings.push(`${relative(parityPath)} must consume the native JSON command catalog (${required})`);
+      findings.push(`${relative(parityPath)} must consume the native JSON command specs (${required})`);
     }
   }
 }
@@ -124,7 +124,7 @@ export function checkHttpTransportOwnership(findings) {
   const requestOwnerRoots = [
     "crates/runx-runtime/src/http/",
     "crates/runx-runtime/src/drivers/",
-    "crates/runx-runtime/src/tool_catalogs/native/http/",
+    "crates/runx-runtime/src/tools/native/http/",
   ];
   for (const filePath of rustFiles("crates")) {
     const rel = relative(filePath);

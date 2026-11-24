@@ -114,7 +114,7 @@ runx verify <receipt-id> --json
 
 - Use `runx skill runx/skill-lab#build -i objective="Create a bounded
   documentation decision skill" -i target_dir=skills/docs-demo` to author a
-  skill. runx inspects the catalog, returns an exact agent/resume handoff
+  skill. runx inspects the workspace's skills, returns an exact agent/resume handoff
   unless `--drive` was explicitly authorized, and writes only the
   validated package. It never generates a placeholder module. The `skill-lab`
   it uses is the one this release bundles, materialized into the runx home at

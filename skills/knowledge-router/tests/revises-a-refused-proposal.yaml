@@ -27,7 +27,7 @@ host:
             reason: An invented source the validator refuses.
         owner_recommendation:
           owner_id: privacy-team
-          rationale: The catalog assigns data-retention to the privacy team.
+          rationale: The map assigns data-retention to the privacy team.
           escalation_required: false
         next_skill: null
     route/1#propose:
@@ -41,10 +41,10 @@ host:
         source_matches:
           - source_id: policy-docs
             matching_signal: data retention
-            reason: The catalog's policy documentation includes retention.
+            reason: The map's policy documentation includes retention.
         owner_recommendation:
           owner_id: privacy-team
-          rationale: The catalog assigns data-retention to the privacy team.
+          rationale: The map assigns data-retention to the privacy team.
           escalation_required: false
         next_skill: null
 expect:

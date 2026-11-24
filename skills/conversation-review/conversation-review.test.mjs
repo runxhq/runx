@@ -2,28 +2,28 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { finalizeConversation } from "./conversation-review.mjs";
 const source = {
-  source_locator: "host://qa/conversation/catalog-status/message-2",
+  source_locator: "host://qa/conversation/registry-status/message-2",
   source_digest: "sha256:72f89585f9e2a3001e88ad62245daa0dcab37d60670634f1a9b22a7ae55b852b",
-  thread_locator: "host://qa/conversation/catalog-status",
-  title: "Catalog completion status",
-  body: "Can you confirm the catalog work is finished?",
+  thread_locator: "host://qa/conversation/registry-status",
+  title: "Registry completion status",
+  body: "Can you confirm the registry work is finished?",
   thread: {
-    source_locator: "host://qa/conversation/catalog-status/message-2",
+    source_locator: "host://qa/conversation/registry-status/message-2",
     source_digest: "sha256:72f89585f9e2a3001e88ad62245daa0dcab37d60670634f1a9b22a7ae55b852b",
-    thread_locator: "host://qa/conversation/catalog-status",
+    thread_locator: "host://qa/conversation/registry-status",
     coverage_incomplete: false,
     messages: [
       {
-        message_locator: "host://qa/conversation/catalog-status/message-1",
+        message_locator: "host://qa/conversation/registry-status/message-1",
         author_id: "operator",
         is_self: true,
         text: "Current checkpoint: native fixes passed full local acceptance and independent review. Other exported skill work and final registry parity are still unfinished. No CI or release was run.",
       },
       {
-        message_locator: "host://qa/conversation/catalog-status/message-2",
+        message_locator: "host://qa/conversation/registry-status/message-2",
         author_id: "requester",
         is_self: false,
-        text: "Can you confirm the catalog work is finished?",
+        text: "Can you confirm the registry work is finished?",
       },
     ],
   },

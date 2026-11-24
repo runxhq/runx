@@ -1,4 +1,4 @@
-name: sql-analysis-reuses-an-upstream-query-catalog
+name: sql-analysis-reuses-upstream-declared-queries
 package: fixtures/composed-plan
 host:
   answers:

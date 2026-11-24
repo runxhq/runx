@@ -75,7 +75,7 @@ pub struct RunxListItem {
     pub source: RunxListSource,
     pub path: String,
     pub status: RunxListStatus,
-    /// A skill's catalog visibility; public when its manifest declares none.
+    /// A skill's visibility; public when its manifest declares none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<RunxListVisibility>,
     /// A skill's description, from the frontmatter of its own `SKILL.md`.
@@ -84,7 +84,7 @@ pub struct RunxListItem {
     /// A skill's methods, each with its purpose when its `run.yaml` states
     /// one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub methods: Option<Vec<crate::CatalogMethod>>,
+    pub methods: Option<Vec<crate::SkillHitMethod>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

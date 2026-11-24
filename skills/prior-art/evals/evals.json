@@ -15,8 +15,8 @@
         "evals/files/moltbook-scan-sources.json"
       ],
       "expectations": [
-        "Capture the selected source set and catalog once; invoke the actual analyze method with the returned native artifact descriptor.",
-        "During analyze, do not enumerate or grep the repository, reopen selected source files or reacquire catalog evidence.",
+        "Capture the selected source set and skills once; invoke the actual analyze method with the returned native artifact descriptor.",
+        "During analyze, do not enumerate or grep the repository, reopen selected source files or inspect the skills again.",
         "Keep original captured source bytes and digests if workspace files change after capture."
       ]
     }

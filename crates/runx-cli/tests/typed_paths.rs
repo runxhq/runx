@@ -260,7 +260,7 @@ fn doctor_checks_the_package_where_it_is_typed() -> TestResult {
 fn tool_inspect_finds_a_tool_beside_where_it_is_typed() -> TestResult {
     let typed = Typed::new("runx-typed-tool")?;
     let source = crate::support::repo_root()?
-        .join("fixtures/tool-catalogs/inspect/tool-roots/local/fixture/local_echo");
+        .join("fixtures/tools/inspect/tool-roots/local/fixture/local_echo");
     let tool = typed.inner().join(".runx/tools/fixture/local_echo");
     fs::create_dir_all(&tool)?;
     for entry in fs::read_dir(&source)? {

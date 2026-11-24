@@ -2956,7 +2956,7 @@ where
             // A tool the turn lists resolves before its call runs.
             CallTarget::Tool { tool } => {
                 self.resolve_tool(tool.as_str(), input)?;
-                StepKind::Tool(ToolTarget::Catalog(tool.as_str().to_owned()))
+                StepKind::Tool(ToolTarget::Named(tool.as_str().to_owned()))
             }
             CallTarget::Operation {
                 requirement,
@@ -3334,7 +3334,7 @@ where
         Ok((content, given))
     }
 
-    /// The inputs a call's target declares, and whose they are: a catalog
+    /// The inputs a call's target declares, and whose they are: a named
     /// tool's, or a child skill's method's. An operation's input and an ask
     /// declare none.
     fn declared_inputs(
@@ -3344,7 +3344,7 @@ where
     ) -> Result<(&'static str, BTreeMap<String, InputDefinition>), String> {
         let options = &self.scope.runtime.options;
         match target {
-            CallTarget::Tool { tool } => crate::tool_catalogs::dispatch::inspect_catalog_tool(
+            CallTarget::Tool { tool } => crate::tools::dispatch::inspect_tool(
                 tool.as_str(),
                 &options.env,
                 self.scope.workflow_dir,
@@ -3731,10 +3731,10 @@ where
         })
     }
 
-    /// A catalog tool's tool: its description and inputs as the catalog
-    /// declares them.
-    fn catalog_tool(&self, tool: &NonEmptyString) -> Result<TurnTool, RuntimeError> {
-        let inspected = crate::tool_catalogs::dispatch::inspect_catalog_tool(
+    /// A named tool as a turn offers it: its description and inputs as its
+    /// definition declares them.
+    fn named_tool(&self, tool: &NonEmptyString) -> Result<TurnTool, RuntimeError> {
+        let inspected = crate::tools::dispatch::inspect_tool(
             tool.as_str(),
             &self.scope.runtime.options.env,
             self.scope.workflow_dir,
@@ -3754,7 +3754,7 @@ where
 
     /// A tool the turn lists resolves.
     fn resolve_tool(&self, tool: &str, inputs: &JsonObject) -> Result<(), String> {
-        let inspected = crate::tool_catalogs::dispatch::inspect_catalog_tool(
+        let inspected = crate::tools::dispatch::inspect_tool(
             tool,
             &self.scope.runtime.options.env,
             self.scope.workflow_dir,
@@ -3966,7 +3966,7 @@ where
         let allowance = &self.ledger.scope.allowance;
         let mut tools = Vec::new();
         for tool in &allowance.tools {
-            tools.push(self.ledger.catalog_tool(tool)?);
+            tools.push(self.ledger.named_tool(tool)?);
         }
         if !allowance.operations.is_empty() {
             let connectors = self.ledger.connector_scope()?;
@@ -3986,7 +3986,7 @@ where
         if allowance.rules().next().is_some() {
             tools.push(offered(
                 "load",
-                "Load a skill or connector the turn's catalog rules admit: {skill, method?}, or {connector} by name. A skill's load answers with its manual (how to use it) and its methods, each with its purpose and inputs; it binds the method named, or the skill's only method, and with no method named a skill of several binds none, so read the manual and load again naming one. Each method or operation a load binds is a tool of this turn from then on. Binding a package below the rule's trust tier, or a project package that reaches a connector this turn does not, waits on the person's trust."
+                "Load a skill or connector the turn's load rules admit: {skill, method?}, or {connector} by name. A skill's load answers with its manual (how to use it) and its methods, each with its purpose and inputs; it binds the method named, or the skill's only method, and with no method named a skill of several binds none, so read the manual and load again naming one. Each method or operation a load binds is a tool of this turn from then on. Binding a package below the rule's trust tier, or a project package that reaches a connector this turn does not, waits on the person's trust."
                     .to_owned(),
                 load_schema()?,
                 CallTarget::Load,
@@ -4516,7 +4516,7 @@ fn load_schema() -> Result<JsonObject, RuntimeError> {
 }
 
 /// The name runx calls `target` by, the call's real name, which a script
-/// makes it by and a manual writes: a catalog tool's,
+/// makes it by and a manual writes: a named tool's,
 /// `<connector>/<operation>`, or `<skill>[#<method>]`. None for a call a
 /// script doesn't make, and for a skill named by where it lies, which would
 /// mean another package wherever the script is kept.

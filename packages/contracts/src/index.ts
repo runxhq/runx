@@ -84,16 +84,16 @@ export {
   type RegistryTaxonomySubject,
 } from "./registry-taxonomy.js";
 export {
-  CATALOG_PRESENTATION_PATH,
-  CATALOG_PRESENTATION_SCHEMA,
+  PRESENTATION_PATH,
+  PRESENTATION_SCHEMA,
   RegistryPresentationError,
-  assertPublicSkillCatalog,
+  assertPublicSkill,
   composedSkillId,
-  readCatalogPresentation,
-  type PublicSkillCatalogMaterial,
-  type RegistryCatalogPresentation,
+  readRegistryPresentation,
+  type PublicSkillMaterial,
+  type RegistryPresentation,
   type RegistryRelationshipKind,
-} from "./catalog-presentation.js";
+} from "./registry-presentation.js";
 
 
 export {

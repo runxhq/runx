@@ -4,7 +4,7 @@
   {"query": "Adopt this upstream skill into skills/pdf.", "should_trigger": false},
   {"query": "Review my pull request for bugs.", "should_trigger": false},
   {"query": "Write a performance review for my teammate.", "should_trigger": false},
-  {"query": "Show me test coverage across all the skills in our catalog.", "should_trigger": false},
+  {"query": "Show me test coverage across all the skills in our workspace.", "should_trigger": false},
   {"query": "Install the reviewed skill into our workspace.", "should_trigger": false},
   {"query": "Audit this receipt for authority over-reach.", "should_trigger": false},
   {"query": "Write a review of this restaurant for Google Maps.", "should_trigger": false},

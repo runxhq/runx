@@ -660,7 +660,7 @@ fn string_list(value: Option<&JsonValue>, field: &str) -> Result<Vec<String>, Va
 }
 
 /// What an agent turn may call. Plural keys list names; `load` lists the
-/// catalog rules a turn may load packages under, and `ask: true` lets it ask
+/// load rules a turn may load packages under, and `ask: true` lets it ask
 /// a person. Writing them grants nothing.
 fn turn_allowance(value: &JsonValue, field: &str) -> Result<TurnAllowance, ValidationError> {
     let calls = required_object(Some(value), field)?;
@@ -713,7 +713,7 @@ fn turn_allowance(value: &JsonValue, field: &str) -> Result<TurnAllowance, Valid
                 .clone()
                 .deserialize_into::<CatalogRule>()
                 .map_err(|error| {
-                    validation_error(format!("{entry} is not a catalog rule: {error}."))
+                    validation_error(format!("{entry} is not a load rule: {error}."))
                 })?;
             rule.check()
                 .map_err(|reason| validation_error(format!("{entry}: {reason}.")))?;

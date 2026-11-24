@@ -35,12 +35,11 @@ impl Tools for StandIn<'_> {
         inputs: JsonObject,
         _delivery: &CredentialDelivery,
     ) -> Result<JsonValue, Unperformed> {
-        let declared = crate::tool_catalogs::manifest::read(manifest).map_err(|error| {
-            Unperformed::NotSent {
+        let declared =
+            crate::tools::manifest::read(manifest).map_err(|error| Unperformed::NotSent {
                 code: "test_input",
                 reason: error.to_string(),
-            }
-        })?;
+            })?;
         let inputs = crate::input_contract::materialize_tool_inputs(
             &declared.inputs,
             &inputs,

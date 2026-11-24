@@ -6,7 +6,7 @@ use runx_parser::{
     SkillPackageError, ValidatedSkillPackage, ValidatedTool, validate_input_examples,
 };
 
-use super::{PacketSchemaCatalog, PacketSchemaEntry, declared_input_packet_ids};
+use super::{PacketSchemaEntry, PacketSchemas, declared_input_packet_ids};
 
 /// Resolve every packet-valued input exactly once at package admission. All
 /// downstream consumers then use the ordinary input schema path; packet
@@ -20,19 +20,18 @@ pub(crate) fn hydrate_packet_input_contracts(
     }
 
     let packet_ids = package_input_packet_ids(package);
-    let catalog =
-        PacketSchemaCatalog::for_validated_package(package, package_root, [], &packet_ids)
-            .map_err(package_error)?;
+    let schemas = PacketSchemas::for_validated_package(package, package_root, [], &packet_ids)
+        .map_err(package_error)?;
 
     for (profile_path, manifest) in &mut package.profiles {
         hydrate_inputs(
             &mut manifest.shared_inputs,
             &format!("{profile_path} shared_inputs"),
-            &catalog,
+            &schemas,
         )?;
         for (method_name, method) in &mut manifest.methods {
             let declared_by = format!("{profile_path} method {method_name}");
-            hydrate_inputs(&mut method.inputs, &declared_by, &catalog)?;
+            hydrate_inputs(&mut method.inputs, &declared_by, &schemas)?;
             validate_input_examples(
                 &format!("methods.{method_name}.examples"),
                 &method.examples,
@@ -49,13 +48,13 @@ pub(crate) fn hydrate_packet_input_contracts(
         hydrate_inputs(
             &mut package_tool.tool.inputs,
             &format!("tool {manifest_path}"),
-            &catalog,
+            &schemas,
         )?;
     }
     packet_ids
         .into_iter()
         .map(|packet_id| {
-            let entry = catalog.get(&packet_id).cloned().ok_or_else(|| {
+            let entry = schemas.get(&packet_id).cloned().ok_or_else(|| {
                 SkillPackageError::invalid(
                     "packet schemas",
                     format!("admitted input packet schema '{packet_id}' disappeared"),
@@ -79,13 +78,13 @@ pub(crate) fn hydrate_standalone_tool_input_contracts(
             "tool manifest has no owning directory",
         )
     })?;
-    let catalog =
-        PacketSchemaCatalog::for_package(tool_directory, &declared_input_packet_ids(&tool.inputs))
+    let schemas =
+        PacketSchemas::for_package(tool_directory, &declared_input_packet_ids(&tool.inputs))
             .map_err(package_error)?;
     hydrate_inputs(
         &mut tool.inputs,
         &format!("tool {}", manifest_path.display()),
-        &catalog,
+        &schemas,
     )
 }
 
@@ -123,16 +122,16 @@ fn package_input_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<PacketI
 fn hydrate_inputs(
     inputs: &mut BTreeMap<String, InputDefinition>,
     declared_by: &str,
-    catalog: &PacketSchemaCatalog,
+    schemas: &PacketSchemas,
 ) -> Result<(), SkillPackageError> {
     for (name, input) in inputs {
         let Some(packet_id) = input.packet.as_ref() else {
             continue;
         };
-        let entry = catalog.get(packet_id).ok_or_else(|| {
+        let entry = schemas.get(packet_id).ok_or_else(|| {
             SkillPackageError::invalid(
                 declared_by,
-                format!("input '{name}': {}", catalog.not_found(packet_id)),
+                format!("input '{name}': {}", schemas.not_found(packet_id)),
             )
         })?;
         let schema = entry.schema.value.as_object().cloned().ok_or_else(|| {

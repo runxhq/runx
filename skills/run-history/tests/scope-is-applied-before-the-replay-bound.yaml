@@ -12,7 +12,7 @@ inputs:
       skill: target
       state: sealed
       outcome: completed
-  catalog_items: []
+  skills: []
 expect:
   status: sealed
   step_outputs:

@@ -225,7 +225,7 @@ pub struct ModelAsk {
 /// and what the ask may write, return the model's reply: a transient failure
 /// as [`RuntimeError::ModelUnavailable`], and a reply cut at the ask's cap as
 /// [`RuntimeError::ModelReplyCut`]. A required tool constrains the reply
-/// while leaving the catalog available to interpret earlier calls.
+/// while leaving the turn's other tools available to interpret earlier calls.
 pub trait ModelCaller {
     fn reply(
         &self,
@@ -1626,7 +1626,7 @@ mod tests {
         }
     }
 
-    /// The catalog of a fake executor, which admits by name alone.
+    /// The tool names of a fake executor, which admits by name alone.
     static NO_TOOLS: std::sync::LazyLock<AgentToolNameMap> =
         std::sync::LazyLock::new(AgentToolNameMap::default);
 

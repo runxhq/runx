@@ -57,16 +57,16 @@ pub trait RuntimeEffect: Send + Sync {
 
     /// Return true only when this effect family owns the step's execution
     /// target. Workflow authors never select a family: the runtime supplies the
-    /// step and its catalog tool identity.
+    /// step and the name of its tool.
     fn matches_target(&self, request: EffectStepRequest<'_>) -> bool {
         let _ = request;
         false
     }
 
-    /// Native catalog contracts implemented by this effect family. Keeping the
+    /// Native tool contracts implemented by this effect family. Keeping the
     /// contract beside the effect prevents the generic runtime from acquiring
     /// provider- or domain-specific tool knowledge while still giving workflows,
-    /// driven turns, and operator discovery one typed catalog surface.
+    /// driven turns, and operator discovery one typed surface of tools.
     fn capabilities(&self) -> &'static [&'static dyn CapabilityContract] {
         &[]
     }
@@ -170,7 +170,7 @@ pub trait RuntimeEffect: Send + Sync {
         Ok(crate::receipts::SealAuthority::default())
     }
 
-    /// Invoke one catalog tool owned by this effect family.
+    /// Invoke one tool owned by this effect family.
     fn invoke_tool(
         &self,
         request: EffectToolRequest<'_>,

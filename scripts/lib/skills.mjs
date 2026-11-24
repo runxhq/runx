@@ -28,7 +28,7 @@ export function packageManifests(directories, env = process.env) {
 
 /**
  * The skills `root`'s skills/ holds: each directory with a SKILL.md and a
- * run.yaml, named by its directory, with the catalog visibility its run.yaml
+ * run.yaml, named by its directory, with the visibility its run.yaml
  * declares as the native parser reads it (a skill that declares no
  * visibility is internal). In name order.
  * @param {string} root

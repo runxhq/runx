@@ -123,7 +123,7 @@ fn deserialize_input<I: CapabilityInput>(
         .map_err(|source| invalid(definition.id, format!("invalid typed input: {source}")))
 }
 
-pub(super) fn catalog_inputs(
+pub(super) fn declared_inputs(
     definition: &CapabilityDefinition,
     schema: &serde_json::Value,
     defaults: &JsonObject,
@@ -132,7 +132,7 @@ pub(super) fn catalog_inputs(
     let required = required_properties(schema);
     properties
         .iter()
-        .map(|(name, property)| catalog_input(definition, defaults, &required, name, property))
+        .map(|(name, property)| declared_input(definition, defaults, &required, name, property))
         .collect()
 }
 
@@ -146,7 +146,7 @@ fn required_properties(schema: &serde_json::Value) -> BTreeSet<&str> {
         .collect()
 }
 
-fn catalog_input(
+fn declared_input(
     definition: &CapabilityDefinition,
     defaults: &JsonObject,
     required: &BTreeSet<&str>,

@@ -5,7 +5,7 @@ by others it has to be **published to a registry**.
 
 ## Registries
 
-- **The hosted runx registry** (`runx.ai/x`). The shared, public, signed catalog,
+- **The hosted runx registry** (`runx.ai/x`). The shared, public, signed registry,
   and the one every `runx registry` command and `runx skill <publisher>/<name>`
   uses unless you name another. Publishing here is an authenticated write under
   *your* publisher identity, so it requires a publish credential.
@@ -22,9 +22,9 @@ The skill must be real and runnable:
   a runnable path. `SKILL.md` frontmatter carries only the Agent Skills fields
   (`name`, `description`, `license`, `compatibility`, `metadata`,
   `allowed-tools`). Format: https://runx.ai/SKILL.md
-  Use `catalog.category` in `run.yaml` for the runx catalog category/facet and
+  Use `catalog.category` in `run.yaml` for the registry's category/facet and
   `catalog.tags` for search tags; runx categories are maintained slugs, not
-  arbitrary tags. See [skill-catalog.md](skill-catalog.md) before choosing one.
+  arbitrary tags. See [skill-discovery.md](skill-discovery.md) before choosing one.
 - It passes the test:
   ```bash
   runx test ./skills/<your-skill> --json
@@ -49,7 +49,7 @@ For humans, start at https://runx.ai/x/publish. There are two publish lanes:
 
 - **Public URL publish.** Paste a public repository URL. runx indexes every valid
   `SKILL.md`/`run.yaml` package it finds and leaves the source in the upstream repo.
-  This is the fastest way to get a community listing into the catalog.
+  This is the fastest way to get a community listing into the registry.
 - **Authenticated CLI publish.** Use this for publisher-controlled releases. Sign
   in once, then publish the package directly from your local checkout. Hosted
   runx derives the publisher from your connected identity, reconstructs the submitted
@@ -132,7 +132,7 @@ control of the source repo and move matching versions toward verified discovery.
 
 ### Why sign in?
 
-Publishing writes a signed package into a shared public catalog under your
+Publishing writes a signed package into a shared public registry under your
 publisher identity. That is an authenticated write to an external authority, so
 runx treats it like every other governed action, with no special-casing:
 
@@ -181,8 +181,8 @@ runx treats it like every other governed action, with no special-casing:
   runx registry install <publisher>/<skill>@<version>
   ```
 
-Before opening a first-party skill PR, check the live catalog and the
-maintainer-curated first-party map in [skill-catalog.md](skill-catalog.md).
+Before opening a first-party skill PR, check the live registry and the
+maintainer-curated first-party map in [skill-discovery.md](skill-discovery.md).
 Most new skills should start as community registry packages; first-party
 inclusion needs a clear maintainership reason and a narrow PR with no unrelated
 repo history.
@@ -190,7 +190,7 @@ repo history.
 ## Links
 
 - Skill format: https://runx.ai/SKILL.md
-- Catalog: https://runx.ai/x
+- Registry: https://runx.ai/x
 - Publish surface: https://runx.ai/x/publish
-- Catalog and discovery guide: ./skill-catalog.md
+- Finding and proposing skills: ./skill-discovery.md
 - Quickstart: https://runx.ai/docs/quickstart

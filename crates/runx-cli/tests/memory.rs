@@ -931,7 +931,7 @@ fn a_person_is_found_by_their_address_and_never_by_its_parts() -> TestResult {
         "people/Lee@NorthPier.example/wants",
     ))?;
     let leo = memory.observe_with(under(
-        "Leo asked for a catalogue.",
+        "Leo asked for a brochure.",
         "people/leo@northgate.example/wants",
     ))?;
     let terms = memory.observe_with(under(
@@ -954,7 +954,7 @@ fn a_person_is_found_by_their_address_and_never_by_its_parts() -> TestResult {
     );
     // In a question, what's kept under the address comes first, and the
     // question's other words find the rest.
-    let asked = memory.search("what did lee@northpier.example say about a catalogue?")?;
+    let asked = memory.search("what did lee@northpier.example say about a brochure?")?;
     let found = handles(&asked);
     assert_eq!(&found[..2], [lee.as_str(), terms.as_str()], "{found:?}");
     assert!(found.contains(&leo.as_str()), "{found:?}");

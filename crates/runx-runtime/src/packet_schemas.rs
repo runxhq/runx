@@ -1,4 +1,4 @@
-//! Canonical packet-schema catalog for runtime consumers.
+//! The packet schemas runtime consumers read.
 //!
 //! The parser owns document meaning. This module owns resolution, which
 //! follows the id: a core packet resolves from the contracts compiled into
@@ -6,8 +6,7 @@
 //! package itself, the pinned copy a package carries of another's packet,
 //! or, for a package outside any installed bundle, the owning package in the
 //! workspace or added to the project. Execution, listing, and registry
-//! publication consume this catalog instead of maintaining their own packet
-//! registries.
+//! publication read these instead of keeping packet schemas of their own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,7 +55,7 @@ pub(crate) fn agent_output_contract_schema(
 
     let package_root = crate::skill_package::find_owning_package_root(skill_directory)
         .unwrap_or_else(|| skill_directory.to_path_buf());
-    let catalog = PacketSchemaCatalog::for_package(
+    let schemas = PacketSchemas::for_package(
         &package_root,
         named_bindings
             .values()
@@ -73,10 +72,10 @@ pub(crate) fn agent_output_contract_schema(
                 ),
             ));
         }
-        replace_output_property_schema(&mut root, &name, produced(&catalog, &packet)?)?;
+        replace_output_property_schema(&mut root, &name, produced(&schemas, &packet)?)?;
     }
     if let Some((name, packet)) = wrapped_binding {
-        let packet_schema = produced(&catalog, &packet)?;
+        let packet_schema = produced(&schemas, &packet)?;
         if output.contains_key(&name) {
             replace_output_property_schema(&mut root, &name, packet_schema)?;
         } else {
@@ -207,10 +206,10 @@ pub(crate) fn as_produced(
 /// the model's, so a verdict's evaluator isn't offered at all. Its id is its
 /// declaration's, so a model may leave it out, and may state only that.
 fn produced(
-    catalog: &PacketSchemaCatalog,
+    schemas: &PacketSchemas,
     packet: &PacketId,
 ) -> Result<runx_contracts::JsonObject, RuntimeError> {
-    let mut schema = as_produced(packet, packet_schema(catalog, packet)?);
+    let mut schema = as_produced(packet, packet_schema(schemas, packet)?);
     if packet.as_str() == runx_contracts::VERDICT_SCHEMA
         && let Some(runx_contracts::JsonValue::Object(properties)) = schema.get_mut("properties")
     {
@@ -243,10 +242,10 @@ pub(crate) fn name_packet_ids(
     }
     let package_root = crate::skill_package::find_owning_package_root(skill_directory)
         .unwrap_or_else(|| skill_directory.to_path_buf());
-    let catalog = PacketSchemaCatalog::for_package(&package_root, held.iter().map(|(_, p)| *p))
-        .map_err(|error| format!("packet schema catalog failed: {error}"))?;
+    let schemas = PacketSchemas::for_package(&package_root, held.iter().map(|(_, p)| *p))
+        .map_err(|error| format!("reading the packet schemas failed: {error}"))?;
     for (output, packet) in held {
-        let schema = packet_schema(&catalog, packet).map_err(|error| error.to_string())?;
+        let schema = packet_schema(&schemas, packet).map_err(|error| error.to_string())?;
         if !carries_id(&schema) {
             continue;
         }
@@ -278,12 +277,12 @@ pub(crate) fn name_packet_ids(
 }
 
 fn packet_schema(
-    catalog: &PacketSchemaCatalog,
+    schemas: &PacketSchemas,
     packet: &PacketId,
 ) -> Result<runx_contracts::JsonObject, RuntimeError> {
-    catalog
+    schemas
         .get(packet)
-        .ok_or_else(|| RuntimeError::failed("runx", catalog.not_found(packet)))?
+        .ok_or_else(|| RuntimeError::failed("runx", schemas.not_found(packet)))?
         .schema
         .value
         .as_object()
@@ -328,7 +327,7 @@ pub(crate) struct PacketSchemaEntry {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum PacketSchemaCatalogError {
+pub(crate) enum PacketSchemasError {
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
     #[error(transparent)]
@@ -350,8 +349,8 @@ pub(crate) enum PacketSchemaCatalogError {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct PacketSchemaCatalog {
-    // A package extends the shared native catalog without copying any schema bytes.
+pub(crate) struct PacketSchemas {
+    // A package extends the shared native schemas without copying any schema bytes.
     entries: Arc<BTreeMap<PacketId, Arc<PacketSchemaEntry>>>,
     /// Where each requested id that resolved nowhere was looked for.
     searched: BTreeMap<PacketId, Vec<PathBuf>>,
@@ -367,14 +366,14 @@ pub(crate) struct PublishedSchemaRetriever {
 
 impl PublishedSchemaRetriever {
     /// The published schemas, built once for the process.
-    pub(crate) fn shared() -> Result<&'static Self, PacketSchemaCatalogError> {
+    pub(crate) fn shared() -> Result<&'static Self, PacketSchemasError> {
         static SHARED: std::sync::OnceLock<PublishedSchemaRetriever> = std::sync::OnceLock::new();
         if let Some(retriever) = SHARED.get() {
             return Ok(retriever);
         }
         let artifacts = runx_contracts::generated_schema_artifacts();
         let published = runx_contracts::publish_schema_artifacts(&artifacts).map_err(|error| {
-            PacketSchemaCatalogError::Native {
+            PacketSchemasError::Native {
                 file_name: runx_contracts::DEFINITIONS_FILE.to_owned(),
                 message: error.to_string(),
             }
@@ -412,28 +411,28 @@ impl jsonschema::Retrieve for &'static PublishedSchemaRetriever {
     }
 }
 
-impl PacketSchemaCatalog {
-    /// The core packets: the reusable contracts the native runx contract
-    /// catalog owns. A core packet's bytes are exactly its published
+impl PacketSchemas {
+    /// The core packets: the reusable contracts runx's own contracts
+    /// define. A core packet's bytes are exactly its published
     /// `schemas/` document, and no package carries a copy. What a value is
     /// validated against is that document with its references to the other
     /// published definitions expanded: the inline schema its type emits.
-    pub(crate) fn native_public() -> Result<Self, PacketSchemaCatalogError> {
-        // The contracts are compiled in, so the catalog is the same for the
+    pub(crate) fn native_public() -> Result<Self, PacketSchemasError> {
+        // The contracts are compiled in, so the schemas are the same for the
         // whole process. Package additions copy only the index on first write.
-        static NATIVE: std::sync::OnceLock<PacketSchemaCatalog> = std::sync::OnceLock::new();
-        if let Some(catalog) = NATIVE.get() {
-            return Ok(catalog.clone());
+        static NATIVE: std::sync::OnceLock<PacketSchemas> = std::sync::OnceLock::new();
+        if let Some(schemas) = NATIVE.get() {
+            return Ok(schemas.clone());
         }
-        let catalog = Self::build_native_public()?;
-        Ok(NATIVE.get_or_init(|| catalog).clone())
+        let schemas = Self::build_native_public()?;
+        Ok(NATIVE.get_or_init(|| schemas).clone())
     }
 
-    fn build_native_public() -> Result<Self, PacketSchemaCatalogError> {
-        let mut catalog = Self::default();
+    fn build_native_public() -> Result<Self, PacketSchemasError> {
+        let mut schemas = Self::default();
         let artifacts = runx_contracts::generated_schema_artifacts();
         let published = runx_contracts::publish_schema_artifacts(&artifacts).map_err(|error| {
-            PacketSchemaCatalogError::Native {
+            PacketSchemasError::Native {
                 file_name: runx_contracts::DEFINITIONS_FILE.to_owned(),
                 message: error.to_string(),
             }
@@ -442,7 +441,7 @@ impl PacketSchemaCatalog {
             let Some(packet_id) = artifact.packet_id() else {
                 continue;
             };
-            let native_error = |message: String| PacketSchemaCatalogError::Native {
+            let native_error = |message: String| PacketSchemasError::Native {
                 file_name: artifact.file_name.to_owned(),
                 message,
             };
@@ -453,7 +452,7 @@ impl PacketSchemaCatalog {
             let value = serde_json::from_value(artifact.schema.clone())
                 .map_err(|error| native_error(error.to_string()))?;
             let digest = runx_contracts::sha256_prefixed(source.as_bytes());
-            catalog.insert(PacketSchemaEntry {
+            schemas.insert(PacketSchemaEntry {
                 path: PathBuf::from("[runx-native-packets]").join(artifact.file_name),
                 source,
                 schema: ValidatedPacketSchema {
@@ -463,7 +462,7 @@ impl PacketSchemaCatalog {
                 },
             })?;
         }
-        Ok(catalog)
+        Ok(schemas)
     }
 
     /// The packets the package at `package_root` resolves for `packet_ids`:
@@ -472,10 +471,10 @@ impl PacketSchemaCatalog {
     pub(crate) fn for_package<'a>(
         package_root: &Path,
         packet_ids: impl IntoIterator<Item = &'a PacketId>,
-    ) -> Result<Self, PacketSchemaCatalogError> {
-        let mut catalog = Self::native_public()?;
-        catalog.resolve_all(package_root, packet_ids)?;
-        Ok(catalog)
+    ) -> Result<Self, PacketSchemasError> {
+        let mut schemas = Self::native_public()?;
+        schemas.resolve_all(package_root, packet_ids)?;
+        Ok(schemas)
     }
 
     /// As [`Self::for_package`], starting from the packets the parser
@@ -487,32 +486,32 @@ impl PacketSchemaCatalog {
         package_root: &Path,
         admitted: impl IntoIterator<Item = &'a PacketSchemaEntry>,
         packet_ids: impl IntoIterator<Item = &'a PacketId>,
-    ) -> Result<Self, PacketSchemaCatalogError> {
-        let mut catalog = Self::native_public()?;
+    ) -> Result<Self, PacketSchemasError> {
+        let mut schemas = Self::native_public()?;
         for entry in admitted {
-            catalog.insert(entry.clone())?;
+            schemas.insert(entry.clone())?;
         }
         for packet in package.packets.values() {
             let path = package_root.join(&packet.path);
             let source = package
                 .file_text(&packet.path)
-                .ok_or_else(|| PacketSchemaCatalogError::InvalidSource { path: path.clone() })?
+                .ok_or_else(|| PacketSchemasError::InvalidSource { path: path.clone() })?
                 .to_owned();
-            catalog.insert(PacketSchemaEntry {
+            schemas.insert(PacketSchemaEntry {
                 path,
                 source,
                 schema: packet.schema.clone(),
             })?;
         }
-        catalog.resolve_all(package_root, packet_ids)?;
-        Ok(catalog)
+        schemas.resolve_all(package_root, packet_ids)?;
+        Ok(schemas)
     }
 
     fn resolve_all<'a>(
         &mut self,
         package_root: &Path,
         packet_ids: impl IntoIterator<Item = &'a PacketId>,
-    ) -> Result<(), PacketSchemaCatalogError> {
+    ) -> Result<(), PacketSchemasError> {
         let mut lookup = None;
         for packet_id in packet_ids {
             if self.entries.contains_key(packet_id) || self.searched.contains_key(packet_id) {
@@ -531,7 +530,7 @@ impl PacketSchemaCatalog {
         &mut self,
         packet_id: &PacketId,
         lookup: &PacketLookup,
-    ) -> Result<(), PacketSchemaCatalogError> {
+    ) -> Result<(), PacketSchemasError> {
         let mut searched = Vec::new();
         for candidates in lookup.candidates(packet_id)? {
             let mut found = false;
@@ -555,14 +554,11 @@ impl PacketSchemaCatalog {
         Ok(())
     }
 
-    pub(crate) fn insert(
-        &mut self,
-        entry: PacketSchemaEntry,
-    ) -> Result<(), PacketSchemaCatalogError> {
+    pub(crate) fn insert(&mut self, entry: PacketSchemaEntry) -> Result<(), PacketSchemasError> {
         let packet_id = &entry.schema.packet_id;
         if let Some(existing) = self.entries.get(packet_id) {
             if existing.schema.value != entry.schema.value {
-                return Err(PacketSchemaCatalogError::Conflict {
+                return Err(PacketSchemasError::Conflict {
                     packet_id: packet_id.clone(),
                     existing_path: existing.path.clone(),
                     path: entry.path,
@@ -579,7 +575,7 @@ impl PacketSchemaCatalog {
         self.entries.get(packet_id).map(Arc::as_ref)
     }
 
-    /// Why a requested id is not in the catalog.
+    /// Why a requested id is not among the schemas.
     pub(crate) fn not_found(&self, packet_id: &PacketId) -> String {
         if packet_id.is_core() {
             return format!("'{packet_id}' is not a core packet this runx carries");
@@ -613,9 +609,9 @@ struct PacketLookup {
 }
 
 impl PacketLookup {
-    fn for_package(package_root: &Path) -> Result<Self, PacketSchemaCatalogError> {
+    fn for_package(package_root: &Path) -> Result<Self, PacketSchemasError> {
         let bundled = crate::registry::package_bundle::package_bundle_root(package_root)
-            .map_err(PacketSchemaCatalogError::PackageBundle)?
+            .map_err(PacketSchemasError::PackageBundle)?
             .is_some();
         // The package's own workspace, never the execution workspace an
         // isolated run sets: what a packet means never depends on where the
@@ -635,10 +631,7 @@ impl PacketLookup {
     /// copy of `<publisher>/<package>` at `skills/<publisher>/<package>/` (as
     /// the skill resolver takes it) and then at `skills/<package>/`, then
     /// every version of the owning package added to the project.
-    fn candidates(
-        &self,
-        packet_id: &PacketId,
-    ) -> Result<Vec<Vec<PathBuf>>, PacketSchemaCatalogError> {
+    fn candidates(&self, packet_id: &PacketId) -> Result<Vec<Vec<PathBuf>>, PacketSchemasError> {
         let (Some((publisher, package)), Some(file_name), Some(pinned)) = (
             packet_id.owner(),
             packet_id.file_name(),
@@ -676,10 +669,10 @@ impl PacketLookup {
 }
 
 /// The packages enclosing the one at `package_root` whose bytes cover it,
-/// nearest first. An ancestor with a manual is one, unless it is a catalog
+/// nearest first. An ancestor with a manual is one, unless it is a skills
 /// root's manual, which wraps no package (`discover_workspace_skill_package_dirs`);
 /// the walk stops where a directory between them is one a package leaves out
-/// of its bytes, at a catalog root, and past a published bundle's root, which
+/// of its bytes, at a skills root, and past a published bundle's root, which
 /// owns the packages it carries and is the outermost.
 fn enclosing_packages(package_root: &Path) -> Vec<PathBuf> {
     let mut enclosing = Vec::new();
@@ -693,9 +686,9 @@ fn enclosing_packages(package_root: &Path) -> Vec<PathBuf> {
             break;
         }
         if parent.join("SKILL.md").is_file() {
-            let catalog_root =
+            let skills_root =
                 parent.join("skills").is_dir() && !parent.join(runx_parser::PROFILE_FILE).is_file();
-            if catalog_root {
+            if skills_root {
                 break;
             }
             enclosing.push(parent.to_path_buf());
@@ -713,7 +706,7 @@ fn enclosing_packages(package_root: &Path) -> Vec<PathBuf> {
 
 pub(crate) fn read_packet_schema(
     path: &Path,
-) -> Result<Option<PacketSchemaEntry>, PacketSchemaCatalogError> {
+) -> Result<Option<PacketSchemaEntry>, PacketSchemasError> {
     let source = read_to_string(path)?;
     packet_schema_entry(path.to_path_buf(), source)
 }
@@ -724,7 +717,7 @@ pub(crate) fn read_packet_schema(
 pub(crate) fn packet_schema_entry(
     path: PathBuf,
     source: String,
-) -> Result<Option<PacketSchemaEntry>, PacketSchemaCatalogError> {
+) -> Result<Option<PacketSchemaEntry>, PacketSchemasError> {
     use sha2::{Digest, Sha256};
     use std::sync::{Mutex, OnceLock};
 
@@ -803,7 +796,7 @@ fn extend_input_packet_ids(
 
 #[cfg(test)]
 mod tests {
-    use super::{PacketSchemaCatalog, PacketSchemaCatalogError, packet_schema_entry};
+    use super::{PacketSchemas, PacketSchemasError, packet_schema_entry};
     use runx_contracts::PacketId;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -827,15 +820,15 @@ mod tests {
     }
 
     #[test]
-    fn catalog_accepts_identical_documents_and_rejects_conflicts()
+    fn packet_schemas_accept_identical_documents_and_reject_conflicts()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = packet("acme/test.plan.v1", "object")?;
-        let mut catalog = PacketSchemaCatalog::default();
-        catalog.insert(
+        let mut schemas = PacketSchemas::default();
+        schemas.insert(
             packet_schema_entry(PathBuf::from("first.json"), source.clone())?
                 .ok_or("first schema missing")?,
         )?;
-        catalog.insert(
+        schemas.insert(
             packet_schema_entry(PathBuf::from("second.json"), source)?
                 .ok_or("second schema missing")?,
         )?;
@@ -846,17 +839,17 @@ mod tests {
         )?
         .ok_or("conflicting schema missing")?;
         assert!(matches!(
-            catalog.insert(conflict),
-            Err(PacketSchemaCatalogError::Conflict { .. })
+            schemas.insert(conflict),
+            Err(PacketSchemasError::Conflict { .. })
         ));
         Ok(())
     }
 
     #[test]
     fn core_packets_are_the_published_schema_bytes() -> Result<(), Box<dyn std::error::Error>> {
-        let catalog = PacketSchemaCatalog::native_public()?;
+        let schemas = PacketSchemas::native_public()?;
         let id = PacketId::new("runx.provider.operation.v1").ok_or("id")?;
-        let entry = catalog.get(&id).ok_or("core packet missing")?;
+        let entry = schemas.get(&id).ok_or("core packet missing")?;
         let published = fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../schemas/provider-operation.schema.json"),
@@ -870,10 +863,10 @@ mod tests {
     }
 
     #[test]
-    fn a_package_extends_the_catalog_without_copying_core_schemas()
+    fn a_package_extends_the_packet_schemas_without_copying_core_schemas()
     -> Result<(), Box<dyn std::error::Error>> {
-        let core = PacketSchemaCatalog::native_public()?;
-        let mut package = PacketSchemaCatalog::native_public()?;
+        let core = PacketSchemas::native_public()?;
+        let mut package = PacketSchemas::native_public()?;
         let id = PacketId::new("runx.context_entry.v1").ok_or("core id")?;
         let extra = PacketId::new("acme/test.plan.v1").ok_or("package id")?;
         package.insert(
@@ -895,9 +888,9 @@ mod tests {
     #[test]
     fn a_context_entry_is_a_core_packet_whose_bytes_are_published()
     -> Result<(), Box<dyn std::error::Error>> {
-        let catalog = PacketSchemaCatalog::native_public()?;
+        let schemas = PacketSchemas::native_public()?;
         let id = PacketId::new("runx.context_entry.v1").ok_or("id")?;
-        let entry = catalog
+        let entry = schemas
             .get(&id)
             .ok_or("runx.context_entry.v1 is no core packet")?;
         let published = fs::read_to_string(
@@ -929,13 +922,13 @@ mod tests {
 
         let id = PacketId::new("acme/lead-qualify.qualification.v1").ok_or("id")?;
         let stale = PacketId::new("acme/lead-qualify.stale.v1").ok_or("id")?;
-        let catalog = PacketSchemaCatalog::for_package(&reader, [&id, &stale])?;
+        let schemas = PacketSchemas::for_package(&reader, [&id, &stale])?;
         assert_eq!(
-            catalog.get(&id).map(|entry| &entry.source),
+            schemas.get(&id).map(|entry| &entry.source),
             Some(&qualification)
         );
-        assert!(catalog.get(&stale).is_none());
-        assert!(catalog.not_found(&stale).contains("lead-qualify"));
+        assert!(schemas.get(&stale).is_none());
+        assert!(schemas.not_found(&stale).contains("lead-qualify"));
         Ok(())
     }
 
@@ -970,8 +963,8 @@ mod tests {
             &evidence,
         )?;
         let stage = nested(&source)?;
-        let catalog = PacketSchemaCatalog::for_package(&stage, [&id])?;
-        assert_eq!(catalog.get(&id).map(|entry| &entry.source), Some(&evidence));
+        let schemas = PacketSchemas::for_package(&stage, [&id])?;
+        assert_eq!(schemas.get(&id).map(|entry| &entry.source), Some(&evidence));
 
         let installed = workspace.path().join(".runx/added-skills/acme/nitro/1.0.0");
         fs::create_dir_all(installed.join("packets"))?;
@@ -988,16 +981,16 @@ mod tests {
             &evidence,
         )?;
         let stage = nested(&installed)?;
-        let catalog = PacketSchemaCatalog::for_package(&stage, [&id])?;
-        assert_eq!(catalog.get(&id).map(|entry| &entry.source), Some(&evidence));
+        let schemas = PacketSchemas::for_package(&stage, [&id])?;
+        assert_eq!(schemas.get(&id).map(|entry| &entry.source), Some(&evidence));
 
         // Under a directory a package leaves out of its bytes, the bundle
         // above covers nothing, and a bundle reads nothing else.
         let left_out = installed.join("node_modules/vendor");
         fs::create_dir_all(&left_out)?;
         let stage = nested(&left_out)?;
-        let catalog = PacketSchemaCatalog::for_package(&stage, [&id])?;
-        assert!(catalog.get(&id).is_none(), "{}", catalog.not_found(&id));
+        let schemas = PacketSchemas::for_package(&stage, [&id])?;
+        assert!(schemas.get(&id).is_none(), "{}", schemas.not_found(&id));
         Ok(())
     }
 
@@ -1029,8 +1022,8 @@ mod tests {
             stage.join("SKILL.md"),
             "---\nname: provider-operation\ndescription: Test.\n---\n",
         )?;
-        let catalog = PacketSchemaCatalog::for_package(&stage, [&id])?;
-        let found = catalog.get(&id).ok_or_else(|| catalog.not_found(&id))?;
+        let schemas = PacketSchemas::for_package(&stage, [&id])?;
+        let found = schemas.get(&id).ok_or_else(|| schemas.not_found(&id))?;
         assert_eq!(
             found.path,
             owner.join("packets/provider_evidence.v1.schema.json")
@@ -1042,8 +1035,8 @@ mod tests {
             neighbour.join("SKILL.md"),
             "---\nname: support\ndescription: Test.\n---\n",
         )?;
-        let catalog = PacketSchemaCatalog::for_package(&neighbour, [&id])?;
-        let found = catalog.get(&id).ok_or_else(|| catalog.not_found(&id))?;
+        let schemas = PacketSchemas::for_package(&neighbour, [&id])?;
+        let found = schemas.get(&id).ok_or_else(|| schemas.not_found(&id))?;
         assert_eq!(
             found.path,
             owner.join("packets/provider_evidence.v1.schema.json")
@@ -1074,9 +1067,9 @@ mod tests {
         )?;
         let id = PacketId::new("acme/lead-qualify.qualification.v1").ok_or("id")?;
 
-        let catalog = PacketSchemaCatalog::for_package(&installed, [&id])?;
+        let schemas = PacketSchemas::for_package(&installed, [&id])?;
         assert!(
-            catalog.get(&id).is_none(),
+            schemas.get(&id).is_none(),
             "a bundle never reads the workspace"
         );
 
@@ -1085,8 +1078,8 @@ mod tests {
             installed.join("packets/acme/lead-qualify/qualification.v1.schema.json"),
             &pinned,
         )?;
-        let catalog = PacketSchemaCatalog::for_package(&installed, [&id])?;
-        assert_eq!(catalog.get(&id).map(|entry| &entry.source), Some(&pinned));
+        let schemas = PacketSchemas::for_package(&installed, [&id])?;
+        assert_eq!(schemas.get(&id).map(|entry| &entry.source), Some(&pinned));
         Ok(())
     }
 

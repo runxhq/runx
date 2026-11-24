@@ -325,7 +325,7 @@ fn tool_names(status: &TurnStatus) -> Vec<&str> {
 }
 
 /// A turn shows what it may call once, by the names its calls take. The act's
-/// declared allowance spells the catalog tool `data.digest`, which a call
+/// declared allowance spells the tool `data.digest`, which a call
 /// names `data_digest`, so a test that called what the allowance showed
 /// was refused its first call. The status shows the allowance only as its
 /// tools, and each name it shows is one a call takes.

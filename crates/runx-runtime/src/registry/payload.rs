@@ -23,46 +23,46 @@ struct SearchEnvelope {
 }
 
 #[derive(Deserialize)]
-struct CatalogEnvelope {
+struct ListEnvelope {
     #[serde(rename = "status")]
     _status: SuccessStatus,
-    skills: Vec<CatalogSkill>,
+    skills: Vec<ListedSkill>,
     next_cursor: Option<String>,
 }
 
-/// One page of the registry's catalog, as a person browses it, and the
+/// One page of what the registry lists, as a person browses it, and the
 /// cursor of the next when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CatalogPage {
-    pub skills: Vec<CatalogSkill>,
+pub struct ListedPage {
+    pub skills: Vec<ListedSkill>,
     pub next_cursor: Option<String>,
 }
 
-/// A skill as the catalog's card shows it.
+/// A skill as the registry's card shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct CatalogSkill {
+pub struct ListedSkill {
     pub skill_id: NonEmptyString,
     pub name: NonEmptyString,
     pub title: Option<String>,
     /// The card's one line, when the skill declares one.
     pub summary: Option<String>,
     pub description: Option<String>,
-    pub publisher: CatalogPublisher,
+    pub publisher: ListedPublisher,
     pub trust_tier: runx_contracts::TrustTier,
     pub maturity_tier: Option<runx_contracts::maturity::MaturityTier>,
     pub version: NonEmptyString,
-    pub mark: Option<CatalogMark>,
+    pub mark: Option<ListedMark>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct CatalogPublisher {
+pub struct ListedPublisher {
     pub slug: NonEmptyString,
     pub display_name: NonEmptyString,
     pub verified: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct CatalogMark {
+pub struct ListedMark {
     pub url: String,
 }
 
@@ -151,8 +151,8 @@ pub(crate) fn parse_search(
     decode::<SearchEnvelope>(route, body).map(|envelope| envelope.skills)
 }
 
-pub(crate) fn parse_catalog(route: &str, body: &str) -> Result<CatalogPage, RegistryClientError> {
-    decode::<CatalogEnvelope>(route, body).map(|envelope| CatalogPage {
+pub(crate) fn parse_listed(route: &str, body: &str) -> Result<ListedPage, RegistryClientError> {
+    decode::<ListEnvelope>(route, body).map(|envelope| ListedPage {
         skills: envelope.skills,
         next_cursor: envelope.next_cursor,
     })

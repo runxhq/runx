@@ -22,12 +22,12 @@ providers:
   processes:
   - tool: sql.read
     arguments:
-      action: catalog
+      action: list
       source: analytics:fixture
     result:
       source: analytics:fixture
       dialect: sqlite
-      status: catalog
+      status: declared
       executed: false
       max_rows: 2
       queries:
@@ -46,7 +46,7 @@ providers:
 expect:
   status: sealed
   steps:
-  - catalog
+  - declared
   - plan
   - stopped
   step_outputs:

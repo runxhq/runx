@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 #[test]
-fn tool_search_native_catalog_json() -> Result<(), Box<dyn std::error::Error>> {
+fn tool_search_native_json() -> Result<(), Box<dyn std::error::Error>> {
     let output = unsigned_runx_command_with_inherited_cwd()
         .args(["tool", "search", "fs.read", "--source", "native", "--json"])
         .output()?;
@@ -17,7 +17,7 @@ fn tool_search_native_catalog_json() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn tool_inspect_native_catalog_json() -> Result<(), Box<dyn std::error::Error>> {
+fn tool_inspect_native_json() -> Result<(), Box<dyn std::error::Error>> {
     let output = unsigned_runx_command_with_inherited_cwd()
         .args(["tool", "inspect", "fs.read", "--json"])
         .output()?;
@@ -45,7 +45,7 @@ fn tool_inspect_matches_local_oracle_bytes() -> Result<(), Box<dyn std::error::E
         .args(["tool", "inspect", "fixture.local_echo", "--json"])
         .env(
             "RUNX_TOOL_ROOTS",
-            repo.join("fixtures/tool-catalogs/inspect/tool-roots/local"),
+            repo.join("fixtures/tools/inspect/tool-roots/local"),
         )
         .output()?;
 
@@ -87,9 +87,7 @@ fn oracle_contents(name: &str) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 fn optional_oracle_contents(name: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let path = repo_root()?
-        .join("fixtures/tool-catalogs/oracles")
-        .join(name);
+    let path = repo_root()?.join("fixtures/tools/oracles").join(name);
     if !path.exists() {
         return Ok(None);
     }

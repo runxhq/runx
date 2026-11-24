@@ -66,7 +66,7 @@ pub(crate) fn reaches_world(kind: &runx_parser::StepKind) -> bool {
     use runx_parser::{StepKind, ToolTarget};
     matches!(
         kind,
-        StepKind::Operation(_) | StepKind::Tool(ToolTarget::Catalog(_) | ToolTarget::Process(_))
+        StepKind::Operation(_) | StepKind::Tool(ToolTarget::Named(_) | ToolTarget::Process(_))
     )
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn only_reads(
 ) -> bool {
     use runx_parser::{StepKind, ToolTarget};
     match &step.kind {
-        StepKind::Tool(ToolTarget::Catalog(tool)) => crate::tool_catalogs::native::only_reads(tool),
+        StepKind::Tool(ToolTarget::Named(tool)) => crate::tools::native::only_reads(tool),
         StepKind::Operation(target) => {
             crate::kernel::operation::operation_reads(target, &step.inputs, env, workflow_dir)
         }
@@ -131,7 +131,7 @@ pub(crate) fn safe_read(
 ) -> bool {
     use runx_parser::{StepKind, ToolTarget};
     match &step.kind {
-        StepKind::Tool(ToolTarget::Catalog(tool)) => crate::tool_catalogs::native::safe_read(tool),
+        StepKind::Tool(ToolTarget::Named(tool)) => crate::tools::native::safe_read(tool),
         StepKind::Operation(target) => {
             crate::kernel::operation::operation_safe_read(target, &step.inputs, env, workflow_dir)
         }
@@ -224,9 +224,7 @@ pub(crate) fn resend_of(
 ) -> runx_contracts::RetryResend {
     use runx_parser::{StepKind, ToolTarget};
     let safe = match &step.kind {
-        StepKind::Tool(ToolTarget::Catalog(tool)) => {
-            crate::tool_catalogs::native::resends_safely(tool)
-        }
+        StepKind::Tool(ToolTarget::Named(tool)) => crate::tools::native::resends_safely(tool),
         StepKind::Operation(target) => operation_resends(step, target, workflow_dir, env),
         _ => false,
     };

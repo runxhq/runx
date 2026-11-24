@@ -13,12 +13,12 @@ contracts; this page says what each word means and where it stops.
 - **Workflow**: a method's fixed steps, run in written order, each gated by its
   `when` and `guard`.
 - **Step**: one part of a workflow. Its kind is one of:
-  - `tool`: a catalog tool, a deterministic worker or a trusted host process;
+  - `tool`: a tool by name, a deterministic worker or a trusted host process;
   - `operation`: a connector operation, admitted and executed by the kernel;
   - `skill`: a child run of another skill, holding no more than its step;
   - `agent`: an agent turn;
   - `ask`: a resolution the run waits on, such as an approval or a question;
-  - `load`: a package a turn's catalog rule admits for the turn's later calls;
+  - `load`: a package a turn's load rule admits for the turn's later calls;
   - `script`: deterministic code with no I/O that drives the calls its step
     lists, each admitted, run and recorded by the kernel.
 - **Connector**: how runx reaches a provider, declared in `connector.yaml`. Its

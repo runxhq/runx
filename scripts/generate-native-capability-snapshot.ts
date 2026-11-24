@@ -5,7 +5,7 @@ const workspaceRoot = process.cwd();
 const snapshotPath = path.join(
   workspaceRoot,
   "fixtures",
-  "tool-catalogs",
+  "tools",
   "native-capabilities.snapshot.json",
 );
 const check = process.argv.includes("--check");

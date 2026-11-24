@@ -216,7 +216,7 @@ single-use idempotency or capability key across cases.
 
 Test scratch state is project-owned under `.runx/test` and is removed
 after the run. Durable receipts remain under `.runx/receipts` or the explicit
-receipt directory. Catalog sweeps and core-skill trials likewise isolate
+receipt directory. Skill sweeps and core-skill trials likewise isolate
 disposable work under `.runx`; `/tmp` is reserved for an outer test framework
 that deliberately supplies a disposable project root.
 

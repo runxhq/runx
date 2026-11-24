@@ -504,7 +504,7 @@ methods:
             - properties
         inputs: {}
   metadata:
-    description: Read a property's dimension and metric catalog, before composing an unfamiliar report.
+    description: Read a property's dimensions and metrics, before composing an unfamiliar report.
     inputs:
       property:
         type: string

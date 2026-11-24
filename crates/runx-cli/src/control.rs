@@ -14,7 +14,7 @@ use runx_contracts::{Actor, Answerers};
 use runx_loops::Loops;
 use runx_loops::home::{Home, HomeView};
 use runx_runtime::WorkspaceEnv;
-use runx_runtime::adapters::mcp::{ControlCatalog, ControlCommand, ControlView};
+use runx_runtime::adapters::mcp::{ControlCommand, ControlListing, ControlView};
 use runx_runtime::control::{ControlHost, ControlRefusal};
 use runx_runtime::link::Attention;
 use serde_json::{Map, Value};
@@ -257,8 +257,8 @@ pub(crate) fn attention(home: &WorkspaceEnv, now: DateTime<Utc>) -> Result<Vec<A
 
 /// What the always-on runx lists: the views a client reads, the ones it
 /// reads by name, and the commands, each in the workspace it acts in.
-pub(crate) fn catalog() -> ControlCatalog {
-    ControlCatalog {
+pub(crate) fn listing() -> ControlListing {
+    ControlListing {
         views: runx_loops::home::VIEWS
             .iter()
             .chain(std::iter::once(&SETTINGS))

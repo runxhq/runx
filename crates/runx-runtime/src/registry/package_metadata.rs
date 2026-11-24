@@ -18,7 +18,7 @@ pub struct RegistryPackageMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     pub method_names: Vec<String>,
-    pub catalog_visibility: String,
+    pub visibility: String,
     /// Each paid method's offer, with the digests of the input and output
     /// schemas its listing, purchases and receipts bind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -83,7 +83,7 @@ pub(crate) fn project_registry_package_metadata(
         description: skill.description.clone(),
         category: catalog.category.clone(),
         method_names: registry_method_names(manifest),
-        catalog_visibility: catalog.visibility.as_str().to_owned(),
+        visibility: catalog.visibility.as_str().to_owned(),
         offers: registry_offers(manifest)?,
         tags: registry_tags(&catalog),
         test_cases: registry_test_cases(tests),
@@ -216,7 +216,7 @@ fn registry_method_names(manifest: Option<&SkillMethodManifest>) -> Vec<String> 
         .unwrap_or_default()
 }
 
-/// The catalog's tags, then its category as a tag.
+/// The package's tags, then its category as a tag.
 fn registry_tags(catalog: &CatalogMetadata) -> Vec<String> {
     unique(
         catalog

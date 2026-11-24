@@ -774,7 +774,7 @@ fn skill_package_rejects_invalid_or_misplaced_bundled_tool_manifests() {
     "args": ["./run.mjs"]
   }
 }"#,
-            "must match its catalog path",
+            "must match its path under tools/",
         ),
     ] {
         let source = package([

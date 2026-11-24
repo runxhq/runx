@@ -40,7 +40,7 @@ export function evaluateParserRequestResults(inputs, env = process.env) {
 export function listToolPacketDeclarations(env = process.env) {
   const report = invokeNativeJson(["list", "tools", "--json"], undefined, env);
   if (!Array.isArray(report?.items)) {
-    throw new Error("native runx tool catalog returned an invalid report");
+    throw new Error("native runx tool listing returned an invalid report");
   }
   return report.items.flatMap((item) => {
     if (item?.status !== "ok" || !Array.isArray(item.packets)) return [];
@@ -50,7 +50,7 @@ export function listToolPacketDeclarations(env = process.env) {
       }
       return {
         packetId: output.packet,
-        source: String(item.path ?? item.name ?? "native tool catalog"),
+        source: String(item.path ?? item.name ?? "native tool listing"),
       };
     });
   });

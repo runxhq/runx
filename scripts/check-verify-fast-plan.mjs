@@ -45,10 +45,10 @@ for (const required of [
 
 const builtChecks = sliceBetween(source, "if (rustBuild.status === 0)", "} else {");
 if (!builtChecks.includes('["scripts/check-skill-version-drift.mjs", "--core-only"]')) {
-  throw new Error("verify:fast must check the core skill catalog with the built binary");
+  throw new Error("verify:fast must check the core skills with the built binary");
 }
 
-console.log("verify:fast checks the core skill catalog after the build and serializes Rust-heavy checks.");
+console.log("verify:fast checks the core skills after the build and serializes Rust-heavy checks.");
 
 function sliceBetween(contents, start, end) {
   const startIndex = contents.indexOf(start);

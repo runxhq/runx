@@ -1,5 +1,5 @@
 //! A package's `run.yaml`: its version, the oldest runtime that can run it,
-//! how a catalog files it, the inputs its methods share, the connectors only
+//! its visibility and category, the inputs its methods share, the connectors only
 //! it can pin or choose, and its methods.
 
 use std::collections::BTreeMap;

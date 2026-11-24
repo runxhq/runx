@@ -8,8 +8,8 @@ interface NativeCommandSpec {
   readonly options: readonly string[];
 }
 
-interface NativeCommandCatalog {
-  readonly schema: "runx.cli_command_catalog.v1";
+interface NativeCommandSpecs {
+  readonly schema: "runx.cli_command_specs.v1";
   readonly root: NativeCommandSpec;
   readonly commands: readonly NativeCommandSpec[];
 }
@@ -62,7 +62,7 @@ const commandAnnotations: Readonly<Record<string, CommandAnnotation>> = {
   history: annotation("none", ["history", "ledger", "receipts"], ["history.execute"]),
   process: annotation("local-runtime", ["processes", "cli-presentation"], ["process.list.execute"]),
   resume: annotation("local-runtime", ["caller-mediated-resolution", "workflow-runtime", "receipts", "cli-presentation"], ["resume.validate"]),
-  list: annotation("none", ["list", "tool-catalog"], ["list.tools.execute"]),
+  list: annotation("none", ["list", "tools"], ["list.tools.execute"]),
   login: annotation("filesystem", ["config", "cli-presentation"], ["login.validate"]),
   connector: annotation("filesystem", ["connectors", "connect", "public-api", "cli-presentation"], ["connector.list.execute", "connector.use.validate"]),
   config: annotation("filesystem", ["config", "cli-presentation"], ["config.set.validate", "config.get.validate", "config.list.execute"]),
@@ -75,7 +75,7 @@ const commandAnnotations: Readonly<Record<string, CommandAnnotation>> = {
   mcp: annotation("adapter", ["mcp", "caller-mediated-resolution", "workflow-runtime", "receipts"], ["mcp.skills.validate", "mcp.run.validate"], "none"),
   skill: annotation("local-runtime", ["skill-resolution", "skill-authoring", "workflow-runtime", "receipts", "execution-boundary", "authority", "caller-mediated-resolution", "adapter-process-tool", "adapter-agent", "cli-presentation"], ["skill.run.validate", "skill.inspect.validate"]),
   test: annotation("local-runtime", ["test", "receipts", "execution-boundary"], ["test.execute"]),
-  tool: annotation("external-stub", ["tool-catalog"], ["tool.search.validate", "tool.inspect.validate"]),
+  tool: annotation("external-stub", ["tools"], ["tool.search.validate", "tool.inspect.validate"]),
   registry: annotation("external-stub", ["registry", "cli-presentation"], ["registry.validate"]),
   trust: annotation("filesystem", ["trust", "cli-presentation"], ["trust.validate"]),
   loops: annotation("none", ["loops", "cli-presentation"], ["loops.execute"]),
@@ -96,7 +96,7 @@ const surfaceDefinitions: readonly RuntimeSurfaceDefinition[] = [
   surface("history", "runx-cli + runx-runtime", "semantic", "Search/filter behavior is command-level parity with normalized output."),
   surface("processes", "runx-cli + runx-runtime process supervisor", "schema-exact", "Processes process.start runs under the runx binary as their supervisor are listed, read by cursor and stopped natively."),
   surface("registry", "runx-cli + runx-runtime registry", "fixture-backed", "Hosted registry envelopes are exercised through native registry commands against a loopback registry."),
-  surface("tool-catalog", "runx-runtime tool catalogs", "fixture-backed", "Catalog discovery and dispatch use the canonical native or manifest-owned path."),
+  surface("tools", "runx-runtime tools", "fixture-backed", "Tool discovery and dispatch use the canonical native or manifest-owned path."),
   surface("mcp", "runx-runtime adapters/mcp", "stubbed", "Protocol behavior uses local servers and deterministic clients."),
   surface("adapter-process-tool", "runx-runtime process tool adapter", "fixture-backed", "Exact process invocation, environment, cwd, supervision, and execution-boundary evidence are parity-critical."),
   surface("adapter-agent", "runx-runtime external agent adapter", "stubbed", "Driven turns' model calls are represented by local stubs, not live providers."),
@@ -125,7 +125,7 @@ export interface CliFeatureParityContract {
 }
 
 export function loadCliFeatureParityContract(runx: string): CliFeatureParityContract {
-  const commands = bindNativeCommands(readNativeCommandCatalog(runx), commandAnnotations);
+  const commands = bindNativeCommands(readNativeCommandSpecs(runx), commandAnnotations);
   return {
     commands,
     surfaces: bindRuntimeSurfaces(commands, surfaceDefinitions),
@@ -177,7 +177,7 @@ function annotation(
   return { sideEffect, surfaces, cases: casesForCommand, jsonOutput };
 }
 
-function readNativeCommandCatalog(runx: string): NativeCommandCatalog {
+function readNativeCommandSpecs(runx: string): NativeCommandSpecs {
   const result = spawnSync(runx, ["--help", "--json"], {
     cwd: process.cwd(),
     encoding: "utf8",
@@ -188,26 +188,26 @@ function readNativeCommandCatalog(runx: string): NativeCommandCatalog {
   }
   if (result.status !== 0) {
     throw new Error(
-      `native command catalog failed with exit ${result.status ?? "signal"}: ${(result.stderr ?? "").trim()}`,
+      `native command specs failed with exit ${result.status ?? "signal"}: ${(result.stderr ?? "").trim()}`,
     );
   }
 
   const parsed: unknown = JSON.parse(result.stdout);
-  if (!isNativeCommandCatalog(parsed)) {
-    throw new Error("runx --help --json returned an invalid runx.cli_command_catalog.v1 payload");
+  if (!isNativeCommandSpecs(parsed)) {
+    throw new Error("runx --help --json returned an invalid runx.cli_command_specs.v1 payload");
   }
   return parsed;
 }
 
 function bindNativeCommands(
-  catalog: NativeCommandCatalog,
+  specs: NativeCommandSpecs,
   annotations: Readonly<Record<string, CommandAnnotation>>,
 ): readonly CommandMatrixEntry[] {
-  const nativeCommands = [catalog.root, ...catalog.commands];
+  const nativeCommands = [specs.root, ...specs.commands];
   const nativeNames = new Set<string>();
   for (const command of nativeCommands) {
     if (!nativeNames.add(command.name)) {
-      throw new Error(`native command catalog contains duplicate command '${command.name}'`);
+      throw new Error(`native command specs contain duplicate command '${command.name}'`);
     }
   }
 
@@ -217,7 +217,7 @@ function bindNativeCommands(
   const unknownAnnotations = Object.keys(annotations).filter((name) => !nativeNames.has(name));
   if (missingAnnotations.length > 0 || unknownAnnotations.length > 0) {
     throw new Error([
-      "native command catalog and parity annotations disagree",
+      "native command specs and parity annotations disagree",
       `Missing annotations: ${missingAnnotations.join(", ") || "none"}`,
       `Unknown annotations: ${unknownAnnotations.join(", ") || "none"}`,
     ].join("\n"));
@@ -242,8 +242,8 @@ function bindNativeCommands(
   });
 }
 
-function isNativeCommandCatalog(value: unknown): value is NativeCommandCatalog {
-  if (!isObject(value) || value.schema !== "runx.cli_command_catalog.v1") {
+function isNativeCommandSpecs(value: unknown): value is NativeCommandSpecs {
+  if (!isObject(value) || value.schema !== "runx.cli_command_specs.v1") {
     return false;
   }
   return isNativeCommandSpec(value.root)

@@ -92,7 +92,7 @@ methods:
     Ok(())
 }
 
-/// A script that digests its value with a catalog tool, then has a child
+/// A script that digests its value with a native tool, then has a child
 /// skill confirm it; the child asks a person first.
 fn write_script_skill(root: &Path, script: &str, outputs: &str) -> TestResult<PathBuf> {
     crate::support::write_test_skill_package(

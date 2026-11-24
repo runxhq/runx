@@ -10,13 +10,13 @@ pub struct CommandSpec {
     pub options: &'static [&'static str],
 }
 
-mod catalog;
+mod specs;
 
-pub use self::catalog::{COMMAND_SPECS, ROOT_COMMAND_SPEC};
+pub use self::specs::{COMMAND_SPECS, ROOT_COMMAND_SPEC};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CommandCatalog {
+struct CommandSpecs {
     schema: &'static str,
     root: &'static CommandSpec,
     commands: &'static [CommandSpec],
@@ -26,9 +26,9 @@ pub fn command_spec(name: &str) -> Option<&'static CommandSpec> {
     COMMAND_SPECS.iter().find(|spec| spec.name == name)
 }
 
-pub fn catalog_json() -> Result<String, serde_json::Error> {
-    serde_json::to_string_pretty(&CommandCatalog {
-        schema: "runx.cli_command_catalog.v1",
+pub fn specs_json() -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(&CommandSpecs {
+        schema: "runx.cli_command_specs.v1",
         root: &ROOT_COMMAND_SPEC,
         commands: COMMAND_SPECS,
     })
@@ -87,7 +87,7 @@ pub fn command_help_text(name: &str) -> Option<String> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{COMMAND_SPECS, ROOT_COMMAND_SPEC, catalog_json, command_help_text, help_text};
+    use super::{COMMAND_SPECS, ROOT_COMMAND_SPEC, command_help_text, help_text, specs_json};
 
     #[test]
     fn command_names_are_unique_and_have_help() {
@@ -116,24 +116,24 @@ mod tests {
     }
 
     #[test]
-    fn json_catalog_is_a_direct_projection_of_native_help_specs()
+    fn json_specs_are_a_direct_projection_of_native_help_specs()
     -> Result<(), Box<dyn std::error::Error>> {
-        let catalog: serde_json::Value = serde_json::from_str(&catalog_json()?)?;
+        let specs: serde_json::Value = serde_json::from_str(&specs_json()?)?;
 
-        assert_eq!(catalog["schema"], "runx.cli_command_catalog.v1");
-        assert_eq!(catalog["root"]["name"], ROOT_COMMAND_SPEC.name);
+        assert_eq!(specs["schema"], "runx.cli_command_specs.v1");
+        assert_eq!(specs["root"]["name"], ROOT_COMMAND_SPEC.name);
         assert_eq!(
-            catalog["commands"].as_array().map(Vec::len),
+            specs["commands"].as_array().map(Vec::len),
             Some(COMMAND_SPECS.len())
         );
-        let connector = catalog["commands"]
+        let connector = specs["commands"]
             .as_array()
             .and_then(|commands| {
                 commands
                     .iter()
                     .find(|command| command["name"] == "connector")
             })
-            .ok_or_else(|| std::io::Error::other("connector command missing from catalog"))?;
+            .ok_or_else(|| std::io::Error::other("connector command missing from the specs"))?;
         assert!(
             connector["options"]
                 .as_array()

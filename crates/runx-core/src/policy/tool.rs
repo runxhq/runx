@@ -49,7 +49,7 @@ pub fn admit_agent_tool(value: &str) -> ToolAdmission {
     }
     if segments
         .iter()
-        .any(|segment| segment.is_empty() || !segment.bytes().all(is_catalog_ref_byte))
+        .any(|segment| segment.is_empty() || !segment.bytes().all(is_tool_ref_byte))
     {
         return ToolAdmission::deny(
             "tool name segments must contain only letters, numbers, hyphens, or underscores",
@@ -58,7 +58,7 @@ pub fn admit_agent_tool(value: &str) -> ToolAdmission {
     ToolAdmission::allow()
 }
 
-const fn is_catalog_ref_byte(byte: u8) -> bool {
+const fn is_tool_ref_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
 }
 
@@ -67,7 +67,7 @@ mod tests {
     use super::admit_agent_tool;
 
     #[test]
-    fn admits_catalog_style_refs() {
+    fn admits_tool_refs() {
         for value in [
             "fs.read",
             "git.current_branch",

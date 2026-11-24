@@ -2007,7 +2007,7 @@ fn serve_port(
         }
     });
     let control = runx_runtime::adapters::mcp::Control::new(
-        crate::control::catalog(),
+        crate::control::listing(),
         Arc::new(crate::control::Host::new(workspace.clone(), drive)),
     );
     let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());

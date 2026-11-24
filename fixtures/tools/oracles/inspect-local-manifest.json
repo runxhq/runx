@@ -1,0 +1,25 @@
+{
+  "tool": {
+    "name": "fixture.local_echo",
+    "description": "Local inspect fixture tool.",
+    "execution": "process",
+    "inputs": {
+      "message": {
+        "type": "string",
+        "required": true,
+        "description": "Message to echo."
+      }
+    },
+    "runtime": {
+      "command": "node",
+      "args": [
+        "./run.mjs"
+      ]
+    },
+    "reference_path": "<repo>/fixtures/tools/inspect/tool-roots/local/fixture/local_echo/manifest.json",
+    "skill_directory": "<repo>/fixtures/tools/inspect/tool-roots/local/fixture/local_echo",
+    "provenance": {
+      "origin": "local"
+    }
+  }
+}

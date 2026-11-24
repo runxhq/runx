@@ -1,6 +1,6 @@
 [
   {"query": "Audit receipt rx_7Hq2 for authority over-reach.", "should_trigger": false},
-  {"query": "Give me run outcomes, paused runs and test coverage across the workspace catalog.", "should_trigger": false},
+  {"query": "Give me run outcomes, paused runs and test coverage across the workspace.", "should_trigger": false},
   {"query": "Find every run that spent more than $100 in total.", "should_trigger": false},
   {"query": "Is this grant broader than its receipts show?", "should_trigger": false},
   {"query": "Show me my Stripe receipts for October.", "should_trigger": false},

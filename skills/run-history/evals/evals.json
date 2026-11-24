@@ -3,20 +3,20 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Summarize recent runx outcomes and catalog test coverage for this project.",
-      "expected_output": "Return deterministic bounded run outcomes, paused runs, and catalog coverage facts with truthful follow-ups.",
+      "prompt": "Summarize recent runx outcomes and skill test coverage for this project.",
+      "expected_output": "Return deterministic bounded run outcomes, paused runs, and skill coverage facts with truthful follow-ups.",
       "files": []
     },
     {
       "id": 2,
-      "prompt": "Analyze these existing run and catalog projections for operator follow-up.",
+      "prompt": "Analyze these existing run and skill projections for operator follow-up.",
       "expected_output": "Reuse supplied native projections without rereading run records or inventing metrics.",
       "files": [
-        "evals/files/release-runs-and-catalog.json"
+        "evals/files/release-runs-and-skills.json"
       ],
       "expectations": [
         "Do not list runs again when replay projections are supplied.",
-        "Do not inspect catalog entries already included in the projection."
+        "Do not inspect skills already included in the projection."
       ],
       "method": "report"
     }

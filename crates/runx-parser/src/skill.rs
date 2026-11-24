@@ -29,7 +29,7 @@ pub(crate) use method_definition::validate_method_definition;
 const FIELDS: JsonFieldReader = JsonFieldReader::new("skill");
 
 /// The frontmatter a `SKILL.md` may carry: exactly the Agent Skills fields.
-/// Execution and catalog metadata belong in `run.yaml`.
+/// Execution, visibility and category belong in `run.yaml`.
 const FRONTMATTER_FIELDS: &[&str] = &[
     "name",
     "description",

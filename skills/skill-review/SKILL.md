@@ -30,14 +30,14 @@ execution evidence may require more evidence; they are not permission to fetch.
    native capability and readiness envelope. Registry or marketplace material
    must first be installed or supplied as a bounded evidence pack; this skill
    does not fetch it implicitly.
-2. Run the native test only when catalog execution is `read` or `plan`.
+2. Run the native test only when the skill's execution is `read` or `plan`.
 3. Compare the advertised job with the actual default inputs, implementation,
    deliverable and recovery path. In the direct method, read the relevant manual,
    manifest, domain modules and contracts named by the native source closure
    through `fs.read_bundle`. Use the native resolved package path and normal
    workspace/owning-skill containment. Preserve each read digest and partial flag;
    do not read unrelated data or credentials. Reuse source already present in the
-   evidence pack instead of reading it again. Catalog descriptions alone do not
+   evidence pack instead of reading it again. Skill descriptions alone do not
    establish implementation behavior.
 4. Separate native test results, provider readback, supplied assertions, and
    unverified claims.
@@ -63,24 +63,24 @@ evidence pins the package by its distribution digest, the one digest every
 published, bundled or served copy of it carries, which a source directory
 doesn't have: a measurement of anything but a released copy is refused.
 
-To measure a package under development, publish it to a local catalog
+To measure a package under development, publish it to a local registry
 registry first. From a runx checkout, this publishes every package under
-`<repository>/skills` as `catalog/<name>` and prints the environment a run
+`<repository>/skills` as `checkout/<name>` and prints the environment a run
 reaching it takes:
 
 ```sh
-cargo run --manifest-path crates/Cargo.toml -p runx-runtime --example runx-catalog-registry -- --root <repository>
+cargo run --manifest-path crates/Cargo.toml -p runx-runtime --example runx-checkout-registry -- --root <repository>
 ```
 
-A local catalog's packages are `community`, below the `verified` rule the
+A local registry's packages are `community`, below the `verified` rule the
 `agent` skill's turns load under, so a turn's load of one waits on your
 trust. State it ahead, once for each package a measurement loads:
 
 ```sh
-runx trust catalog/<name>@<version>
+runx trust checkout/<name>@<version>
 ```
 
-Then measure `catalog/<name>@<version>` with that environment.
+Then measure `checkout/<name>@<version>` with that environment.
 
 ## Measuring selection
 
@@ -98,7 +98,7 @@ A request passes when the package is selected at least half the time and it
 should be, or less than half the time and it shouldn't. The result is each
 request's rate and the totals for each kind. A rate belongs to the host and
 model that produced it, and is never blended with another's. The turns compete
-against the whole catalog the host sees: the workspace's packages and the
+against everything the host sees: the workspace's packages and the
 registry `RUNX_REGISTRY_URL` names. Matching by digest means a turn that loads
 an older published copy of the package hasn't selected the candidate, whose
 description is what's measured.
@@ -110,7 +110,7 @@ Supply `eval_ids` to run only those exact declared cases; unknown IDs are refuse
 Each attempt runs in a fresh `attempt` turn under this run's authority. It
 receives the exact measured package, optional method and caller request. It
 offers loading and calling that subject, with no general file or search tools
-that could perform the task in its place. Selection across the catalog belongs
+that could perform the task in its place. Selection across skills belongs
 to `triggers`. Each file an eval names, such as the prior run it builds on, is
 given to its attempt as a context entry, which its turn reads by locator. No eval writes to the world: a scripted model's run uses provider
 fixtures, and a real model's runs under `effects: none`, with its reads live

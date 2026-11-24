@@ -126,16 +126,16 @@ export function checkCanonicalParserOwnership(findings) {
       findings.push(`${relative(packetParserPath)} lacks canonical packet parser token ${token}`);
     }
   }
-  const packetCatalogPath = path.join(workspaceRoot, "crates/runx-runtime/src/packet_schemas.rs");
-  const packetCatalog = existsSync(packetCatalogPath) ? readFileSync(packetCatalogPath, "utf8") : "";
+  const packetSchemasPath = path.join(workspaceRoot, "crates/runx-runtime/src/packet_schemas.rs");
+  const packetSchemas = existsSync(packetSchemasPath) ? readFileSync(packetSchemasPath, "utf8") : "";
   for (const token of [
-    "PacketSchemaCatalog",
+    "PacketSchemas",
     "parse_packet_schema_document",
     "fn for_package",
     "fn for_validated_package",
   ]) {
-    if (!packetCatalog.includes(token)) {
-      findings.push(`${relative(packetCatalogPath)} lacks canonical packet catalog token ${token}`);
+    if (!packetSchemas.includes(token)) {
+      findings.push(`${relative(packetSchemasPath)} lacks canonical packet schemas token ${token}`);
     }
   }
   const workflowTypesPath = path.join(workspaceRoot, "crates/runx-parser/src/workflow/types.rs");

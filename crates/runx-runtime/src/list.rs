@@ -71,7 +71,7 @@ fn discover_tool_list_items(
     effects: &crate::RuntimeEffectRegistry,
 ) -> Result<Vec<RunxListItem>, RuntimeError> {
     let tools_root = root.join("tools");
-    let mut items = crate::tool_catalogs::native::list_items(effects);
+    let mut items = crate::tools::native::list_items(effects);
     let native_names = items
         .iter()
         .map(|item| item.name.clone())
@@ -123,7 +123,7 @@ fn discover_tool_list_items(
 }
 
 fn read_validated_tool_manifest(manifest_path: &Path) -> Result<runx_parser::ValidatedTool, ()> {
-    crate::tool_catalogs::manifest::read(manifest_path).map_err(|_| ())
+    crate::tools::manifest::read(manifest_path).map_err(|_| ())
 }
 
 /// The outputs a tool keeps as artifacts, each with its packet.
@@ -232,7 +232,7 @@ fn skill_profile_list_item(
             },
         ),
         description,
-        methods: Some(crate::skill_package::catalog_methods(manifest)),
+        methods: Some(crate::skill_package::hit_methods(manifest)),
         diagnostics: None,
         packets: skill_packets(manifest),
         fixtures: Some(fixtures),

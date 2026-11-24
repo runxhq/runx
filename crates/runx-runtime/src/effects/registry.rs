@@ -7,7 +7,7 @@ use super::{
     EffectStepRequest, RuntimeEffect, RuntimeEffectError,
 };
 
-mod catalog;
+mod capabilities;
 
 #[derive(Clone)]
 pub struct RuntimeEffectRegistry {
@@ -57,16 +57,13 @@ impl RuntimeEffectRegistry {
                 family: family.to_owned(),
             });
         }
-        catalog::validate_capabilities(family, effect.capabilities())?;
+        capabilities::validate_capabilities(family, effect.capabilities())?;
         for capability in effect.capabilities() {
             let definition = capability.definition();
-            if crate::tool_catalogs::native::is_core_tool(definition.id) {
+            if crate::tools::native::is_core_tool(definition.id) {
                 return Err(RuntimeEffectError::InvalidMetadata {
                     family: family.to_owned(),
-                    message: format!(
-                        "tool {} conflicts with a runtime-owned catalog tool",
-                        definition.id
-                    ),
+                    message: format!("tool {} conflicts with a native tool", definition.id),
                 });
             }
             if let Some(owner) = self.capability_owner(definition.id) {

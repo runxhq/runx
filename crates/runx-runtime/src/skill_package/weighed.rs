@@ -23,13 +23,13 @@ use crate::kernel::connectors::PluginIndexes;
 use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RunxPaths};
 
 /// A skill a workspace can call, and whether it's offered to a person:
-/// its catalog offers it, or it ships a loop to start. One that isn't is
+/// it's public, or it ships a loop to start. One that isn't is
 /// shown only when a loop calls it.
 #[derive(Clone, Debug)]
 pub struct WeighedSkill {
     pub skill: Skill,
     pub offered: bool,
-    /// Its catalog lists it: not one of runx's or a package's own parts,
+    /// It's public: not one of runx's or a package's own parts,
     /// which only other skills call.
     pub listed: bool,
 }

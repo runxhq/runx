@@ -2,7 +2,7 @@
 
 This page lists every operator-style skill that ships under `skills/`, grouped by lane, so new contributors can discover what already exists without grepping the directory tree.
 
-For the project-skill **pattern** (how to author a new one, the dogfood contract, and the "Add A Project Operator Skill Only When" decision rule), see [docs/operator-skills.md](./operator-skills.md). For the registry search path and canonical category slugs, see [docs/skill-catalog.md](./skill-catalog.md).
+For the project-skill **pattern** (how to author a new one, the dogfood contract, and the "Add A Project Operator Skill Only When" decision rule), see [docs/operator-skills.md](./operator-skills.md). For the registry search path and canonical category slugs, see [docs/skill-discovery.md](./skill-discovery.md).
 
 ---
 
@@ -60,7 +60,7 @@ Skills that enforce policy, audit receipts, or review skill quality.
 | `research/` | Produce bounded, source-backed research packets for product decisions. |
 | `brand-voice/` | Build a scoped brand voice packet from source material. |
 | `taste-profile/` | Build a scoped taste profile packet from examples and preferences. |
-| `prior-art/` | Compare existing approaches, catalog surfaces, and domain patterns. |
+| `prior-art/` | Compare existing approaches, registry skills, and domain patterns. |
 
 ## Code & Dependency Security
 

@@ -70,7 +70,7 @@ transaction; rollback does not replace permissions or undo external effects.
 
 ## Operations and results
 
-`catalog.read` takes `{action: "catalog", source}`. It returns descriptions,
+`queries.list` takes `{action: "list", source}`. It returns descriptions,
 parameter schemas and result semantics without opening a connection. It does
 not publish SQL or connection settings. `query.read` takes
 `{action: "query", source, query_id, parameters, max_rows}` and executes the

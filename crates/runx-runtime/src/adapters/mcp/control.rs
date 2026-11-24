@@ -47,7 +47,7 @@ pub struct ControlCommand {
 /// What a control server lists: the views a client reads, the ones it reads
 /// by name, and the commands.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ControlCatalog {
+pub struct ControlListing {
     pub views: Vec<ControlView>,
     pub templates: Vec<ControlView>,
     pub commands: Vec<ControlCommand>,
@@ -57,16 +57,16 @@ pub struct ControlCatalog {
 /// watches which view across every session.
 #[derive(Clone)]
 pub struct Control {
-    catalog: Arc<ControlCatalog>,
+    listing: Arc<ControlListing>,
     host: Arc<dyn ControlHost>,
     subscribers: Subscribers,
 }
 
 impl Control {
     #[must_use]
-    pub fn new(catalog: ControlCatalog, host: Arc<dyn ControlHost>) -> Self {
+    pub fn new(listing: ControlListing, host: Arc<dyn ControlHost>) -> Self {
         Self {
-            catalog: Arc::new(catalog),
+            listing: Arc::new(listing),
             host,
             subscribers: Subscribers::default(),
         }
@@ -233,7 +233,7 @@ impl ServerHandler for ControlSession {
     ) -> Result<ListResourcesResult, ErrorData> {
         Ok(ListResourcesResult::with_all_items(
             self.control
-                .catalog
+                .listing
                 .views
                 .iter()
                 .map(|view| {
@@ -252,7 +252,7 @@ impl ServerHandler for ControlSession {
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         Ok(ListResourceTemplatesResult::with_all_items(
             self.control
-                .catalog
+                .listing
                 .templates
                 .iter()
                 .map(|view| {
@@ -315,7 +315,7 @@ impl ServerHandler for ControlSession {
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult::with_all_items(
             self.control
-                .catalog
+                .listing
                 .commands
                 .iter()
                 .map(|command| {

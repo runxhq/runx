@@ -4,9 +4,7 @@ use runx_contracts::PacketId;
 
 use super::insert_source_file;
 use crate::LoadedSkillPackage;
-use crate::packet_schemas::{
-    PacketSchemaCatalog, declared_method_packet_ids, declared_tool_packet_ids,
-};
+use crate::packet_schemas::{PacketSchemas, declared_method_packet_ids, declared_tool_packet_ids};
 use crate::registry::RegistryPackageFile;
 use crate::registry::publish_package::RegistryPublishPackageError;
 
@@ -32,14 +30,14 @@ pub(super) fn append_declared_packet_schemas(
     if required_packet_ids.is_empty() {
         return Ok(());
     }
-    let schemas = PacketSchemaCatalog::for_validated_package(
+    let schemas = PacketSchemas::for_validated_package(
         &loaded.package,
         &loaded.package_root,
         loaded.resolved_input_packet_schemas.values(),
         &required_packet_ids,
     )
     .map_err(|error| {
-        RegistryPublishPackageError::invalid(format!("packet schema catalog failed: {error}"))
+        RegistryPublishPackageError::invalid(format!("reading the packet schemas failed: {error}"))
     })?;
     for packet_id in &required_packet_ids {
         let Some(schema) = schemas.get(packet_id) else {

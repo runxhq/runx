@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use runx_runtime::{
-    ToolCatalogError, ToolInspectOptions, ToolSearchOptions, WorkspaceEnv,
-    inspect_tool_with_effects, search_tools_with_effects,
+    ToolError, ToolInspectOptions, ToolSearchOptions, WorkspaceEnv, inspect_tool_with_effects,
+    search_tools_with_effects,
 };
 
 use crate::router::{ToolAction, ToolPlan};
@@ -105,7 +105,7 @@ fn json_line<T: serde::Serialize>(value: &T) -> Result<String, ToolCliError> {
         .map_err(|error| ToolCliError::Internal(error.to_string()))
 }
 
-fn render_search_results(results: &[runx_contracts::tools::ToolCatalogSearchResult]) -> String {
+fn render_search_results(results: &[runx_contracts::tools::ToolSearchResult]) -> String {
     if results.is_empty() {
         return "\n  No tools found.\n\n".to_owned();
     }
@@ -114,7 +114,7 @@ fn render_search_results(results: &[runx_contracts::tools::ToolCatalogSearchResu
         lines.push(format!("  {}  {}", result.name, result.source_label));
         lines.push(format!("  namespace {}", result.namespace));
         lines.push(format!("  external  {}", result.external_name));
-        lines.push(format!("  catalog   {}", result.catalog_id));
+        lines.push(format!("  id        {}", result.qualified_id));
         if let Some(summary) = &result.summary {
             lines.push(format!("  summary   {summary}"));
         }
@@ -176,7 +176,7 @@ fn render_cli_error(message: &str) -> String {
 
 #[derive(Debug)]
 enum ToolCliError {
-    Runtime(ToolCatalogError),
+    Runtime(ToolError),
     Internal(String),
 }
 
@@ -197,8 +197,8 @@ impl std::fmt::Display for ToolCliError {
     }
 }
 
-impl From<ToolCatalogError> for ToolCliError {
-    fn from(value: ToolCatalogError) -> Self {
+impl From<ToolError> for ToolCliError {
+    fn from(value: ToolError) -> Self {
         Self::Runtime(value)
     }
 }

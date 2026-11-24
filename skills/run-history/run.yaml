@@ -33,7 +33,7 @@ methods:
         optional: true
       runs:
         type: array
-        description: Already-windowed native run projections for controlled replay; pair with catalog_items. Period/as_of cannot be reapplied to replay.
+        description: Already-windowed native run projections for controlled replay; pair with skills. Period/as_of cannot be reapplied to replay.
         items:
           type: object
           required:
@@ -56,9 +56,9 @@ methods:
                 - string
                 - "null"
         optional: true
-      catalog_items:
+      skills:
         type: array
-        description: Explicit catalog rows paired with runs for deterministic replay.
+        description: Explicit skill rows paired with runs for deterministic replay.
         items:
           type: object
           required:
@@ -89,7 +89,7 @@ methods:
           as_of: $input.as_of
           limit: $input.limit
           runs: $input.runs
-          catalog_items: $input.catalog_items
+          skills: $input.skills
         tool:
           module: run-history.mjs
           export: prepareHistory
@@ -153,7 +153,7 @@ methods:
           as_of: $steps.prepare.history_context.as_of
           limit: $steps.prepare.history_context.limit
           until: $steps.prepare.history_context.as_of
-      - id: catalog
+      - id: skills
         when:
           value: $steps.prepare.history_context.path
           equals: live
@@ -173,16 +173,16 @@ methods:
         inputs:
           history_context: $steps.prepare.history_context
           run_list: $steps.history.run_list
-          authoring_context: $steps.catalog.authoring_context
+          authoring_context: $steps.skills.authoring_context
           runs: $input.runs
-          catalog_items: $input.catalog_items
+          skills: $input.skills
       - id: finalize-replay
         when:
           value: $steps.prepare.history_context.path
           equals: replay
         inputs:
           runs: $input.runs
-          catalog_items: $input.catalog_items
+          skills: $input.skills
           history_context: $steps.prepare.history_context
         tool:
           module: run-history.mjs

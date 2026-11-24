@@ -58,7 +58,7 @@ if (rustBuild.status === 0) {
   await runSerialGroup(
     "generated artifacts and fixtures",
     [
-      step("core skill catalog", "node", ["scripts/check-skill-version-drift.mjs", "--core-only"]),
+      step("core skills", "node", ["scripts/check-skill-version-drift.mjs", "--core-only"]),
       step("bundled core skills", "pnpm", ["bundled-skills:check"]),
       step("native capability snapshot", "pnpm", ["capabilities:snapshot:check"]),
       step("runtime capabilities", "pnpm", ["runtime-capabilities:check"]),
@@ -77,13 +77,14 @@ if (rustBuild.status === 0) {
       step("fixtures:contracts:keys", "pnpm", ["fixtures:contracts:keys"]),
       step("fixtures:test:check", "pnpm", ["fixtures:test:check"]),
       step("fixtures:doctor:check", "pnpm", ["fixtures:doctor:check"]),
-      step("fixtures:tool-catalog:check", "pnpm", ["fixtures:tool-catalog:check"]),
+      step("fixtures:tools:check", "pnpm", ["fixtures:tools:check"]),
       step("docs:api:check", "pnpm", ["docs:api:check"]),
       step("docs:exit-codes", "pnpm", ["docs:exit-codes"]),
       step("release candidate smoke", "node", [
         "scripts/smoke-release-candidate.mjs", "--runx-bin", rustKernelBin,
       ]),
       step("codex export", "pnpm", ["codex-export:check"]),
+      step("one word for each thing", "pnpm", ["words:check"]),
       step("test:fast", "pnpm", ["test:fast"]),
       // Every skill's and connector's own tests. The connector checks inspect
       // through the binary built above.

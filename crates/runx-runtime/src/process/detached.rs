@@ -42,7 +42,7 @@ use self::control::Control;
 use self::record::{ProcessEvent, Record, Started};
 use crate::kernel::store::{KernelStore, KernelStoreError};
 use crate::paths::RunxPaths;
-use crate::tool_catalogs::ToolCall;
+use crate::tools::ToolCall;
 
 pub(crate) use self::followed::Followed;
 pub use self::supervisor::{SUPERVISOR_FLAG, supervise_from_args};

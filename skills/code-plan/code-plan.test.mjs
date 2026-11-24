@@ -42,7 +42,7 @@ test("a malformed draft retains the supplied intake and its evidence", () => {
   assert.equal(actual.evidence.source_thread_locator_preserved, true);
   assert.ok(actual.validation.findings.some((f) => f.code === "draft.invalid_shape"));
 });
-test("catalog identity retains the publisher in matching and output", () => {
+test("skill identity retains the publisher in matching and output", () => {
   const i = inputs();
   i.catalog_skills = [{ name: "runx/github-issue-to-pr" }];
   for (const skill of i.work_plan_draft.required_skills) skill.name = "runx/github-issue-to-pr";
@@ -53,7 +53,7 @@ test("catalog identity retains the publisher in matching and output", () => {
   i.catalog_skills = [{ name: "other/github-issue-to-pr" }];
   const mismatched = validate(i);
   assert.equal(mismatched.decision, "blocked");
-  assert.ok(mismatched.validation.findings.some((f) => f.code === "catalog.unknown_skill"));
+  assert.ok(mismatched.validation.findings.some((f) => f.code === "skills.unknown_skill"));
 });
 test("legacy approval-like source fields never grant or deny planning authority", () => {
   const i = inputs();

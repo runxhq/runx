@@ -32,7 +32,7 @@ pub struct WorkflowWhen {
 pub enum StepKind {
     /// A turn, worked by the caller or driven by runx.
     Agent(AgentTask),
-    /// A catalog tool, a deterministic worker, or a trusted host process.
+    /// A tool by name, a deterministic worker, or a trusted host process.
     Tool(ToolTarget),
     /// A connector operation, admitted and executed by the kernel.
     Operation(OperationStepTarget),
@@ -40,7 +40,7 @@ pub enum StepKind {
     Ask(AskGate),
     /// An attenuated child run of another skill.
     Skill(SkillTarget),
-    /// A package a turn's catalog rule admits, bound for the turn's later
+    /// A package a turn's load rule admits, bound for the turn's later
     /// calls.
     Load(LoadStep),
     /// Deterministic code in the JavaScript worker that drives the calls its
@@ -82,7 +82,7 @@ pub struct ScriptStep {
 #[serde(deny_unknown_fields)]
 pub struct LoadStep {
     pub target: LoadTarget,
-    /// The catalog rules of the turn's allowance.
+    /// The load rules of the turn's allowance.
     pub rules: Vec<runx_contracts::CatalogRule>,
     /// Each connector the turn already reaches, at the exact manifest and
     /// implementation it binds: one run binds one revision of a name, and
@@ -145,8 +145,8 @@ pub struct AgentTask {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ToolTarget {
-    /// A catalog or manifest tool, by reference.
-    Catalog(String),
+    /// A native or manifest tool, by name.
+    Named(String),
     /// A deterministic JavaScript module run in the worker, with no I/O.
     Worker(WorkerTool),
     /// A trusted host process: runx controls its argv, cwd, environment and
@@ -300,11 +300,11 @@ impl WorkflowStep {
         }
     }
 
-    /// The catalog tool name, for a catalog tool step.
+    /// The tool's name, for a step that names a tool.
     #[must_use]
-    pub fn catalog_tool(&self) -> Option<&str> {
+    pub fn named_tool(&self) -> Option<&str> {
         match &self.kind {
-            StepKind::Tool(ToolTarget::Catalog(reference)) => Some(reference),
+            StepKind::Tool(ToolTarget::Named(reference)) => Some(reference),
             _ => None,
         }
     }

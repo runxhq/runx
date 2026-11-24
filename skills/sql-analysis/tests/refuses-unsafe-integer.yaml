@@ -3,10 +3,10 @@ method: plan
 inputs:
   question: Read this exact account id.
   source: analytics:test
-  catalog:
+  declared:
     source: analytics:test
     dialect: postgres
-    status: catalog
+    status: declared
     executed: false
     max_rows: 1
     queries:

@@ -410,7 +410,7 @@ fn unchanged(
             StepKind::Agent(_) => {
                 turn_unchanged(log, record, &step, &prior, context_entries, today)?
             }
-            StepKind::Tool(ToolTarget::Catalog(tool)) => native_read(&step, tool, &run.contract)?,
+            StepKind::Tool(ToolTarget::Named(tool)) => native_read(&step, tool, &run.contract)?,
             StepKind::Operation(_) => storage_read_unchanged(&step, run, today)?,
             _ => true,
         };
@@ -442,7 +442,7 @@ fn unchanged(
             };
             let same = match (&call.target, &call.outcome) {
                 (CallTarget::Tool { tool }, CallOutcome::Completed(ran)) => {
-                    let kind = StepKind::Tool(ToolTarget::Catalog(tool.as_str().to_owned()));
+                    let kind = StepKind::Tool(ToolTarget::Named(tool.as_str().to_owned()));
                     native_read(
                         &made(kind, call.input.clone()),
                         tool.as_str(),
@@ -568,7 +568,7 @@ fn native_read_unchanged(
     reach_then: runx_contracts::Reach,
     today: &Today<'_>,
 ) -> Result<bool, crate::RuntimeError> {
-    if crate::tool_catalogs::native::reads_only_inputs(tool) {
+    if crate::tools::native::reads_only_inputs(tool) {
         return Ok(true);
     }
     let reach_now = today.reach().narrowed(step.reach);
@@ -765,8 +765,7 @@ pub(crate) fn reads(
         .map(|(position, run)| (run.step_id.clone(), position))
         .collect::<BTreeMap<_, _>>();
     let prior = super::workflow_index::PriorRunIndex::from_positions(&runs, &positions);
-    let reads_files =
-        |tool: &str| crate::tool_catalogs::native::workspace_lock_mode(tool).is_some();
+    let reads_files = |tool: &str| crate::tools::native::workspace_lock_mode(tool).is_some();
     let mut reads = Reads {
         operations: Vec::new(),
         files: Vec::new(),
@@ -790,7 +789,7 @@ pub(crate) fn reads(
                 });
                 None
             }
-            StepKind::Tool(ToolTarget::Catalog(tool)) => {
+            StepKind::Tool(ToolTarget::Named(tool)) => {
                 if reads_files(tool) {
                     reads.files.push(FileRead {
                         narrowing: defined.reach,
@@ -985,7 +984,7 @@ pub(crate) fn eligible(
 fn step_is_seen(step: &runx_parser::WorkflowStep) -> bool {
     use runx_parser::{StepKind, ToolTarget};
     match &step.kind {
-        StepKind::Tool(ToolTarget::Catalog(tool)) => native_read_is_seen(tool),
+        StepKind::Tool(ToolTarget::Named(tool)) => native_read_is_seen(tool),
         // An operation step is seen by what its record shows it read.
         StepKind::Tool(ToolTarget::Worker(_))
         | StepKind::Agent(_)
@@ -1001,8 +1000,7 @@ fn step_is_seen(step: &runx_parser::WorkflowStep) -> bool {
 /// Whether runx sees all a native `tool` does: it only reads, and in
 /// runx's own process, not through a host process it starts.
 fn native_read_is_seen(tool: &str) -> bool {
-    crate::tool_catalogs::native::only_reads(tool)
-        && !crate::tool_catalogs::native::runs_a_process(tool)
+    crate::tools::native::only_reads(tool) && !crate::tools::native::runs_a_process(tool)
 }
 
 /// Whether runx sees all the calls step `step_id`'s `attempt` made, and the

@@ -114,21 +114,6 @@ pub(crate) fn test_signature_config()
     .map(RuntimeReceiptSignatureConfig::signing)
 }
 
-/// A project directory of this test's own under the target's test scratch
-/// space, so runs and custody never land in the repository's `.runx`.
-#[cfg(feature = "mcp")]
-pub(crate) fn test_project_dir(label: &str) -> Result<std::path::PathBuf, std::io::Error> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "{label}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&path)?;
-    Ok(path)
-}
-
 /// A started evaluation run recorded under `dir/.runx`.
 pub(crate) fn run_in(dir: &Path, run_id: &str) -> Result<RunLog, Box<dyn std::error::Error>> {
     Ok(RunLog::evaluation(

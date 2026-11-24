@@ -325,7 +325,7 @@ Namespaced connectors use the same syntax as operation steps, such as
 `fixture/forge/issue.read`. This limits agent calls, as `calls.tools` and
 `calls.skills` do; operation steps remain part of the method's declared steps.
 Narrowing never changes a connector's credential, approval, scope or provider
-semantics. The catalog rules a turn may load packages under are its
+semantics. The load rules a turn may load packages under are its
 `calls.load`, separate authority. Writing an entry grants nothing, and a turn
 is given only what its `calls` names, so a step that should only interpret
 supplied inputs names no calls.
@@ -819,7 +819,7 @@ language-neutral protocols. Host adapters can shape host responses over
 the runx host protocol; they do not own local execution. Tool authors target
 manifests and process contracts, so they do not need Rust, `runx-core`,
 `runx-runtime`, or a fork of the core repository. Source-event ingress, hosted
-runtime binding, and catalog/read-model access are separate protocol lanes.
+runtime binding, and registry and read-model access are separate protocol lanes.
 
 Command-surface ownership:
 
@@ -832,7 +832,7 @@ Command-surface ownership:
 | governed data operations | the store connector's native driver | generated types, helper SDKs |
 | non-execution extension protocols | lane-specific Rust/cloud owners | generated types, helper SDKs, provider glue |
 | skill authoring | `runx-runtime` authoring service plus `skill-lab` | npm launcher only |
-| marketplace and docs projection | Rust-owned catalog/contracts | generated docs and client views |
+| marketplace and docs projection | Rust-owned registry views and contracts | generated docs and client views |
 
 Stateful product work should use the governed data-plane shape in
 [docs/governed-data-plane.md](governed-data-plane.md): domain skills own
@@ -936,7 +936,7 @@ run". Under `effects: allow` nothing waits. Under `effects: ask` every change
 with no approval of its own waits on a person: a step that changes the
 workspace or runs a process waits on an approval of gate type `tool` (a native
 tool that changes something, `fs.edit`, `fs.write`, `fs.apply_bundle`,
-`runx.skill.apply`, `command.execute` or `process.start`, a catalog tool runx
+`runx.skill.apply`, `command.execute` or `process.start`, a named tool runx
 runs as a process, and a workflow's process step), which carries exactly what
 executes: for an edit each file with its unified diff and the digests of what
 it replaces and becomes, for a command its argv, directory and digest. A
@@ -1084,7 +1084,7 @@ publish policy. See [docs/github-issue-to-pr.md](github-issue-to-pr.md).
 
 ## Standalone Skill Packages
 
-The `skill-lab` skill authors a package. It inspects the target and catalog,
+The `skill-lab` skill authors a package. It inspects the target and the skills it can reuse,
 requests a closed architecture decision and change draft, binds both to the
 inspected package digest in native code, stages the exact candidate and
 replays its tests, then applies the same bytes transactionally to `target_dir`, which
@@ -1114,7 +1114,7 @@ binds the exact candidate files.
 
 Community skills should be authored and published as standalone packages
 through this lane. The main `runx` repo is the lane for runx-maintained skills
-and runtime code, not the community package catalog.
+and runtime code, not the registry's community packages.
 
 Prefer declarative workflows composed from native tools and existing skills. When
 irreducible deterministic domain computation needs JavaScript, declare a worker
@@ -1147,7 +1147,7 @@ its content digest (over every file, which names the version and which the
 registry signs), and its manifest, connector and operation digests. The
 connector names itself: its manifest `id` is its whole name.
 
-Connectors are published only to a hosted registry: the runx catalog unless
+Connectors are published only to a hosted registry: runx's registry unless
 `--registry <url>` or `RUNX_REGISTRY_URL` names another.
 
 - `runx registry publish <connector-dir>` sends that package; the registry
@@ -1169,7 +1169,7 @@ Connectors are published only to a hosted registry: the runx catalog unless
   closure, in place of a ref: one JSON array of the records the registry
   serves at `/v1/skills/<publisher>/<name>/versions/<version>/record`, from a
   file or stdin as `--inputs` reads its document. Each is verified against the
-  keys trusted for the registry `--registry` names (the runx catalog unless it
+  keys trusted for the registry `--registry` names (runx's registry unless it
   names another) and installed into the project exactly as a publish installs
   its closure's records; a record that does not verify stops the install with
   the same typed error as any install. A closure holds only skills: the
@@ -1206,8 +1206,8 @@ local skill binding a connector outside its own plugin pins that connector's
 directory is written once; other bytes under it are refused. The runx home
 keeps keys, configuration and state, not packages.
 
-Use [skill-catalog.md](skill-catalog.md) for the maintained category list,
-catalog search flow, and duplicate-check standard before proposing a new
+Use [skill-discovery.md](skill-discovery.md) for the maintained category list,
+registry search flow, and duplicate-check standard before proposing a new
 first-party skill.
 
 ## Skill And Execution Profile
@@ -1224,11 +1224,11 @@ skills/github-issue-to-pr/
 Direct execution accepts the package directory or the `SKILL.md` inside it. A
 lone markdown file is not a skill package.
 
-In a workspace that owns a `skills/` catalog, a root `SKILL.md` is the
+In a workspace that owns a `skills/` directory of packages, a root `SKILL.md` is the
 workspace operator manual exported to agents; it is not an executable package
 boundary around the repository. Executable package discovery starts at
 `skills/*/SKILL.md`. A standalone workspace root remains a package, and a root
-`run.yaml` explicitly opts a catalog workspace root into package ownership.
+`run.yaml` explicitly opts a workspace root of skills into package ownership.
 
 Execution profiles use a strict YAML subset: no anchors, aliases, merge keys,
 custom tags, multi-document markers, duplicate mapping keys, or unknown profile
@@ -1366,8 +1366,8 @@ design and improvement, and the named downstream execution lane for mutation.
 
 ## Tool Authoring
 
-Reusable runx mechanics and security boundaries belong in the native Rust tool
-catalog. Skills should compose those native tools instead of shipping request,
+Reusable runx mechanics and security boundaries belong in the native Rust
+tools. Skills should compose those native tools instead of shipping request,
 filesystem, Git, hashing, packet, approval, credential, or receipt wrappers.
 Use `runx tool inspect <name> --json` to inspect the contract that both workflows
 and driven turns execute.
@@ -1385,7 +1385,7 @@ tools/<namespace>/<tool>/
 
 `manifest.json` is the execution contract and sole owner of the tool name,
 source, inputs, defaults, artifact projection, scopes, and governance metadata.
-Process code contains only the domain behavior the native catalog cannot
+Process code contains only the domain behavior the native tools cannot
 express.
 
 ```bash
@@ -1398,13 +1398,13 @@ tool on the path a user runs.
 When a `run.mjs` entrypoint is needed, it is a thin process shim and owns no
 contract metadata. Loading the package validates the manifest and binds the
 digests of its declared source files without rewriting either. Do not create one of these packages merely to
-wrap a capability already owned by the native catalog. The declared entrypoint
+wrap a capability already owned by a native tool. The declared entrypoint
 must run directly on the supported Node runtime; do not probe for build output
 or import uncompiled TypeScript.
 
 ## runx-Maintained Packages
 
-The runx-maintained catalog is explicit about why each package is public:
+The runx-maintained skills are explicit about why each package is public:
 
 - canonical governed skills: `charge`, `dispute-respond`,
   `skill-lab`, `skill-review`, `least-privilege`, `skill-adopt`,
@@ -1415,11 +1415,11 @@ The runx-maintained catalog is explicit about why each package is public:
 Other bundled packages stay in the same `SKILL.md` + `run.yaml` shape, but are
 internal, with `catalog.visibility: internal`. Owned workflow stages live below
 their public skill at `skills/<skill>/workflow/<stage>/run.yaml`, not as root
-catalog packages.
+packages.
 
 For first-party skill proposal work, the core builder bar is explicit:
 proposal packets should name the real pain being solved, explain fit against
-the current runx catalog, surface maintainer decisions cleanly, and avoid
+runx's current skills, surface maintainer decisions cleanly, and avoid
 builder residue or placeholder targets.
 
 See `docs/operator-console.md` for the manager-dashboard model that lets agents
@@ -1472,8 +1472,8 @@ steps:
     skill: registry:acme/docs-build#build
 ```
 
-`runx skill` fetches each one the project does not hold before the run, from the
-runx catalog unless `--registry <url>` or `RUNX_REGISTRY_URL` names another
+`runx skill` fetches each one the project does not hold before the run, from
+runx's registry unless `--registry <url>` or `RUNX_REGISTRY_URL` names another
 hosted registry. A registry child is added to the project's
 `.runx/added-skills/<publisher>/<name>/<version>/` like any other added skill,
 and a package's tests read the registry children its project holds. A

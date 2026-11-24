@@ -119,7 +119,7 @@
     "validation": {
       "additionalProperties": false,
       "properties": {
-        "catalog_digest": {
+        "map_digest": {
           "pattern": "^sha256:[0-9a-f]{64}$",
           "type": [
             "string",
@@ -160,7 +160,7 @@
       },
       "required": [
         "valid",
-        "catalog_digest",
+        "map_digest",
         "unknown_entries",
         "constraints_applied"
       ],

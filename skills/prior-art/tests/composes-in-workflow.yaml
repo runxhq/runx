@@ -12,7 +12,7 @@ host:
             source: skills/moltbook/run.yaml
             relevance: This binds the finding to the inspected fixture, without proving a production opportunity scanner.
             confidence: verified
-        catalog_fit:
+        skill_fit:
           decision: reuse
           adjacent_skills:
             - moltbook

@@ -328,10 +328,7 @@ fn prepare_rmcp_tool_call(
     }
     match tool.result {
         McpServerToolBehavior::Fixed(result) => Ok(PreparedMcpToolCall::Fixed(result)),
-        McpServerToolBehavior::Turn(tool) => Ok(PreparedMcpToolCall::Turn {
-            tool,
-            arguments,
-        }),
+        McpServerToolBehavior::Turn(tool) => Ok(PreparedMcpToolCall::Turn { tool, arguments }),
         // Each call is admitted by the session's turn against its target's
         // own schema, after its input is read as it was meant.
         McpServerToolBehavior::Session(tool) => Ok(PreparedMcpToolCall::Session {

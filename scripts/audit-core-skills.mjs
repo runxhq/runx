@@ -55,7 +55,7 @@ function buildReport(options) {
   const runx = resolveRunxBinary(options.runxBin);
   const maintained = repositorySkills(root, { ...process.env, RUNX_RUST_CLI_BIN: runx }, options.skills);
   const review = readProductReview(options.skills);
-  const catalog = readNativeCatalog(runx, options.skills);
+  const listed = readNativeSkills(runx, options.skills);
   const unknown = [...(options.skills ?? [])].filter(
     (name) => !maintained.some((record) => record.name === name),
   );
@@ -63,14 +63,14 @@ function buildReport(options) {
   const audited = options.skills
     ? maintained.filter((record) => options.skills.has(record.name))
     : maintained;
-  const findings = validateCoverage({ maintained: audited, review, catalog, selected: options.skills });
+  const findings = validateCoverage({ maintained: audited, review, listed, selected: options.skills });
   const entries = [];
   let rewrittenManualCount = 0;
 
   for (const record of audited) {
     const { name } = record;
     const decision = review.get(name);
-    const catalogItem = catalog.get(name);
+    const skillItem = listed.get(name);
     const inspection = inspectSkill(runx, name);
     const methodInspections = Array.isArray(inspection.method_inspections)
       ? inspection.method_inspections
@@ -124,8 +124,8 @@ function buildReport(options) {
       improvement: decision?.improvement === "none" ? null : decision?.improvement ?? null,
       evidence: decision?.evidence ?? null,
       native: {
-        fixtures: catalogItem?.fixtures ?? 0,
-        steps: catalogItem?.steps ?? 0,
+        fixtures: skillItem?.fixtures ?? 0,
+        steps: skillItem?.steps ?? 0,
         method: inspection.method ?? null,
         catalog: inspection.catalog ?? null,
         package_digest: inspection.package_digest ?? null,
@@ -226,17 +226,17 @@ function markdownCells(line) {
   return cells;
 }
 
-function readNativeCatalog(runx, selected) {
+function readNativeSkills(runx, selected) {
   const output = runJson(runx, ["list", "skills", "--only", "valid", "--json"]);
   if (output.schema !== "runx.list.v1" || !Array.isArray(output.items)) {
-    throw new Error("native skill catalog returned an unsupported envelope");
+    throw new Error("the native skill list returned an unsupported envelope");
   }
   const topLevel = new Map();
   for (const item of output.items) {
     if (typeof item?.path !== "string" || typeof item?.name !== "string") continue;
     if (selected && !selected.has(item.name)) continue;
     if (item.path !== `skills/${item.name}/run.yaml`) continue;
-    if (topLevel.has(item.name)) throw new Error(`native catalog returned duplicate ${item.name}`);
+    if (topLevel.has(item.name)) throw new Error(`the native skill list returned duplicate ${item.name}`);
     topLevel.set(item.name, item);
   }
   return topLevel;
@@ -248,7 +248,7 @@ function inspectSkill(runx, name) {
   return runJson(runx, args);
 }
 
-function validateCoverage({ maintained, review, catalog, selected }) {
+function validateCoverage({ maintained, review, listed, selected }) {
   const findings = [];
   const runxMaintainedNames = new Set(maintained.map((record) => record.name));
   for (const { name, visibility } of maintained) {
@@ -276,11 +276,11 @@ function validateCoverage({ maintained, review, catalog, selected }) {
 
   for (const name of runxMaintainedNames) {
     if (!review.has(name)) findings.push(`${name}: missing product review row`);
-    if (!catalog.has(name)) findings.push(`${name}: missing top-level native catalog entry`);
+    if (!listed.has(name)) findings.push(`${name}: missing from the native skill list`);
   }
-  for (const name of catalog.keys()) {
+  for (const name of listed.keys()) {
     if (selected && !selected.has(name)) continue;
-    if (!runxMaintainedNames.has(name)) findings.push(`${name}: top-level native catalog entry has no skill in skills/`);
+    if (!runxMaintainedNames.has(name)) findings.push(`${name}: the native skill list holds it, and skills/ has no skill by that name`);
   }
   return findings;
 }
@@ -303,7 +303,7 @@ function validateInspectionClaims({
     );
   }
   if (!Array.isArray(inspection.methods)) {
-    findings.push(`${name}: native inspection omitted its method catalog`);
+    findings.push(`${name}: native inspection omitted its methods`);
     return findings;
   }
   if (methodInspections.length !== inspection.methods.length) {
@@ -558,18 +558,18 @@ function runSelfTests() {
   assert(review.size === 1, "review parser must return one row");
   assert(review.get("alpha")?.rationale === "Useful | governed.", "escaped pipes must survive");
   const maintained = [{ name: "alpha", visibility: "public" }];
-  const catalog = new Map([["alpha", { name: "alpha" }]]);
+  const listed = new Map([["alpha", { name: "alpha" }]]);
   assert(
-    validateCoverage({ maintained, review, catalog }).length === 0,
+    validateCoverage({ maintained, review, listed }).length === 0,
     "matching native, run.yaml and review evidence must pass",
   );
-  const missing = validateCoverage({ maintained, review: new Map(), catalog });
+  const missing = validateCoverage({ maintained, review: new Map(), listed });
   assert(missing.includes("alpha: missing product review row"), "missing review rows must fail");
   const wrongVisibility = new Map([
     ["alpha", { ...review.get("alpha"), visibility: "internal" }],
   ]);
   assert(
-    validateCoverage({ maintained, review: wrongVisibility, catalog }).some((finding) =>
+    validateCoverage({ maintained, review: wrongVisibility, listed }).some((finding) =>
       finding.includes("review visibility internal does not match its run.yaml public")
     ),
     "visibility drift must fail",
@@ -609,7 +609,7 @@ function runSelfTests() {
       inspection,
       methodInspections: [methodInspection],
     }).length === 0,
-    "matching catalog and execution claims must pass",
+    "matching listing and execution claims must pass",
   );
   assert(
     validateInspectionClaims({

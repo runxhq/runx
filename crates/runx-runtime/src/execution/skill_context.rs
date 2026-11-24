@@ -192,7 +192,9 @@ fn insert_catalog_summary(
     };
     let catalog = serde_json::to_value(catalog)
         .and_then(serde_json::from_value)
-        .map_err(|source| RuntimeError::json("serializing skill context catalog", source))?;
+        .map_err(|source| {
+            RuntimeError::json("serializing the skill's visibility and category", source)
+        })?;
     data.insert("catalog".to_owned(), catalog);
     Ok(())
 }

@@ -36,10 +36,10 @@ shared_inputs:
     optional: true
   snapshot:
     packet: runx.artifact.v1
-    description: Exact native project artifact descriptor returned by capture; analysis reads only its retained catalog and complete source bundle.
+    description: Exact native project artifact descriptor returned by capture; analysis reads only its retained skills and complete source bundle.
 methods:
   prior-art-agent:
-    description: Capture the selected repository and catalog evidence once, then return a source-bound recommendation.
+    description: Capture the selected repository and skills evidence once, then return a source-bound recommendation.
     inputs:
       objective: {}
       decomposition: {}
@@ -66,7 +66,7 @@ methods:
           artifact_contract: $input.artifact_contract
           snapshot: $steps.capture.artifact
   capture:
-    description: Retain the exact selected source bytes and native catalog projection without model judgment.
+    description: Retain the exact selected source bytes and native skills projection without model judgment.
     inputs:
       decomposition: {}
       source_paths: {}
@@ -82,7 +82,7 @@ methods:
         outputs:
           paths: {type: array}
           limits: {type: object}
-      - id: catalog
+      - id: skills
         tool: runx.skill.inspect
         inputs: {}
       - id: read
@@ -96,10 +96,10 @@ methods:
         inputs:
           value:
             limits: $steps.plan.limits
-            authoring_context: $steps.catalog.authoring_context
+            authoring_context: $steps.skills.authoring_context
             file_read_bundle: $steps.read.file_read_bundle
   analyze:
-    description: Analyze an existing capture without catalog inspection, source reads or repository discovery.
+    description: Analyze an existing capture without inspecting the skills, source reads or repository discovery.
     inputs:
       objective: {}
       decomposition: {}
@@ -150,7 +150,7 @@ methods:
             required:
               - decision
               - findings
-              - catalog_fit
+              - skill_fit
               - quality_bar
               - recommended_flow
               - sources
@@ -185,7 +185,7 @@ methods:
                         - verified
                         - likely
                         - unverified
-              catalog_fit:
+              skill_fit:
                 type: object
                 additionalProperties: false
                 required:
@@ -273,7 +273,7 @@ methods:
         outputs:
           decision: {type: string}
           findings: {type: array}
-          catalog_fit: {type: object}
+          skill_fit: {type: object}
           quality_bar: {type: object}
           recommended_flow: {type: array}
           sources: {type: array}

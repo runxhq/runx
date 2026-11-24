@@ -1,0 +1,218 @@
+repo	files	name	becomes	why
+oss	*	tool_catalogs	tools	runx's native tools and a workspace's tool manifests
+oss	*	tool-catalogs	tools	the tools' fixtures and test names
+oss	*	runx-tool-catalogs-tests	runx-tools-tests	the tools' test directory
+oss	*	ToolCatalogError	ToolError	the tools' error
+oss	*	ToolCatalogSearchResult	ToolSearchResult	a tool search's result
+oss	*	ToolCatalogSearchReport	ToolSearchReport	a tool search's report
+oss	*	inspect_catalog_tool	inspect_tool	inspecting one tool
+oss	*	write_catalog_tool	write_tool	a test's tool manifest
+oss	*	native_catalog_allowed	native_tools_allowed	whether a search reads the native tools
+oss	*	catalog_id	qualified_id	a tool's source and name, as one id
+oss	*	catalog_inputs	declared_inputs	a tool's inputs as it declares them
+oss	*	catalog_input	declared_input	one input as its tool declares it
+oss	*	catalog_tool	named_tool	a step's tool, by name
+oss	*	is_catalog_ref_byte	is_tool_ref_byte	a byte a tool reference may hold
+oss	*	admits_catalog_style_refs	admits_tool_refs	a test of tool references
+oss	*	a_tool_limit_must_be_an_admissible_catalog_ref	a_tool_limit_must_be_an_admissible_tool_ref	a test of tool references
+oss	*	tool_catalog_search_result_uses_executor_json_shape	tool_search_result_uses_executor_json_shape	a test of a tool search's result
+oss	*	tool_catalogs_search_returns_native_tools	tools_search_returns_native_tools	a test of the tools
+oss	*	tool_catalogs_inspect_native_tool	tools_inspect_a_native_tool	a test of the tools
+oss	*	tool_catalogs_inspect_local_manifest	tools_inspect_a_local_manifest	a test of the tools
+oss	*	tool_catalogs_ignore_ancestor_tool_roots_outside_workspace	tools_ignore_ancestor_tool_roots_outside_workspace	a test of the tools
+oss	*	tool_catalogs_reject_absolute_explicit_manifest_path	tools_reject_absolute_explicit_manifest_path	a test of the tools
+oss	*	tool_catalogs_reject_parent_traversal_explicit_manifest_path	tools_reject_parent_traversal_explicit_manifest_path	a test of the tools
+oss	*	package_test_keeps_workspace_tool_catalogs_after_cwd_isolation	package_test_keeps_workspace_tools_after_cwd_isolation	a test of the tools
+oss	*	tool_search_native_catalog_json	tool_search_native_json	a test of the tools
+oss	*	tool_inspect_native_catalog_json	tool_inspect_native_json	a test of the tools
+oss	*	registry_rejects_effect_tool_collision_with_runtime_catalog	registry_rejects_effect_tool_collision_with_native_tools	a test of the tools
+oss	*	capability_snapshot_is_sorted_and_pins_the_catalog	capability_snapshot_is_sorted_and_pins_the_native_tools	a test of the tools
+oss	*	runx-tool-catalog-oracles	runx-tool-oracles	the tool oracles' scratch directory
+oss	*	generate-tool-catalog-oracles	generate-tool-oracles	the tool oracles' generator
+oss	*	tool-catalog	tools	the tool oracles' scripts
+oss	*	PacketSchemaCatalog	PacketSchemas	the packet schemas runx knows
+oss	*	PacketSchemaCatalogError	PacketSchemasError	the packet schemas' error
+oss	*	catalog_accepts_identical_documents_and_rejects_conflicts	packet_schemas_accept_identical_documents_and_reject_conflicts	a test of the packet schemas
+oss	*	a_package_extends_the_catalog_without_copying_core_schemas	a_package_extends_the_packet_schemas_without_copying_core_schemas	a test of the packet schemas
+oss	*	packetCatalogPath	packetSchemasPath	the architecture check's packet schemas
+oss	*	packetCatalog	packetSchemas	the architecture check's packet schemas
+oss	*	CommandCatalog	CommandSpecs	the CLI's command specs
+oss	*	catalog_json	specs_json	the CLI's command specs, as JSON
+oss	*	write_command_catalog	write_command_specs	the CLI's command specs, as JSON
+oss	*	cli_command_catalog	cli_command_specs	the CLI's command specs' schema
+oss	*	json_catalog_is_a_direct_projection_of_native_help_specs	json_specs_are_a_direct_projection_of_native_help_specs	a test of the command specs
+oss	*	NativeCommandCatalog	NativeCommandSpecs	the parity test's command specs
+oss	*	readNativeCommandCatalog	readNativeCommandSpecs	the parity test's command specs
+oss	*	isNativeCommandCatalog	isNativeCommandSpecs	the parity test's command specs
+oss	*	ControlCatalog	ControlListing	the control server's views and commands
+oss	*	SkillCatalogEntry	ReusableEntry	a skill or tool an authored skill can reuse
+oss	*	catalog_inventory	reusable_entries	what an authored skill can reuse
+oss	*	catalog_entry	reusable_entry	one thing an authored skill can reuse
+oss	*	resolve_catalog_skill_target	resolve_sibling_skill_target	a skill beside the one being authored
+oss	*	installed_package_dependencies_are_not_independent_catalog_entries	installed_package_dependencies_are_not_independent_workspace_skills	a test of the workspace's skills
+oss	*	catalog_workspace_does_not_wrap_root_manual_around_repository	skill_discovery_does_not_wrap_root_manual_around_repository	a test of the workspace's skills
+oss	*	catalog_discovery_excludes_nested_test_fixture_packages	skill_discovery_excludes_nested_test_fixture_packages	a test of the workspace's skills
+oss	*	CatalogHit	SkillHit	a skill search found
+oss	*	CatalogSource	SkillSource	where a skill is: registry, project or bundled
+oss	*	CatalogMethod	SkillHitMethod	a method of a skill search found
+oss	*	CatalogPackageKind	PackageKind	what a registry package is
+oss	*	catalog_methods	hit_methods	a skill hit's methods
+oss	*	the_catalog_is_searched_and_inspected_without_adding_to_the_project	a_registry_skill_is_searched_and_inspected_without_adding_to_the_project	a test of search
+oss	*	CatalogPage	ListedPage	a page of what the registry lists; RegistrySkill and RegistryPublisher already name the view
+oss	*	CatalogSkill	ListedSkill	a skill as the registry lists it
+oss	*	CatalogPublisher	ListedPublisher	a publisher as the registry lists it
+oss	*	CatalogMark	ListedMark	a mark as the registry lists it
+oss	*	CatalogEnvelope	ListEnvelope	the registry's list answer
+oss	*	parse_catalog	parse_listed	the registry's list answer
+oss	*	catalog_page	listed_page	a page of what the registry lists
+oss	*	the_hosted_catalog_serves_when_nothing_names_a_registry	the_hosted_registry_serves_when_nothing_names_one	a test of the registry target
+oss	*	the_hosted_catalog_follows_the_runtime_api_base	the_hosted_registry_follows_the_runtime_api_base	a test of the registry target
+oss	*	runx-catalog-registry	runx-checkout-registry	the example that serves a checkout's skills as a registry
+oss	*	RegistryCatalogPresentation	RegistryPresentation	how the registry presents a package
+oss	*	readCatalogPresentation	readRegistryPresentation	how the registry presents a package
+oss	*	CATALOG_PRESENTATION_PATH	PRESENTATION_PATH	the package file the registry presents
+oss	*	CATALOG_PRESENTATION_SCHEMA	PRESENTATION_SCHEMA	the presentation's schema
+oss	*	catalog-presentation	registry-presentation	the presentation's schema and module
+oss	*	PublicSkillCatalogMaterial	PublicSkillMaterial	what a public skill must carry
+oss	*	assertPublicSkillCatalog	assertPublicSkill	what a public skill must carry
+oss	*	check-skill-catalog	check-skill-presentation	the bundled skills' presentation check
+oss	*	skill-catalog	skill-discovery	the page on finding and proposing skills
+oss	*	runx-weather-catalog	runx-weather-skills	a fixture's skills
+oss	*	catalog-status	registry-status	a fixture conversation about registry work
+oss	*	qa-conversation-catalog-status-message-2	qa-conversation-registry-status-message-2	a fixture conversation about registry work
+oss	*	prior-art-recommends-catalog-reuse	prior-art-recommends-skill-reuse	a test of prior-art
+oss	*	catalog_fit	skill_fit	prior-art's account of the adjacent skills
+oss	*	catalogFit	skillFit	prior-art's account of the adjacent skills
+oss	*	catalogNames	skillNames	the workspace's skill names
+oss	*	catalog_entries	skill_entries	prior-art's adjacent skills
+oss	*	catalog_items	skills	run-history's replayed skills
+oss	*	catalogItems	skills	run-history's skills
+oss	*	catalogItem	skillItem	one skill the audit lists
+oss	*	catalogReplay	skillsReplay	run-history's replayed skills
+oss	*	catalogOverride	skillsOverride	run-history's replayed skills
+oss	*	nativeCatalog	authoring	run-history's authoring context
+oss	*	filteredCatalog	matchingSkills	run-history's skills in scope
+oss	*	testedCatalogEntries	testedSkills	run-history's tested skills
+oss	*	untestedCatalogEntries	untestedSkills	run-history's untested skills
+oss	*	release-runs-and-catalog	release-runs-and-skills	run-history's eval file
+oss	*	reports-native-history-and-catalog-coverage	reports-native-history-and-test-coverage	a test of run-history
+oss	*	catalog-coverage	test-coverage	run-history's coverage
+oss	*	catalog_digest	map_digest	knowledge-router's knowledge map, by digest
+oss	*	not-in-catalog	not-in-the-map	a fixture id outside the knowledge map
+oss	*	api-key-question-catalog	api-key-question-map	knowledge-router's eval file
+oss	*	refuses-limits-outside-the-catalog-before-proposing	refuses-limits-outside-the-map-before-proposing	a test of knowledge-router
+oss	*	knowledge-catalog	knowledge-map	knowledge-router's knowledge map
+oss	*	qualified-trials-catalog	qualified-trials-queries	sql-analysis's eval file
+oss	*	sql-analysis-reuses-an-upstream-query-catalog	sql-analysis-reuses-upstream-declared-queries	a test of sql-analysis
+oss	*	readNativeCatalog	readNativeSkills	the audit's skills
+oss	*	checkCurrentCatalog	checkCurrentSkills	the version check's skills
+oss	*	catalogPath	specsPath	the architecture check's command specs
+oss	*	catalog_visibility	visibility	a published package's visibility, as the registry stores it
+cloud	*	HostedConnectorCatalog	HostedConnectors	the hosted connector manifests runx serves
+cloud	*	createHostedConnectorCatalog	createHostedConnectors	the hosted connector manifests runx serves
+cloud	*	ConnectorCatalog	ConnectorListing	the connectors the registry lists
+cloud	*	createConnectorCatalog	createConnectorListing	the connectors the registry lists
+cloud	*	connectorCatalog	connectorListing	the connectors the registry lists
+cloud	*	connectorCatalogReadiness	connectorListingReadiness	each listed connector's readiness
+cloud	*	catalogQueryReadiness	listingQueryReadiness	each listed connector's readiness
+cloud	*	requireCatalog	requireListing	the connectors the registry lists
+cloud	*	RegistryConnectorCatalogEntry	RegistryConnectorEntry	a connector as the registry lists it
+cloud	*	registryConnectorCatalogEntry	registryConnectorEntry	a connector as the registry lists it
+cloud	*	normalizeRegistryConnectorCatalogEntry	normalizeRegistryConnectorEntry	a connector as the registry lists it
+cloud	*	registry_connector_catalog_entry	registry_connector_entry	a connector as the registry lists it
+cloud	*	CATALOG_REFS	LISTED_REFS	a test's listed connectors
+cloud	*	invocationCatalog	invocationConnectors	a test's hosted connectors
+cloud	*	catalogResponse	sessionsResponse	a test's connect sessions answer
+cloud	*	catalogPayload	sessionsPayload	a test's connect sessions answer
+cloud	*	HostedProviderCatalogEntry	HostedProviderEntry	a provider runx lists
+cloud	*	parseHostedProviderCatalogEntry	parseHostedProviderEntry	a provider runx lists
+cloud	*	RUNX_PUBLIC_PROVIDER_CATALOG_YAML_URL	RUNX_PUBLIC_PROVIDERS_YAML_URL	where the provider list is read from
+cloud	*	readPublicProviderCatalogYamlUrl	readPublicProvidersYamlUrl	where the provider list is read from
+cloud	*	provider-catalog-source	provider-list-source	where the provider list is read from
+cloud	*	payment_provider_catalog	payment_providers	the payment readiness check of its providers
+cloud	*	paymentProviderCatalogCheck	paymentProvidersCheck	the payment readiness check of its providers
+cloud	*	RegistryCatalogSelection	RegistrySelection	the registry's featured selection
+cloud	*	RegistryConnectorCatalogSelection	RegistryConnectorSelection	the registry's featured connectors
+cloud	*	parseCatalogSelection	parseRegistrySelection	the registry's featured selection
+cloud	*	parseConnectorCatalogSelection	parseConnectorSelection	the registry's featured connectors
+cloud	*	MAX_CATALOG_SELECTION	MAX_REGISTRY_SELECTION	the registry's featured selection
+cloud	*	applyCatalogSelection	applyRegistrySelection	the registry's featured selection
+cloud	*	applyCatalogSelectionCommand	applyRegistrySelectionCommand	the registry's featured selection
+cloud	*	applyConnectorCatalogSelection	applyConnectorSelection	the registry's featured connectors
+cloud	*	applyConnectorCatalogSelectionCommand	applyConnectorSelectionCommand	the registry's featured connectors
+cloud	*	applyHostedCatalogSelectionResponse	applyHostedRegistrySelectionResponse	the registry's featured selection
+cloud	*	applyHostedConnectorCatalogSelectionResponse	applyHostedConnectorSelectionResponse	the registry's featured connectors
+cloud	*	catalog-selection	registry-selection	the registry's featured selection
+cloud	*	catalog_selection	registry_selection	the registry's featured selection
+cloud	*	openapi-catalog	openapi-routes	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog	openapi-routes	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog-billing	openapi-routes-billing	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog-connect	openapi-routes-connect	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog-connectors	openapi-routes-connectors	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog-public	openapi-routes-public	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog-receipts	openapi-routes-receipts	Cloud's list of its own API routes
+cloud	*	openapi-route-catalog-governance	openapi-routes-governance	Cloud's list of its own API routes
+cloud	*	routeCatalog	apiRoutes	Cloud's list of its own API routes
+cloud	*	billingRouteCatalog	billingRoutes	Cloud's list of its own API routes
+cloud	*	connectAndAdminRouteCatalog	connectAndAdminRoutes	Cloud's list of its own API routes
+cloud	*	connectorRouteCatalog	connectorRoutes	Cloud's list of its own API routes
+cloud	*	publicRouteCatalog	publicRoutes	Cloud's list of its own API routes
+cloud	*	receiptRouteCatalog	receiptRoutes	Cloud's list of its own API routes
+cloud	*	ArdCatalog	ArdDocument	the ARD document runx serves
+cloud	*	ardCatalog	ardDocument	the ARD document runx serves
+cloud	*	agent-ard-catalog	agent-ard-document	the ARD document runx serves
+cloud	*	verification_profile_catalog	verification_profiles	the spec's list of verification profiles
+cloud	*	catalog_visibility	visibility	a published package's visibility, as the registry stores it
+cloud	*	passesCatalogVisibilityFloor	passesVisibilityFloor	a published package's visibility
+cloud	*	catalogAggregate	registryAggregate	the registry's aggregate reads
+cloud	*	catalogAggregatePool	registryAggregatePool	the registry's aggregate reads
+cloud	*	CATALOG_AGGREGATE_BUDGET	REGISTRY_AGGREGATE_BUDGET	the registry's aggregate reads
+cloud	*	PUBLIC_CATALOG_AGGREGATE_TIMEOUT_MS	PUBLIC_REGISTRY_AGGREGATE_TIMEOUT_MS	the registry's aggregate reads
+cloud	*	anonymous_public_catalog_reads	anonymous_public_registry_reads	the registry's aggregate reads
+cloud	*	catalog-postgres	registry-postgres	the registry's aggregate reads
+cloud	*	catalog_total	registry_total	how many the registry lists
+cloud	*	catalogTotal	registryTotal	how many the registry lists
+cloud	*	catalogTotals	registryTotals	how many the registry lists
+cloud	*	seedCatalog	seedRegistry	a test's registry
+cloud	*	non-catalog	non-registry	a test of the public read cache
+cloud	*	catalog-client	registry-client	the registry page's script
+cloud	*	enhanceCatalog	enhanceRegistry	the registry page's script
+cloud	*	HomeCatalog	HomeRegistry	the home page's registry section
+cloud	*	loadHomeCatalog	loadHomeRegistry	the home page's registry section
+cloud	*	catalogPath	registryPath	the registry page's address
+cloud	*	catalog-browser	registry-browser	the registry page's styles
+cloud	*	catalog-categories	registry-categories	the registry page's styles
+cloud	*	catalog-empty	registry-empty	the registry page's styles
+cloud	*	catalog-error	registry-error	the registry page's styles
+cloud	*	catalog-featured	registry-featured	the registry page's styles
+cloud	*	catalog-more	registry-more	the registry page's styles
+cloud	*	catalog-restart	registry-restart	the registry page's styles
+cloud	*	catalog-results	registry-results	the registry page's styles
+cloud	*	catalog-search	registry-search	the registry page's styles
+cloud	*	catalog-skill	registry-skill	the registry page's styles
+cloud	*	catalog-title	registry-title	the registry page's styles
+cloud	*	catalog-top	registry-top	the registry page's styles
+cloud	*	catalog-total	registry-total	the registry page's styles
+cloud	*	catalog-gap	registry-gap	the registry page's styles
+cloud	*	catalog-trust	registry-trust	the registry page's form field
+cloud	*	catalog-sort	registry-sort	the registry page's form field
+cloud	*	data-catalog	data-registry	the registry page's script hooks
+cloud	*	data-catalog-status	data-registry-status	the registry page's script hooks
+cloud	*	data-catalog-search	data-registry-search	the registry page's script hooks
+cloud	*	data-catalog-results	data-registry-results	the registry page's script hooks
+cloud	*	data-catalog-more	data-registry-more	the registry page's script hooks
+cloud	*	data-catalog-grid	data-registry-grid	the registry page's script hooks
+cloud	*	data-catalog-sort	data-registry-sort	the registry page's script hooks
+cloud	*	data-catalog-nav	data-registry-nav	the registry page's script hooks
+cloud	*	RegistryCatalogPresentation	RegistryPresentation	how the registry presents a package
+cloud	*	readCatalogPresentation	readRegistryPresentation	how the registry presents a package
+cloud	*	CATALOG_PRESENTATION_PATH	PRESENTATION_PATH	the package file the registry presents
+cloud	*	CATALOG_PRESENTATION_SCHEMA	PRESENTATION_SCHEMA	the presentation's schema
+cloud	*	CATALOG_PRESENTATION	PRESENTATION	a test's presentation
+cloud	*	catalog-presentation	registry-presentation	the presentation's schema
+cloud	*	assertPublicSkillCatalog	assertPublicSkill	what a public skill must carry
+cloud	*	assertPublicSkillCatalogContract	assertPublicSkillContract	what a public skill must carry
+cloud	*	skill-catalog	skill-discovery	the page on finding and proposing skills
+cloud	*	runx-weather-catalog	runx-weather-skills	a fixture's skills
+cloud	*	catalog_fit	skill_fit	prior-art's account of the adjacent skills
+cloud	*	catalog_digest	map_digest	knowledge-router's knowledge map, by digest

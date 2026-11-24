@@ -13,7 +13,7 @@ inputs:
         locator: docs/skill-author-runtime-contract.md
       - id: registry-pages
         kind: docs
-        summary: Catalog product presentation and review status.
+        summary: Registry product presentation and review status.
         locator: docs/core-skill-review.md
     owners:
       - id: native-runtime
@@ -56,7 +56,7 @@ host:
             reason: Defines the public execution contract that must match the owner.
         owner_recommendation:
           owner_id: native-runtime
-          rationale: This catalog assigns artifact-lifetime to the native runtime owner.
+          rationale: This map assigns artifact-lifetime to the native runtime owner.
           escalation_required: false
         next_skill:
           skill: prior-art

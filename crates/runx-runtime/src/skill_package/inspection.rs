@@ -773,7 +773,7 @@ methods:
     #[test]
     fn closure_uses_validated_names_and_transitive_native_tools()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("root");
         let child = root.join("child");
         fs::create_dir_all(&child).expect("child skill directory");
@@ -932,7 +932,7 @@ operations:
     #[test]
     fn readiness_covers_the_operations_a_child_skill_calls()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("root");
         let child = root.join("child");
         fs::create_dir_all(child.join("connectors/acme/notes")).expect("child connector directory");
@@ -965,7 +965,7 @@ operations:
     #[test]
     fn readiness_resolves_the_run_s_authority_where_the_root_starts()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("root");
         fs::create_dir_all(root.join("connectors/acme/notes")).expect("connector directory");
         fs::write(
@@ -1034,7 +1034,7 @@ operations:
     #[test]
     fn readiness_covers_every_connector_a_run_may_choose() -> Result<(), Box<dyn std::error::Error>>
     {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("chooser");
         for id in ["acme/notes", "acme/drafts"] {
             fs::create_dir_all(root.join("connectors").join(id)).expect("connector directory");
@@ -1104,7 +1104,7 @@ operations:
     /// one naming none that's here is refused.
     #[test]
     fn a_chosen_connector_that_isn_t_here_is_left_out() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("chooser");
         fs::create_dir_all(root.join("connectors/acme/notes")).expect("connector directory");
         fs::write(
@@ -1140,7 +1140,7 @@ operations:
 
     #[test]
     fn closure_pins_what_an_agent_turn_may_call() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("root");
         let child = root.join("child");
         fs::create_dir_all(&child).expect("child skill directory");
@@ -1201,7 +1201,7 @@ operations:
     #[test]
     fn closure_projects_transitive_environment_requirements()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("root");
         let child = root.join("child");
         fs::create_dir_all(&child).expect("child skill directory");
@@ -1276,7 +1276,7 @@ methods:
     #[test]
     fn closure_distinguishes_direct_external_skills_from_private_stages()
     -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir().expect("temporary skill catalog");
+        let temp = tempfile::tempdir().expect("temporary skills directory");
         let root = temp.path().join("root");
         let internal = root.join("internal");
         let external = temp.path().join("research");

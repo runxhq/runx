@@ -6,7 +6,7 @@
   "properties": {
     "decision": { "type": "string", "enum": ["ready", "needs_more_evidence"] },
     "findings": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
-    "catalog_fit": { "type": "object", "additionalProperties": true },
+    "skill_fit": { "type": "object", "additionalProperties": true },
     "quality_bar": { "type": "object", "additionalProperties": true },
     "recommended_flow": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
     "sources": { "type": "array", "items": { "type": "object", "additionalProperties": true } },

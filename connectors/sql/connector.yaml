@@ -14,10 +14,10 @@ placements:
   local:
     auth: [credentials]
 operations:
-  catalog.read:
+  queries.list:
     description: Read this source's declared query descriptions, parameter schemas and row ceiling without opening the database or exposing connection settings or SQL.
     verb: read
-    scopes: [database.catalog.read]
+    scopes: [database.queries.list]
     credentials: [connection]
     target:
       template: {$argument: /source}
@@ -26,7 +26,7 @@ operations:
       required: [action, source]
       additionalProperties: false
       properties:
-        action: {const: catalog}
+        action: {const: list}
         source: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$'}
     result_fields: [source, dialect, status, executed, max_rows, queries]
     implementation:

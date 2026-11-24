@@ -8,7 +8,7 @@
   {"query": "Schedule a meeting with the whole team on Friday.", "should_trigger": false},
   {"query": "Who on my team has been the most productive this quarter?", "should_trigger": false},
   {"query": "Just write the documentation page yourself. There's no need to split it up.", "should_trigger": false},
-  {"query": "Which team owns the answer to this question, according to our knowledge catalog?", "should_trigger": false},
+  {"query": "Which team owns the answer to this question, according to our knowledge map?", "should_trigger": false},
   {"query": "Divide this bounded documentation task between the supplied researcher and writer.", "should_trigger": true},
   {"query": "Split the launch prep across our research, writing and review members, with acceptance checks for each.", "should_trigger": true},
   {"query": "Here's the roster and the evidence we've gathered. Who should do what for the pricing page refresh?", "should_trigger": true},

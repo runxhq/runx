@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::RuntimeEffectRegistry;
 use crate::RuntimeError;
 use crate::services::{WorkspaceEnv, merge_inferred_tool_roots};
-use crate::tool_catalogs::{ToolCatalogError, ToolInspectOptions, resolve_local_tool};
+use crate::tools::{ToolError, ToolInspectOptions, resolve_local_tool};
 
 use super::skill_context::load_context_skills;
 use super::skill_front::SkillRunError;
@@ -144,7 +144,7 @@ impl SkillOperatorContextStep {
                 Some(method) => format!("skill {} method {method}", target.skill),
                 None => format!("skill {}", target.skill),
             },
-            StepKind::Tool(ToolTarget::Catalog(name)) => format!("tool {name}"),
+            StepKind::Tool(ToolTarget::Named(name)) => format!("tool {name}"),
             StepKind::Tool(ToolTarget::Worker(worker)) => format!("worker {}", worker.module),
             StepKind::Tool(ToolTarget::Process(process)) => {
                 format!("process {}", process.command)
@@ -372,7 +372,7 @@ impl ExpansionState {
     ) -> Result<SkillOperatorContextStep, SkillRunError> {
         let node_path = format!("{parent_path}.{}", step.id);
         self.add_bytes(serialized_bytes(step)?)?;
-        // Catalog tool admission and manifest resolution are handled for the
+        // Named tool admission and manifest resolution are handled for the
         // containing node after every step is expanded; the kernel admits an
         // operation when it runs.
         let context_skills = match &step.kind {
@@ -401,9 +401,8 @@ impl ExpansionState {
         }
         let tools = step_tools(step);
         let execution_boundary = match &step.kind {
-            StepKind::Tool(ToolTarget::Catalog(tool)) => {
-                crate::tool_catalogs::native::execution_boundary(tool, &self.options.effects)
-                    .map(boundary)
+            StepKind::Tool(ToolTarget::Named(tool)) => {
+                crate::tools::native::execution_boundary(tool, &self.options.effects).map(boundary)
             }
             StepKind::Tool(ToolTarget::Worker(_)) | StepKind::Script(_) => {
                 Some(boundary(ExecutionBoundaryKind::DeterministicWorker))
@@ -528,11 +527,9 @@ impl ExpansionState {
                 let workspace_root = crate::RunxPaths::resolve(env, skill_dir)
                     .workspace()
                     .to_path_buf();
-                if let Some(report) = crate::tool_catalogs::native::inspect(
-                    name,
-                    &workspace_root,
-                    &self.options.effects,
-                ) {
+                if let Some(report) =
+                    crate::tools::native::inspect(name, &workspace_root, &self.options.effects)
+                {
                     let content = serde_json::to_string(&report.tool).map_err(|source| {
                         RuntimeError::json("serializing native tool operator context", source)
                     })?;
@@ -545,15 +542,11 @@ impl ExpansionState {
                         content: Some(content),
                         declared_artifact_output: crate::output_contract::declares_output_contract(
                             None,
-                            crate::tool_catalogs::native::artifacts(name, &self.options.effects)
-                                .as_ref(),
+                            crate::tools::native::artifacts(name, &self.options.effects).as_ref(),
                         ),
                         execution_boundary: boundary(
-                            crate::tool_catalogs::native::execution_boundary(
-                                name,
-                                &self.options.effects,
-                            )
-                            .unwrap_or(ExecutionBoundaryKind::NativeCapability),
+                            crate::tools::native::execution_boundary(name, &self.options.effects)
+                                .unwrap_or(ExecutionBoundaryKind::NativeCapability),
                         ),
                     });
                 }
@@ -684,7 +677,7 @@ fn step_declares_result(
                 definition.artifacts.as_ref(),
             )
         }
-        StepKind::Tool(ToolTarget::Catalog(tool_name)) => {
+        StepKind::Tool(ToolTarget::Named(tool_name)) => {
             crate::output_contract::declares_output_contract(
                 definition.outputs.as_ref(),
                 definition.artifacts.as_ref(),
@@ -775,7 +768,7 @@ fn step_tools(step: &WorkflowStep) -> Vec<String> {
             .iter()
             .map(|tool| tool.as_str().to_owned())
             .collect(),
-        _ => step.catalog_tool().map(str::to_owned).into_iter().collect(),
+        _ => step.named_tool().map(str::to_owned).into_iter().collect(),
     }
 }
 
@@ -818,7 +811,7 @@ fn resolve_referenced_local_tool(
             artifacts: resolution.tool.artifacts,
             execution_boundary: boundary(ExecutionBoundaryKind::TrustedHostProcess),
         })),
-        Err(ToolCatalogError::NotFound(_) | ToolCatalogError::Unqualified(_)) => Ok(None),
+        Err(ToolError::NotFound(_) | ToolError::Unqualified(_)) => Ok(None),
         Err(error) => Err(blocked(format!(
             "operator context could not resolve tool '{name}': {error}"
         ))),

@@ -1,12 +1,12 @@
 ---
 name: run-history
-description: Read the workspace's runs and skill catalog, then return deterministic run outcomes, paused runs, catalog test coverage, and governance follow-ups without model-authored metrics.
+description: Read the workspace's runs and skills, then return deterministic run outcomes, paused runs, skill test coverage, and governance follow-ups without model-authored metrics.
 ---
 
 # Run History
 
 Read the workspace's runs through the native `run.list` service and the
-installed catalog through `runx.skill.inspect`. The method computes the report
+installed skills through `runx.skill.inspect`. The method computes the report
 itself; it does not ask an agent to invent commands, launch subprocesses, or
 transcribe counts.
 
@@ -18,13 +18,13 @@ evidence is available for grant review; actual usage and policy semantics are st
 
 ## Evidence boundary
 
-- Live execution reads only the native run list and catalog projections. These
-  services read the same run records and catalog parser as the runx CLI
+- Live execution reads only the native run list and skills projections. These
+  services read the same run records and package parser as the runx CLI
   without routing back through the CLI as a subprocess.
 - Run reads are bounded to 1,000 matching runs. Reaching that bound is explicit;
   the reported rates never claim whole-ledger coverage. An explicit `as_of` is
   also passed as the native upper bound, excluding later runs.
-- `runs` and `catalog_items` are replay inputs for tests and controlled
+- `runs` and `skills` are replay inputs for tests and controlled
   analysis, and must be supplied together; replay never silently mixes caller
   data with live native state. Supply already-windowed projections and omit
   `period`/`as_of` for replay; time filtering belongs to `run.list`, not a second
@@ -38,7 +38,7 @@ evidence is available for grant review; actual usage and policy semantics are st
 - `completed_rate` is the share of sealed runs whose outcome is `completed`.
 - `refusal_rate` counts sealed runs that were `blocked` or `declined`. It is
   reported as an observation, not automatically treated as a defect.
-- Catalog coverage is the number of native catalog entries declaring at least
+- Test coverage is the number of skills runx lists declaring at least
   one fixture or inline test case. It is not a maturity grade.
 
 ## Output
@@ -49,7 +49,7 @@ evidence is available for grant review; actual usage and policy semantics are st
   `supplied_replay`);
 - sealed and paused run counts, outcome counts, completed/refusal rates;
 - the most frequently run skills;
-- catalog entry and test-coverage counts;
+- skill and test-coverage counts;
 - bounded recommendations routed to `diagnose-skill-run`, `receipt-audit`, or
   `skill-lab test`;
 - limitations when native projections cannot support a stronger claim.

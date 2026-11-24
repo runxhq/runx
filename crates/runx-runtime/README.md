@@ -22,7 +22,7 @@ Current slice:
 
 The worker lane is part of the core runtime. It has no Node or CLI fallback and
 exposes no host authority. Every runtime carries the governed HTTP client,
-process tools and the tool catalog. These are opt-in:
+process tools and the tool listing. These are opt-in:
 
 - `mcp`
 - `mcp-http-server`
@@ -32,10 +32,10 @@ process tools and the tool catalog. These are opt-in:
 The CLI enables all four.
 
 The generated capability snapshot lives at
-`fixtures/tool-catalogs/native-capabilities.snapshot.json`. It pins the
+`fixtures/tools/native-capabilities.snapshot.json`. It pins the
 runtime-owned roster, scopes, effect and approval posture, packet binding, and
 execution boundary. Run `pnpm capabilities:snapshot:generate` only for an intentional contract
-change; `pnpm catalog:check` is the freshness wall.
+change; `pnpm skills:check` is the freshness wall.
 
 ## Doctor
 
@@ -53,7 +53,7 @@ This crate currently ports the read-only fixture-backed diagnostics:
 Deferred doctor families remain owned by follow-up slices:
 
 - `runx doctor --fix` repair writes
-- diagnostic catalog, `--list-diagnostics`, and `--explain`
+- diagnostic list, `--list-diagnostics`, and `--explain`
 - runx-maintained skills lock freshness
 - tool manifest stale source and schema hashes
 - packet index diagnostics

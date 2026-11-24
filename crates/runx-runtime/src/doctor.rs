@@ -144,7 +144,7 @@ fn discover_tool_diagnostics(root: &Path) -> Result<Vec<DoctorDiagnostic>, Runti
             if !manifest_path.exists() {
                 continue;
             }
-            crate::tool_catalogs::manifest::read(&manifest_path).map_err(|source| {
+            crate::tools::manifest::read(&manifest_path).map_err(|source| {
                 RuntimeError::effect_state("reading validated tool manifest", source)
             })?;
             let fixture_count = count_yaml_files(&tool_dir.join("fixtures"))?;

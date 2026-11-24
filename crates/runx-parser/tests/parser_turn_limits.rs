@@ -192,13 +192,16 @@ methods:
     assert_eq!(allowance.rules().count(), 2);
 
     for (rule, expected) in [
-        ("{ project: false }", "exactly one of catalog and project"),
+        (
+            "{ project: false }",
+            "exactly one of `catalog` and `project: true`",
+        ),
         (
             "{ catalog: { trust: verified }, project: true }",
-            "exactly one of catalog and project",
+            "exactly one of `catalog` and `project: true`",
         ),
-        ("{ catalog: { trust: anyone } }", "is not a catalog rule"),
-        ("{ registry: true }", "is not a catalog rule"),
+        ("{ catalog: { trust: anyone } }", "is not a load rule"),
+        ("{ registry: true }", "is not a load rule"),
     ] {
         let error = refusal("session", &loading(rule))?;
         assert!(error.contains("load[0]"), "{rule}: {error}");
@@ -335,7 +338,7 @@ fn a_turns_operations_each_name_a_connector_and_an_operation() -> Result<(), Str
 }
 
 #[test]
-fn a_tool_limit_must_be_an_admissible_catalog_ref() -> Result<(), String> {
+fn a_tool_limit_must_be_an_admissible_tool_ref() -> Result<(), String> {
     let error = refusal(
         "demo",
         r#"
@@ -432,10 +435,7 @@ methods:
 "#,
     )?;
 
-    assert!(
-        error.contains("not an admissible catalog tool name"),
-        "{error}"
-    );
+    assert!(error.contains("not an admissible tool name"), "{error}");
     Ok(())
 }
 

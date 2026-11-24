@@ -1,11 +1,11 @@
 # Dashboard Reference
 
 Use this reference when the operator objective is about manager dashboard shape,
-state projection, action catalogs, or agent-controlled operations.
+state projection, action lists, or agent-controlled operations.
 
 ## Shape
 
-The dashboard is a projection plus an action catalog:
+The dashboard is a projection plus an action list:
 
 ```text
 projections:
@@ -64,9 +64,9 @@ card:
     approval_required: boolean
 ```
 
-## Action Catalog
+## Action list
 
-Resolve small named actions from the current skill/connector catalog and the
+Resolve small named actions from the current skills and connectors and the
 selected project profile. Examples of real owners are `receipt-query`,
 `run-history`, `least-privilege`, `pay`, `refund`,
 `message-send` for Slack and `release` for a configured project.

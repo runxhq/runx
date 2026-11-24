@@ -1,6 +1,6 @@
 [
   {"query": "Write a decision-ready memo for the leadership team on whether to adopt Kubernetes.", "should_trigger": false},
-  {"query": "Before I design this, check our repo and the runx catalog for anything that already does it.", "should_trigger": false},
+  {"query": "Before I design this, check our repo and runx's registry for anything that already does it.", "should_trigger": false},
   {"query": "Fetch https://modelcontextprotocol.io/specification and give me the text.", "should_trigger": false},
   {"query": "Search the web for 'x402 facilitator' and give me candidate links.", "should_trigger": false},
   {"query": "Turn this research into a cited newsletter article for our customers.", "should_trigger": false},
@@ -8,7 +8,7 @@
   {"query": "Browse around and tell me anything interesting about Rust.", "should_trigger": false},
   {"query": "Write a literature review of 50 papers on transformer efficiency.", "should_trigger": false},
   {"query": "What's the capital of Australia?", "should_trigger": false},
-  {"query": "Route this question to the right owner using our knowledge catalog.", "should_trigger": false},
+  {"query": "Route this question to the right owner using our knowledge map.", "should_trigger": false},
   {"query": "Research whether we should support Bun in our CLI, and give me a source-backed packet with the posture to take.", "should_trigger": true},
   {"query": "Which of these three open issues is most worth tackling? Research it from the issue threads and our docs.", "should_trigger": true},
   {"query": "Is this proposal grounded? Check its claims against these URLs and tell me what the evidence supports.", "should_trigger": true},

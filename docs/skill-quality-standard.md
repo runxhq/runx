@@ -39,7 +39,7 @@ handoffs that materially improve the resulting work.
 
 Every public skill must have:
 
-- a clear recurring job and a distinct owner in the catalog;
+- a clear recurring job and a distinct owner among the skills;
 - a bounded default method with a truthful terminal state;
 - explicit inputs, outputs, authority, approvals, and stop conditions;
 - a declared artifact or effect that survives beyond model prose;
@@ -169,7 +169,7 @@ dispensable: operators still need to understand the boundary and its reason.
 Task contracts belong after the operating guide and may sharpen a bounded
 turn; they never substitute for the guide.
 
-The catalog audit enforces a deliberately structural anti-stub floor: before
+The skills audit enforces a deliberately structural anti-stub floor: before
 any agent task contracts, a public guide needs a title, a real section, and
 explanatory prose. Skill-chain facts are owned by the typed closure
 emitted by native `runx skill inspect` and surfaced in operator preflight.
@@ -205,7 +205,7 @@ operator.
 
 - method-owned nested inputs declare their JSON Schema fragment inline;
 - an input that is exactly one canonical packet declares `type: json` and
-  `packet: <packet-id>`, so the runtime resolves one catalog-owned schema for
+  `packet: <packet-id>`, so the runtime resolves one packet-owned schema for
   validation, inspection, export, test, and registry packaging;
 - consumers never copy packet schemas, and a weak canonical packet contract is
   fixed at its producer before downstream adoption;
@@ -240,7 +240,7 @@ composition boundary, not a second producer: it must end in an explicit
 package/finalize step when the workflow needs one reusable result, and that
 terminal producer owns the output and packet contract.
 
-## Packet versions and native catalog drift
+## Packet versions and native tool drift
 
 A packet id names its owner. A package's is
 `<publisher>/<package>.<name>.vN`, the package id and the packet's name in
@@ -248,7 +248,7 @@ dotted snake_case; a core packet's is `runx.<name>.vN`. `N` is a positive
 integer without leading zeroes, and the parser refuses any other form. A
 published package packet never changes bytes: a change is a new version
 beside the old one, recorded in `packets.lock.json`. Core packets change with
-the runx that carries them, every intentional native catalog change visible
+the runx that carries them, every intentional native tool change visible
 in the generated capability snapshot. Do not add aliases or compatibility
 readers.
 
@@ -285,7 +285,7 @@ Skill authoring must decide ownership before it writes files:
   the connectors the method calls. Native capabilities and providers enforce the scopes they own;
   runx does not reconstruct authority from prose or `runx` metadata.
 - Prove permission-bearing native and provider paths through the package
-  test using the production catalog, dispatcher, and enforcement owner. A
+  test using the production tools, dispatcher, and enforcement owner. A
   realistic admitted case and an exercisable withheld-scope or withheld-grant
   case are part of the capability proof. Do not introduce a test-only scope
   vocabulary, evaluator, or report. Trusted host processes remain explicitly
@@ -335,13 +335,13 @@ target drift, and transactional application. Architectural judgment remains in
 the `skill-lab` operating contract and review; native code does not pretend to
 validate it by counting model-authored prose fields.
 
-## Catalog and review policy
+## Skills and review policy
 
 Capability metadata describes the complete public method surface of a package,
 not only its default method. `execution` and `completion` state the strongest
 effect the package can truthfully close, and `approval` reflects the strictest
 human gate required by those methods. The default method remains the concise
-entry path and is reported separately in catalog reviews.
+entry path and is reported separately in skill reviews.
 
 Registry ownership is provenance, not a maintainer convenience. A public
 package accepted from a contributor preserves that publisher namespace in
@@ -356,7 +356,7 @@ Local cross-package edges are carried in that package bundle; a test may
 not borrow sibling files from the source checkout that are absent from the
 published artifact.
 
-The catalog and package gates block structurally invalid or unusable packages:
+The skill and package gates block structurally invalid or unusable packages:
 
 - unresolved or cyclic default closures;
 - agent-authored work with no declared artifact packet;

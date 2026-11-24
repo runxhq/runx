@@ -473,45 +473,11 @@ export type CallTargetContract = {
   readonly kind: "read";
 };
 
-/** One package `registry.search` found. */
-export type CatalogHitContract = {
-  readonly kind: CatalogPackageKindContract;
-  /** A skill's methods, each with its purpose when its source states one. */
-  readonly methods?: readonly CatalogMethodContract[];
-  /** What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace. */
-  readonly package: string;
-  readonly publisher?: string;
-  /** Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't. */
-  readonly ships_loop?: boolean;
-  readonly source: CatalogSourceContract;
-  readonly summary?: string;
-  readonly trust_tier?: TrustTierContract;
-};
-
-/** One method of a skill, as a model chooses it from an index: what it's for, what it takes, and whether a run of it waits on the person or spends, so a caller can run it from here. */
-export type CatalogMethodContract = {
-  /** Each input it takes, when its source states them. */
-  readonly inputs?: readonly MethodInputContract[];
-  readonly name: string;
-  /** Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does. */
-  readonly pauses?: boolean;
-  /** What it does and when to use it, as its package states it. */
-  readonly purpose?: string;
-  /** Whether a run of it can spend money. Absent where its source doesn't say, which is never a claim that it spends nothing. */
-  readonly spends?: boolean;
-};
-
-/** What a skill or connector is, as the catalog lists it. */
-export type CatalogPackageKindContract = "skill" | "connector";
-
 /** What a load admits: exactly one of `catalog`, the registry's packages at a trust tier or above, and `project: true`, the packages the project authored that reach only the connectors the turn already reaches; one that reaches another waits on the person's trust. A registry package the project installed keeps its registry identity, so only `catalog` admits it. */
 export type CatalogRuleContract = {
   readonly catalog?: CatalogTrustContract;
   readonly project?: true;
 };
-
-/** Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`. */
-export type CatalogSourceContract = "registry" | "project" | "bundled";
 
 export type CatalogTrustContract = {
   /** The lowest tier a load admits on its own; a package below it waits on the person's trust. */
@@ -670,7 +636,7 @@ export type ConnectorInspectionContract = {
   readonly operations: readonly InspectedOperationContract[];
   /** Each operation as ready as the project leaves it; none for a connector the project does not hold. */
   readonly readiness?: readonly ReadinessContract[];
-  readonly source: CatalogSourceContract;
+  readonly source: SkillSourceContract;
   readonly trust_tier?: TrustTierContract;
   readonly version?: string;
 };
@@ -2800,6 +2766,9 @@ export type PackageEvalContract = {
   readonly prompt: string;
 };
 
+/** What a registry package is: a skill or a connector. */
+export type PackageKindContract = "skill" | "connector";
+
 /** Immutable marketplace identity and commercial terms for paid methods in one published skill version. Seller identity is resolved by the authenticated registry boundary and is never accepted from `run.yaml`. */
 export type PaidSkillListingContract = {
   /** The registry's digest of the published bundle's files. */
@@ -3563,7 +3532,7 @@ export type RegistryPublisherContract = {
 
 /** What `registry.search` found for a query, in the project and the registry. */
 export type RegistrySearchPacketContract = {
-  readonly hits: readonly CatalogHitContract[];
+  readonly hits: readonly SkillHitContract[];
   readonly query: string;
   /** Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same. */
   readonly registry_unsearched?: string;
@@ -3663,6 +3632,17 @@ export type ResumeDocumentContract = {
 
 /** Whether sending a claimed call again could repeat its effect. */
 export type RetryResendContract = "safe" | "unsafe";
+
+/** One skill or tool an authored skill can reuse. */
+export type ReusableEntryContract = {
+  readonly description?: string;
+  readonly fixtures?: number;
+  readonly kind: RunxListItemKindContract;
+  readonly name: string;
+  readonly path: string;
+  readonly status: RunxListStatusContract;
+  readonly test_cases?: number;
+};
 
 /** Whether a call that asked to reuse a result reused one. */
 export type ReuseDecisionContract = {
@@ -4101,7 +4081,7 @@ export type RunxListItemContract = {
   readonly fixtures?: number;
   readonly kind: RunxListItemKindContract;
   /** A skill's methods, each with its purpose when its `run.yaml` states one. */
-  readonly methods?: readonly CatalogMethodContract[];
+  readonly methods?: readonly SkillHitMethodContract[];
   readonly name: string;
   /** The outputs it keeps as artifacts, each with its packet. */
   readonly packets?: readonly RunxListOutputPacketContract[];
@@ -4110,7 +4090,7 @@ export type RunxListItemContract = {
   readonly status: RunxListStatusContract;
   readonly steps?: number;
   readonly test_cases?: number;
-  /** A skill's catalog visibility; public when its manifest declares none. */
+  /** A skill's visibility; public when its manifest declares none. */
   readonly visibility?: RunxListVisibilityContract;
 };
 
@@ -4389,7 +4369,7 @@ export type SkillContract = {
   readonly workspace?: string;
 };
 
-/** One entry of an allowance's `skills`: a child skill by name, or a catalog rule, which admits the skills and connectors a `load` call finds. */
+/** One entry of an allowance's `skills`: a child skill by name, or a load rule, which admits the skills and connectors a `load` call finds. */
 export type SkillAllowanceContract = string | CatalogRuleContract;
 
 export type SkillApplyResultContract = {
@@ -4413,14 +4393,14 @@ export type SkillApplyResultSchemaContract = "runx.skill.apply_result.v1";
 
 export type SkillApplyVerdictContract = "unchanged" | "needs_core" | "validated" | "validated_and_applied";
 
-/** What `runx.skill.inspect` returns: the workspace a skill change is authored in, its target package as it stands, and the catalog it can reuse. */
+/** What `runx.skill.inspect` returns: the workspace a skill change is authored in, its target package as it stands, and the skills and tools it can reuse. */
 export type SkillAuthoringContextContract = {
   /** The digest a change to the target binds to. */
   readonly base_digest: string;
-  /** Where catalog skills live, from the workspace root. */
+  /** Where the workspace's skills live, from its root. */
   readonly catalog_root: string;
-  readonly catalog_skills: readonly SkillCatalogEntryContract[];
-  readonly core_tools: readonly SkillCatalogEntryContract[];
+  readonly catalog_skills: readonly ReusableEntryContract[];
+  readonly core_tools: readonly ReusableEntryContract[];
   /** The target package, from the workspace root; null when none was named. */
   readonly target_dir: string | null;
   readonly target_exists: boolean;
@@ -4433,22 +4413,11 @@ export type SkillAuthoringContextContract = {
   readonly target_metrics: SkillPackageMetricsContract;
 };
 
-/** How a catalog files the package. */
+/** How the package is filed: its visibility, category and tags. */
 export type SkillCatalogContract = {
   readonly category?: string;
   readonly tags?: readonly string[];
   readonly visibility: string;
-};
-
-/** One skill or tool an authored skill can reuse. */
-export type SkillCatalogEntryContract = {
-  readonly description?: string;
-  readonly fixtures?: number;
-  readonly kind: RunxListItemKindContract;
-  readonly name: string;
-  readonly path: string;
-  readonly status: RunxListStatusContract;
-  readonly test_cases?: number;
 };
 
 /** A draft bound to the package state it was authored against, so a change to the package since then refuses it. */
@@ -4490,6 +4459,34 @@ export type SkillFileEditContract = {
 export type SkillFileWriteContract = {
   readonly contents: string;
   readonly path: string;
+};
+
+/** One package `registry.search` found. */
+export type SkillHitContract = {
+  readonly kind: PackageKindContract;
+  /** A skill's methods, each with its purpose when its source states one. */
+  readonly methods?: readonly SkillHitMethodContract[];
+  /** What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace. */
+  readonly package: string;
+  readonly publisher?: string;
+  /** Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't. */
+  readonly ships_loop?: boolean;
+  readonly source: SkillSourceContract;
+  readonly summary?: string;
+  readonly trust_tier?: TrustTierContract;
+};
+
+/** One method of a skill, as a model chooses it from an index: what it's for, what it takes, and whether a run of it waits on the person or spends, so a caller can run it from here. */
+export type SkillHitMethodContract = {
+  /** Each input it takes, when its source states them. */
+  readonly inputs?: readonly MethodInputContract[];
+  readonly name: string;
+  /** Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does. */
+  readonly pauses?: boolean;
+  /** What it does and when to use it, as its package states it. */
+  readonly purpose?: string;
+  /** Whether a run of it can spend money. Absent where its source doesn't say, which is never a claim that it spends nothing. */
+  readonly spends?: boolean;
 };
 
 export type SkillInspectionContract = {
@@ -4650,6 +4647,9 @@ export type SkillRegressionContract = {
   readonly exact: unknown;
   readonly name: string;
 };
+
+/** Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`. */
+export type SkillSourceContract = "registry" | "project" | "bundled";
 
 /** `runx://skills`. */
 export type SkillsViewContract = {
@@ -5318,7 +5318,7 @@ export type ToolManifestContract = {
       readonly [key: string]: unknown;
     };
   };
-  /** The catalog name a step's `tool:` uses. */
+  /** The name a step's `tool:` uses. */
   readonly name: string;
   /** Each output is its JSON Schema, as a method's are. One with a `packet` is also kept as an artifact of that packet. */
   readonly outputs?: {
@@ -5369,9 +5369,9 @@ export type TurnAllowanceContract = {
   readonly operations?: readonly AllowedOperationContract[];
   /** `Some(false)` when the step withholds `script`, the JavaScript a turn that may call anything is otherwise offered to compose its calls. */
   readonly script?: boolean;
-  /** Child skills by ref, and the catalog rules a load is admitted under. */
+  /** Child skills by ref, and the load rules a load is admitted under. */
   readonly skills?: readonly SkillAllowanceContract[];
-  /** Catalog tool names. */
+  /** Tool names. */
   readonly tools?: readonly string[];
 };
 
@@ -5576,7 +5576,7 @@ export type TurnUsageCallContract = {
   readonly tool: string;
 };
 
-/** A turn as its agent reads it. What the act allows it shows once, as the status's tools, by the names a call takes: the act's declared allowance names a catalog tool as the catalog does (`fs.read`), which is not the name a call takes (`fs_read`). */
+/** A turn as its agent reads it. What the act allows it shows once, as the status's tools, by the names a call takes: the act's declared allowance names a tool as its definition does (`fs.read`), which is not the name a call takes (`fs_read`). */
 export type TurnViewContract = {
   /** The kinds of context the turn asks its host to supply. */
   readonly context_kinds?: readonly string[];

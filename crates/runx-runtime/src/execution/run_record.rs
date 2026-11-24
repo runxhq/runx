@@ -3434,7 +3434,7 @@ pub(super) fn held_by_reference(
 /// own commands answer.
 fn call_line(target: &CallTarget, contract: &JsonObject) -> Option<String> {
     match target {
-        CallTarget::Tool { tool } => crate::tool_catalogs::native::line(tool.as_str(), contract),
+        CallTarget::Tool { tool } => crate::tools::native::line(tool.as_str(), contract),
         CallTarget::Operation { .. } => match contract
             .get("provider_operation")
             .and_then(crate::output_contract::artifact_data)

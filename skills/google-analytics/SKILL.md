@@ -6,7 +6,7 @@ description: Read and normalize GA4 properties, metadata, standard reports, and 
 # Google Analytics
 
 Use this skill for bounded GA4 evidence: finding accessible properties, checking
-the dimension and metric catalog, measuring acquisition and on-site outcomes, or
+the dimensions and metrics it offers, measuring acquisition and on-site outcomes, or
 reading a short realtime window after a deployment or campaign.
 
 The portable skill owns the measurement procedure and evidence contract. It does

@@ -79,9 +79,9 @@ class SQLReadTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM trials").fetchone()[0], 5)
 
-    def test_catalog_opens_no_database_and_hides_sql_and_secrets(self):
+    def test_list_opens_no_database_and_hides_sql_and_secrets(self):
         self.config["url"] = "missingdriver://secret:password@invalid/db"
-        result = reader.read({"action": "catalog", "source": "analytics:test"}, self.config)
+        result = reader.read({"action": "list", "source": "analytics:test"}, self.config)
         encoded = json.dumps(result)
         self.assertFalse(result["executed"])
         self.assertEqual(result["queries"][0]["id"], "campaigns")

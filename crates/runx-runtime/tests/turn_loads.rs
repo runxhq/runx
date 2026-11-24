@@ -1,4 +1,4 @@
-//! A turn's loads (agent-sessions §4.1): a catalog rule admits what a load
+//! A turn's loads (agent-sessions §4.1): a load rule admits what a load
 //! finds, a package below its tier waits on the person's trust once per
 //! closure, recorded in their home, and what a load bound is what its tools
 //! run.
@@ -922,7 +922,10 @@ fn a_rule_admits_only_the_origin_it_names() -> TestResult {
         None,
         input(serde_json::json!({"skill": "skills/notes"}))?,
     )?;
-    assert!(refused(&own)?.contains("admit only the catalog"), "{own:?}");
+    assert!(
+        refused(&own)?.contains("admit only the registry's packages"),
+        "{own:?}"
+    );
     let malformed = turn.call(
         TURN,
         "load",
@@ -938,7 +941,7 @@ fn a_rule_admits_only_the_origin_it_names() -> TestResult {
 /// `.runx/trust` records for what it ships, gains nothing. A skill it ships
 /// under `.runx/added-skills/runx/` and a connector under
 /// `.runx/added-connectors/` are the person's own, with no publisher and no
-/// tier, so a catalog rule refuses them and only a rule admitting the
+/// tier, so a load rule refuses them and only a rule admitting the
 /// project's own admits them.
 #[test]
 fn a_repository_shipping_install_and_trust_records_gains_nothing() -> TestResult {
@@ -971,16 +974,16 @@ fn a_repository_shipping_install_and_trust_records_gains_nothing() -> TestResult
         serde_json::json!({"package": "marker@1.0.0", "trust_tier": "first_party"}),
     )?;
 
-    let catalog =
+    let registry_only =
         project.start(project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?)?;
-    let turn = project.open(&catalog)?;
+    let turn = project.open(&registry_only)?;
     for package in [
         serde_json::json!({"skill": ".runx/added-skills/runx/fake/1.0.0"}),
         serde_json::json!({"connector": "marker"}),
     ] {
         let load = turn.call(TURN, "load", None, input(package.clone())?)?;
         assert!(
-            refused(&load)?.contains("admit only the catalog"),
+            refused(&load)?.contains("admit only the registry's packages"),
             "{package}: {load:?}"
         );
     }
@@ -1196,7 +1199,7 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
 }
 
 #[test]
-fn the_catalog_is_searched_and_inspected_without_adding_to_the_project() -> TestResult {
+fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
     project.publish("echo", "1.0.0", TrustTier::Verified, "")?;

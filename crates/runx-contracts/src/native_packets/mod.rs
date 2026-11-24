@@ -59,8 +59,8 @@ pub use receipts::{
     ReceiptReadSchema, ReceiptReadStatus,
 };
 pub use registry::{
-    CatalogHit, CatalogMethod, CatalogPackageKind, CatalogSource, ConnectorInspection,
-    InspectedOperation, RegistryInspection, RegistrySearchPacket,
+    ConnectorInspection, InspectedOperation, PackageKind, RegistryInspection, RegistrySearchPacket,
+    SkillHit, SkillHitMethod, SkillSource,
 };
 pub use runs::{RUN_LIST_MAX_RUNS, RunList, RunListEntry, RunListSchema, UnreadableRun};
 pub use store::{

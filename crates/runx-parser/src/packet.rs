@@ -1,6 +1,6 @@
 //! Pure parsing for runx packet-schema documents.
 //!
-//! Filesystem discovery and catalog policy belong to the runtime. This module
+//! Filesystem discovery and packet resolution belong to the runtime. This module
 //! owns the document contract so listing, execution, and publication cannot
 //! disagree about packet identity or digests.
 

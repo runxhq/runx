@@ -8,7 +8,7 @@ use crate::{JsonNumber, JsonObject, JsonValue, PacketId};
 
 /// One declared input shared by skills, local tools, inspection, and runtime
 /// materialization. Keeping this at the contract boundary prevents each
-/// parser or catalog surface from inventing its own type/default semantics.
+/// parser or inspection surface from inventing its own type/default semantics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InputDefinition {
@@ -24,7 +24,7 @@ pub struct InputDefinition {
     )]
     pub default: Option<JsonValue>,
     /// Canonical packet contract for a JSON-valued input. The runtime resolves
-    /// this identifier through the packet-schema catalog before inspection or
+    /// this identifier through the packet schemas before inspection or
     /// execution; authors never duplicate the packet schema inline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packet: Option<PacketId>,
