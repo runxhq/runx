@@ -505,33 +505,39 @@ nitrosend	graph	1	graph	?	a bare word: code or prose, read in place	connectors/n
 nitrosend	harness-authored	1	harness	harness-authored	mcp-authoring-quality's evaluation harness, which drives candidate models: the agent-host sense the plan keeps, so it stays	skills/nitrosend/mcp-authoring-quality/SKILL.md
 nitrosend	held	1	hold	?	a bare word: code or prose, read in place	skills/nitrosend/load-drill/tools/nitrosend/lib/sends.mjs
 nitrosend	nskey_test_harness	1	harness	nskey_test_key	the test sense, but nskey_test_test reads as a typo; it is load-drill's fake API key	skills/nitrosend/load-drill/tests/check-reads-readiness.yaml
-oss	holds	1250	hold	?	a bare word: code or prose, read in place	.github/workflows/release.yml .github/workflows/runtime-quality.yml
-oss	held	863	hold	?	a bare word: code or prose, read in place	CONVENTIONS.md SECURITY.md
-oss	closure	630	closure	?	a bare word: code or prose, read in place	CONVENTIONS.md README.md
-oss	hold	441	hold	?	a bare word: code or prose, read in place	.github/workflows/release.yml CONVENTIONS.md
-oss	closure_digest	181	closure	closure_digest	a package's closure, closure's one meaning	crates/runx-cli/src/commands.rs crates/runx-cli/src/export/shim.rs
-oss	holding	134	hold	?	a bare word: code or prose, read in place	crates/runx-cli/src/always_on.rs crates/runx-cli/src/command_spec/catalog.rs
-oss	Hold	53	hold	Hold	hold's one meaning, a run waiting on an unknown outcome (D34): run_record's Hold, the current word	crates/runx-cli/src/always_on.rs crates/runx-cli/src/link.rs
-oss	harness	50	harness	?	a bare word: code or prose, read in place	crates/runx-cli/tests/router.rs crates/runx-contracts/src/host_protocol.rs
+oss	held	2223	hold	?	a bare word: code or prose, read in place	CONVENTIONS.md SECURITY.md
+oss	holds	1887	hold	?	a bare word: code or prose, read in place	.github/workflows/release.yml .github/workflows/runtime-quality.yml
+oss	closure	636	closure	?	a bare word: code or prose, read in place	CONVENTIONS.md README.md
+oss	hold	552	hold	?	a bare word: code or prose, read in place	.github/workflows/release.yml CONVENTIONS.md
+oss	holding	188	hold	?	a bare word: code or prose, read in place	crates/runx-cli/src/always_on.rs crates/runx-cli/src/command_spec/specs.rs
+oss	closure_digest	182	closure	closure_digest	a package's closure, closure's one meaning	crates/runx-cli/src/always_on.rs crates/runx-cli/src/commands.rs
+oss	$held_key	120	hold	$held_key	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_append_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
+oss	$held_to	120	hold	$held_to	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_append_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
+oss	held_key	120	hold	held_key	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_append_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
+oss	held_to	120	hold	held_to	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_append_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
+oss	Hold	61	hold	Hold	hold's one meaning, a run waiting on an unknown outcome (D34): run_record's Hold, the current word	crates/runx-cli/src/always_on.rs crates/runx-cli/tests/link.rs
+oss	harness	49	harness	?	a bare word: code or prose, read in place	crates/runx-cli/tests/router.rs crates/runx-contracts/src/host_protocol.rs
+oss	Held	48	hold	?	a bare word: code or prose, read in place	crates/runx-cli/tests/control.rs crates/runx-cli/tests/skill.rs
 oss	held_by_effects	46	hold	held_by_effects	English, or a skill's own word: stays	crates/runx-runtime/src/effects/mod.rs crates/runx-runtime/src/effects/types.rs
-oss	Held	44	hold	?	a bare word: code or prose, read in place	crates/runx-cli/tests/skill.rs crates/runx-contracts/src/connector_instance.rs
-oss	closure-digest	41	decided	closure-digest	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-cli/src/command_spec/catalog.rs crates/runx-cli/src/export/shim.rs
-oss	runner	39	runner	?	a bare word: code or prose, read in place	.github/actions/setup-runx/action.yml .github/workflows/ci.yml
+oss	runner	38	runner	?	a bare word: code or prose, read in place	.github/actions/setup-runx/action.yml .github/workflows/ci.yml
 oss	expected_closure_digest	35	decided	expected_closure_digest	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-cli/src/resume.rs crates/runx-cli/src/skill.rs
-oss	HoldEvent	28	hold	HoldEvent	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-runtime/src/execution/run_record.rs crates/runx-runtime/src/execution/run_record/glance.rs
+oss	closure-digest	30	decided	closure-digest	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-cli/src/command_spec/specs.rs crates/runx-cli/src/resume.rs
+oss	HoldEvent	29	hold	HoldEvent	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-runtime/src/execution/run_record.rs crates/runx-runtime/src/execution/run_record/glance.rs
 oss	$RUNNER_TEMP	22	runner	$RUNNER_TEMP	GitHub's runner: stays	.github/actions/setup-runx/action.yml .github/workflows/ci.yml
 oss	graph	19	graph	?	a bare word: code or prose, read in place	crates/deny.toml crates/runx-parser/fuzz/Cargo.toml
 oss	closureDigest	18	closure	closureDigest	a package's closure, closure's one meaning	packages/client/src/index.ts packages/client/src/inspection.ts
 oss	LocalClosure	17	decided	LocalClosure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/registry/publish_package.rs crates/runx-runtime/src/registry/publish_package/bundle.rs
-oss	ClosureAccumulator	11	closure	ClosureAccumulator	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection/closure.rs
+oss	ClosureInspector	13	decided	ClosureInspector	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
+oss	LangGraph	13	graph	LangGraph	another graph: stays	crates/runx-cli/tests/corpus/store-5/act_turn_found_accepted/home/bundled/agent/sha-07ae35e79408/eval_queries.json crates/runx-cli/tests/corpus/store-5/act_turn_found_acknowledged/home/bundled/agent/sha-07ae35e79408/eval_queries.json
+oss	ClosureAccumulator	12	closure	ClosureAccumulator	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	HELD	11	hold	?	a bare word: code or prose, read in place	crates/runx-runtime/src/registry/tiers.rs scripts/lib/loopback-registry.mjs
 oss	PublishClosureError	10	closure	PublishClosureError	a package's closure, closure's one meaning	crates/runx-runtime/src/registry.rs crates/runx-runtime/src/registry/publish_closure.rs
 oss	closureFromInspection	9	decided	closureFromInspection	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	packages/client/src/index.test.ts packages/client/src/index.ts
-oss	ClosureInspector	9	decided	ClosureInspector	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	RunHold	9	hold	RunHold	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-contracts/src/lib.rs crates/runx-contracts/src/run_read.rs
 oss	CaseClosureTarget	8	closure	CaseClosureTarget	a package's closure, closure's one meaning	crates/runx-runtime/src/execution/engine/step_handlers/load.rs crates/runx-runtime/src/execution/test/replay.rs
 oss	CLOSURE	8	closure	?	a bare word: code or prose, read in place	crates/runx-runtime/src/registry/trust_record.rs
 oss	hold-content	8	hold	hold-content	English, or a skill's own word: stays	skills/message-send/run.yaml skills/message-send/tests/post-delivery-plan-drift.yaml
+oss	hold-plan	8	hold	hold-plan	English, or a skill's own word: stays	skills/cold-outreach/run.yaml skills/cold-outreach/tests/holds-out-of-scope-context.yaml
 oss	holdMessage	8	hold	holdMessage	English, or a skill's own word: stays	skills/message-send/message-send.test.mjs skills/message-send/reply.mjs
 oss	BoundClosure	7	closure	BoundClosure	a package's closure, closure's one meaning	crates/runx-contracts/src/host_protocol.rs crates/runx-contracts/src/lib.rs
 oss	holds_at	7	hold	holds_at	English, or a skill's own word: stays	crates/runx-contracts/src/registry_tier_statement.rs crates/runx-runtime/src/registry/tiers.rs
@@ -539,19 +545,21 @@ oss	case_closure_connectors	6	closure	case_closure_connectors	a package's closur
 oss	ClosureInvalid	6	closure	ClosureInvalid	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	crate-graph	6	graph	crate-graph	a dependency graph: stays	AGENTS.md docs/trusted-kernel-package-truth.md
 oss	Holds	6	hold	?	a bare word: code or prose, read in place	crates/runx-cli/src/local_model.rs crates/runx-runtime/src/execution/skill_front/tests.rs
-oss	inspect_loaded_closure_binding	6	decided	inspect_loaded_closure_binding	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/execution/prepared_skill.rs crates/runx-runtime/src/export.rs
+oss	inspect_loaded_closure_binding	6	decided	inspect_loaded_closure_binding	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/execution/prepared_skill.rs crates/runx-runtime/src/execution/skill_front/tests.rs
 oss	materialize_publish_closure	6	closure	materialize_publish_closure	a package's closure, closure's one meaning	crates/runx-cli/src/registry.rs crates/runx-runtime/src/registry.rs
 oss	Closure	5	decided	Closure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/execution/outcome.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	closure_of	5	closure	closure_of	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/tests/skill_run.rs
 oss	closure_registry_refs	5	closure	closure_registry_refs	a package's closure, closure's one meaning	crates/runx-runtime/src/execution/test/package.rs crates/runx-runtime/src/skill_package.rs
+oss	file_holds	5	hold	file_holds	English, or a skill's own word: stays	crates/runx-runtime/src/drivers/store.rs crates/runx-runtime/src/drivers/store/tests.rs
 oss	GraphQL	5	graph	GraphQL	another graph: stays	connectors/linear/README.md connectors/linear/connector.yaml
-oss	LangGraph	5	graph	LangGraph	another graph: stays	docs/loop-orchestration.md docs/orchestrator-integrations.md
+oss	Holding	5	hold	?	a bare word: code or prose, read in place	crates/runx-cli/tests/control.rs crates/runx-contracts/src/views/loops.rs
 oss	run_held	5	hold	run_held	a call wait or retained content: stays	crates/runx-runtime/src/execution/run_record/tests.rs
 oss	run_held_1	5	hold	run_held_1	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-runtime/src/execution/run_record/tests.rs
 oss	tier_held	5	hold	tier_held	English, or a skill's own word: stays	crates/runx-cli/tests/store.rs crates/runx-runtime/tests/registry_fixture.rs
 oss	admit_held	4	hold	admit_held	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation/tests.rs
 oss	check-rust-crate-graph	4	graph	check-rust-crate-graph	a dependency graph: stays	crates/README.md crates/deny.toml
-oss	hold-plan	4	hold	hold-plan	English, or a skill's own word: stays	skills/message-send/run.yaml
+oss	hold-draft	4	hold	hold-draft	English, or a skill's own word: stays	skills/cold-outreach/run.yaml skills/cold-outreach/tests/withholds-an-unsupported-angle.yaml
+oss	hold-quality	4	hold	hold-quality	English, or a skill's own word: stays	skills/cold-outreach/run.yaml skills/cold-outreach/tests/withholds-a-misleading-subject.yaml
 oss	inspect_method_closure	4	decided	inspect_method_closure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	install_registry_closure	4	closure	install_registry_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/registry.rs crates/runx-runtime/src/registry/publish_closure.rs
 oss	local_closure	4	closure	local_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/registry/publish_package.rs
@@ -563,16 +571,21 @@ oss	suspended_hold	4	hold	suspended_hold	hold's one meaning, a run waiting on an
 oss	closure_accumulators	3	closure	closure_accumulators	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	closure_path	3	closure	closure_path	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/kept.rs
 oss	ClosureInspection	3	decided	ClosureInspection	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	packages/client/src/index.ts packages/client/src/inspection.ts
+oss	from_copy_closure_with_captures	3	closure	from_copy_closure_with_captures	a package's closure, closure's one meaning	crates/runx-js-worker/src/engine/globals.rs crates/runx-js-worker/src/engine/script.rs
 oss	hasCanonicalClosure	3	decided	hasCanonicalClosure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	scripts/audit-core-skills.mjs
 oss	held_batch	3	hold	held_batch	a call wait or retained content: stays	crates/runx-cli/tests/crash_points.rs
+oss	held_by_reference	3	hold	held_by_reference	a call wait or retained content: stays	crates/runx-runtime/src/execution/engine/turn.rs crates/runx-runtime/src/execution/run_record.rs
+oss	held_loop	3	hold	held_loop	English, or a skill's own word: stays	crates/runx-cli/tests/link.rs
+oss	hold-loop	3	hold	hold-loop	English, or a skill's own word: stays	crates/runx-cli/tests/link.rs
+oss	hold-run	3	hold	hold-run	English, or a skill's own word: stays	crates/runx-cli/tests/link.rs
 oss	inspect_loaded_local_closure	3	decided	inspect_loaded_local_closure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/registry/publish_package.rs crates/runx-runtime/src/skill_package.rs
 oss	inspect_local_closure	3	decided	inspect_local_closure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
-oss	inspect_method_closure_methods	3	closure	inspect_method_closure_methods	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	InspectedClosureBinding	3	decided	InspectedClosureBinding	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs
 oss	into_local_closure	3	decided	into_local_closure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	is_governed_step_closure	3	closure	is_governed_step_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/execution/engine.rs crates/runx-runtime/src/execution/engine/steps.rs
 oss	MAX_CLOSURE_DEPTH	3	closure	MAX_CLOSURE_DEPTH	a package's closure, closure's one meaning	crates/runx-runtime/src/registry/publish_closure.rs
 oss	merge_local_closure	3	decided	merge_local_closure	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection/closure.rs
+oss	read_held	3	hold	read_held	a call wait or retained content: stays	crates/runx-runtime/src/execution/run_record.rs
 oss	read_held_into	3	hold	read_held_into	a call wait or retained content: stays	crates/runx-runtime/src/execution/run_record.rs crates/runx-runtime/src/execution/run_record/claim.rs
 oss	serialize_closure	3	closure	serialize_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	test_runner	3	runner	test_runner	proptest's test_runner module: a test runner, outside runx: stays	crates/runx-contracts/src/canonical_json.rs
@@ -581,18 +594,19 @@ oss	closure_only	2	closure	closure_only	a package's closure, closure's one meani
 oss	ClosureDigestMismatch	2	closure	ClosureDigestMismatch	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package.rs crates/runx-runtime/src/skill_package/inspection.rs
 oss	ClosureMissing	2	closure	ClosureMissing	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection.rs
 oss	ClosureNotFullyBound	2	closure	ClosureNotFullyBound	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package.rs crates/runx-runtime/src/skill_package/inspection.rs
-oss	from_copy_closure_with_captures	2	closure	from_copy_closure_with_captures	a package's closure, closure's one meaning	crates/runx-js-worker/src/engine/globals.rs crates/runx-js-worker/src/engine/script.rs
+oss	file_store_holds	2	hold	file_store_holds	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation.rs
 oss	granted_closure	2	closure	granted_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/execution/test/replay.rs
-oss	held_by_reference	2	hold	held_by_reference	a call wait or retained content: stays	crates/runx-runtime/src/execution/run_record.rs
 oss	held_locally	2	hold	held_locally	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation.rs crates/runx-runtime/src/kernel/operation/credentials.rs
 oss	held_projects	2	hold	held_projects	English, or a skill's own word: stays	crates/runx-runtime/src/execution/engine/turn.rs
+oss	held_run	2	hold	held_run	English, or a skill's own word: stays	crates/runx-cli/tests/link.rs
+oss	held_skills	2	hold	held_skills	English, or a skill's own word: stays	crates/runx-runtime/src/tools/native/registry.rs
 oss	held_types	2	hold	held_types	English, or a skill's own word: stays	crates/runx-contracts-derive/src/lib.rs
 oss	held-source	2	hold	held-source	English, or a skill's own word: stays	skills/github-pr-review/run.yaml
 oss	heldContext	2	hold	heldContext	English, or a skill's own word: stays	skills/github-pr-review/github-pr-review.mjs skills/github-pr-review/run.yaml
+oss	inspect_method_closure_methods	2	closure	inspect_method_closure_methods	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	install_candidate_closure	2	closure	install_candidate_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/services/skill_packages/validation.rs
 oss	not-the-closure	2	closure	not-the-closure	a package's closure, closure's one meaning	crates/runx-runtime/src/execution/prepared_skill.rs
 oss	publish_closure	2	closure	publish_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/registry.rs
-oss	read_held	2	hold	read_held	a call wait or retained content: stays	crates/runx-runtime/src/execution/run_record.rs
 oss	registry_holds_context_skill	2	hold	registry_holds_context_skill	English, or a skill's own word: stays	crates/runx-runtime/src/execution/skill_context.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	registry_holds_step_skill	2	hold	registry_holds_step_skill	English, or a skill's own word: stays	crates/runx-runtime/src/execution/workflow.rs crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	retrieval_holds	2	hold	retrieval_holds	a call wait or retained content: stays	crates/runx-runtime/tests/memory_horizon.rs
@@ -600,6 +614,7 @@ oss	$RUNNER_OS	1	runner	$RUNNER_OS	GitHub's runner: stays	.github/actions/setup-
 oss	a_case_grant_refuses_a_connector_its_closure_carries_twice	1	closure	a_case_grant_refuses_a_connector_its_closure_carries_twice	a package's closure, closure's one meaning	crates/runx-cli/tests/registry.rs
 oss	a_changed_act_is_held_by_the_unsettled_attempt_of_another	1	hold	a_changed_act_is_held_by_the_unsettled_attempt_of_another	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation/tests.rs
 oss	a_child_run_holds_the_request_its_parent_step_waits_on	1	hold	a_child_run_holds_the_request_its_parent_step_waits_on	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-runtime/src/execution/run_record/tests.rs
+oss	a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent	1	hold	a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent	English: custody doesn't hold the attempt a link names, its store lost it, stays	crates/runx-runtime/src/kernel/operation/tests.rs
 oss	a_claimed_purchase_whose_quote_runx_cant_answer_holds_and_asks_again	1	hold	a_claimed_purchase_whose_quote_runx_cant_answer_holds_and_asks_again	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-runtime/src/kernel/purchase/tests.rs
 oss	a_closure_digest_leaves_runx_version_out	1	closure	a_closure_digest_leaves_runx_version_out	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/inspection/closure.rs
 oss	a_constraint_beside_a_reference_holds_with_its_target	1	hold	a_constraint_beside_a_reference_holds_with_its_target	English, or a skill's own word: stays	crates/runx-runtime/src/answer_schema.rs
@@ -613,24 +628,31 @@ oss	a_lease_is_taken_from_the_answer_and_held_per_resource	1	hold	a_lease_is_tak
 oss	a_load_binding_another_revision_of_a_held_connector_is_refused	1	hold	a_load_binding_another_revision_of_a_held_connector_is_refused	English, or a skill's own word: stays	crates/runx-runtime/src/execution/engine/step_handlers/load.rs
 oss	a_model_key_held_by_a_manager_is_one_source_among_the_others	1	hold	a_model_key_held_by_a_manager_is_one_source_among_the_others	English, or a skill's own word: stays	crates/runx-runtime/tests/config.rs
 oss	a_model_key_variable_holding_a_reference_is_refused_not_sent	1	hold	a_model_key_variable_holding_a_reference_is_refused_not_sent	English, or a skill's own word: stays	crates/runx-runtime/tests/config.rs
+oss	a_models_schema_holds_what_it_can_write	1	hold	a_models_schema_holds_what_it_can_write	English, or a skill's own word: stays	crates/runx-runtime/src/execution/engine/turn/projection/tools.rs
 oss	a_namespace_holding_a_connector_and_surfaces_is_refused	1	hold	a_namespace_holding_a_connector_and_surfaces_is_refused	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/connectors/tests.rs
 oss	a_package_below_the_rule_waits_on_trust_once_per_closure	1	closure	a_package_below_the_rule_waits_on_trust_once_per_closure	a package's closure, closure's one meaning	crates/runx-runtime/tests/turn_loads.rs
 oss	a_package_holding_a_signature_is_never_published	1	hold	a_package_holding_a_signature_is_never_published	English, or a skill's own word: stays	crates/runx-runtime/src/registry/publish_package.rs
 oss	a_packages_tests_read_the_registry_children_its_project_holds	1	hold	a_packages_tests_read_the_registry_children_its_project_holds	English, or a skill's own word: stays	crates/runx-cli/tests/registry.rs
 oss	a_project_skill_reaching_only_what_the_turn_reaches_loads_and_the_floor_holds_its_process	1	hold	a_project_skill_reaching_only_what_the_turn_reaches_loads_and_the_floor_holds_its_process	English, or a skill's own word: stays	crates/runx-runtime/tests/turn_trust.rs
 oss	a_publish_refuses_a_closure_record_its_registry_did_not_sign	1	closure	a_publish_refuses_a_closure_record_its_registry_did_not_sign	a package's closure, closure's one meaning	crates/runx-runtime/tests/skill_run.rs
+oss	a_read_sees_committed_state_while_the_local_writer_holds_a_transaction	1	hold	a_read_sees_committed_state_while_the_local_writer_holds_a_transaction	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/store/tests.rs
 oss	a_recorded_refusal_keeps_only_what_is_known_to_hold_no_secret	1	hold	a_recorded_refusal_keeps_only_what_is_known_to_hold_no_secret	English, or a skill's own word: stays	crates/runx-runtime/src/secrets/reference.rs
+oss	a_recovery_under_another_credential_value_holds_with_nothing_sent	1	hold	a_recovery_under_another_credential_value_holds_with_nothing_sent	English: a recovery holds the call while runx can't show it may go on, stays	crates/runx-runtime/src/kernel/operation/tests.rs
 oss	a_scripts_held_write_waits_on_its_approval_and_goes_on_from_its_record	1	hold	a_scripts_held_write_waits_on_its_approval_and_goes_on_from_its_record	English, or a skill's own word: stays	crates/runx-runtime/tests/agent_turns.rs
 oss	a_sealed_run_holds_its_receipt_and_waits_on_nothing	1	hold	a_sealed_run_holds_its_receipt_and_waits_on_nothing	hold's one meaning, a run waiting on an unknown outcome (D34): the current word	crates/runx-runtime/src/execution/run_record/tests.rs
+oss	a_search_finds_what_is_held_by_its_words_when_the_registry_is_down	1	hold	a_search_finds_what_is_held_by_its_words_when_the_registry_is_down	English, or a skill's own word: stays	crates/runx-runtime/src/tools/native/tests.rs
 oss	a_secret_held_by_a_manager_is_read_there_on_every_call	1	hold	a_secret_held_by_a_manager_is_read_there_on_every_call	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation/credentials.rs
 oss	a_statement_holds_from_its_issue_until_it_expires	1	hold	a_statement_holds_from_its_issue_until_it_expires	English, or a skill's own word: stays	crates/runx-contracts/src/registry_tier_statement.rs
+oss	a_store_file_holds_a_recorded_append_only_as_its_own_event	1	hold	a_store_file_holds_a_recorded_append_only_as_its_own_event	English, or a skill's own word: stays	crates/runx-runtime/src/drivers/store/tests.rs
 oss	a_successful_answer_about_another_purchase_holds	1	hold	a_successful_answer_about_another_purchase_holds	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/purchase/tests.rs
 oss	a_tree_holds_at_most_its_receipt_count	1	hold	a_tree_holds_at_most_its_receipt_count	English, or a skill's own word: stays	crates/runx-receipts/src/tree/structural_tests.rs
 oss	a_tree_holds_its_root_and_descendants_only	1	hold	a_tree_holds_its_root_and_descendants_only	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/store/tests.rs
+oss	a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output	1	hold	a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output	English, or a skill's own word: stays	crates/runx-runtime/tests/agent_turns.rs
 oss	a_variable_holding_a_reference_is_refused_not_sent	1	hold	a_variable_holding_a_reference_is_refused_not_sent	English, or a skill's own word: stays	crates/runx-cli/tests/connector.rs
 oss	an_acts_legitimacy_names_a_term_the_authority_holds	1	hold	an_acts_legitimacy_names_a_term_the_authority_holds	English, or a skill's own word: stays	crates/runx-receipts/tests/receipt_contracts.rs
 oss	an_agent_step_declares_no_output_its_answer_holds_for_runx	1	hold	an_agent_step_declares_no_output_its_answer_holds_for_runx	English: an answer holds its fields	crates/runx-parser/tests/parser_step_kinds.rs
 oss	an_effect_the_connector_does_not_declare_holds_the_call	1	hold	an_effect_the_connector_does_not_declare_holds_the_call	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation/tests.rs
+oss	an_observation_about_a_file_rests_on_a_passage_the_file_holds	1	hold	an_observation_about_a_file_rests_on_a_passage_the_file_holds	English, or a skill's own word: stays	crates/runx-cli/tests/memory.rs
 oss	an_unknown_outcome_holds_and_the_next_pass_sends_the_same_purchase_again	1	hold	an_unknown_outcome_holds_and_the_next_pass_sends_the_same_purchase_again	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/purchase/tests.rs
 oss	an_unknown_outcome_is_held_and_never_resent_blind	1	hold	an_unknown_outcome_is_held_and_never_resent_blind	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation/tests.rs
 oss	an_unknown_write_is_held_when_its_instance_was_rebound	1	hold	an_unknown_write_is_held_when_its_instance_was_rebound	English, or a skill's own word: stays	crates/runx-runtime/src/kernel/operation/tests.rs
@@ -646,14 +668,15 @@ oss	closure_distinguishes_direct_external_skills_from_private_stages	1	decided	c
 oss	closure_pins_what_an_agent_turn_may_call	1	decided	closure_pins_what_an_agent_turn_may_call	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs
 oss	closure_projects_transitive_environment_requirements	1	decided	closure_projects_transitive_environment_requirements	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs
 oss	closure_uses_validated_names_and_transitive_native_tools	1	decided	closure_uses_validated_names_and_transitive_native_tools	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	crates/runx-runtime/src/skill_package/inspection.rs
-oss	closure-bound	1	decided	closure-bound	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	docs/agent-skills.md
 oss	code-plan-invalid-phase-holds	1	hold	code-plan-invalid-phase-holds	English, or a skill's own word: stays	skills/code-plan/tests/code-plan-invalid-phase-holds.yaml
 oss	conversation-review-holds-incomplete-thread	1	hold	conversation-review-holds-incomplete-thread	English, or a skill's own word: stays	skills/conversation-review/tests/conversation-review-holds-incomplete-thread.yaml
 oss	facts-to-qualified-fit-with-contact-hold	1	hold	facts-to-qualified-fit-with-contact-hold	English, or a skill's own word: stays	skills/lead-enrichment/tests/qualify.yaml
 oss	Graph	1	graph	?	a bare word: code or prose, read in place	skills/run-history/eval_queries.json
 oss	Harness	1	harness	?	a bare word: code or prose, read in place	docs/composing-skills.md
+oss	held_standalone	1	hold	held_standalone	English, or a skill's own word: stays	crates/runx-cli/tests/link.rs
 oss	held-account	1	hold	held-account	English, or a skill's own word: stays	skills/attention-review/attention-review.test.mjs
 oss	held-send	1	hold	held-send	a call wait or retained content: stays	crates/runx-cli/tests/crash_points.rs
+oss	holds-a-follow-up-that-invents-a-conversation	1	hold	holds-a-follow-up-that-invents-a-conversation	English, or a skill's own word: stays	skills/cold-outreach/tests/holds-a-follow-up-that-invents-a-conversation.yaml
 oss	holds-changed-head	1	hold	holds-changed-head	English, or a skill's own word: stays	skills/github-pr-review/tests/holds-changed-head.yaml
 oss	holds-identity-conflict	1	hold	holds-identity-conflict	English, or a skill's own word: stays	skills/lead-enrichment/tests/holds-identity-conflict.yaml
 oss	holds-invalid-funnel	1	hold	holds-invalid-funnel	English, or a skill's own word: stays	skills/product-analytics/tests/holds-invalid-funnel.yaml
@@ -663,17 +686,6 @@ oss	holds-suppressed-recipient	1	hold	holds-suppressed-recipient	English, or a s
 oss	holds-unknown-contact-policy	1	hold	holds-unknown-contact-policy	English, or a skill's own word: stays	skills/lead-qualify/tests/holds-unknown-contact-policy.yaml
 oss	holds-weak-match	1	hold	holds-weak-match	English, or a skill's own word: stays	skills/lead-enrichment/tests/holds-weak-match.yaml
 oss	holds-when-document-cannot-fill-schema	1	hold	holds-when-document-cannot-fill-schema	English, or a skill's own word: stays	skills/extract/tests/holds-when-document-cannot-fill-schema.yaml
-oss	a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call	1	hold	a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call	English: a recovery holds the call while runx can't show it may go on, stays	crates/runx-runtime/src/kernel/operation/tests.rs
-oss	a_recovery_under_another_credential_value_holds_with_nothing_sent	1	hold	a_recovery_under_another_credential_value_holds_with_nothing_sent	English: a recovery holds the call while runx can't show it may go on, stays	crates/runx-runtime/src/kernel/operation/tests.rs
-oss	a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent	1	hold	a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent	English: custody doesn't hold the attempt a link names, its store lost it, stays	crates/runx-runtime/src/kernel/operation/tests.rs
-oss	$held_key	51	hold	$held_key	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_call_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
-oss	$held_to	51	hold	$held_to	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_call_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
-oss	held_key	51	hold	held_key	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_call_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
-oss	held_to	51	hold	held_to	English: the corpus's fixture ledger holds an entry under its key, stays	crates/runx-cli/tests/corpus/acts.rs crates/runx-cli/tests/corpus/store-5/act_call_found_accepted/connectors/fixture/ledger/tools/ledger/post/ledger.sh
-oss	Holding	1	hold	?	a bare word: code or prose, read in place	crates/runx-cli/tests/control.rs
-oss	runx-sim-hold	1	hold	runx-sim-hold	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
-oss	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	1	hold	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
-oss	sim_mode_holds_while_the_person_has_something_to_answer	1	hold	sim_mode_holds_while_the_person_has_something_to_answer	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
 oss	holds-work-for-a-different-bound-occurrence	1	hold	holds-work-for-a-different-bound-occurrence	English, or a skill's own word: stays	skills/attention-review/tests/holds-work-for-a-different-bound-occurrence.yaml
 oss	holds-wrong-entity	1	hold	holds-wrong-entity	English, or a skill's own word: stays	skills/lead-enrichment/tests/holds-wrong-entity.yaml
 oss	kept_closure	1	closure	kept_closure	a package's closure, closure's one meaning	crates/runx-runtime/src/skill_package/kept.rs
@@ -682,6 +694,7 @@ oss	missing-source-holds	1	hold	missing-source-holds	English, or a skill's own w
 oss	missing-source-holds-before-authoring	1	hold	missing-source-holds-before-authoring	English, or a skill's own word: stays	skills/skill-adopt/tests/missing-source-holds.yaml
 oss	native_workflow_skill_run_rejects_a_nested_registry_skill_the_project_does_not_hold	1	hold	native_workflow_skill_run_rejects_a_nested_registry_skill_the_project_does_not_hold	English, or a skill's own word: stays	crates/runx-runtime/tests/skill_run.rs
 oss	offer_terms_name_the_lease_a_buyer_holds	1	hold	offer_terms_name_the_lease_a_buyer_holds	English, or a skill's own word: stays	crates/runx-contracts/src/paid_skill_listing.rs
+oss	ollama_says_the_window_its_runner_was_loaded_with	1	runner	ollama_says_the_window_its_runner_was_loaded_with	Ollama's runner, the process it loads a model in: stays	crates/runx-runtime/src/adapters/window.rs
 oss	only_the_runtime_holds_a_network_client	1	hold	only_the_runtime_holds_a_network_client	English, or a skill's own word: stays	crates/runx-cli/tests/locality.rs
 oss	open-graph	1	graph	open-graph	vuln-triage's dependency graph: stays	docs/core-skill-review.md
 oss	operator_context_rejects_a_registry_child_the_project_does_not_hold	1	hold	operator_context_rejects_a_registry_child_the_project_does_not_hold	English, or a skill's own word: stays	crates/runx-runtime/src/execution/operator_context.rs
@@ -696,15 +709,19 @@ oss	records_a_host_holds_install_verified_and_a_run_reads_them	1	hold	records_a_
 oss	reddit-ineligible-target-held	1	hold	reddit-ineligible-target-held	English, or a skill's own word: stays	skills/reddit/tests/reddit-ineligible-target-held.yaml
 oss	reply-holds-incomplete-source-before-effect	1	hold	reply-holds-incomplete-source-before-effect	English, or a skill's own word: stays	skills/message-send/tests/reply-holds-incomplete-source-before-effect.yaml
 oss	resolves_the_one_publish_token_the_environment_and_login_hold	1	hold	resolves_the_one_publish_token_the_environment_and_login_hold	English, or a skill's own word: stays	crates/runx-cli/src/notarize_tests.rs
+oss	runners	1	runner	?	a bare word: code or prose, read in place	crates/runx-runtime/src/adapters/window.rs
 oss	runx-publish-closure	1	closure	runx-publish-closure	a package's closure, closure's one meaning	crates/runx-runtime/src/registry/publish_closure.rs
+oss	runx-sim-hold	1	hold	runx-sim-hold	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
 oss	runx-skill-inspect-registry-closure	1	closure	runx-skill-inspect-registry-closure	a package's closure, closure's one meaning	crates/runx-cli/tests/skill.rs
 oss	sealing_rejects_an_issuer_its_verifier_does_not_hold	1	hold	sealing_rejects_an_issuer_its_verifier_does_not_hold	English, or a skill's own word: stays	crates/runx-runtime/tests/receipt_signing.rs
+oss	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	1	hold	sim_mode_holds_on_a_notice_until_the_person_runs_its_action	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
+oss	sim_mode_holds_while_the_person_has_something_to_answer	1	hold	sim_mode_holds_while_the_person_has_something_to_answer	English: sim mode's clock holds while the person has something to answer, stays	crates/runx-cli/tests/control.rs
 oss	skill_inspection_reports_registry_refs_the_project_does_not_hold	1	hold	skill_inspection_reports_registry_refs_the_project_does_not_hold	English, or a skill's own word: stays	crates/runx-runtime/tests/skill_run.rs
 oss	skill_package_consumes_conventional_workflow_test_closure	1	closure	skill_package_consumes_conventional_workflow_test_closure	a package's closure, closure's one meaning	crates/runx-parser/tests/parser_skill_package.rs
 oss	skill_package_validates_bundled_tools_and_records_their_source_closure	1	closure	skill_package_validates_bundled_tools_and_records_their_source_closure	a package's closure, closure's one meaning	crates/runx-parser/tests/parser_skill_package.rs
 oss	source_issue_closure_without_verification	1	closure	source_issue_closure_without_verification	a package's closure, closure's one meaning	crates/runx-contracts/src/operational_policy/evaluate.rs
 oss	stripe-dispute-holds-missing-fulfillment	1	hold	stripe-dispute-holds-missing-fulfillment	English, or a skill's own word: stays	skills/dispute-respond/tests/holds-missing-evidence.yaml
-oss	text_mode_carries_output_past_the_capture_limit_as_far_as_it_held	1	hold	text_mode_carries_output_past_the_capture_limit_as_far_as_it_held	English, or a skill's own word: stays	crates/runx-runtime/src/tool_catalogs/native/command/result.rs
+oss	text_mode_carries_output_past_the_capture_limit_as_far_as_it_held	1	hold	text_mode_carries_output_past_the_capture_limit_as_far_as_it_held	English, or a skill's own word: stays	crates/runx-runtime/src/tools/native/command/result.rs
 oss	the_agent_names_a_set_secret_and_config_never_holds_its_value	1	hold	the_agent_names_a_set_secret_and_config_never_holds_its_value	English, or a skill's own word: stays	crates/runx-cli/src/config.rs
 oss	the_drive_holds_up_as_its_operator_set_it	1	hold	the_drive_holds_up_as_its_operator_set_it	English, or a skill's own word: stays	crates/runx-runtime/tests/config.rs
 oss	the_floor_holds_a_process_start_on_its_exact_argv_and_reads_run_free	1	hold	the_floor_holds_a_process_start_on_its_exact_argv_and_reads_run_free	English, or a skill's own word: stays	crates/runx-runtime/tests/agent_turns.rs
@@ -720,6 +737,7 @@ oss	$held	0	hold	?	a bare word: code or prose, read in place
 oss	a_candidates_harness_reads_its_registry_children_from_the_operators_registry	0	harness	a_candidates_test_reads_its_registry_children_from_the_operators_registry	the test sense	
 oss	a_child_skill_runs_the_runner_its_parent_admitted	0	runner	a_child_skill_runs_the_method_its_parent_admitted		
 oss	a_child_whose_managed_agent_fails_stops_its_parent_for_the_same_reason	0	managed_agent	a_child_whose_driven_turn_fails_stops_its_parent_for_the_same_reason	the driven turn (Kam, 17 November)	
+oss	a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call	0	hold	a_claim_linked_to_custody_this_runx_keys_otherwise_holds_the_call	English: a recovery holds the call while runx can't show it may go on, stays	
 oss	a_composed_runner_returns_its_steps_not_runner_outputs	0	runner	a_composed_method_returns_its_steps_not_method_outputs		
 oss	a_connector_whose_credential_only_connect_holds_takes_its_hosted_placement	0	hold	a_connector_whose_credential_only_connect_leases_takes_its_hosted_placement	the lease family	
 oss	a_credential_with_a_local_home_stays_local_though_connect_could_hold_it	0	hold	a_credential_with_a_local_home_stays_local_though_connect_could_lease_it	the lease family	
@@ -836,6 +854,7 @@ oss	child_policy_graph	0	graph	child_policy_workflow
 oss	claims_graph	0	graph	claims_workflow		
 oss	classify_runner	0	runner	classify_method		
 oss	classifyHarnessResult	0	harness	classifyTestResult	the test sense	
+oss	closure-bound	0	decided	closure-bound	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	
 oss	ClosureNotObject	0	closure	EndingNotObject	how a run ended	
 oss	closures	0	decided	closures	a package's closure, closure's one meaning: a renamed name lands here (rename ruling 3)	
 oss	code-intake-composes-in-graph	0	graph	code-intake-composes-in-workflow		
@@ -1635,7 +1654,6 @@ oss	runnerName	0	runner	methodName
 oss	runnerNames	0	runner	methodNames		
 oss	RunnerNotFound	0	runner	MethodNotFound		
 oss	runnerProvider	0	runner	methodProvider		
-oss	runners	0	runner	?	a bare word: code or prose, read in place	
 oss	Runners	0	runner	?	a bare word: code or prose, read in place	
 oss	runners_opt_into_connector_calls_without_changing_graph_operations	0	graph,runner	methods_opt_into_connector_calls_without_changing_workflow_operations		
 oss	runners_record	0	runner	methods_record		

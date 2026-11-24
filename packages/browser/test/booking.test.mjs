@@ -294,7 +294,7 @@ test("browser observations bind unnamed forms and external fields to their DOM o
   ]);
 });
 
-test("native root sealing releases browser contexts while an approval survives a Runx restart", {
+test("native root sealing releases browser contexts while an approval survives a runx restart", {
   skip: !runtime, timeout: 60_000,
 }, async t => {
   records = new Map();

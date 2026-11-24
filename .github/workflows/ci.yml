@@ -52,11 +52,14 @@ jobs:
           git archive --format=tar HEAD | tar -xf - -C "$scan_dir"
           "$RUNNER_TEMP/gitleaks" dir --redact --verbose --exit-code 1 "$scan_dir"
 
-      # The word runx retired fails here anywhere but where
-      # tools/convert/catalog-keeps.tsv keeps it, each with its reason. It reads
-      # the tree alone, so it needs no install.
+      # Every word runx retired fails here anywhere but where its stays keep
+      # it, each with its reason: words.mjs and identifiers.tsv for the 0.12
+      # rename's, and tools/convert/catalog-keeps.tsv for the word after it. Each reads the tree alone, so
+      # neither needs an install.
       - name: One word for each thing
-        run: node tools/convert/catalog.mjs check oss .
+        run: |
+          node tools/convert/stale-words.mjs oss .
+          node tools/convert/catalog.mjs check oss .
 
       - name: Classify affected proofs
         id: changes

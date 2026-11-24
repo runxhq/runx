@@ -535,7 +535,7 @@ multiply it.
 
 The always-on service (`runx on`) also reads `RUNX_MAX_ACTIVE_RUNS` from its
 process environment. It takes a positive integer and defaults to 4. Across
-all workspaces served by one Runx home, a running loop pass or standalone
+all workspaces served by one runx home, a running loop pass or standalone
 drive takes one slot. Child calls share the run's existing concurrency
 budget. When all slots are busy, accepted submissions, answers, and due
 loop work stay in their existing stores and are picked up when a slot
@@ -915,7 +915,7 @@ host set them, never that a person ran the command.
 
 `reach: workspace` confines native file access to the workspace.
 `reach: inputs` also admits existing absolute paths supplied as run inputs.
-Runx records their canonical paths when the run starts and retains them on
+runx records their canonical paths when the run starts and retains them on
 resume. An input directory grants access beneath it. A file input grants
 access to that file alone. A child run can only narrow access through its
 own inputs. Both reaches allow a skill to read its own bundled files through
@@ -924,7 +924,7 @@ own inputs. Both reaches allow a skill to read its own bundled files through
 Both reaches refuse registered file-based secrets and known secret paths,
 including environment files other than templates, private keys, credential
 files, and files inside `.priv`, `.git` or `.runx`. Git patches omit secret
-paths from their contents. Runx checks the process's workspace and working
+paths from their contents. runx checks the process's workspace and working
 directory against the run's reach.
 A process runs with its operating system user's permissions. Under
 `effects: ask`, process execution, including `cli.capture_help`, uses the
@@ -1491,7 +1491,7 @@ records, and indexed receipts together. Keep the kernel database and its
 workspace files, including admitted artifacts and installed packages, in
 the same backup. Include external receipt directories and configured skill
 stores in the same backup if they hold evidence for those runs. A full
-service backup also includes the Runx home for workspace registration and
+service backup also includes the runx home for workspace registration and
 private data. Stop the service and any independent writers before copying
 the state files, and
 verify restored receipt trees and resumable runs before using a restored

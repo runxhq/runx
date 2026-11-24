@@ -104,7 +104,7 @@ async function sessionFor(scope, operation, run) {
   let session = sessions.get(scope);
   if (typeof run?.id !== "string" || !/^[a-zA-Z0-9_.:-]{1,200}$/.test(run.id) ||
       typeof run.store !== "string" || !isAbsolute(run.store))
-    throw new Refused("Runx must identify the root run and its store.");
+    throw new Refused("runx must identify the root run and its store.");
   if (session && (run.id !== session.run.id || run.store !== session.run.store))
     throw new Refused("The browser session belongs to another run.");
   if (!session) {
@@ -240,7 +240,7 @@ const server = createServer(async (req, res) => {
     if (operation === "session" && scope === undefined)
       return response(200, await principal());
     if (typeof scope !== "string" || !/^[a-f0-9]{64}$/.test(scope))
-      return response(409, { refused: "Runx must bind this browser operation to its workflow." });
+      return response(409, { refused: "runx must bind this browser operation to its workflow." });
     if (inFlight.has(scope))
       return response(409, { refused: "Another operation is still running in this workflow." });
     inFlight.add(scope);

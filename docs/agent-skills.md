@@ -55,7 +55,10 @@ fixed for the session:
 The session's run starts under the workspace's standing authority, if the
 person saved one, else with none; `runx mcp --authority <name>` names a saved
 one. A skill the session calls runs as its child, under that authority and
-never more. A call that waits on the person says so, and calling it again
+never more. A term's `packages` bound every package of a call, and the
+session's own, `runx/agent`, is the first of each: so an authority a session
+runs under names `runx/agent` beside the skill it lets the session call, as
+the person's consent that their host may call it. A call that waits on the person says so, and calling it again
 changes nothing. A call still running after 45 seconds is answered with how to
 read it, and goes on until it settles. The session ends when the host's
 process does: once its calls have settled, its run seals.

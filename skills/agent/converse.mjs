@@ -96,7 +96,7 @@ function renderReply(ctx, reply, message) {
     }
     const name = kind === "receipt" ? "the recorded digest" :
       kind === "run" ? names.get(value) ?? "the recorded run" :
-      run ? names.get(run) ?? "the run record" : names.get(value) ?? "the Runx record";
+      run ? names.get(run) ?? "the run record" : names.get(value) ?? "the runx record";
     if (aside) return match.startsWith(" ") ? ` (${name})` : `(${name})`;
     const removesNoun = kind === "run" ? /\brun\b/i.test(noun ?? "") : /\b(?:receipt|digest)\b/i.test(noun ?? "");
     if (!removesNoun) return (noun ?? "") + name;

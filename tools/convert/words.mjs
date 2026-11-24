@@ -522,6 +522,11 @@ export const STAYS = [
   { word: "runner", why: "a CI runner's environment", after: /^ environment\b/ },
   // A test runner: libtest's, Vitest's or node's. runx's own is its test replay.
   { word: "runner", why: "a test runner", before: /(?<!\bnative )\btest $/i },
+  // Ollama's runner: the process it loads a model in, which runx's model
+  // window reads.
+  { word: "runner", why: "Ollama's runner", file: /^crates\/runx-runtime\/src\/adapters\/window\.rs$/ },
+  // A GitHub Actions matrix's runner, read by the release workflow's test.
+  { word: "runner", why: "GitHub's runner", file: /^scripts\/release-candidate\.test\.mjs$/, before: /matrix\.(?:runner\.)?$|matrix\.$/ },
   { word: "runner", why: "the retired flag a test proves is refused", file: /^crates\/runx-cli\/tests\/router\.rs$/, before: /--$/ },
   // runner in Ausca: a GPU job runner, its sandbox's own runner, and GitHub's
   // runner limit beside the buyer canary. The canary itself and a deploy

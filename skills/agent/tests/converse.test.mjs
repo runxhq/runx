@@ -34,7 +34,7 @@ test("requests preserve each exact reference type independently", () => {
   assert.equal(read("Exact refs, please."), reply);
   assert.equal(answer(context("What's the exact run ID?"), {turn: {reply: `[Orders](${template})`}}).loop.reply,
     "`" + run + "`");
-  assert.equal(read("Give me the Runx address and timestamp."),
+  assert.equal(read("Give me the runx address and timestamp."),
     `the latest orders run, ${uri}, the recorded digest, ${stamp}`);
   assert.equal(read("Do not include the run ID, URL, or timestamp."),
     "the latest orders run, the orders loop, the recorded digest, 12:08 UTC on 22 November 2026");
