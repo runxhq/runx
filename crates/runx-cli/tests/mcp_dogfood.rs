@@ -1545,6 +1545,22 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     );
     assert_eq!(runs[1]["method"], "session", "{listed}");
     assert_eq!(runs[1]["outcome"], "completed", "{listed}");
+    // Its receipt, sealed when the session ended, verifies.
+    let receipt = runs[1]["receipt_id"].as_str().ok_or("a sealed receipt")?;
+    let mut verify = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+    let verified = verify
+        .current_dir(&workspace)
+        .env("RUNX_CWD", &workspace)
+        .env("RUNX_HOME", root.join("home"))
+        .env("RUNX_PROJECT_DIR", root.join("project"))
+        .args(["verify", receipt, "--json"])
+        .output()?;
+    assert!(
+        verified.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&verified.stdout),
+        String::from_utf8_lossy(&verified.stderr)
+    );
     Ok(())
 }
 

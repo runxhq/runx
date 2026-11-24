@@ -1,185 +1,79 @@
-# Agent Skills: runx Inside Claude and Codex
+# runx Inside Claude Code and Codex
 
 runx skills are governed by the runx runtime, not by a model following prose.
-`runx export` makes those governed skills available *inside* an agent such as
-Claude Code or Codex: each runx skill becomes a native agent skill whose only
-job is to call the runx binary. The agent brings the judgment; runx admits the
-authority, performs the act, and returns a signed receipt.
+An agent such as Claude Code or Codex reaches them through one MCP server,
+`runx mcp`: the agent brings the judgment, and runx admits each call, performs
+it, records it and seals a receipt.
 
-## How It Works
-
-`runx export <claude|codex>` generates orchestrator-native files that delegate
-back to runx:
-
-- **Claude** gets one `SKILL.md` shim per skill under `~/.claude/skills/<name>/`
-  (or `./.claude/skills/` with `--project`). Each shim declares `allowed-tools`
-  locked to the runx binary and carries a package- and closure-bound
-  `runx skill ... --json` command. The exact method schema stays inspectable on
-  demand instead of being copied into every agent context.
-- **Codex** gets the same per-skill shims under `~/.agents/skills/<name>/` plus an
-  idempotent managed allow block in `~/.codex/rules/default.rules`. Project exports
-  use `<repo>/.agents/skills` and do not create approval rules.
-
-The repository-root `runx` guide is the one exception to delegation: exporting
-it copies its native operator instructions instead of recursively calling
-`runx skill <runx-repository>`. Provider/domain skills still delegate through
-the runtime.
-
-When the agent runs the skill it shells out to runx. Execution, authority
-admission, approvals, and the signed receipt all happen inside the runtime, so
-the governance is real rather than narrated.
-
-## Export
+## Attaching runx
 
 ```bash
-runx export claude                          # current workspace's public skills -> ~/.claude/skills
-runx export claude --project                # -> ./.claude/skills (checked into a repo)
-runx export claude nws-weather pay   # only the named skills
-runx export codex                           # ~/.agents/skills plus managed rules
-runx export codex --project                 # ./.agents/skills; no approval rules
-pnpm codex-export:check                     # verify the active managed Codex surface
+runx export claude              # your Claude Code, in every workspace
+runx export claude --project    # this project's Claude Code config, committed with it
+runx export codex               # your Codex
+runx export codex --project     # this project's .codex/config.toml
 ```
 
-Add `--json` for machine-readable output. A governed package must be public and
-have a default method with a validated standalone operator-journey contract and
-an exactly bound closure. Public visibility alone is insufficient.
-Internal runtime paths, test fixtures and composed-only stages are skipped;
-explicitly naming an ineligible package returns an error.
+An export does three things, and nothing else:
 
-A full export must run from a skill workspace containing a root `SKILL.md` or
-`skills/`. It synchronizes that workspace's managed catalog and removes only
-stale generated shims sourced from the same workspace; exports owned by other
-repositories remain intact. An unrelated directory fails closed without
-changing existing shims. Supplying one or more skill refs is additive: runx
-updates those shims without removing any other managed skills.
+- **Registers runx's server**, `runx-local`, as `runx mcp`. Claude Code
+  registers it through its own `claude mcp add`; Codex gets it in
+  `config.toml`. If the host's CLI isn't installed, the report prints the
+  command to run.
+- **Approves the server's tools** in the host: `mcp__runx-local` in Claude
+  Code's `permissions.allow`, and `default_tools_approval_mode = "approve"` on
+  Codex's entry. That lets the agent call runx without asking at each call. It
+  approves nothing runx gates: an approval runx asks for is still the person's.
+  A rule you already set for runx's tools, allowing, asking or denying, stays
+  as you set it.
+- **Removes what an earlier export wrote**: each skill file it generated, by
+  the line it marked them with, and Codex's runx rules block. A file without
+  that line is someone else's, and stays.
 
-## What A Claude Shim Looks Like
+Start a new session of the host afterwards, since a host loads its servers when
+a session starts. Codex reads a project's `.codex/config.toml` only once that
+project is trusted.
 
-`runx export claude` writes a compact shim whose important structure looks like
-this for the `pay` skill:
+## The session
 
-````markdown
----
-name: pay
-description: Pay one external payment requirement within exact parent authority, through a payment method the payer holds, and read the paid resource back.
-allowed-tools: Bash(/path/to/runx skill *) Bash(/path/to/runx resume *)
----
-# pay - governed by runx
+`runx mcp`, started by a host in a workspace, serves that host one session: one
+run of runx's own agent (`runx/agent#session`), in that workspace. Its tools are
+fixed for the session:
 
-Run the declared method through runx; do not bypass it by independently reproducing work that method owns.
+- `registry_search` finds skills, the workspace's own, runx's and the
+  registry's; `registry_inspect` gives one skill's manual and a method's exact
+  inputs; `skill_call` runs a method, and its result comes back in that call;
+- `run_list`, `run_read`, `call_read` and `receipt_read` read what runx did;
+- `runx__loop_list`, `runx__loop_read` and `runx__today_read` read the
+  workspace's loops and the person's day, and `runx__loop_run_now`,
+  `runx__loop_run`, `runx__loop_message`, `runx__loop_retry`,
+  `runx__loop_skip` and `runx__loop_stop` act on a loop;
+- `runx__skill_install` and `runx__skill_remove` add and remove a skill, each
+  waiting on the person;
+- `turn_read` reads the rest of a long result.
 
-<!-- runx-source-manual-begin digest=sha256:<manual> package-digest=sha256:<package> bytes=<n> -->
-<the exact canonical SKILL.md body>
-<!-- runx-source-manual-end -->
+The session's run starts under the workspace's standing authority, if the
+person saved one, else with none; `runx mcp --authority <name>` names a saved
+one. A skill the session calls runs as its child, under that authority and
+never more. A call that waits on the person says so, and calling it again
+changes nothing. A call still running after 45 seconds is answered with how to
+read it, and goes on until it settles. The session ends when the host's
+process does: once its calls have settled, its run seals.
 
-## Default method: `pay`
-
-Inspect the exact input and effect contract on demand:
-
-```bash
-/path/to/runx skill inspect /path/to/skills/pay#pay --json
-```
-
-```bash
-printf '%s' "$RUNX_INPUTS_JSON" | /path/to/runx skill /path/to/skills/pay#pay \
-  --inputs - \
-  --act "$RUNX_ACT_JSON" \
-  --package-digest sha256:<package> \
-  --closure-digest sha256:<closure> \
-  --json
-```
-
-Build the input object from the user's task and the inspected input_schema.
-The act states the requested purpose. Test inputs are test data, not a job
-to copy. Authored method examples remain available through inspection.
-
-<!-- runx-export:claude source=/path/to/skills/pay package-digest=sha256:<package> - generated, do not edit -->
-````
-
-For Claude, the `allowed-tools` line limits the shim to the runx binary. Codex
-uses the generated rules block. Run and resume commands carry both exact
-digests, so edited package bytes or a changed closure fail before
-execution. runx remains the authority boundary on both surfaces.
-
-## Continuing a workflow
-
-A `needs_agent` result is an open workflow, not a failed command. The shim
-instructs the host to read the returned digest-bound request artifact and match
-its exact output schema. `runx resume --help` documents the bound answer
-envelope: each full request id maps to its `request_digest` and `value`.
-Human questions and approvals remain human decisions; an agent must not invent
-their answers or approve its own work.
-
-A non-default method uses its own inspected closure digest on invocation and
-resume.
-
-Only a sealed run with `outcome: completed` establishes completion. Provider
-effects additionally require the returned provider evidence. A blocked or
-failed receipt must be reported as such.
-
-## Skills whose agent makes calls
-
-Some agent turns do more than answer: they read files, call a connector or run
-a child skill, and each of those calls has to be admitted and recorded. Those
-turns run on an MCP connection, so `runx export` registers one local server,
-`runx-local`, naming every exported skill that needs it. Claude Code registers it
-through its own `claude mcp add`; Codex gets it in `config.toml`, with startup and
-tool timeouts long enough for this server. Start a new host session after
-exporting, since hosts load servers when a session starts. Codex reads a project's
-`.codex/config.toml` only once that project is trusted. If the host's CLI is not
-installed, the export report prints the command to run.
-
-Such a skill's generated instructions name its tool rather than a shell command.
-A default method's tool has the skill's name, and another method's is
-`<skill>__<method>`. The host calls the tool, then works the run's open turns on
-the same connection with `turn_list`, `turn_status`, `turn_read`, `turn_call` and
-`turn_complete`. The server binds each package and closure when it starts, and it
-works only the runs its own calls opened. Codex asks for approval of each MCP tool
-unless you allow it in `config.toml`.
-
-A host that opens its own connections, such as an app that hands an agent one
-paused run, uses `runx mcp --run <run-id>` instead. Keep the same working project
-and runx home throughout a run, and use one driver at a time.
+A host program that brings its own agent, such as an app that hands an agent
+one paused run, uses `runx mcp --run <run-id>` instead, and works that run's
+turns with the host protocol.
 
 ## Requirements
 
-- **The runx binary.** The shim calls runx by path, so that binary must be
-  present.
+- **The runx binary.** A user export registers this machine's runx by path. A
+  project export registers `runx` on `PATH`, so it works on every machine the
+  project is checked out on.
 - **Receipt identity.** Local runs sign with the runx home's own key, created
   on the first run. Hosted and CI execution must configure the complete
   `RUNX_RECEIPT_SIGN_*` tuple; a partial tuple fails closed. See
   [Getting Started](./getting-started.md#production-receipt-signing).
 - **Provider accounts.** Bind them once as connector instances with
-  `runx connector use`. Exported shims do not add
-  credential wrappers; the invoked runx skill performs the canonical readiness
-  check. See [Credentials](./credentials.md).
-
-## Regenerating
-
-Rerun `runx export` after you add, rename, or remove skills; the shims are
-generated, so do not hand-edit them. If a shim's source skill moves, the stale
-shim fails closed and instructs you to rerun the export, so a renamed skill
-never silently runs the wrong thing. A full export also replaces digest-stale
-runx-managed shims from the same source workspace and prunes only obsolete
-entries bearing that workspace's managed marker.
-
-## Portability
-
-A shim bakes the runx binary path resolved at export time. Exported from a
-source checkout it points at the local debug build; export with the published
-CLI on your `PATH` (the `@runxhq/cli` global) so the shim is portable across
-machines.
-
-## The General Agent Bridge
-
-Per-skill exports are the right call for governed skills. The exported root
-`runx` guide is the looser discovery bridge: it teaches the agent to find skills
-in the [catalog](https://runx.ai/x), run them, and read the receipts without
-wrapping the runtime in itself.
-
-Generated shims bind the complete source package. Calling an exported shim
-directly resolves its source through the current runx workspace and refuses a
-stale package digest; regenerate the export after changing source bytes. Global
-exports use an absolute local source path; project exports use a path relative
-to the project when the source is inside it. Exporting a local cache does not
-publish that package or make the cache available on another machine.
+  `runx connector use`. A secret never reaches the agent: a skill's call checks
+  its own readiness, and a missing account is named in its refusal. See
+  [Credentials](./credentials.md).

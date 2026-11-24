@@ -56,10 +56,7 @@ fn top_level_help_and_version_are_native() {
         "runx test <package-dir|SKILL.md|tests/<name>.yaml...> [--receipt-dir dir] [-j|--json]",
     );
     assert_help_line(&help, "runx doctor [path|authority|registry] [--json]");
-    assert_help_line(
-        &help,
-        "runx export <claude|codex> [skill-ref...] [--project] [--json]",
-    );
+    assert_help_line(&help, "runx export <claude|codex> [--project] [--json]");
     assert_help_line(
         &help,
         "runx login [--provider name] [--for default|publish] [--token-stdin] [--api-base-url url] [--allow-local-api] [-j|--json]",
@@ -729,10 +726,9 @@ fn there_is_no_connect_credential_or_add_command() {
 #[test]
 fn routes_export_to_native_plan() {
     assert_eq!(
-        plan(&["export", "claude", "brand-voice", "--project", "--json"]),
+        plan(&["export", "claude", "--project", "--json"]),
         RouterAction::RunExport(ExportPlan {
             target: Target::Claude,
-            refs: vec!["brand-voice".to_owned()],
             project: true,
             json: true,
         })
@@ -741,7 +737,6 @@ fn routes_export_to_native_plan() {
         plan(&["export", "codex"]),
         RouterAction::RunExport(ExportPlan {
             target: Target::Codex,
-            refs: Vec::new(),
             project: false,
             json: false,
         })

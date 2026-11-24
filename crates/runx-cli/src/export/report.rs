@@ -27,36 +27,36 @@ pub(super) fn write_report(report: &ExportReport, json: bool) -> ExitCode {
 }
 
 fn human_report(report: &ExportReport) -> String {
+    let server = &report.server;
+    let approval = &report.approval;
     let mut lines = vec![format!("runx export {} {}", report.target, report.scope)];
-    for warning in &report.warnings {
-        lines.push(format!("warning: {warning}"));
-    }
-    lines.push(format!("exported {} skill(s)", report.exported.len()));
-    for exported in &report.exported {
-        lines.push(format!("- {} -> {}", exported.skill, exported.path));
-    }
-    if !report.pruned.is_empty() {
-        lines.push(format!("pruned {} stale file(s)", report.pruned.len()));
-        for pruned in &report.pruned {
-            lines.push(format!("- {pruned}"));
+    lines.push(if server.registered {
+        format!(
+            "registered runx's server {}; start a new session of the host to load it",
+            server.name
+        )
+    } else {
+        format!(
+            "register runx's server {} with: {}",
+            server.name, server.command
+        )
+    });
+    lines.push(if approval.added {
+        format!("approved its tools in {}: {}", approval.file, approval.rule)
+    } else {
+        format!(
+            "its tools' approval in {} is yours, and stays as you set it",
+            approval.file
+        )
+    });
+    if !report.removed.is_empty() {
+        lines.push(format!(
+            "removed {} file(s) an earlier export wrote:",
+            report.removed.len()
+        ));
+        for removed in &report.removed {
+            lines.push(format!("- {removed}"));
         }
-    }
-    if let Some(path) = &report.rules_file {
-        lines.push(format!("updated rules: {path}"));
-    }
-    if let Some(server) = &report.mcp_server {
-        let skills = server.refs.len();
-        lines.push(if server.registered {
-            format!(
-                "registered MCP server {} for {skills} skill(s) whose agent makes calls; start a new host session to load it",
-                server.name
-            )
-        } else {
-            format!(
-                "{skills} skill(s) whose agent makes calls need the MCP server {}; register it with: {}",
-                server.name, server.command
-            )
-        });
     }
     lines.join("\n")
 }

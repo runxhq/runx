@@ -97,8 +97,7 @@ understand objective -> choose skill -> inspect authority -> run -> verify recei
 5. **Run the skill**
    - Inspect the selected method with `runx skill inspect <skill>[#<method>] --json`.
      Build one input object from the user's actual task, matching `input_schema`,
-     and pipe it to `runx skill <skill>[#<method>] --inputs - --json`. An exported
-     binding supplies the exact package and closure digests; retain them.
+     and pipe it to `runx skill <skill>[#<method>] --inputs - --json`.
    - State the requested purpose with `--act '<json act with purpose>'`.
      Preserve nested input types. Test examples are test data, not the user's job.
    - `needs_agent` is a pause. Read and verify its request artifact, follow its
@@ -107,14 +106,12 @@ understand objective -> choose skill -> inspect authority -> run -> verify recei
      is opaque: never build one from a method's or a step's name.
      `runx resume --help` gives the exact answer envelope. Keep one driver, the
      same working project and runx home across continuations.
-   - A skill whose agent makes governed calls runs on an MCP connection, because
-     each call must be admitted and recorded. `runx mcp <skill-ref...>` serves it
-     as a tool, and its open turns are worked on that connection with `turn_list`,
-     `turn_status`, `turn_read`, `turn_call` and `turn_complete`, and
-     `call_cancel` cancels one call while it executes. `runx export`
-     registers this server as `runx-local`, and an exported skill says which way
-     it runs. `runx mcp --run <run-id>` is for a host that opens its own connection
-     to one paused run.
+   - A host with MCP attaches runx with `runx export <claude|codex>`, which
+     registers `runx mcp` as `runx-local`: the host then finds, inspects and
+     calls skills through that server's tools, not the CLI. `runx mcp --run
+     <run-id>` is for a host program that hands its agent one paused run, whose
+     turns it works with `turn_list`, `turn_status`, `turn_read`, `turn_call`
+     and `turn_complete`; `call_cancel` cancels one call while it executes.
      Human questions and approvals must reach the person; never invent them.
    - If inspection reports a missing declared credential, bind it once with
      `runx connector use <connector>`: it binds the variable the connector

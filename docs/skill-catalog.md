@@ -29,11 +29,10 @@ separately against the namespace's owner. Local use requires no publication or r
 local and registry sources share native validation and execution contracts.
 `RUNX_SKILL_ROOTS` adds directories containing local skill packages, separated
 with the platform's path separator; execution and export read the same roots.
-For example, a package under `<root>/my-team/review` can be invoked or exported
-as `my-team/review`. Multiple installed versions require an exact package path.
-Export the shipped orientation manual with `runx export codex runx`, or a core
-package with `runx export codex runx/receipt-query`. Both resolve from the
-installed runtime without a checkout or registry download.
+For example, a package under `<root>/my-team/review` can be invoked as
+`my-team/review`. Multiple installed versions require an exact package path.
+Bundled packages such as `runx/receipt-query` resolve from the installed
+runtime without a checkout or registry download.
 CLI outputs identify the resolved source in `entry_provenance`; bundled
 packages identify `bundled:runx` without implying a registry trust tier.
 

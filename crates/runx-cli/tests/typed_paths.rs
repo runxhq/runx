@@ -249,20 +249,6 @@ fn mcp_serves_the_package_where_it_is_typed() -> TestResult {
 }
 
 #[test]
-fn export_exports_the_package_where_it_is_typed() -> TestResult {
-    let typed = Typed::new("runx-typed-export")?;
-    let report = succeeded(&typed.runx(&["export", "claude", ".", "--project", "--json"])?)?;
-    let exported = report["exported"]
-        .as_array()
-        .ok_or("exported is a list")?
-        .iter()
-        .filter_map(|entry| entry["skill"].as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(exported, ["inner"], "{report}");
-    Ok(())
-}
-
-#[test]
 fn doctor_checks_the_package_where_it_is_typed() -> TestResult {
     let typed = Typed::new("runx-typed-doctor")?;
     let report = succeeded(&typed.runx(&["doctor", ".", "--json"])?)?;

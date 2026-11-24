@@ -23,6 +23,7 @@ runx-loops = { path = "runx-loops", version = "0.1.0" }
 runx-parser = { path = "runx-parser", version = "0.1.0" }
 runx-receipts = { path = "runx-receipts", version = "0.0.2" }
 runx-runtime = { path = "runx-runtime", version = "0.1.0" }
+indexmap = { version = "2.14.0", features = ["serde"] }
 regex = "1.13.1"
 roxmltree = "0.21.1"
 serde = { version = "1.0.229", features = ["derive"] }

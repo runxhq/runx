@@ -335,12 +335,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec {
         name: "export",
         top_level_usage: &[],
-        usage: &["runx export <claude|codex> [skill-ref...] [--project] [--json]"],
+        usage: &["runx export <claude|codex> [--project] [--json]"],
         notes: &[
-            "A full export syncs the current skill workspace and prunes only shims it owns; named skill refs update additively.",
+            "Registers runx's one server, runx mcp, in the host and approves its tools there; the host finds and runs skills through it. Removes the skill files an earlier export wrote.",
         ],
         options: &[
-            "--project  Write project-local host-agent shims",
+            "--project  Attach runx to this project's host config, not yours",
             "-j, --json",
         ],
     },

@@ -45,9 +45,6 @@ Operator rules:
 - `--json` prints the full machine contract. Without `--json`, the CLI prints a
   concise status view with run id, receipt id, and pending request ids rather
   than dumping large provider payloads.
-- Exported Claude/Codex skills are shims. If invoked directly by path, the CLI
-  resolves the generated source marker back to the governed runx skill; stale
-  shims fail closed with an instruction to rerun `runx export`.
 - Runnable registry skills use explicit `publisher/name@version` refs with optional
   `--registry`. A bare name resolves a local path, then an installed or
   workspace skill, then a bundled skill, then the registry's root name: one

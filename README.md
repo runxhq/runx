@@ -67,8 +67,8 @@ and a proposed content or product change. Stop before publishing or sending.
 
 The agent can discover skills, inspect their inputs, bind the tools you choose,
 and work through the run's open turns. Missing accounts, evidence, or decisions
-remain explicit requests. [Native skill exports](docs/agent-skills.md) are also
-available for Claude Code and Codex.
+remain explicit requests. [`runx export`](docs/agent-skills.md) attaches runx to
+Claude Code or Codex in one command.
 
 ### From your terminal
 

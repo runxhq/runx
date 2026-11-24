@@ -16,7 +16,6 @@ pub fn parse_export_plan(args: &[OsString]) -> Result<ExportPlan, String> {
             ));
         }
     };
-    let mut refs = Vec::new();
     let mut project = false;
     let mut json = false;
     let mut index = 2;
@@ -24,9 +23,9 @@ pub fn parse_export_plan(args: &[OsString]) -> Result<ExportPlan, String> {
     while index < args.len() {
         let token = os_arg(args, index, "export")?;
         if !crate::cli_args::is_flag(token) {
-            refs.push(token.to_owned());
-            index += 1;
-            continue;
+            return Err(format!(
+                "runx export takes no skill, and got {token}: it attaches runx to the host, which finds and runs skills through it"
+            ));
         }
 
         let (flag, inline_value) = split_flag(token);
@@ -50,7 +49,6 @@ pub fn parse_export_plan(args: &[OsString]) -> Result<ExportPlan, String> {
 
     Ok(ExportPlan {
         target,
-        refs,
         project,
         json,
     })
