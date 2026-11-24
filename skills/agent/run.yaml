@@ -2,7 +2,9 @@ version: "0.1.8"
 minimum_runx: 0.12.0
 default_method: read
 catalog:
-  visibility: public
+  # runx's own agent: its loops and conversation call it, and a host that
+  # drives runx works the same session through runx mcp, never as a skill.
+  visibility: internal
   category: code
 
 methods:
