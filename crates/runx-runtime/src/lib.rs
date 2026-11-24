@@ -250,7 +250,7 @@ pub use skill_package::{
     load_validated_skill_package, unheld_registry_refs_at,
 };
 pub use skill_package::{
-    WeighedSkill, bundled_skills, inspect_connector_readiness, package_named,
+    WeighedSkill, bundled_skills, inspect_connector_readiness, method_opens_turns, package_named,
     resolve_local_skill_reference, skill_connectors, workspace_skills,
 };
 pub use test::{

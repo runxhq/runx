@@ -410,24 +410,32 @@ impl Loops {
             return Ok(());
         };
         let (from, through) = (*from, *through);
-        let bound = match self
-            .unattended(file)
-            .and_then(|()| self.bind(&file.calls))
-            .and_then(|bound| {
-                runx_runtime::check_method_launch(
-                    &bound.skill_path,
-                    &bound.method,
-                    runx_contracts::views::SkillLaunch::Loop,
-                )?;
-                let inputs = to_store(Value::Object(file.inputs.clone()))
-                    .map_err(|error| error.to_string())?;
-                let JsonValue::Object(inputs) = inputs else {
-                    return Err("the loop's inputs aren't a map".to_owned());
-                };
-                runx_runtime::check_method_inputs(&bound.skill_path, &bound.method, &inputs)
-                    .map_err(|why| format!("its inputs don't validate: {why}"))?;
-                Ok(bound)
-            }) {
+        let bound = match self.bind(&file.calls).and_then(|bound| {
+            runx_runtime::check_method_launch(
+                &bound.skill_path,
+                &bound.method,
+                runx_contracts::views::SkillLaunch::Loop,
+            )?;
+            // A wake needs a model only where its method can open a
+            // model's turn: one that digests, reads or syncs runs with
+            // none set up.
+            if runx_runtime::method_opens_turns(
+                &self.env,
+                &self.cwd,
+                &file.calls.skill,
+                &file.calls.method,
+            )? {
+                self.unattended(file)?;
+            }
+            let inputs =
+                to_store(Value::Object(file.inputs.clone())).map_err(|error| error.to_string())?;
+            let JsonValue::Object(inputs) = inputs else {
+                return Err("the loop's inputs aren't a map".to_owned());
+            };
+            runx_runtime::check_method_inputs(&bound.skill_path, &bound.method, &inputs)
+                .map_err(|why| format!("its inputs don't validate: {why}"))?;
+            Ok(bound)
+        }) {
             Ok(bound) => bound,
             Err(why) => return self.couldnt(name, state, file, now, why, passed),
         };
@@ -1839,8 +1847,9 @@ mod tests {
         Ok(())
     }
 
-    /// A workspace at `root` whose loop `acme` digests a value, its model
-    /// local, and its loops as a fresh host opens them.
+    /// A workspace at `root` whose loop `acme` digests a value, with no
+    /// model set up, since its method opens no turn, and its loops as a
+    /// fresh host opens them.
     fn counter_loops(root: &std::path::Path) -> Result<Loops, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(root.join("skills/counter"))?;
         std::fs::create_dir_all(root.join("loops"))?;
@@ -1859,14 +1868,6 @@ mod tests {
         let env = [
             ("RUNX_HOME", root.join("home").display().to_string()),
             ("RUNX_CWD", root.display().to_string()),
-            ("RUNX_AGENT_PROVIDER", "local".into()),
-            ("RUNX_AGENT_DIALECT", "chat_completions".into()),
-            (
-                "RUNX_AGENT_ENDPOINT_URL",
-                "http://127.0.0.1:9/v1/chat/completions".into(),
-            ),
-            ("RUNX_AGENT_MODEL", "local-model".into()),
-            ("RUNX_AGENT_AUTH_MODE", "local_none".into()),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -1878,6 +1879,52 @@ mod tests {
                 runx_runtime::RuntimeEffectRegistry::local()?,
             ),
         )?)
+    }
+
+    /// A wake needs a model only where its method can open a model's turn:
+    /// a loop that digests runs with none set up, and one whose method is
+    /// an agent's couldn't run, naming the settings that set one up.
+    #[test]
+    fn only_a_method_that_opens_a_turn_needs_a_model_to_wake()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let loops = counter_loops(root)?;
+        std::fs::create_dir_all(root.join("skills/writer"))?;
+        std::fs::write(
+            root.join("skills/writer/SKILL.md"),
+            "---\nname: writer\ndescription: Write a line.\n---\n\n## Agent task: line\n\nWrite one line.\n",
+        )?;
+        std::fs::write(
+            root.join("skills/writer/run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  line:\n    steps:\n      - id: line\n        agent: line\n        outputs:\n          line: {type: string}\n",
+        )?;
+        std::fs::write(
+            root.join("loops/lines.yaml"),
+            "calls: ./skills/writer#line\nbrief: Write a line.\n",
+        )?;
+        let now = Utc::now();
+        for name in ["acme", "lines"] {
+            let name = LoopName::new(name)?;
+            loops.start(&name, &kam(), now)?;
+            loops.run_now(&name, &kam())?;
+        }
+        let digested = loops.pass(&LoopName::new("acme")?, now)?;
+        assert!(
+            matches!(digested.settled.as_slice(), [(_, Ending::Answered { .. })]),
+            "{digested:?}"
+        );
+        loops.pass(&LoopName::new("lines")?, now)?;
+        let lines = loops.state(&LoopName::new("lines")?)?;
+        assert!(
+            lines
+                .couldnt
+                .as_deref()
+                .is_some_and(|why| why.contains("no model is set up")),
+            "{:?}",
+            lines.couldnt
+        );
+        Ok(())
     }
 
     /// A host that gives way as a wake begins stops its run before the

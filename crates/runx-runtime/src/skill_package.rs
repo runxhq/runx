@@ -18,7 +18,8 @@ mod resolve;
 mod weighed;
 
 pub use weighed::{
-    WeighedSkill, bundled_skills, package_named, skill_connectors, workspace_skills,
+    WeighedSkill, bundled_skills, method_opens_turns, package_named, skill_connectors,
+    workspace_skills,
 };
 
 pub use inspection::inspect_connector_readiness;

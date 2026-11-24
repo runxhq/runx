@@ -119,17 +119,17 @@ pub fn package_named(env: &BTreeMap<String, String>, cwd: &Path, skill: &str) ->
     Some(crate::registry::parse_registry_ref(reference).skill_id)
 }
 
-/// The connectors each method's closure binds, by method.
-type MethodConnectors = BTreeMap<String, BTreeSet<String>>;
+/// Each method as runx weighed it over its closure, by method.
+type MethodWeights = BTreeMap<String, MethodWeight>;
 
 /// A bundled skill as weighed: its view, whether it's offered, what its
-/// default method is, for a child step that names none, and the connectors
-/// each method's closure binds.
+/// default method is, for a child step that names none, and each method's
+/// weight over its closure.
 struct WeighedBundled {
     skill: Skill,
     public: bool,
     default_method: Option<String>,
-    connectors: MethodConnectors,
+    weights: MethodWeights,
 }
 
 /// The bundle as weighed, kept once it is: a weighing that failed is tried
@@ -180,7 +180,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
             super::load_validated_skill_package(&installed.destination)
                 .map_err(|error| format!("{}: {error}", bundled.skill_id))?,
         );
-        let (methods, connectors) = methods(&loaded, &env, false, &mut plugin_indexes)?;
+        let (methods, weights) = methods(&loaded, &env, false, &mut plugin_indexes)?;
         weighed.push(WeighedBundled {
             skill: Skill {
                 name: manifest.skill.as_str().into(),
@@ -201,7 +201,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
             },
             public: manifest.is_public(),
             default_method: manifest.default_method().map(|method| method.name.clone()),
-            connectors,
+            weights,
         });
     }
     weighed.sort_by(|left, right| left.skill.name.cmp(&right.skill.name));
@@ -300,30 +300,30 @@ fn template(loaded: &LoadedSkillPackage) -> Option<LoopTemplate> {
     })
 }
 
-/// Each method of `loaded`, weighed over its closure, and the connectors
-/// each method's closure binds. With `bundled_apart`, a bundled child adds
-/// what its own weighing found.
+/// Each method of `loaded`, weighed over its closure, and each method's
+/// weight. With `bundled_apart`, a bundled child adds what its own weighing
+/// found.
 fn methods(
     loaded: &Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
     bundled_apart: bool,
     plugin_indexes: &mut PluginIndexes,
-) -> Result<(Vec<SkillMethod>, MethodConnectors), String> {
+) -> Result<(Vec<SkillMethod>, MethodWeights), String> {
     let Some(manifest) = loaded.manifest() else {
         return Ok((Vec::new(), BTreeMap::new()));
     };
     let mut inspector =
         ClosureInspector::for_weighing(Arc::clone(loaded), env, bundled_apart, plugin_indexes)
             .map_err(|error| error.to_string())?;
-    let mut connectors = BTreeMap::new();
+    let mut weights = BTreeMap::new();
     let methods = manifest
         .methods
         .values()
         .map(|method| {
             let weighed = weigh(&mut inspector, &method.name)
                 .map_err(|error| format!("{}#{}: {error}", manifest.skill, method.name))?;
-            let (pauses, spends, reached) = (weighed.pauses, weighed.spends, weighed.connectors);
-            connectors.insert(method.name.clone(), reached);
+            let (pauses, spends) = (weighed.pauses, weighed.spends);
+            weights.insert(method.name.clone(), weighed);
             Ok(SkillMethod {
                 name: method.name.as_str().into(),
                 purpose: method.description.clone(),
@@ -371,7 +371,7 @@ fn methods(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok((methods, connectors))
+    Ok((methods, weights))
 }
 
 /// The connectors a run of `skill`'s method `method`, as a loop's `calls`
@@ -388,6 +388,51 @@ pub fn skill_connectors(
     skill: &str,
     method: &str,
 ) -> Result<BTreeSet<String>, String> {
+    Ok(match method_weight(env, cwd, skill, method)? {
+        Weight::Of(weight) => weight.connectors,
+        Weight::Unheld | Weight::NoMethod => BTreeSet::new(),
+    })
+}
+
+/// Whether a run of `skill`'s method `method`, as a loop's `calls` names
+/// it, can open a model's turn anywhere in its closure. A registry skill
+/// the project doesn't hold yet can, since its steps can't be read until
+/// it's fetched; a method the skill doesn't have opens none, and its launch
+/// is refused on its own.
+///
+/// # Errors
+///
+/// Returns why the skill here doesn't weigh.
+pub fn method_opens_turns(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    skill: &str,
+    method: &str,
+) -> Result<bool, String> {
+    Ok(match method_weight(env, cwd, skill, method)? {
+        Weight::Of(weight) => weight.turns,
+        Weight::Unheld => true,
+        Weight::NoMethod => false,
+    })
+}
+
+/// A method as runx can weigh it here.
+enum Weight {
+    Of(MethodWeight),
+    /// A registry skill the project doesn't hold, which nothing here can
+    /// weigh until it's fetched.
+    Unheld,
+    /// The skill has no such method.
+    NoMethod,
+}
+
+/// `skill`'s method `method` as runx weighs it here, over its whole closure.
+fn method_weight(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    skill: &str,
+    method: &str,
+) -> Result<Weight, String> {
     let paths = RunxPaths::resolve(env, cwd);
     let local = paths.existing_input(skill);
     let directory = if local.exists() {
@@ -396,15 +441,15 @@ pub fn skill_connectors(
         return Ok(bundled()?
             .iter()
             .find(|weighed| weighed.skill.package.as_str() == skill)
-            .and_then(|weighed| weighed.connectors.get(method).cloned())
-            .unwrap_or_default());
+            .and_then(|weighed| weighed.weights.get(method).cloned())
+            .map_or(Weight::NoMethod, Weight::Of));
     } else {
         let reference = runx_parser::registry_ref(skill).unwrap_or(skill);
         match crate::execution::workflow::installed_registry_skill(reference, &paths)
             .map_err(|error| error.to_string())?
         {
             Some(directory) => directory,
-            None => return Ok(BTreeSet::new()),
+            None => return Ok(Weight::Unheld),
         }
     };
     let loaded = Arc::new(
@@ -414,18 +459,21 @@ pub fn skill_connectors(
         .manifest()
         .is_some_and(|manifest| manifest.methods.contains_key(method))
     {
-        return Ok(BTreeSet::new());
+        return Ok(Weight::NoMethod);
     }
     let mut plugin_indexes = PluginIndexes::default();
     let mut inspector = ClosureInspector::for_weighing(loaded, env, true, &mut plugin_indexes)
         .map_err(|error| error.to_string())?;
-    Ok(weigh(&mut inspector, method)?.connectors)
+    weigh(&mut inspector, method).map(Weight::Of)
 }
 
 /// A method and its bundled children, as runx weighed them.
+#[derive(Clone)]
 struct MethodWeight {
     pauses: bool,
     spends: bool,
+    /// It can open a model's turn.
+    turns: bool,
     connectors: BTreeSet<String>,
 }
 
@@ -434,11 +482,13 @@ fn weigh(inspector: &mut ClosureInspector<'_>, method: &str) -> Result<MethodWei
     let mut result = MethodWeight {
         pauses: weighed.asks,
         spends: weighed.spends,
+        turns: weighed.turns,
         connectors: weighed.connectors,
     };
     for child in bundled_children(&weighed.bundled_children)? {
         result.pauses |= child.pauses;
         result.spends |= child.spends;
+        result.turns |= child.turns;
         result.connectors.extend(child.connectors);
     }
     Ok(result)
@@ -466,15 +516,9 @@ fn bundled_children(
                 .or(weighed.default_method.as_deref())
                 .ok_or_else(|| format!("{skill} has several methods and the call names none"))?;
             weighed
-                .skill
-                .methods
-                .iter()
-                .find(|found| found.name.as_str() == method)
-                .map(|found| MethodWeight {
-                    pauses: found.pauses,
-                    spends: found.spends,
-                    connectors: weighed.connectors.get(method).cloned().unwrap_or_default(),
-                })
+                .weights
+                .get(method)
+                .cloned()
                 .ok_or_else(|| format!("{skill} has no method {method}"))
         })
         .collect()

@@ -326,6 +326,9 @@ pub(crate) struct Weighed {
     pub(crate) asks: bool,
     /// It can call an operation that moves money.
     pub(crate) spends: bool,
+    /// It can open a model's turn: a step of its closure is an agent's, or
+    /// it calls a skill the project doesn't hold, whose steps can't be read.
+    pub(crate) turns: bool,
     /// The bundled skills it calls, by `runx/<name>` and the method named,
     /// when they were weighed apart rather than walked.
     pub(crate) bundled_children: BTreeSet<(String, Option<String>)>,
@@ -368,6 +371,7 @@ fn weigh(closure: ClosureAccumulator) -> Weighed {
     Weighed {
         asks,
         spends,
+        turns: closure.turns > 0 || !closure.unresolved_skill_edges.is_empty(),
         connectors: closure
             .connector_bindings
             .keys()
