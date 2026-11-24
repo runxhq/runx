@@ -460,7 +460,9 @@ fn rejection(value: serde_json::Value, context: &mut Context) -> Result<JsValue,
 }
 
 /// A call's result as the script holds it: each field the kernel gave by
-/// reference is a frozen reference object in place of its value.
+/// reference is a frozen reference object in place of its value. Each is
+/// defined as the result's own field, so no setter the script installed on
+/// a prototype runs, or swallows it.
 fn resolved(
     value: &serde_json::Value,
     references: &[ScriptReference],
@@ -481,7 +483,7 @@ fn resolved(
     for reference in references {
         let held = issue(&reference.artifact, ledger, context)?;
         object
-            .set(js_string!(reference.field.as_str()), held, true, context)
+            .create_data_property_or_throw(js_string!(reference.field.as_str()), held, context)
             .map_err(materialized)?;
     }
     Ok(result)
@@ -489,7 +491,7 @@ fn resolved(
 
 /// The script's inputs as it holds them: each the kernel gave by reference,
 /// a field or an item of an array field, is a frozen reference object in
-/// place of its value.
+/// place of its value, defined as its own field or item, as in [`resolved`].
 fn given(
     inputs: &serde_json::Value,
     references: &[ScriptInputReference],
@@ -511,7 +513,7 @@ fn given(
         let held = issue(&reference.artifact, ledger, context)?;
         let field = js_string!(reference.field.as_str());
         match reference.item {
-            None => object.set(field, held, true, context),
+            None => object.create_data_property_or_throw(field, held, context),
             Some(item) => object
                 .get(field, context)
                 .and_then(|items| {
@@ -521,7 +523,7 @@ fn given(
                             .into()
                     })
                 })
-                .and_then(|items| items.set(item, held, true, context)),
+                .and_then(|items| items.create_data_property_or_throw(item, held, context)),
         }
         .map_err(materialized)?;
     }

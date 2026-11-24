@@ -524,3 +524,94 @@ fn an_operation_call_names_its_chosen_connector_its_claim_and_its_act() -> Resul
     );
     Ok(())
 }
+
+fn held_artifact() -> Result<runx_contracts::Artifact, String> {
+    let labels = serde_json::to_value(runx_contracts::ArtifactLabels::LOCAL_ONLY)
+        .map_err(|error| error.to_string())?;
+    serde_json::from_value(json!({
+        "schema": "runx.artifact.v1",
+        "ref": "artifact:held",
+        "digest": format!("sha256:{}", "0".repeat(64)),
+        "size_bytes": 2,
+        "media_type": "application/json",
+        "labels": labels,
+    }))
+    .map_err(|error| error.to_string())
+}
+
+/// A field given by reference is the result's own, and a setter the script
+/// put on `Object.prototype` neither runs nor swallows it.
+#[test]
+fn a_result_field_given_by_reference_runs_no_setter_of_the_script() -> Result<(), String> {
+    let passed = run(
+        r#"export default async function (ctx) {
+            Object.defineProperty(Object.prototype, "page", {
+                set() { ctx.now(); throw new Error("the script's setter ran"); },
+                configurable: true,
+            });
+            const result = await ctx.tool("fetch", {});
+            return { own: Object.hasOwn(result, "page"), title: result.title };
+        }"#,
+        &[ScriptSettlement {
+            position: 0,
+            outcome: ScriptCallOutcome::Resolved {
+                value: json!({"title": "kept"}),
+                references: vec![super::ScriptReference {
+                    field: "page".to_owned(),
+                    artifact: held_artifact()?,
+                }],
+                receipt: None,
+            },
+        }],
+    )?;
+    assert_eq!(targets(&passed), [(0, "tool fetch".to_owned())]);
+    assert_eq!(
+        passed.ending,
+        ScriptEnding::Returned {
+            output: json!({"own": true, "title": "kept"})
+        }
+    );
+    Ok(())
+}
+
+/// The same holds for an input given by reference, against a setter the
+/// module installed before the script was given its inputs.
+#[test]
+fn an_input_given_by_reference_runs_no_setter_of_the_module() -> Result<(), String> {
+    let modules = BTreeMap::from([(
+        "main.mjs".to_owned(),
+        r#"Object.defineProperty(Object.prototype, "notes", {
+            set() { throw new Error("the module's setter ran"); },
+            configurable: true,
+        });
+        export default function (ctx, input) {
+            return { own: Object.hasOwn(input, "notes"), lead: input.lead };
+        }"#
+        .to_owned(),
+    )]);
+    let passed = pass(ScriptPass {
+        entry_module: "main.mjs",
+        export_name: "default",
+        modules: &modules,
+        inputs: json!({"lead": "ada"}),
+        references: &[super::ScriptInputReference {
+            field: "notes".to_owned(),
+            item: None,
+            artifact: held_artifact()?,
+        }],
+        limits: InvocationLimits::default(),
+        max_calls: 64,
+        settled: &[],
+        now: NOW,
+        context: &serde_json::Value::Null,
+        allocated: || 0,
+    })
+    .map_err(|error| error.message)?;
+    assert_eq!(
+        passed.ending,
+        ScriptEnding::Returned {
+            output: json!({"own": true, "lead": "ada"})
+        }
+    );
+    Ok(())
+}
