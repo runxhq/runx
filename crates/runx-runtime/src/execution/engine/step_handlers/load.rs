@@ -245,7 +245,18 @@ fn bind_skill(
         .ok_or_else(|| format!("{reference} has no run.yaml method to load"))?;
     let methods = match method {
         Some(method) if manifest.methods.contains_key(method) => vec![method.to_owned()],
-        Some(method) => return Err(format!("{reference} has no method {method}")),
+        // Named with the methods it has, so the next call names one.
+        Some(method) => {
+            return Err(format!(
+                "{reference} has no method {method}; its methods are {}",
+                manifest
+                    .methods
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         None if manifest.methods.len() == 1 => manifest.methods.keys().cloned().collect(),
         None => Vec::new(),
     };
