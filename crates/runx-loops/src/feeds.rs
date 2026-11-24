@@ -17,9 +17,6 @@ use crate::state::Status;
 use crate::store::Committed;
 use crate::{LoopError, Loops};
 
-/// How many times a cursor's move is tried while the loop's record moves.
-const CURSOR_TRIES: usize = 5;
-
 /// One of a loop's feeds, as its file names it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Feed {
@@ -205,7 +202,7 @@ impl Loops {
     /// Record `event` on loop `name`'s record as it stands when it's
     /// written, tried again while the record moves.
     fn note(&self, name: &LoopName, event: RecordEvent) -> Result<(), LoopError> {
-        for _ in 0..CURSOR_TRIES {
+        for _ in 0..Self::TRIES {
             let state = self.read(name)?;
             match self.commit(name, &state, std::slice::from_ref(&event), None) {
                 Err(LoopError::Moved(_)) => {}

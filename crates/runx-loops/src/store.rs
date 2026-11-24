@@ -135,6 +135,11 @@ impl Loops {
         Ok(self.streams.version(&Keys::of(name).inbox)?)
     }
 
+    /// How many times a write that holds whatever else a loop's record notes
+    /// meanwhile, such as a person's stop or the file's revision, reads the
+    /// record again before it says the loop moved.
+    pub(crate) const TRIES: usize = 5;
+
     /// The append that puts `facts` on loop `name`'s record after the
     /// version `state` read: one entry, the commit's, typed by its first
     /// fact. None for no facts.

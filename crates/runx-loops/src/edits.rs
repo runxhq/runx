@@ -190,16 +190,19 @@ impl Loops {
                 return Err(LoopError::io(format!("deleting {}", path.display()), error));
             }
         }
-        self.commit(
-            name,
-            &state,
-            &[RecordEvent::Removed {
-                by: by.clone(),
-                at: crate::pass::stamp(now),
-            }],
-            None,
-        )?;
-        Ok(())
+        // The file is gone, so the loop is: the record notes it as it stands
+        // when it's written, whatever it noted meanwhile.
+        let removed = [RecordEvent::Removed {
+            by: by.clone(),
+            at: crate::pass::stamp(now),
+        }];
+        for _ in 0..Self::TRIES {
+            match self.commit(name, &state, &removed, None) {
+                Err(LoopError::Moved(_)) => state = self.read(name)?,
+                committed => return committed.map(|_| ()),
+            }
+        }
+        Err(LoopError::Moved(name.to_string()))
     }
 
     /// Write loop `name`'s file, whole or not at all.

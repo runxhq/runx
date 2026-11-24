@@ -1321,24 +1321,34 @@ impl Loops {
         why: &str,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
-        let state = self.read(name)?;
-        if state.version == 0 {
-            return Err(LoopError::Unknown(name.to_string()));
+        // The person's stop holds whatever else the record notes meanwhile:
+        // each try reads it again and stops the loop as it then stands.
+        for _ in 0..Self::TRIES {
+            let state = self.read(name)?;
+            if state.version == 0 {
+                return Err(LoopError::Unknown(name.to_string()));
+            }
+            if matches!(state.status, Status::Stopped { .. }) {
+                return Ok(state);
+            }
+            match self.commit(
+                name,
+                &state,
+                &[RecordEvent::Stopped {
+                    by: by.clone(),
+                    why: why.to_owned(),
+                    at: stamp(now),
+                }],
+                None,
+            ) {
+                Err(LoopError::Moved(_)) => {}
+                committed => {
+                    committed?;
+                    return self.read(name);
+                }
+            }
         }
-        if matches!(state.status, Status::Stopped { .. }) {
-            return Ok(state);
-        }
-        self.commit(
-            name,
-            &state,
-            &[RecordEvent::Stopped {
-                by: by.clone(),
-                why: why.to_owned(),
-                at: stamp(now),
-            }],
-            None,
-        )?;
-        self.read(name)
+        Err(LoopError::Moved(name.to_string()))
     }
 
     /// The person's "run now": one wake, whether the loop runs or not.
