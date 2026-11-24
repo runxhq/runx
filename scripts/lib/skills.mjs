@@ -51,6 +51,7 @@ export function repositorySkills(root, env = process.env, selected = null) {
     if (declared !== name) {
       throw new Error(`skills/${name}/SKILL.md names the skill ${declared}`);
     }
-    return { name, visibility: manifest.catalog?.visibility ?? "internal" };
+    // A package that states no visibility is public, as the runtime reads it.
+    return { name, visibility: manifest.visibility ?? "public" };
   });
 }

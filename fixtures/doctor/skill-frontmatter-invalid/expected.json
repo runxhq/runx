@@ -9,16 +9,16 @@
   "diagnostics": [
     {
       "id": "runx.skill.frontmatter.invalid",
-      "instance_id": "sha256:84378a270e0e69155eae0cba15ce613b96a665c1c4e695cddbf8c800aa1dd424",
+      "instance_id": "sha256:7d8531894b13869ce36a51663e6a00c856f13a7bdd4f9a637099ccf4afc1a32f",
       "severity": "error",
       "title": "Skill frontmatter breaks the Agent Skills rules",
-      "message": "Skill catalog-in-manual has invalid SKILL.md frontmatter: SKILL.md.runx is not supported; allowed fields: name, description, license, compatibility, metadata, allowed-tools.",
+      "message": "Skill category-in-manual has invalid SKILL.md frontmatter: SKILL.md.runx is not supported; allowed fields: name, description, license, compatibility, metadata, allowed-tools.",
       "target": {
-        "id": "catalog-in-manual",
+        "id": "category-in-manual",
         "kind": "skill"
       },
       "location": {
-        "path": "skills/catalog-in-manual/SKILL.md"
+        "path": "skills/category-in-manual/SKILL.md"
       },
       "evidence": {
         "error": "SKILL.md.runx is not supported; allowed fields: name, description, license, compatibility, metadata, allowed-tools."

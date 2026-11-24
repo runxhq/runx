@@ -5,7 +5,6 @@
 //! Cargo.toml keeps Cargo from also building each file as its own binary.
 //! See .scafld/specs/active/test-surface-build-consolidation.md.
 
-mod parser_catalog;
 mod parser_connectors;
 mod parser_fixtures;
 mod parser_marketplace;
@@ -14,5 +13,6 @@ mod parser_rejections;
 mod parser_skill_package;
 mod parser_step_kinds;
 mod parser_turn_limits;
+mod parser_visibility;
 mod parser_workflow_context_edges;
 mod plugin_connectors;

@@ -40,8 +40,8 @@ project is trusted.
 run of runx's own agent (`runx/agent#session`), in that workspace. Its tools are
 fixed for the session:
 
-- `registry_search` finds skills, the workspace's own, runx's and the
-  registry's; `registry_inspect` gives one skill's manual and a method's exact
+- `skill_search` finds skills, the workspace's own, runx's and the
+  registry's; `skill_inspect` gives one skill's manual and a method's exact
   inputs; `skill_call` runs a method, and its result comes back in that call;
 - `run_list`, `run_read`, `call_read` and `receipt_read` read what runx did;
 - `runx__loop_list`, `runx__loop_read` and `runx__today_read` read the

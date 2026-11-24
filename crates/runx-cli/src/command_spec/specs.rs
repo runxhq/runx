@@ -352,7 +352,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "runx mcp --run <run-id> [--receipt-dir dir] [--http-listen [addr]] [--http-allow-non-loopback]",
         ],
         notes: &[
-            "The governed MCP server. Started by a host in a workspace, it serves that host one session: a run of runx/agent#session whose turn's tools are the host's, fixed for the session. The host finds skills with registry_search, inspects one with registry_inspect and runs it with skill_call; it reads runs and loops and acts on loops. The session ends when the host's process does. runx export registers it in Claude Code or Codex.",
+            "The governed MCP server. Started by a host in a workspace, it serves that host one session: a run of runx/agent#session whose turn's tools are the host's, fixed for the session. The host finds skills with skill_search, inspects one with skill_inspect and runs it with skill_call; it reads runs and loops and acts on loops. The session ends when the host's process does. runx export registers it in Claude Code or Codex.",
             "--run serves one paused run's open turns, for a host that hands its agent that run alone. Each call is admitted against the turn's allowance and the run's authority, executed and recorded; a call that needs approval stays pending until runx resume answers it; turn_complete ends the turn and the run continues.",
         ],
         options: &[

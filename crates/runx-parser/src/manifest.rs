@@ -1,16 +1,15 @@
 //! A package's `run.yaml`: its version, the oldest runtime that can run it,
-//! its visibility and category, the inputs its methods share, the connectors only
-//! it can pin or choose, and its methods.
+//! its visibility, category and tags, the inputs its methods share, the
+//! connectors only it can pin or choose, and its methods.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use runx_contracts::{JsonObject, JsonValue};
+use runx_contracts::{JsonObject, JsonValue, Visibility};
 use serde::{Deserialize, Serialize};
 
 use crate::skill::{
-    CatalogMetadata, ConnectorRequirement, SkillInput, SkillMethodDefinition, bind_operation_steps,
-    connector_requirements, validate_catalog_metadata, validate_input_fields,
-    validate_method_definition,
+    ConnectorRequirement, SkillInput, SkillMethodDefinition, bind_operation_steps,
+    connector_requirements, validate_input_fields, validate_method_definition,
 };
 use crate::{
     ParseError, ValidationError, assert_execution_profile_yaml_subset, json_fields::JsonFieldReader,
@@ -21,7 +20,9 @@ const MANIFEST_FIELDS: &[&str] = &[
     "version",
     "minimum_runx",
     "default_method",
-    "catalog",
+    "visibility",
+    "category",
+    "tags",
     "shared_inputs",
     "connectors",
     "methods",
@@ -50,8 +51,18 @@ pub struct SkillMethodManifest {
     /// one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_method: Option<String>,
+    /// Whether a host may offer the package to a person or an agent; an
+    /// internal one runs only as part of the package that owns it. Absent
+    /// where `run.yaml` doesn't say, which is public.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<CatalogMetadata>,
+    pub visibility: Option<Visibility>,
+    /// The registry category it declares: a skill category of the registry
+    /// taxonomy (`registry/taxonomy.json`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The tags the registry searches it by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// The connector operations the package's steps name, by requirement.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connectors: BTreeMap<String, ConnectorRequirement>,
@@ -64,6 +75,13 @@ pub struct SkillMethodManifest {
 }
 
 impl SkillMethodManifest {
+    /// Whether a host may offer it: as `run.yaml` states, else public.
+    #[must_use]
+    pub fn is_public(&self) -> bool {
+        self.visibility
+            .is_none_or(|visibility| visibility == Visibility::Public)
+    }
+
     /// The method a reference with no `#method` runs: the package's one
     /// method, or its `default_method`.
     #[must_use]
@@ -172,21 +190,61 @@ pub fn validate_method_manifest(
             )));
         }
     }
-    let catalog = validate_catalog_metadata(
-        FIELDS.optional_object(raw.document.get("catalog"), "catalog")?,
-        "catalog",
-    )?;
     Ok(SkillMethodManifest {
         skill: skill.to_owned(),
         version: FIELDS.optional_string(raw.document.get("version"), "version")?,
         minimum_runx,
         default_method,
-        catalog,
+        visibility: validate_visibility(raw.document.get("visibility"))?,
+        category: validate_category(raw.document.get("category"))?,
+        tags: validate_tags(raw.document.get("tags"))?,
         connectors,
         shared_inputs,
         methods,
         raw,
     })
+}
+
+/// `visibility: public` or `internal`.
+fn validate_visibility(value: Option<&JsonValue>) -> Result<Option<Visibility>, ValidationError> {
+    match FIELDS.optional_string(value, "visibility")?.as_deref() {
+        None => Ok(None),
+        Some("public") => Ok(Some(Visibility::Public)),
+        Some("internal") => Ok(Some(Visibility::Internal)),
+        Some(_) => Err(FIELDS.validation_error("visibility must be public or internal.")),
+    }
+}
+
+/// `category:`, a skill category of the registry taxonomy.
+fn validate_category(value: Option<&JsonValue>) -> Result<Option<String>, ValidationError> {
+    let category = FIELDS.optional_non_empty_string(value, "category")?;
+    if let Some(category) = &category {
+        runx_contracts::validate_registry_category(
+            runx_contracts::TaxonomySubject::Skill,
+            category,
+        )
+        .map_err(|reason| FIELDS.validation_error(format!("category: {reason}")))?;
+    }
+    Ok(category)
+}
+
+/// `tags:`, each written once, with no surrounding whitespace.
+fn validate_tags(value: Option<&JsonValue>) -> Result<Vec<String>, ValidationError> {
+    let tags = FIELDS
+        .optional_string_array(value, "tags")?
+        .unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    for tag in &tags {
+        if tag.trim().is_empty() || tag.trim() != tag {
+            return Err(FIELDS.validation_error(
+                "tags entries must be non-empty and carry no surrounding whitespace.",
+            ));
+        }
+        if !seen.insert(tag.as_str()) {
+            return Err(FIELDS.validation_error(format!("tags repeats '{tag}'.")));
+        }
+    }
+    Ok(tags)
 }
 
 /// `minimum_runx: <major>.<minor>.<patch>`, no newer than this runx.

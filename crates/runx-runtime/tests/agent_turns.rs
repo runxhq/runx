@@ -173,7 +173,7 @@ methods:
     )?;
     std::fs::write(
         style.join("run.yaml"),
-        "minimum_runx: 0.12.0\ncatalog:\n  visibility: internal\nmethods:\n  operate:\n    steps:\n      - id: operate\n        agent: operate\n        outputs:\n          result: {type: object}\n",
+        "minimum_runx: 0.12.0\nvisibility: internal\nmethods:\n  operate:\n    steps:\n      - id: operate\n        agent: operate\n        outputs:\n          result: {type: object}\n",
     )?;
     Ok(skill_dir)
 }
@@ -369,7 +369,7 @@ fn a_bundled_skill_loads_by_its_name_wherever_it_is_materialized() -> TestResult
     crate::support::write_test_skill_package(
         &skill_dir,
         "---\nname: session\ndescription: Works with what it loads.\n---\n# Session\n\n## Agent task: answer\n\nLoad what you need, then answer.\n",
-        "minimum_runx: 0.12.0\nmethods:\n  answer:\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          load: [{catalog: {trust: first_party}}]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
+        "minimum_runx: 0.12.0\nmethods:\n  answer:\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          load: [{registry: {trust: first_party}}]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
     )?;
     let mut env = env(&root);
     env.insert(

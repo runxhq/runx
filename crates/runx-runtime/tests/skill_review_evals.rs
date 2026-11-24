@@ -448,7 +448,7 @@ fn an_eval_run_grades_each_attempt_and_decides_its_verdict() -> TestResult {
                 .any(|tool| {
                     matches!(
                         tool["function"]["name"].as_str(),
-                        Some("fs_write" | "fs_read" | "registry_search")
+                        Some("fs_write" | "fs_read" | "skill_search")
                     )
                 })
             {

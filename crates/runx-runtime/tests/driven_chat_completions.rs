@@ -683,7 +683,7 @@ fn a_driven_turn_calls_a_found_skills_method_through_skill_call()
             .is_some_and(|digest| digest.starts_with("sha256:")),
         "the method's result comes back in its call: {called}"
     );
-    // The found skill's manual is registry_inspect's to give: a call never
+    // The found skill's manual is skill_inspect's to give: a call never
     // carries it, as data or as guidance.
     assert!(
         messages.iter().all(|message| !message["content"]
@@ -896,7 +896,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     assert!(second.get("text").is_none(), "{second}");
     // What each call sent is kept by part. The first holds no round before
     // it; the second holds the round that called the child. Neither holds a
-    // manual: a call never brings one, registry_inspect does.
+    // manual: a call never brings one, skill_inspect does.
     let part = |call: &serde_json::Value, part: &str| call["sent"][part].as_u64();
     for held in ["policy", "instructions", "context", "tools"] {
         assert!(part(first, held) > Some(0), "{held}: {first}");

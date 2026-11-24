@@ -660,8 +660,7 @@ an external effect.
 
 const SAVED_MANIFEST: &str = r#"version: "0.1.0"
 minimum_runx: 0.12.0
-catalog:
-  visibility: internal
+visibility: internal
 methods:
   digest:
     description: Digest each supplied value as UTF-8 text, in order.
@@ -1038,7 +1037,7 @@ fn a_client_on_the_current_protocol_lists_tools_with_their_cache_terms()
     let tools = server.read_response("tools/list")?;
     assert_eq!(
         path_text(&tools, &["result", "tools", "0", "name"])?,
-        "registry_search",
+        "skill_search",
         "{tools}"
     );
     assert_eq!(tools["result"]["ttlMs"], json!(0), "{tools}");
@@ -1100,7 +1099,7 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     };
 
     let (served, answers) = session(&[
-        ("registry_search", json!({"query": "count"})),
+        ("skill_search", json!({"query": "count"})),
         (
             "skill_call",
             json!({"skill": "skills/count", "inputs": {"value": "hi"}}),
@@ -1118,8 +1117,8 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
         .filter_map(|tool| tool["name"].as_str())
         .collect::<Vec<_>>();
     for name in [
-        "registry_search",
-        "registry_inspect",
+        "skill_search",
+        "skill_inspect",
         "skill_call",
         "run_list",
         "run_read",
@@ -1152,7 +1151,7 @@ fn an_attached_host_works_one_session_that_ends_with_its_process()
     }
     let found = text(&answers[0])?;
     assert_eq!(
-        found["outcome"]["output"]["registry_search"]["hits"][0]["package"], "skills/count",
+        found["outcome"]["output"]["skill_search"]["hits"][0]["package"], "skills/count",
         "{found}"
     );
     let called = text(&answers[1])?;

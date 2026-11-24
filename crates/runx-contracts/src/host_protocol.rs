@@ -653,7 +653,7 @@ impl TurnAllowance {
     }
 
     /// The load rules a load is admitted under.
-    pub fn rules(&self) -> impl Iterator<Item = &CatalogRule> {
+    pub fn rules(&self) -> impl Iterator<Item = &LoadRule> {
         self.skills.iter().filter_map(|entry| match entry {
             SkillAllowance::Rule(rule) => Some(rule),
             SkillAllowance::Skill(_) => None,
@@ -667,36 +667,37 @@ impl TurnAllowance {
 #[serde(untagged)]
 pub enum SkillAllowance {
     Skill(NonEmptyString),
-    Rule(CatalogRule),
+    Rule(LoadRule),
 }
 
-/// What a load admits: exactly one of `catalog`, the registry's packages at
+/// What a load admits: exactly one of `registry`, the registry's packages at
 /// a trust tier or above, and `project: true`, the packages the project
 /// authored that reach only the connectors the turn already reaches; one that
 /// reaches another waits on the person's trust. A registry package the
-/// project installed keeps its registry identity, so only `catalog` admits it.
+/// project installed keeps its registry identity, so only `registry` admits
+/// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CatalogRule {
+pub struct LoadRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<CatalogTrust>,
+    pub registry: Option<RegistryTrust>,
     #[serde(default, skip_serializing_if = "crate::schema::is_default")]
     pub project: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CatalogTrust {
+pub struct RegistryTrust {
     /// The lowest tier a load admits on its own; a package below it waits
     /// on the person's trust.
     pub trust: crate::TrustTier,
 }
 
-impl CatalogRule {
+impl LoadRule {
     /// One kind of rule.
     pub fn check(&self) -> Result<(), String> {
-        if self.catalog.is_some() == self.project {
-            return Err("a load rule is exactly one of `catalog` and `project: true`".to_owned());
+        if self.registry.is_some() == self.project {
+            return Err("a load rule is exactly one of `registry` and `project: true`".to_owned());
         }
         Ok(())
     }

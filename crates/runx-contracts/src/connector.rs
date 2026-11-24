@@ -1091,28 +1091,19 @@ pub struct ArtifactImplementation {}
 /// The host's own control surface (control.md §7), as an operation of runx's
 /// own connector says what it does: `{command: loop_run_now}`, one of its
 /// commands by its tool's name, given by the run as actor `run` through the
-/// same execute its person's channels use; or `{view: {}}`, one of its views
-/// read, by the uri the call names.
+/// same execute its person's channels use; or `{view: loops}`, one of its
+/// views, read from the call's own typed arguments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlImplementation {
     Command(NonEmptyString),
-    View(ControlView),
+    View(ControlViewName),
 }
 
 single_key_enum!(ControlImplementation, "a control implementation", {
     "command" => Command,
     "view" => View,
 });
-
-/// A view read: the one `name` names, from the call's own typed arguments,
-/// or, with none, whichever the call's uri names.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ControlView {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<ControlViewName>,
-}
 
 /// A view a run reads by name, so nothing it's given builds an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

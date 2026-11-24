@@ -347,8 +347,7 @@ pub(crate) fn digest_note_files() -> [(&'static str, &'static str); 4] {
 const DIGEST_NOTE_MANIFEST: &str = r#"version: "0.1.0"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: public
+visibility: public
 
 methods:
   digest:

@@ -15,10 +15,13 @@ const APPLICATION_ID: i64 = 0x5255_4e4b;
 /// corpus of stored runs (`runx-cli/tests/corpus`) holds every build to it.
 /// 0.12 raised it from 2 when `kernel_streams` and its `kind` became
 /// `kernel_keys` and `stream`, from 3 when `kernel_receipts` indexed each
-/// receipt by its id, and from 4 when a run's start kept its method's
-/// description and a model call its exact request. A store from an earlier
-/// runx is never read.
-pub const STORE_VERSION: i64 = 5;
+/// receipt by its id, from 4 when a run's start kept its method's description
+/// and a model call its exact request, and from 5 when a stored run's names
+/// became the registry's and the skills' own: `skill.search` and
+/// `skill.inspect`, `run.yaml`'s `visibility`, `category`, `tags` and
+/// `load: [{registry: …}]`, and each typed read of runx's views its own
+/// permission. A store from an earlier runx is never read.
+pub const STORE_VERSION: i64 = 6;
 
 /// A busy run writes several WAL frames for each event and updates the same
 /// index pages repeatedly. Checkpointing at SQLite's default 1,000 frames

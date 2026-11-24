@@ -3,8 +3,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "catalog": {
-      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillCatalog"
+    "category": {
+      "description": "Its registry category, a skill category of the registry's taxonomy.",
+      "type": "string"
     },
     "closure": {
       "additionalProperties": {},
@@ -108,8 +109,20 @@
     "status": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillInspectionStatus"
     },
+    "tags": {
+      "description": "The tags the registry searches it by.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "version": {
       "type": "string"
+    },
+    "visibility": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Visibility",
+      "description": "Whether a host may offer it, as its `run.yaml` states; absent where it doesn't say, which is public."
     }
   },
   "required": [
@@ -123,5 +136,6 @@
   ],
   "title": "SkillInspection",
   "type": "object",
+  "x-runx-packet": true,
   "x-runx-schema": "runx.skill.inspect.v1"
 }

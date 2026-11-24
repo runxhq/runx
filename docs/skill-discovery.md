@@ -170,7 +170,7 @@ renamed skill once it is published under its new name.
 ## Canonical category slugs
 
 Registry categories are maintained by runx, not invented per package. A skill
-author requests a category with `catalog.category` in `run.yaml`, but the hosted
+author requests a category with `category` in `run.yaml`, but the hosted
 registry owns the final facet shown on `runx.ai/x`.
 
 | Slug | Label | Use for |
@@ -274,7 +274,7 @@ belongs in runx rather than in the publisher's own repo.
 
 When reviewing a skill PR, maintainers should check:
 
-- the requested `catalog.category` is one of the canonical slugs above;
+- the requested `category` is one of the canonical slugs above;
 - the public registry search does not already return a maintained equivalent;
 - any overlap is explicitly explained in the PR body;
 - the package contains only consumable skill material;

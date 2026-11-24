@@ -152,8 +152,7 @@ methods:
             &self.root.join("fixtures/abnormal-seal-gate"),
             "---\nname: abnormal-seal-gate\ndescription: A test fixture that composes abnormal-seal with the packages it calls.\n---\n\nUsed only by abnormal-seal's tests.\n",
             r#"minimum_runx: 0.12.0
-catalog:
-  visibility: internal
+visibility: internal
 methods:
   run:
     steps:

@@ -72,8 +72,7 @@ host:
             contents: |
               version: "0.1.0"
               minimum_runx: 0.12.0
-              catalog:
-                visibility: internal
+              visibility: internal
               methods:
                 note:
                   inputs:

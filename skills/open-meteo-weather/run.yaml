@@ -1,9 +1,8 @@
 version: "0.1.11"
 minimum_runx: 0.12.0
 default_method: weather
-catalog:
-  visibility: public
-  category: data
+visibility: public
+category: data
 methods:
   air_quality:
     description: Read air quality for a latitude and longitude.

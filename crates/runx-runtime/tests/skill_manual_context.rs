@@ -127,7 +127,7 @@ fn skill_manual_context_is_exact_digest_bound_and_progressive()
     fs::write(adjacent_dir.join("SKILL.md"), adjacent_manual)?;
     fs::write(
         adjacent_dir.join("run.yaml"),
-        "minimum_runx: 0.12.0\ncatalog:\n  visibility: internal\nmethods:\n  operate:\n    steps:\n      - id: operate\n        agent: operate\n        outputs:\n          result: {type: object}\n",
+        "minimum_runx: 0.12.0\nvisibility: internal\nmethods:\n  operate:\n    steps:\n      - id: operate\n        agent: operate\n        outputs:\n          result: {type: object}\n",
     )?;
     let context = crate::support::run_yaml_workflow(
         "context-summary",
@@ -182,13 +182,8 @@ fn skill_manual_context_is_exact_digest_bound_and_progressive()
         adjacent_context.data.get("content"),
         Some(&JsonValue::String(adjacent_manual.to_owned()))
     );
-    let catalog = adjacent_context
-        .data
-        .get("catalog")
-        .and_then(JsonValue::as_object)
-        .ok_or("adjacent catalog summary missing")?;
     assert_eq!(
-        catalog.get("visibility"),
+        adjacent_context.data.get("visibility"),
         Some(&JsonValue::String("internal".to_owned()))
     );
     let canonical = canonical_stable_json(&JsonValue::Object(adjacent_context.data.clone()))?;

@@ -10,7 +10,7 @@ host:
   turns:
     operate:
       calls:
-        - tool: registry_inspect
+        - tool: skill_inspect
           input:
             package: runx/receipt-audit
           expect:
@@ -18,7 +18,7 @@ host:
               outcome:
                 status: completed
                 output:
-                  registry_inspection:
+                  skill_inspection:
                     name: receipt-audit
       output:
         ops_desk_packet:

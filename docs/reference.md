@@ -1265,7 +1265,7 @@ A method states its purpose in `description`: what it does and when to use it
 rather than the skill's other methods, in a sentence or two. A model chooses a
 method by it: the tool a turn offers for the method carries it, the tool
 `runx mcp` serves for it carries it, an export's method index lists each method
-by it, `skill inspect` shows it, a load lists it, and `registry.search` and
+by it, `skill inspect` shows it, a load lists it, and `skill.search` and
 `runx list skills` show it. Only a skill's one method borrows the skill's
 description when it has none, so that method needs none of its own. In a skill
 with several methods each is told apart by its own description, so packaging
@@ -1413,7 +1413,7 @@ The runx-maintained skills are explicit about why each package is public:
 - context skills: `brand-voice`, `taste-profile`
 
 Other bundled packages stay in the same `SKILL.md` + `run.yaml` shape, but are
-internal, with `catalog.visibility: internal`. Owned workflow stages live below
+internal, with `visibility: internal`. Owned workflow stages live below
 their public skill at `skills/<skill>/workflow/<stage>/run.yaml`, not as root
 packages.
 
@@ -1480,7 +1480,7 @@ and a package's tests read the registry children its project holds. A
 child binds only after its signature verifies at the version its ref pins, so
 an installed package never runs an altered or unsigned copy.
 
-A host attached with `runx mcp` finds such a skill with `registry_search` and
+A host attached with `runx mcp` finds such a skill with `skill_search` and
 runs it with `skill_call`, through the normal runx kernel path, so receipts,
 policy, approvals, and resolution requests behave the same way.
 
@@ -1513,8 +1513,6 @@ context, and tool results.
 Local receipts are append-only JSON files under `.runx/receipts` unless `RUNX_RECEIPT_DIR` is set. `runx verify <receipt-id>` shows what a receipt says, with its signature's `verified`, `unverified`, or `invalid` status, and verifies the tree it belongs to. Once a skill package and method resolve, a blocked preparation also seals a `blocked` refusal receipt; the JSON failure returns its `receipt_id` and prepared-context digest so rejected input or context admission remains inspectable without echoing the rejected value.
 
 In the default project store, `runx verify --expire-copies-before <RFC3339 timestamp> --json` removes old receipt files whose exact signed bytes the kernel already holds for a sealed run. It reports the copies and bytes removed. The default bulk audit includes sealed workspace receipts from the kernel. Preserve the kernel database when moving the receipt store. Verifying a specific receipt ID can restore its tree's files. Standalone receipts, open runs, journal events, and artifacts have no time-based expiry.
-
-To upgrade a v4 kernel store, stop its writers and keep the original workspace, including its kept packages, artifacts, and any SQLite WAL. On an offline copy, run `sqlite3 -bail .runx/kernel-v2.sqlite < /path/to/runx/scripts/upgrade-kernel-store-v4.sql` from the workspace root. The script checks the store format and updates the version in one transaction. Verify receipts and inspect paused runs on the copy before using it. Historical records retain the evidence they originally carried. Runs with unresolved effects can still require the build that started them. Stores earlier than v4 require their original reader.
 
 A receipt store's `index.jsonl` marks it as one this runx wrote. A receipt
 directory from before runx 0.12, which holds receipts and no such index, is

@@ -138,7 +138,7 @@ expect:
           findings: []
         evidence:
           source_change_set_preserved: true
-          catalog_skills:
+          called_skills:
             - github-issue-to-pr
   receipt:
     schema: runx.receipt.v1

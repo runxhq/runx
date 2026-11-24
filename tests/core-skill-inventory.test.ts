@@ -18,8 +18,9 @@ it("keeps an invalid unselected package outside the core validation boundary", (
     writeSkill("core", "minimum_runx: 0.12.0\nmethods:\n  default:\n    steps:\n      - id: echo\n        tool: { command: node, args: [run.mjs] }\n");
     writeSkill("vendor", "methods: [not valid YAML");
 
+    // A package that states no visibility is public, as the runtime offers it.
     expect(repositorySkills(root, process.env, new Set(["core"])))
-      .toEqual([{ name: "core", visibility: "internal" }]);
+      .toEqual([{ name: "core", visibility: "public" }]);
     expect(() => repositorySkills(root, process.env, new Set(["vendor"]))).toThrow();
     expect(() => repositorySkills(root)).toThrow();
   } finally {

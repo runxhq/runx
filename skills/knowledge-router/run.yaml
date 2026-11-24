@@ -1,8 +1,7 @@
 version: "0.2.13"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 default_method: route
 shared_inputs:
   question:

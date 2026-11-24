@@ -17,7 +17,7 @@ type SkillMethod = {
 };
 
 type SkillMethodManifest = {
-  readonly catalog?: Record<string, unknown>;
+  readonly visibility?: "public" | "internal";
   readonly methods: Readonly<Record<string, SkillMethod>>;
   readonly raw: { readonly document: Record<string, unknown> };
 };
@@ -48,7 +48,7 @@ describe("runx-maintained skills", () => {
       const skill = skills[index];
       const manifest = manifests[index];
       expect(skill.name).toBe(skillName);
-      expect(manifest.catalog).toBeDefined();
+      expect(manifest.visibility).toBeDefined();
       expect(Object.keys(manifest.methods).length).toBeGreaterThan(0);
     }
   });
@@ -64,7 +64,7 @@ describe("runx-maintained skills", () => {
 
   it("keeps public packages covered by executable proof", () => {
     for (const skillName of runxMaintainedSkillPackages()) {
-      if (catalogVisibility(skillName) !== "public") {
+      if (visibility(skillName) !== "public") {
         continue;
       }
       const tests = publicSkillTests(skillName);
@@ -124,10 +124,9 @@ function findObjectKeyPaths(value: unknown, key: string, prefix = "$"): readonly
   ]);
 }
 
-function catalogVisibility(skillName: string): "public" | "internal" {
-  const manifest = validateMethodManifestYaml(path.resolve("skills", skillName));
-  const catalog = manifest.catalog as { readonly visibility?: "public" | "internal" } | undefined;
-  return catalog?.visibility ?? "public";
+function visibility(skillName: string): "public" | "internal" {
+  const manifest = validateMethodManifestYaml(path.resolve("skills", skillName)) as SkillMethodManifest;
+  return manifest.visibility ?? "public";
 }
 
 type PublicSkillTest = {

@@ -685,10 +685,10 @@ change to a package keeps its name: a rename is the person's own act, and
 native apply refuses one. The directory is a placement decision, not a second
 source of identity.
 
-A package states its `catalog` in `run.yaml`, which takes exact values, and
-native apply refuses any other: `visibility` public or internal, `category`
-code, research, ops, growth, content, data, security, authoring or payments,
-and `tags`. A public package carries `eval_queries.json`, with requests that
+A package states its `visibility`, `category` and `tags` at the top of
+`run.yaml`, which take exact values, and native apply refuses any other:
+`visibility` public or internal, `category` code, research, ops, growth,
+content, data, security, authoring or payments, and `tags`. A public package carries `eval_queries.json`, with requests that
 should select it and requests for at least two real nearby skills that
 shouldn't, and `evals/evals.json`, with an eval that runs its default method
 directly and one that composes it, naming the prior evidence it reuses and the
@@ -726,26 +726,26 @@ production behavior.
 
 Write `run.yaml` in the shape the parser reads, which refuses every key it
 doesn't. Its root says `version`; `minimum_runx`, required, the oldest runx
-that can run the package, `0.12.0` today; `catalog`; `shared_inputs`;
-`connectors`, only for a pin or a connector chosen per run; `default_method`,
-only when there is more than one method; and `methods`. A method has its
-`description`, `inputs`, `outputs`, `examples` and `steps`, and may add
-`input_constraints`, `result_from`, `effects`, `reach` and `offer`. A method is
-always its steps, and one agent turn is one `agent` step. Every step has an
-`id` and exactly one kind: `agent`, `tool`, `operation`, `ask`, `skill` or
-`script`, and may add `when`, `guard`, `inputs`, `outputs`, `result_as`,
+that can run the package, `0.12.0` today; `visibility`, `category` and `tags`;
+`shared_inputs`; `connectors`, only for a pin or a connector chosen per run;
+`default_method`, only when there is more than one method; and `methods`. A
+method has its `description`, `inputs`, `outputs`, `examples` and `steps`, and
+may add `input_constraints`, `result_from`, `effects`, `reach` and `offer`. A
+method is always its steps, and one agent turn is one `agent` step. Every step
+has an `id` and exactly one kind: `agent`, `tool`, `operation`, `ask`, `skill`
+or `script`, and may add `when`, `guard`, `inputs`, `outputs`, `result_as`,
 `effects` and `reach`. A `script` step, `script: {module: <name>.mjs}`, runs
 the module's default export, `export default async function (ctx, inputs)`,
 whose returned object is the step's output; its `calls` are what the script
 may call, as an agent step's are, `max_calls` its hard stop, required, and
-`concurrency` how many run at once, one unless it says. An `agent` step names its task, and `SKILL.md` must hold that task's
-`## Agent task: <name>` section with its instructions; its `calls` lists what
-the turn may call (`tools`, `operations` as `<connector>/<operation>`, `skills`
-as `<ref>#<method>`, `load`, `ask: true`), its `context.skills` the skills it
-reads first, and its `context.entries` the entries an earlier step gives it. A
-`skill` step names its target as `<ref>#<method>`, where `.#<method>` is this
-package's own method. Steps read `$input`, `$steps.<id>`, and `$run.act` inside
-an `act`.
+`concurrency` how many run at once, one unless it says. An `agent` step names
+its task, and `SKILL.md` must hold that task's `## Agent task: <name>` section
+with its instructions; its `calls` lists what the turn may call (`tools`,
+`operations` as `<connector>/<operation>`, `skills` as `<ref>#<method>`,
+`load`, `ask: true`), its `context.skills` the skills it reads first, and its
+`context.entries` the entries an earlier step gives it. A `skill` step names
+its target as `<ref>#<method>`, where `.#<method>` is this package's own
+method. Steps read `$input`, `$steps.<id>`, and `$run.act` inside an `act`.
 
 Put static operating knowledge and task-specific agent rules in `SKILL.md` and
 execution structure in `run.yaml`. Reuse runx's native capabilities and the

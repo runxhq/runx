@@ -1,9 +1,8 @@
 version: "0.3.11"
 minimum_runx: 0.12.0
 default_method: scan
-catalog:
-  visibility: public
-  category: security
+visibility: public
+category: security
 methods:
   scan:
     description: Assess exact-coordinate vulnerability findings for exposure, priority and practical remediation.

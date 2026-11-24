@@ -278,21 +278,21 @@ mod tests {
     fn a_tool_is_called_by_each_of_its_names() -> Result<(), String> {
         let map = AgentToolNameMap::new(vec![
             definition("run.list"),
-            definition("runx__view.read"),
+            definition("runx__loop.read"),
             definition("notes"),
             definition("skill__notes"),
         ])?
         .called([
-            ("runx__view.read".to_owned(), "runx/view.read".to_owned()),
+            ("runx__loop.read".to_owned(), "runx/loop.read".to_owned()),
             ("skill__notes".to_owned(), "notes".to_owned()),
             ("unoffered".to_owned(), "elsewhere".to_owned()),
         ]);
         for (sent, real) in [
             ("run_list", "run.list"),
             ("run.list", "run.list"),
-            ("runx__view_read", "runx__view.read"),
-            ("runx__view.read", "runx__view.read"),
-            ("runx/view.read", "runx__view.read"),
+            ("runx__loop_read", "runx__loop.read"),
+            ("runx__loop.read", "runx__loop.read"),
+            ("runx/loop.read", "runx__loop.read"),
             ("notes", "notes"),
             ("skill__notes", "skill__notes"),
         ] {
@@ -300,8 +300,8 @@ mod tests {
         }
         assert_eq!(map.real_name("elsewhere"), None);
         assert_eq!(map.real_name("run.lists"), None);
-        let kept = map.filtered(|name| name != "runx__view.read");
-        assert_eq!(kept.real_name("runx/view.read"), None);
+        let kept = map.filtered(|name| name != "runx__loop.read");
+        assert_eq!(kept.real_name("runx/loop.read"), None);
         assert_eq!(kept.real_name("run.list"), Some("run.list"));
         Ok(())
     }

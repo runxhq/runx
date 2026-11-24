@@ -1,9 +1,8 @@
 version: "0.4.8"
 minimum_runx: 0.12.0
 default_method: prepare
-catalog:
-  visibility: public
-  category: content
+visibility: public
+category: content
 
 methods:
   content-package:

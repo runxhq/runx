@@ -79,10 +79,10 @@ describe("payment ownership boundary", () => {
       const profile = await readFile(path.resolve("fixtures/skills", skill, "run.yaml"), "utf8");
       const implementation = await readFile(path.resolve("fixtures/skills", skill, `${skill}.mjs`), "utf8");
       const manifest = validateMethodManifestYaml({ skill, yaml: profile }).raw.document as {
-        readonly catalog?: Record<string, unknown>;
+        readonly visibility?: string;
       };
 
-      expect(manifest.catalog?.visibility, `${skill} visibility`).toBe("internal");
+      expect(manifest.visibility, `${skill} visibility`).toBe("internal");
       expect(profile, `${skill} local JavaScript`).toMatch(/tool: \{ ?module: /);
       expect(profile, `${skill} provider access`).not.toMatch(/provider\.(?:mutate|read)/);
       expect(implementation, `${skill} simulated result`).toContain('status: "simulated"');

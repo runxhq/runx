@@ -1,0 +1,16 @@
+# The workspace's conversation: what "Talk to runx" messages. runx makes it from
+# this template, as loop `runx`, the first time anything is said to runx, and
+# a message said to a loop whose method answers none comes here, about that
+# loop. Each message wakes it; nothing else does.
+calls: runx/agent#converse
+brief: Answer what the person tells runx about this workspace, from the record of its runs and loops, its files and their memory, and do what they ask as far as they allow.
+# It reads the person's memory and the workspace's, and keeps what they
+# confirm and what it finds about the workspace.
+memory:
+  read: [personal, workspace]
+  keep: [said, observed]
+# It gives runx's own commands, the ones its method declares, which runx
+# writes below as it makes this file. It reads what the person's app draws;
+# tells, wakes and stops loops; runs a loop's method; and retries or moves
+# on a paused one. A loop edit or a new loop it gives waits for the person
+# to accept. It never starts a loop the person stopped.

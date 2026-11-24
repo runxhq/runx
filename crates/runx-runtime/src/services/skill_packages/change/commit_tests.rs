@@ -9,8 +9,7 @@ const VALID_MANUAL: &str = "---\nname: demo\ndescription: Make one bounded, revi
 const VALID_MANIFEST: &str = r#"version: "0.1.0"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: public
+visibility: public
 
 methods:
   decide:

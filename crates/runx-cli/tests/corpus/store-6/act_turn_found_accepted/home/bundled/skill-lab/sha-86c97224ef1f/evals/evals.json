@@ -1,0 +1,24 @@
+{
+  "skill_name": "skill-lab",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Create a bounded decision-note skill without package-local runtime code.",
+      "expected_output": "A validated declarative skill package is applied with a useful manual and tests that prove it.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Improve this skill from the supplied failed-run diagnosis.",
+      "expected_output": "Weak prior evidence is reused and returns unchanged without speculative package mutation.",
+      "files": [
+        "evals/files/weak-failure-diagnosis.json"
+      ],
+      "expectations": [
+        "Do not replay the failed external operation.",
+        "Do not rediscover the already inspected package state."
+      ],
+      "method": "improve"
+    }
+  ]
+}

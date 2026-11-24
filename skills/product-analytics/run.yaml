@@ -1,9 +1,8 @@
 version: "0.1.6"
 minimum_runx: 0.12.0
 default_method: review
-catalog:
-  visibility: public
-  category: data
+visibility: public
+category: data
 methods:
   analyze:
     description: "Calculate and interpret supplied product reports without provider calls or reconstructed measurement definitions."

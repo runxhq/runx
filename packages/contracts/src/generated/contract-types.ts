@@ -473,17 +473,6 @@ export type CallTargetContract = {
   readonly kind: "read";
 };
 
-/** What a load admits: exactly one of `catalog`, the registry's packages at a trust tier or above, and `project: true`, the packages the project authored that reach only the connectors the turn already reaches; one that reaches another waits on the person's trust. A registry package the project installed keeps its registry identity, so only `catalog` admits it. */
-export type CatalogRuleContract = {
-  readonly catalog?: CatalogTrustContract;
-  readonly project?: true;
-};
-
-export type CatalogTrustContract = {
-  /** The lowest tier a load admits on its own; a package below it waits on the person's trust. */
-  readonly trust: TrustTierContract;
-};
-
 /** What a run told the person. */
 export type ChangedContract = {
   readonly at: string;
@@ -627,18 +616,6 @@ export type ConnectorFeedContract = {
   readonly operation: string;
   /** The read's input naming how many seconds the provider may hold the read open until an event arrives: a long poll. */
   readonly wait?: string;
-};
-
-/** A connector as `registry.inspect` reports it. */
-export type ConnectorInspectionContract = {
-  readonly connector: string;
-  readonly description: string;
-  readonly operations: readonly InspectedOperationContract[];
-  /** Each operation as ready as the project leaves it; none for a connector the project does not hold. */
-  readonly readiness?: readonly ReadinessContract[];
-  readonly source: SkillSourceContract;
-  readonly trust_tier?: TrustTierContract;
-  readonly version?: string;
 };
 
 export type ConnectorInstanceContract = {
@@ -848,16 +825,11 @@ export type ContextSharingContract = "local_only" | "configured_model";
 
 export type ContextTrustContract = "person_confirmed" | "skill_instructions" | "untrusted_evidence";
 
-/** The host's own control surface (control.md §7), as an operation of runx's own connector says what it does: `{command: loop_run_now}`, one of its commands by its tool's name, given by the run as actor `run` through the same execute its person's channels use; or `{view: {}}`, one of its views read, by the uri the call names. */
+/** The host's own control surface (control.md §7), as an operation of runx's own connector says what it does: `{command: loop_run_now}`, one of its commands by its tool's name, given by the run as actor `run` through the same execute its person's channels use; or `{view: loops}`, one of its views, read from the call's own typed arguments. */
 export type ControlImplementationContract = {
   readonly command: string;
 } | {
-  readonly view: ControlViewContract;
-};
-
-/** A view read: the one `name` names, from the call's own typed arguments, or, with none, whichever the call's uri names. */
-export type ControlViewContract = {
-  readonly name?: ControlViewNameContract;
+  readonly view: ControlViewNameContract;
 };
 
 /** A view a run reads by name, so nothing it's given builds an address. */
@@ -1739,16 +1711,6 @@ export type InspectedInputContract = {
   readonly type: string;
 };
 
-/** One operation of a connector, as a caller decides on it. */
-export type InspectedOperationContract = {
-  /** `read` or `mutate`, when the project holds the connector. */
-  readonly access?: string;
-  /** Whether every call waits on the person's approval of its exact input, when the project holds the connector. */
-  readonly approval_required?: boolean;
-  readonly description: string;
-  readonly operation: string;
-};
-
 export type InspectedOutputContract = {
   readonly name: string;
   readonly required?: boolean;
@@ -1917,6 +1879,12 @@ export type LoadedPackageContract = {
   readonly trust_tier?: TrustTierContract;
 };
 
+/** What a load admits: exactly one of `registry`, the registry's packages at a trust tier or above, and `project: true`, the packages the project authored that reach only the connectors the turn already reaches; one that reaches another waits on the person's trust. A registry package the project installed keeps its registry identity, so only `registry` admits it. */
+export type LoadRuleContract = {
+  readonly project?: true;
+  readonly registry?: RegistryTrustContract;
+};
+
 export type LocalAuthContract = "credentials" | "session" | "none";
 
 export type LocalPlacementContract = {
@@ -1934,7 +1902,7 @@ export type LoopFileViewContract = {
   readonly authority?: string;
   readonly brief: string;
   readonly calls: string;
-  /** What its runs ask of the workspace's runx, as runx's own connector's operations: `view.read`, and each command they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits for the person. */
+  /** What its runs ask of the workspace's runx, as runx's own connector's operations: each view they read, such as `loop.read`, and each command they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits for the person. */
   readonly gives_commands?: readonly string[];
   readonly inputs?: {
     readonly [key: string]: unknown;
@@ -2766,9 +2734,6 @@ export type PackageEvalContract = {
   readonly prompt: string;
 };
 
-/** What a registry package is: a skill or a connector. */
-export type PackageKindContract = "skill" | "connector";
-
 /** Immutable marketplace identity and commercial terms for paid methods in one published skill version. Seller identity is resolved by the authenticated registry boundary and is never accepted from `run.yaml`. */
 export type PaidSkillListingContract = {
   /** The registry's digest of the published bundle's files. */
@@ -3519,23 +3484,12 @@ export type ReferenceDeclarationContract = {
 /** What a reference points at. External kinds never name a provider: the reference's `provider` and `locator` say where, and connectors declare which of their locators are which kind. */
 export type ReferenceTypeContract = "thread" | "comment" | "event" | "tracking_item" | "change_request" | "repository" | "signal" | "run" | "act" | "receipt" | "artifact" | "verification" | "host" | "surface" | "target" | "skill_binding" | "principal" | "scope_admission" | "grant" | "mandate" | "credential" | "webhook_delivery" | "redaction_policy" | "external_url" | "connector_instance" | "connector_operation";
 
-/** What `registry.inspect` reports: a skill's inspection (`runx.skill.inspect.v1`), or a connector's. */
-export type RegistryInspectionContract = SkillInspectionContract | ConnectorInspectionContract;
-
 export type RegistryPublisherContract = {
   readonly name: string;
   /** Its namespace: the first part of each package it publishes. */
   readonly slug: string;
   /** Whether the registry verified who it is. */
   readonly verified: boolean;
-};
-
-/** What `registry.search` found for a query, in the project and the registry. */
-export type RegistrySearchPacketContract = {
-  readonly hits: readonly SkillHitContract[];
-  readonly query: string;
-  /** Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same. */
-  readonly registry_unsearched?: string;
 };
 
 /** One skill the registry lists. */
@@ -3555,6 +3509,11 @@ export type RegistrySkillContract = {
   readonly title?: string;
   /** Its current version. */
   readonly version: string;
+};
+
+export type RegistryTrustContract = {
+  /** The lowest tier a load admits on its own; a package below it waits on the person's trust. */
+  readonly trust: TrustTierContract;
 };
 
 /** `runx://registry?q=&cursor=&limit=`. */
@@ -4091,7 +4050,7 @@ export type RunxListItemContract = {
   readonly steps?: number;
   readonly test_cases?: number;
   /** A skill's visibility; public when its manifest declares none. */
-  readonly visibility?: RunxListVisibilityContract;
+  readonly visibility?: VisibilityContract;
 };
 
 export type RunxListItemKindContract = "tool" | "skill" | "packet";
@@ -4116,9 +4075,6 @@ export type RunxListSchemaContract = "runx.list.v1";
 export type RunxListSourceContract = "local" | "workspace" | "dependencies" | "bundled";
 
 export type RunxListStatusContract = "ok" | "invalid";
-
-/** Whether a host may offer a skill to a person or an agent. An internal skill, such as a workflow stage, runs only as part of the skill that owns it. */
-export type RunxListVisibilityContract = "public" | "internal";
 
 /** A process runx supervises apart from any driver: started by one call, and read, written and stopped by later ones until it exits. It belongs to the actor whose run started it. */
 export type RunxProcessContract = {
@@ -4370,7 +4326,7 @@ export type SkillContract = {
 };
 
 /** One entry of an allowance's `skills`: a child skill by name, or a load rule, which admits the skills and connectors a `load` call finds. */
-export type SkillAllowanceContract = string | CatalogRuleContract;
+export type SkillAllowanceContract = string | LoadRuleContract;
 
 export type SkillApplyResultContract = {
   readonly base_digest: string;
@@ -4397,10 +4353,11 @@ export type SkillApplyVerdictContract = "unchanged" | "needs_core" | "validated"
 export type SkillAuthoringContextContract = {
   /** The digest a change to the target binds to. */
   readonly base_digest: string;
-  /** Where the workspace's skills live, from its root. */
-  readonly catalog_root: string;
-  readonly catalog_skills: readonly ReusableEntryContract[];
   readonly core_tools: readonly ReusableEntryContract[];
+  /** The workspace's skills a change can reuse. */
+  readonly skills: readonly ReusableEntryContract[];
+  /** Where the workspace's skills live, from its root. */
+  readonly skills_root: string;
   /** The target package, from the workspace root; null when none was named. */
   readonly target_dir: string | null;
   readonly target_exists: boolean;
@@ -4411,13 +4368,6 @@ export type SkillAuthoringContextContract = {
     readonly [key: string]: unknown;
   } | null;
   readonly target_metrics: SkillPackageMetricsContract;
-};
-
-/** How the package is filed: its visibility, category and tags. */
-export type SkillCatalogContract = {
-  readonly category?: string;
-  readonly tags?: readonly string[];
-  readonly visibility: string;
 };
 
 /** A draft bound to the package state it was authored against, so a change to the package since then refuses it. */
@@ -4461,12 +4411,11 @@ export type SkillFileWriteContract = {
   readonly path: string;
 };
 
-/** One package `registry.search` found. */
+/** One skill `skill.search` found. */
 export type SkillHitContract = {
-  readonly kind: PackageKindContract;
   /** A skill's methods, each with its purpose when its source states one. */
   readonly methods?: readonly SkillHitMethodContract[];
-  /** What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace. */
+  /** What a load and `skill.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace. */
   readonly package: string;
   readonly publisher?: string;
   /** Whether the skill ships a loop to start from. Absent where its source doesn't say, as a registry's hit doesn't. */
@@ -4490,7 +4439,8 @@ export type SkillHitMethodContract = {
 };
 
 export type SkillInspectionContract = {
-  readonly catalog?: SkillCatalogContract;
+  /** Its registry category, a skill category of the registry's taxonomy. */
+  readonly category?: string;
   readonly closure?: {
     readonly [key: string]: unknown;
   };
@@ -4527,7 +4477,11 @@ export type SkillInspectionContract = {
   readonly schema: SkillInspectionSchemaContract;
   readonly skill_path: string;
   readonly status: SkillInspectionStatusContract;
+  /** The tags the registry searches it by. */
+  readonly tags?: readonly string[];
   readonly version?: string;
+  /** Whether a host may offer it, as its `run.yaml` states; absent where it doesn't say, which is public. */
+  readonly visibility?: VisibilityContract;
 };
 
 export type SkillInspectionSchemaContract = "runx.skill.inspect.v1";
@@ -4648,7 +4602,15 @@ export type SkillRegressionContract = {
   readonly name: string;
 };
 
-/** Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`. */
+/** What `skill.search` found for a query, in the project, among runx's own and in the registry. */
+export type SkillSearchPacketContract = {
+  readonly hits: readonly SkillHitContract[];
+  readonly query: string;
+  /** Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same. */
+  readonly registry_unsearched?: string;
+};
+
+/** Where a skill is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`. */
 export type SkillSourceContract = "registry" | "project" | "bundled";
 
 /** `runx://skills`. */
@@ -5674,6 +5636,9 @@ export type VerdictDecisionContract = {
 };
 
 export type VerdictSchemaContract = "runx.verdict.v1";
+
+/** Whether a host may offer a skill to a person or an agent, as its `run.yaml`'s `visibility` states it. An internal skill, such as a workflow stage, runs only as part of the skill that owns it. */
+export type VisibilityContract = "public" | "internal";
 
 /** A request the run waits on: its address, the digest an answer binds to, and the request itself. */
 export type WaitedRequestContract = {

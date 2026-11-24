@@ -1,9 +1,8 @@
 version: "0.1.2"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: internal
-  category: code
+visibility: internal
+category: code
 
 methods:
   revert:

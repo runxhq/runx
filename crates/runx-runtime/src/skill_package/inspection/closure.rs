@@ -388,9 +388,9 @@ fn fixture_packages(loaded: &LoadedSkillPackage) -> BTreeSet<String> {
 }
 
 /// A load rule as a closure names it.
-fn load_rule_label(rule: &runx_contracts::CatalogRule) -> String {
-    match rule.catalog {
-        Some(catalog) => format!("catalog:{}", catalog.trust.as_str()),
+fn load_rule_label(rule: &runx_contracts::LoadRule) -> String {
+    match rule.registry {
+        Some(registry) => format!("registry:{}", registry.trust.as_str()),
         None => "project".to_owned(),
     }
 }

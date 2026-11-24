@@ -22,8 +22,8 @@ The skill must be real and runnable:
   a runnable path. `SKILL.md` frontmatter carries only the Agent Skills fields
   (`name`, `description`, `license`, `compatibility`, `metadata`,
   `allowed-tools`). Format: https://runx.ai/SKILL.md
-  Use `catalog.category` in `run.yaml` for the registry's category/facet and
-  `catalog.tags` for search tags; runx categories are maintained slugs, not
+  Use `category` in `run.yaml` for the registry's category/facet and `tags`
+  for search tags; runx categories are maintained slugs, not
   arbitrary tags. See [skill-discovery.md](skill-discovery.md) before choosing one.
 - It passes the test:
   ```bash
@@ -154,10 +154,11 @@ runx treats it like every other governed action, with no special-casing:
   runx validated. Signed run receipts
   and hosted verified-run evidence are separate signals recorded when the skill
   is executed.
-- When a contributor-owned package is accepted into the runx repository,
-  `catalog.publisher` in `run.yaml` preserves that contributor's namespace for
-  later hardened versions. Repository inclusion does not silently
-  transfer the registry row to `runx/*`; such a transfer must be explicit.
+- When a contributor-owned package is accepted into the runx repository, it
+  keeps that contributor's namespace for later hardened versions: a publish
+  goes into the namespace of the identity that makes it. Repository inclusion
+  does not silently transfer the registry row to `runx/*`; such a transfer
+  must be explicit.
 
 ## After you publish
 

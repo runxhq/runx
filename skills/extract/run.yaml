@@ -1,13 +1,12 @@
 version: "0.1.14"
 minimum_runx: 0.12.0
 default_method: extract
-catalog:
-  visibility: public
-  category: data
-  tags:
-  - extraction
-  - schema-validation
-  - provenance
+visibility: public
+category: data
+tags:
+- extraction
+- schema-validation
+- provenance
 methods:
   extract:
     description: Extract the fields your JSON schema names from text you supply, each value bound to a quotation from it.

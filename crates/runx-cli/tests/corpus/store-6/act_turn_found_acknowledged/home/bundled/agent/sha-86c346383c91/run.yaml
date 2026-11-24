@@ -1,0 +1,152 @@
+version: "0.1.10"
+minimum_runx: 0.12.0
+default_method: read
+# runx's own agent: its loops and conversation call it, and a host that
+# drives runx works the same session through runx mcp, never as a skill.
+visibility: internal
+category: code
+
+methods:
+  read:
+    inputs:
+      paths:
+        type: array
+        items: {type: string}
+        description: Absolute files or directories this run may read outside its workspace.
+        optional: true
+    examples:
+      - {}
+    description: Work a turn that reads, searches and asks, across the workspace's files and git history, the web and the registry, and changes nothing.
+    effects: none
+    result_from: [read]
+    steps:
+      - id: recall
+        # The workspace's documents described before memory is read, as the
+        # conversation's recall does, so a person's page is found under them.
+        script: {module: converse.mjs, export: recall}
+        calls:
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
+        effects: none
+        outputs:
+          entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
+      - id: read
+        agent: read
+        context:
+          inherit: true
+          entries: [$steps.recall.entries]
+        calls:
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read]
+          operations: [web/page.read, exa/search.query]
+          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
+          load: [{registry: {trust: verified}}, {project: true}]
+          ask: true
+        inputs: $input
+        outputs:
+          summary:
+            type: string
+            description: What the turn did and found, what is still open, and what waits on the person.
+  write:
+    inputs:
+      paths:
+        type: array
+        items: {type: string}
+        description: Absolute files or directories this run may read outside its workspace.
+        optional: true
+    description: Work a turn that may also change the workspace, editing and writing files and running commands, as the turn's effects allow.
+    result_from: [write]
+    steps:
+      - id: recall
+        # The workspace's documents described before memory is read, as the
+        # conversation's recall does, so a person's page is found under them.
+        script: {module: converse.mjs, export: recall}
+        calls:
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
+        effects: none
+        outputs:
+          entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
+      - id: write
+        agent: write
+        context:
+          inherit: true
+          entries: [$steps.recall.entries]
+        calls:
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
+          operations: [web/page.read, exa/search.query]
+          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
+          load: [{registry: {trust: verified}}, {project: true}]
+          ask: true
+        inputs: $input
+        outputs:
+          summary:
+            type: string
+            description: What the turn did and found, what is still open, and what waits on the person.
+  session:
+    description: Serve an attached host's session in this workspace, through runx mcp. Its host finds, inspects and calls skills, reads the record of runs and the workspace's loops, and wakes, tells or stops a loop; its own files, memory and talk with the person stay its own. It ends when its host's process does.
+    effects: ask
+    result_from: [session]
+    steps:
+      - id: session
+        agent: session
+        calls:
+          tools: [skill.search, skill.inspect, run.list, run.read, call.read, receipt.read]
+          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.run, runx/loop.message, runx/loop.retry, runx/loop.skip, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          load: [{registry: {trust: verified}}, {project: true}]
+          # A host runs its own code: runx gives it calls, not a script.
+          script: false
+        outputs:
+          summary:
+            type: string
+            description: How the session ended, as runx states it when its host's process ends.
+  converse:
+    description: Answer what the person tells runx in the workspace's conversation, from the record of its runs and loops, its files and their memory, doing what they ask as the turn's effects allow, and reply.
+    answers: messages
+    effects: ask
+    result_from: [answer]
+    steps:
+      - id: recall
+        # Their memory, what bears on what they said now first.
+        script: {module: converse.mjs, export: recall}
+        calls:
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
+        effects: none
+        outputs:
+          entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values, its facts that match what the person said now first."}
+      - id: converse
+        agent: converse
+        context:
+          inherit: true
+          entries: [$steps.recall.entries]
+        calls:
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
+          operations: [web/page.read, exa/search.query, runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
+          load: [{registry: {trust: verified}}, {project: true}]
+          ask: true
+        outputs:
+          reply:
+            type: string
+            minLength: 1
+            description: What you say back to the person in paragraphs and lists, commands and paths in `code`, code blocks closed on their own lines, and **bold** for the word that matters most. Give the answer first. Name the sources in plain words, including the loop's name and what the run did. Include exact run ids, runx addresses and timestamp strings only if the person asks for them. Say what changed and what still waits, as the record shows.
+          heard:
+            type: array
+            optional: true
+            items:
+              type: object
+              additionalProperties: false
+              required: [about, said]
+              properties:
+                about: {type: string, description: "The loop, skill or run it's about, by its name or id."}
+                said: {type: string, description: "The person's words about it, copied exactly from their message."}
+            description: What the person said about how something here should work differently, a complaint, a correction or a wish, for reflection to learn from. Empty for a plain question.
+      - id: answer
+        script: {module: converse.mjs, export: answer}
+        inputs: {turn: $steps.converse}
+        max_calls: 1
+        effects: none
+        outputs:
+          loop: {type: object, description: "runx/loop.result.v1: the reply."}
+          heard: {type: array, items: {type: object}, description: "What the person said about how something should work, each with what it's about and their exact words, and the loop whose page they said it on: only words their message holds."}
+          unquoted: {type: array, items: {type: object}, optional: true, description: "Each heard item the turn gave whose words the person's message doesn't hold, with why: kept for no one to learn from."}

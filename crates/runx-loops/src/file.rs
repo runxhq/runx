@@ -468,7 +468,7 @@ pub struct LoopFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Commands {
-    /// The operations, such as `view.read`, `loop.message` or `loop.edit`.
+    /// The operations, such as `loop.read`, `loop.message` or `loop.edit`.
     #[serde(default)]
     pub give: Vec<String>,
     /// The loops whose files its runs' `loop.edit` writes outright.
@@ -555,20 +555,10 @@ impl Commands {
                 let (_, declared, _) = connector.operation(operation).ok_or_else(|| {
                     LoopError::Invalid(format!("runx has no operation {operation}"))
                 })?;
-                // An operation is given with every other that is the same
-                // permission: a file that gives `view.read` gives each view's
-                // own typed read, which holds its scope.
-                let same = connector
-                    .manifest
-                    .operations
-                    .iter()
-                    .filter(|(_, other)| other.scopes == declared.scopes)
-                    .map(|(name, _)| {
-                        format!("{}/{}", runx_parser::CONTROL_CONNECTOR, name.as_str())
-                    })
-                    .collect::<Vec<_>>();
+                // Each operation is its own permission, given alone: a file
+                // that gives the loops' read gives no read of the day.
                 Ok(serde_json::json!({"verbs": [declared.verb.as_str()], "bounds": {
-                    "operations": same,
+                    "operations": [format!("{}/{operation}", runx_parser::CONTROL_CONNECTOR)],
                     "scopes": declared.scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
                     "targets": ["*"],
                     "packages": [owner],

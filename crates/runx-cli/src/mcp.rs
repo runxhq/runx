@@ -39,7 +39,7 @@ pub fn parse_mcp_plan(args: &[OsString]) -> Result<McpPlan, String> {
             .filter(|token| token.starts_with('-'))
             .ok_or_else(|| {
                 format!(
-                    "runx mcp serves this workspace's session, and takes no skill, got {}: its host finds a skill with registry_search and calls it with skill_call",
+                    "runx mcp serves this workspace's session, and takes no skill, got {}: its host finds a skill with skill_search and calls it with skill_call",
                     args[index].to_string_lossy()
                 )
             })?;

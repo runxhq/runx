@@ -29,12 +29,12 @@ pub(crate) fn inspect_skill_workspace(
         inspect_target(&workspace, target_root.as_deref(), target_exists)?;
     let target_inspection =
         inspect_target_package(&workspace, target_root.as_deref(), target_exists);
-    let catalog_root = if workspace.join("skills").is_dir() {
+    let skills_root = if workspace.join("skills").is_dir() {
         "skills"
     } else {
         "."
     };
-    let catalog_skills = reusable_entries(&workspace, RunxListRequestedKind::Skills)?;
+    let skills = reusable_entries(&workspace, RunxListRequestedKind::Skills)?;
     let core_tools = core_tool_inventory(&workspace, effects)?;
 
     Ok(SkillAuthoringContext {
@@ -46,8 +46,8 @@ pub(crate) fn inspect_skill_workspace(
         target_files,
         target_metrics,
         target_inspection,
-        catalog_root: catalog_root.into(),
-        catalog_skills,
+        skills_root: skills_root.into(),
+        skills,
         core_tools,
     })
 }

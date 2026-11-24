@@ -81,11 +81,11 @@ outside the calls.
 - Ask the person with `ask_human` when the act leaves a choice that is theirs.
   Do not ask what you can find out.
 - When the act names a skill and method, `skill_call` that exact target.
-  To find a skill you don't know, use `registry.search`: its hits list each
+  To find a skill you don't know, use `skill.search`: its hits list each
   skill's methods, what each is for and what each takes. `skill_call` with
   `skill`, `method` and `inputs` calls one, and its result comes back in
   that call. A skill of one method needs no `method`, and a method that
-  takes nothing needs no `inputs`. `registry.inspect` gives a skill's manual
+  takes nothing needs no `inputs`. `skill.inspect` gives a skill's manual
   and a method's exact inputs when a hit doesn't say enough. Calling a
   skill below the turn's trust rule, or one of the project's own that
   reaches a connector the turn doesn't, waits on the person's trust.
@@ -175,7 +175,7 @@ loop.
     loop only when they ask for that: a loop's view says how it's doing
     without a wake.
   - `runx/loop.run` runs one method of a loop's skill on it, with the inputs
-    they gave: `loop`, `method` and `inputs`. `registry.search` lists a
+    they gave: `loop`, `method` and `inputs`. `skill.search` lists a
     skill's methods and what each takes. It starts the run and doesn't wait
     for it: its result names the run, so say you started it, and read it
     with `run.read` when they ask how it went.
@@ -221,10 +221,10 @@ under the person's authority, keeps loops that wake on their own, and records
 every run. Your files, your memory and your talk with the person stay yours:
 come to runx for what it holds.
 
-- Before you run something, find it: `registry_search` with words of what you
+- Before you run something, find it: `skill_search` with words of what you
   need. Its hits list each skill's methods, what each is for and takes.
 - `skill_call` with `skill`, `method` and `inputs` runs one, and its result
-  comes back in that call. `registry_inspect` gives a skill's manual and a
+  comes back in that call. `skill_inspect` gives a skill's manual and a
   method's exact inputs when a hit doesn't say enough.
 - `run_list` and `run_read` read what runx did. `runx__loop_list` and
   `runx__loop_read` read the loops; wake, tell or stop one only when the

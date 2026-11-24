@@ -1,0 +1,30 @@
+name: observe-dates-an-observation-the-day-the-run-is-on
+method: observe
+# A turn is told no date, so one it leaves out is the day the run is on.
+inputs:
+  level: personal
+  text: Replies to the newsletter land in the support inbox.
+  summary: Newsletter replies land in the support inbox
+  sources: [mail:support]
+  subject: people/Sam@Brightleaf.example/inbox
+setup:
+  authority:
+    delegations:
+      - connector: private
+        terms:
+          - verbs: [read, write]
+            bounds:
+              operations: ["private/*"]
+              scopes: [store.read, store.append]
+              targets: ["runx/memory/said:*", "runx/memory/observed:*", "project:memory/said:*", "project:memory/observed:*"]
+              packages: [runx/memory, project:memory]
+expect:
+  status: sealed
+  steps: [grounded, observed, entry, change, append, handle]
+  step_outputs:
+    observed:
+      subset:
+        searchable: [text, summary, subject, under]
+        data:
+          # A person's address is kept in lower case.
+          subject: people/sam@brightleaf.example/inbox

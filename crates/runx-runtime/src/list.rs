@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub use runx_contracts::{
     RunxListItem, RunxListItemKind, RunxListOutputPacket, RunxListReport, RunxListRequestedKind,
-    RunxListSchema, RunxListSource, RunxListStatus, RunxListVisibility,
+    RunxListSchema, RunxListSource, RunxListStatus, Visibility,
 };
 
 use crate::RuntimeError;
@@ -220,17 +220,7 @@ fn skill_profile_list_item(
         source,
         path,
         status: RunxListStatus::Ok,
-        visibility: Some(
-            match manifest
-                .catalog
-                .as_ref()
-                .map_or(runx_parser::CatalogVisibility::Public, |catalog| {
-                    catalog.visibility
-                }) {
-                runx_parser::CatalogVisibility::Public => RunxListVisibility::Public,
-                runx_parser::CatalogVisibility::Internal => RunxListVisibility::Internal,
-            },
-        ),
+        visibility: Some(manifest.visibility.unwrap_or(Visibility::Public)),
         description,
         methods: Some(crate::skill_package::hit_methods(manifest)),
         diagnostics: None,

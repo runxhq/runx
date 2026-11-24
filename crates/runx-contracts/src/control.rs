@@ -518,15 +518,15 @@ pub fn connector_manifest() -> String {
     ];
     let mut operation = |name: &str, description: &str, schema: &Value, does: Does<'_>| {
         let write = matches!(does, Does::Command { .. });
-        // Every read of a view is one permission, whichever view it names.
-        let scope = if write { name } else { "view.read" };
         lines.push(format!("  {name}:"));
         lines.push(format!("    description: {}", yaml_text(description)));
         lines.push(format!(
             "    verb: {}",
             if write { "write" } else { "read" }
         ));
-        lines.push(format!("    scopes: [runx.{scope}]"));
+        // Each operation is its own permission: a grant of the loops is no
+        // grant of the day.
+        lines.push(format!("    scopes: [runx.{name}]"));
         lines.push("    # Runs in runx itself, so nothing charges for it.".to_owned());
         lines.push("    cost: {usd_micro: 0, per: request, source: observed}".to_owned());
         lines.push(match does {
@@ -547,32 +547,15 @@ pub fn connector_manifest() -> String {
         }
         lines.push(format!("    input_schema: {schema}"));
         lines.push(match does {
-            Does::View => "    implementation:\n      control: {view: {}}".to_owned(),
             Does::Read { view, .. } => {
-                format!("    implementation:\n      control: {{view: {{name: {view}}}}}")
+                format!("    implementation:\n      control: {{view: {view}}}")
             }
             Does::Command { tool, .. } => {
                 format!("    implementation:\n      control: {{command: {tool}}}")
             }
         });
     };
-    operation(
-        "view.read",
-        "Read one of runx's views, as the person's app draws it: the loops, one loop, the day, a run, the skills.",
-        &json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["uri"],
-            "properties": {"uri": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^runx://",
-                "description": "The view, such as runx://loops, runx://loops/{workspace}/{loop}, runx://today or runx://runs/{workspace}/{run}.",
-            }},
-        }),
-        Does::View,
-    );
-    // The views a model reads, each by its own typed arguments: nothing a
+    // The views a run reads, each by its own typed arguments: nothing a
     // model is given builds an address (surface.md, rule 6).
     let instant = |what: &str| json!({"type": "string", "minLength": 1, "description": what});
     operation(
@@ -637,27 +620,20 @@ pub fn connector_manifest() -> String {
     manifest
 }
 
-/// What an operation does: reads a view by an address, reads one by its
-/// name from typed arguments, or gives a command by its tool. A named read
-/// is about the address `at`, or with none, the thing its arguments name.
+/// What an operation does: reads a view by its name from typed arguments,
+/// or gives a command by its tool. A read is about the address `at`, or with
+/// none, the thing its arguments name.
 #[derive(Clone, Copy)]
 enum Does<'a> {
-    View,
     Read { view: &'a str, at: Option<&'a str> },
     Command { tool: &'a str, asks: bool },
 }
 
-/// The argument an operation's target is, as its schema names it: the view's
-/// uri, the skill, or the loop it acts on.
+/// The argument an operation's target is, as its schema names it: the skill,
+/// or the loop it acts on.
 fn target_of(schema: &Value) -> &'static str {
     let names = |field: &str| schema["properties"].get(field).is_some();
-    if names("uri") {
-        "/uri"
-    } else if names("skill") {
-        "/skill"
-    } else {
-        "/loop"
-    }
+    if names("skill") { "/skill" } else { "/loop" }
 }
 
 /// Text as a YAML scalar: JSON's quoting is YAML's.

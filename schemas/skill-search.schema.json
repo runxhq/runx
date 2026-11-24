@@ -1,0 +1,29 @@
+{
+  "$id": "https://schemas.runx.ai/runx/skill/search/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What `skill.search` found for a query, in the project, among runx's own and in the registry.",
+  "properties": {
+    "hits": {
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHit"
+      },
+      "type": "array"
+    },
+    "query": {
+      "type": "string"
+    },
+    "registry_unsearched": {
+      "description": "Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "query",
+    "hits"
+  ],
+  "title": "SkillSearchPacket",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.skill.search.v1"
+}

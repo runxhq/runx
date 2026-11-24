@@ -10,22 +10,23 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
-    "catalog_root": {
-      "description": "Where the workspace's skills live, from its root.",
-      "minLength": 1,
-      "type": "string"
-    },
-    "catalog_skills": {
-      "items": {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
-      },
-      "type": "array"
-    },
     "core_tools": {
       "items": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
       },
       "type": "array"
+    },
+    "skills": {
+      "description": "The workspace's skills a change can reuse.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
+      },
+      "type": "array"
+    },
+    "skills_root": {
+      "description": "Where the workspace's skills live, from its root.",
+      "minLength": 1,
+      "type": "string"
     },
     "target_dir": {
       "anyOf": [
@@ -72,8 +73,8 @@
     "target_files",
     "target_metrics",
     "target_inspection",
-    "catalog_root",
-    "catalog_skills",
+    "skills_root",
+    "skills",
     "core_tools"
   ],
   "title": "SkillAuthoringContext",

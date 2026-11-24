@@ -8,9 +8,9 @@ use std::sync::Arc;
 use runx_contracts::{
     EnvironmentReadiness, EnvironmentReadinessStatus, InspectionReadiness,
     InspectionReadinessStatus, InspectionResume, JsonObject, JsonValue, MethodInspectionEntry,
-    SkillCatalog, SkillInspection, SkillInspectionSchema, SkillInspectionStatus,
+    SkillInspection, SkillInspectionSchema, SkillInspectionStatus,
 };
-use runx_parser::{CatalogMetadata, StepKind, ToolTarget};
+use runx_parser::{StepKind, ToolTarget};
 
 use super::LoadedSkillPackage;
 pub(super) use closure::ClosureInspector;
@@ -565,9 +565,11 @@ fn base_inspection(loaded: &LoadedSkillPackage) -> Result<SkillInspection, Skill
         eval_files: eval_files(package),
         description: package.skill.description.clone(),
         version: manifest.and_then(|manifest| manifest.version.clone()),
-        catalog: manifest
-            .and_then(|manifest| manifest.catalog.as_ref())
-            .map(inspect_catalog),
+        visibility: manifest.and_then(|manifest| manifest.visibility),
+        category: manifest.and_then(|manifest| manifest.category.clone()),
+        tags: manifest
+            .map(|manifest| manifest.tags.clone())
+            .unwrap_or_default(),
         methods: manifest
             .map(|manifest| manifest.methods.keys().cloned().collect())
             .unwrap_or_default(),
@@ -581,14 +583,6 @@ fn base_inspection(loaded: &LoadedSkillPackage) -> Result<SkillInspection, Skill
         resume: None,
         entry_provenance: None,
     })
-}
-
-fn inspect_catalog(catalog: &CatalogMetadata) -> SkillCatalog {
-    SkillCatalog {
-        visibility: catalog.visibility.as_str().to_owned(),
-        category: catalog.category.clone(),
-        tags: catalog.tags.clone(),
-    }
 }
 
 #[cfg(test)]

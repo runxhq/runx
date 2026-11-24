@@ -2,8 +2,7 @@
 # Drafting is a separate model operation. Both use the caller's delegation.
 minimum_runx: 0.12.0
 default_method: run
-catalog:
-  visibility: internal
+visibility: internal
 shared_inputs:
   question: {type: string, minLength: 1, maxLength: 1000, description: What the run is asked.}
   focus: {type: string, minLength: 1, maxLength: 512, optional: true, description: What the turn is about to do, which ranks the index's facts.}

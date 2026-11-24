@@ -1,9 +1,8 @@
 version: "0.4.9"
 minimum_runx: 0.12.0
 default_method: analyst
-catalog:
-  visibility: public
-  category: data
+visibility: public
+category: data
 methods:
   analyst:
     description: Answer a data question by choosing a declared parameterized SQL read, running it, and interpreting the rows it returns.

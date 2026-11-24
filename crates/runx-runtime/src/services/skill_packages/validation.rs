@@ -125,9 +125,9 @@ impl Authored {
         // The package loader enforces a public package's readiness; an
         // authored package states its visibility rather than leaving it
         // to a default.
-        let Some(manifest) = manifest.filter(|manifest| manifest.catalog.is_some()) else {
+        let Some(manifest) = manifest.filter(|manifest| manifest.visibility.is_some()) else {
             return Err(invalid_skill_change(
-                "an authored package states its visibility in run.yaml, public or internal, under `catalog`",
+                "an authored package states its visibility at the top of run.yaml: `visibility: public` or `visibility: internal`",
             ));
         };
         for (method, turn) in turns(manifest) {

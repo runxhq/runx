@@ -21,8 +21,7 @@ const VALID_MANUAL: &str = "---\nname: demo\ndescription: Make one bounded, revi
 const VALID_MANIFEST: &str = r#"version: "0.1.0"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: public
+visibility: public
 
 methods:
   decide:
@@ -42,8 +41,7 @@ methods:
 const UNRECALLED_MANIFEST: &str = r#"version: "0.1.0"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: public
+visibility: public
 
 methods:
   decide:
@@ -151,7 +149,7 @@ fn skill_authoring_workspace_inspection_includes_base_digest()
     assert_eq!(report.target_metrics.files, 2);
     assert!(
         report
-            .catalog_skills
+            .skills
             .iter()
             .any(|skill| skill.path == "skills/team/demo/run.yaml")
     );
@@ -345,9 +343,9 @@ fn skill_authoring_invalid_candidate_does_not_touch_target()
 /// memory, while a turn that stood already is the person's to change. Each
 /// refuses before anything is written.
 #[test]
-fn an_authored_package_states_its_catalog_keeps_its_name_and_its_new_turns_read_memory()
+fn an_authored_package_states_its_visibility_keeps_its_name_and_its_new_turns_read_memory()
 -> Result<(), Box<dyn std::error::Error>> {
-    let no_visibility = VALID_MANIFEST.replacen("catalog:\n  visibility: public\n", "", 1);
+    let no_visibility = VALID_MANIFEST.replacen("visibility: public\n", "", 1);
     let empty = tempfile::tempdir()?;
     let base = package_snapshot(&empty.path().join("skills/demo"))?.digest;
     let bundle = change_bundle(

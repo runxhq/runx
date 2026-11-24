@@ -1369,9 +1369,9 @@ mod tests {
             "schema": "runx.provider.operation.v1",
             "status": "success",
             "provider": "runx",
-            "operation": "view.read",
+            "operation": "loop.read",
             "target": "runx://loops/ws/reflect",
-            "result": {"said": "read runx://loops/ws/reflect", "views": [{"state": "running"}]},
+            "result": {"said": "read reflect", "loop": {"state": "running"}},
             "transport": "local_http",
             "readback_uri": "runx:control-readback:sha256:ff09",
             "access": "read",
@@ -1403,7 +1403,7 @@ mod tests {
         };
         let operation = || CallTarget::Operation {
             requirement: non_empty("runx"),
-            operation: non_empty("view.read"),
+            operation: non_empty("loop.read"),
         };
         let result = called(
             operation(),
@@ -1418,7 +1418,7 @@ mod tests {
                 "status": "success",
                 "finality": "confirmed",
                 "target": "runx://loops/ws/reflect",
-                "result": {"said": "read runx://loops/ws/reflect", "views": [{"state": "running"}]},
+                "result": {"said": "read reflect", "loop": {"state": "running"}},
             })
         );
         // What a turn forwards is the call's exact result, the packet whole.

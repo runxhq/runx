@@ -1,9 +1,8 @@
 version: "0.1.6"
 minimum_runx: 0.12.0
 default_method: qualify
-catalog:
-  visibility: public
-  category: growth
+visibility: public
+category: growth
 methods:
   qualify:
     description: Qualify one enriched lead against your ICP criteria, keeping its commercial fit apart from whether it may be contacted, and reusing an assessment of the same facts made within the week.

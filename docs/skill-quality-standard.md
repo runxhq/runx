@@ -344,10 +344,9 @@ human gate required by those methods. The default method remains the concise
 entry path and is reported separately in skill reviews.
 
 Registry ownership is provenance, not a maintainer convenience. A public
-package accepted from a contributor preserves that publisher namespace in
-`run.yaml` as `catalog.publisher`; packages without the field belong to the
-first-party `runx` namespace. The field guides repository release
-tooling but grants no publish authority. Moving a package between namespaces
+package accepted from a contributor keeps that publisher's namespace: a
+publish goes into the namespace of the identity that makes it, and runx's own
+packages are published as `runx`. Moving a package between namespaces
 requires an explicit ownership transfer, never an automatic rewrite during
 merge or hardening.
 

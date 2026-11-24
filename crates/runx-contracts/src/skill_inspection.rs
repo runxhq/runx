@@ -1,5 +1,5 @@
 //! A skill package's inspection (`runx.skill.inspect.v1`, N12): what `runx
-//! skill inspect` and a turn's `registry.inspect` report of a package, by
+//! skill inspect` and a turn's `skill.inspect` report of a package, by
 //! method, without running it. The closure and the package's
 //! semantic report keep the shapes their owners give them.
 use std::collections::BTreeMap;
@@ -57,8 +57,16 @@ pub struct SkillInspection {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Whether a host may offer it, as its `run.yaml` states; absent where
+    /// it doesn't say, which is public.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<SkillCatalog>,
+    pub visibility: Option<crate::Visibility>,
+    /// Its registry category, a skill category of the registry's taxonomy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The tags the registry searches it by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Every method the package declares, by name.
     pub methods: Vec<String>,
     /// Each method with the closure it binds.
@@ -85,17 +93,6 @@ pub struct SkillInspection {
     /// Where the inspected package came from, when a resolver found it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_provenance: Option<JsonObject>,
-}
-
-/// How the package is filed: its visibility, category and tags.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SkillCatalog {
-    pub visibility: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]

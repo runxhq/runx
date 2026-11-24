@@ -584,8 +584,7 @@ Digest one bounded note through the normal skill execution and receipt path.
       `version: "0.1.0"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: public
+visibility: public
 
 methods:
   digest:

@@ -412,7 +412,7 @@ fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
     ]);
     let search = |query: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let result = super::invoke(super::NativeToolInvocation {
-            tool: "registry.search",
+            tool: "skill.search",
             observed_at: "2026-11-24T00:00:00Z",
             inputs: JsonObject::from([("query".to_owned(), JsonValue::String(query.to_owned()))]),
             env: &env,
@@ -425,11 +425,11 @@ fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
             input_paths: &crate::services::InputPaths::default(),
             call: None,
         })
-        .ok_or("registry.search is a native tool")?;
+        .ok_or("skill.search is a native tool")?;
         Ok(serde_json::to_value(result.result?)?)
     };
     let packages = |found: &serde_json::Value| -> Vec<String> {
-        let packet = found.get("registry_search").unwrap_or(found);
+        let packet = found.get("skill_search").unwrap_or(found);
         packet["hits"]
             .as_array()
             .map(|hits| {
@@ -447,7 +447,7 @@ fn a_search_finds_what_is_held_by_its_words_when_the_registry_is_down()
         Some("skills/plan-price"),
         "{found}"
     );
-    let packet = found.get("registry_search").unwrap_or(&found);
+    let packet = found.get("skill_search").unwrap_or(&found);
     assert!(
         packet["registry_unsearched"]
             .as_str()

@@ -1,8 +1,7 @@
 version: "0.3.7"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: security
+visibility: public
+category: security
 
 methods:
   sign-receipt:

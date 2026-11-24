@@ -1,8 +1,7 @@
 version: "0.2.14"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 methods:
   code-plan-agent:
     inputs:
@@ -275,7 +274,7 @@ methods:
           thread_locator: $input.thread_locator
           thread: $input.thread
           change_set: $input.change_set
-          catalog_skills: $steps.inspect.authoring_context.catalog_skills
+          skills: $steps.inspect.authoring_context.skills
           run_context: $input.run_context
       - id: validate
         inputs:
@@ -286,7 +285,7 @@ methods:
           change_set: $input.change_set
           run_context: $input.run_context
           work_plan_draft: $steps.draft.work_plan_draft
-          catalog_skills: $steps.inspect.authoring_context.catalog_skills
+          skills: $steps.inspect.authoring_context.skills
         tool:
           module: code-plan.mjs
         outputs:

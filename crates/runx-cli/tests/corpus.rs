@@ -82,43 +82,16 @@ fn every_run_stored_at_this_store_version_resumes_as_it_was_stored() -> TestResu
          with the build that set it",
         corpus.display()
     );
-    resume_stored(&corpus, STORED, false)
+    resume_stored(&corpus, STORED)
 }
 
-/// These are the last v4 corpus as it stood before the v5 cutover.
-#[test]
-fn v4_upgrade_preserves_replay() -> TestResult {
-    let corpus = corpus().with_file_name("store-4");
-    resume_stored(&corpus, STORED, true)
-}
-
-fn resume_stored(corpus: &Path, specimens: &[Stored], upgrade: bool) -> TestResult {
+fn resume_stored(corpus: &Path, specimens: &[Stored]) -> TestResult {
     for stored in specimens {
         let root = temp_root(&format!("runx-corpus-{}", stored.name));
         copy_dir(&corpus.join(stored.name), &root)?;
         private_home(&root.join("home"))?;
         store_verifies(&root)
             .map_err(|error| format!("the stored run {} as stored: {error}", stored.name))?;
-        if upgrade {
-            let path = root.join(".runx/kernel-v2.sqlite");
-            let db = rusqlite::Connection::open(&path)?;
-            assert_eq!(
-                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-                4
-            );
-            let rows = store_rows(&db)?;
-            db.execute_batch(include_str!("../../../scripts/upgrade-kernel-store-v4.sql"))?;
-            assert_eq!(
-                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-                STORE_VERSION
-            );
-            assert_eq!(
-                rows,
-                store_rows(&db)?,
-                "{} changed during upgrade",
-                stored.name
-            );
-        }
         let ended = finish(stored, &root)
             .map_err(|error| format!("the stored run {}: {error}", stored.name))?;
         (stored.ended)(&root, &ended).map_err(|error| {
@@ -132,34 +105,6 @@ fn resume_stored(corpus: &Path, specimens: &[Stored], upgrade: bool) -> TestResu
             .map_err(|error| format!("the stored run {} as resumed: {error}", stored.name))?;
     }
     Ok(())
-}
-
-fn store_rows(db: &rusqlite::Connection) -> TestResult<Vec<String>> {
-    let mut query = db.prepare(
-        "SELECT json_array(stream, key, version, event_type, chain, committed_at, sequence, tree, hex(data))
-         FROM kernel_events
-         UNION ALL SELECT json_array(stream, key, version, event_type, chain, updated_at, sequence, '', '')
-         FROM kernel_keys ORDER BY 1",
-    )?;
-    let mut rows = query
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut blobs =
-        db.prepare("SELECT json_array(digest, hex(data)) FROM kernel_blobs ORDER BY digest")?;
-    rows.extend(
-        blobs
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?,
-    );
-    let mut receipts = db.prepare(
-        "SELECT json_array(receipt_id, tree, digest) FROM kernel_receipts ORDER BY receipt_id",
-    )?;
-    rows.extend(
-        receipts
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?,
-    );
-    Ok(rows)
 }
 
 #[test]

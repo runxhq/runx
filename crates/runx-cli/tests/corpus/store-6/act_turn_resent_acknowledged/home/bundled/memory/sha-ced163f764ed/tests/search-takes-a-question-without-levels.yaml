@@ -1,0 +1,22 @@
+name: search-takes-a-question-without-levels
+method: search
+# With no level named, the person's own memory and the workspace's.
+inputs:
+  query: what does sam@brightleaf.example order?
+setup:
+  authority:
+    delegations:
+      - connector: private
+        terms:
+          - verbs: [read, write]
+            bounds:
+              operations: ["private/*"]
+              scopes: [store.read, store.append]
+              targets: ["runx/memory/said:*", "runx/memory/observed:*", "project:memory/said:*", "project:memory/observed:*"]
+              packages: [runx/memory, project:memory]
+expect:
+  status: sealed
+  step_outputs:
+    search:
+      subset:
+        entries: []

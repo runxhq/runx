@@ -1514,7 +1514,7 @@ fn a_workflow_case_binds_the_grant_its_composed_skill_calls()
     )?;
     fs::write(
         live.join("run.yaml"),
-        "minimum_runx: 0.12.0\ncatalog:\n  visibility: internal\nmethods:\n  run:\n    steps:\n      - id: records\n        skill: ../..#list\n",
+        "minimum_runx: 0.12.0\nvisibility: internal\nmethods:\n  run:\n    steps:\n      - id: records\n        skill: ../..#list\n",
     )?;
     let case = skill_dir.join("tests/workflow-binds-grant.yaml");
     fs::write(

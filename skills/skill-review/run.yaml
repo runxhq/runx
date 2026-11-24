@@ -1,9 +1,8 @@
 version: "0.3.17"
 minimum_runx: 0.12.0
 default_method: review
-catalog:
-  visibility: public
-  category: authoring
+visibility: public
+category: authoring
 methods:
   review:
     description: Inspect one local skill, read relevant implementation through native tools, and assess actual operator value, authority and direct/composed readiness.
@@ -398,7 +397,7 @@ methods:
       - id: attempt
         agent: attempt
         calls:
-          load: [{catalog: {trust: verified}}]
+          load: [{registry: {trust: verified}}]
           ask: true
         inputs: $input
         outputs:

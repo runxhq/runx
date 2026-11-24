@@ -114,11 +114,11 @@ pub use execution_requirements::{
     AgentExecutionRequirements, EnvironmentRequirementStatus, EnvironmentRequirements,
 };
 pub use host_protocol::{
-    AllowedOperation, ApprovalGate, BoundClosure, CallTarget, CatalogRule, CatalogTrust,
-    ExecutionEvent, LoadedMethod, LoadedMethodInput, LoadedPackage, LoadedPackageView, ModelCall,
-    ModelCallOutcome, ModelCallSent, ModelCallUsage, PURCHASE_BALANCE_CHOICE, ProjectBinding,
-    PurchaseMethod, PurchasePaymentOption, PurchaseQuote, PurchaseRequest, Question,
-    QuestionOption, RESERVED_ANSWER_FIELDS, ResolutionRequest, ResolutionResponse, RetryResend,
+    AllowedOperation, ApprovalGate, BoundClosure, CallTarget, ExecutionEvent, LoadRule,
+    LoadedMethod, LoadedMethodInput, LoadedPackage, LoadedPackageView, ModelCall, ModelCallOutcome,
+    ModelCallSent, ModelCallUsage, PURCHASE_BALANCE_CHOICE, ProjectBinding, PurchaseMethod,
+    PurchasePaymentOption, PurchaseQuote, PurchaseRequest, Question, QuestionOption,
+    RESERVED_ANSWER_FIELDS, RegistryTrust, ResolutionRequest, ResolutionResponse, RetryResend,
     SkillAllowance, SkillManual, TURN_READ_PAGE_CHARS, TurnAllowance, TurnArtifactView,
     TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnFile,
     TurnInvocation, TurnLoad, TurnLoadView, TurnLocator, TurnOutput, TurnProfiles, TurnReadPage,
@@ -128,7 +128,7 @@ pub use host_protocol::{
 pub use json::{JsonNumber, JsonObject, JsonValue, MAX_PORTABLE_INTEGER, json_string_field};
 pub use list::{
     RunxListItem, RunxListItemKind, RunxListOutputPacket, RunxListReport, RunxListRequestedKind,
-    RunxListSchema, RunxListSource, RunxListStatus, RunxListVisibility,
+    RunxListSchema, RunxListSource, RunxListStatus, Visibility,
 };
 pub use native_packets::{
     ATTESTATION_MAX_ACTION_BYTES, ATTESTATION_MAX_CLAIM_BYTES, ATTESTATION_MAX_EVIDENCE,
@@ -138,22 +138,22 @@ pub use native_packets::{
     CLI_HELP_MAX_ARGS, COMMAND_MAX_ENV, COMMAND_MAX_ERRORS, COMMAND_MAX_TIMEOUT_MS,
     COMMAND_MIN_TIMEOUT_MS, COMMAND_OUTPUT_MAX_BYTES, CliHelp, CliHelpFlag, CommandDecision,
     CommandError, CommandExecution, CommandExecutionSchema, CommandOutputMode, CommandPlan,
-    CommandPlanSchema, ConnectorInspection, DataComparison, DataDigest, DataValidation,
-    DataValidationIssue, DataValueValidation, ExternalLedgerNotRequested, FS_BUNDLE_MAX_BYTES,
-    FS_BUNDLE_MAX_FILES, FS_LIST_MAX_ENTRIES, FS_SEARCH_MAX_CONTEXT_LINES, FS_SEARCH_MAX_MATCHES,
-    FileAppliedDelete, FileAppliedWrite, FileApplyBundle, FileBoundDelete, FileBundleWrite,
-    FileDeleteStatus, FileEdit, FileEntryKind, FileInverseBundle, FileList, FileListEntry,
-    FileRead, FileReadBundle, FileSearch, FileSearchMatch, FileWrite, GIT_LOG_MAX_COMMITS,
-    GitBlobDigest, GitBranch, GitCommit, GitDiff, GitLog, GitPatch, GitShow, GitStatus,
-    InspectedOperation, MatchedReceipt, MissingFile, PROCESS_ENV_NAME_PATTERN, PackageKind,
-    PolicyLint, PolicyLintEngine, PolicyLintStatus, ProcessEnvName, ProcessExit, ProcessExitReason,
-    ProcessKind, ProcessList, ProcessOutput, ProcessOutputChunk, ProcessState, ProcessStream,
-    ProviderNotCalled, RECEIPT_TOOL_MAX_RECEIPTS, RUN_LIST_MAX_RUNS, ReceiptProof,
-    ReceiptProofDecision, ReceiptProofSchema, ReceiptProofStore, ReceiptProofVerification,
-    ReceiptQuery, ReceiptQuerySchema, ReceiptQuerySource, ReceiptQueryVerification, ReceiptRead,
-    ReceiptReadSchema, ReceiptReadStatus, RegistryInspection, RegistrySearchPacket, RunContext,
+    CommandPlanSchema, DataComparison, DataDigest, DataValidation, DataValidationIssue,
+    DataValueValidation, ExternalLedgerNotRequested, FS_BUNDLE_MAX_BYTES, FS_BUNDLE_MAX_FILES,
+    FS_LIST_MAX_ENTRIES, FS_SEARCH_MAX_CONTEXT_LINES, FS_SEARCH_MAX_MATCHES, FileAppliedDelete,
+    FileAppliedWrite, FileApplyBundle, FileBoundDelete, FileBundleWrite, FileDeleteStatus,
+    FileEdit, FileEntryKind, FileInverseBundle, FileList, FileListEntry, FileRead, FileReadBundle,
+    FileSearch, FileSearchMatch, FileWrite, GIT_LOG_MAX_COMMITS, GitBlobDigest, GitBranch,
+    GitCommit, GitDiff, GitLog, GitPatch, GitShow, GitStatus, MatchedReceipt, MissingFile,
+    PROCESS_ENV_NAME_PATTERN, PolicyLint, PolicyLintEngine, PolicyLintStatus, ProcessEnvName,
+    ProcessExit, ProcessExitReason, ProcessKind, ProcessList, ProcessOutput, ProcessOutputChunk,
+    ProcessState, ProcessStream, ProviderNotCalled, RECEIPT_TOOL_MAX_RECEIPTS, RUN_LIST_MAX_RUNS,
+    ReceiptProof, ReceiptProofDecision, ReceiptProofSchema, ReceiptProofStore,
+    ReceiptProofVerification, ReceiptQuery, ReceiptQuerySchema, ReceiptQuerySource,
+    ReceiptQueryVerification, ReceiptRead, ReceiptReadSchema, ReceiptReadStatus, RunContext,
     RunList, RunListEntry, RunListSchema, RuntimeSealPending, RunxProcess, SkillHit,
-    SkillHitMethod, SkillSource, TerminalSize, TextEdit, TextReplacement, UnreadableRun,
+    SkillHitMethod, SkillSearchPacket, SkillSource, TerminalSize, TextEdit, TextReplacement,
+    UnreadableRun,
 };
 pub use native_packets::{
     MAX_BATCH_EVENTS, StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend,
@@ -287,7 +287,7 @@ pub use x402::{
 pub use skill_inspection::{
     EnvironmentReadiness, EnvironmentReadinessStatus, InspectedInput, InspectedOutput,
     InspectionReadiness, InspectionReadinessStatus, InspectionResume, MethodInspection,
-    MethodInspectionEntry, MethodSchemas, SkillCatalog, SkillInspection, SkillInspectionSchema,
+    MethodInspectionEntry, MethodSchemas, SkillInspection, SkillInspectionSchema,
     SkillInspectionStatus,
 };
 pub use skill_output::SkillOutput;

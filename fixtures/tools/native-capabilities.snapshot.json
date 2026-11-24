@@ -503,30 +503,6 @@
       "execution_boundary": "native_capability"
     },
     {
-      "id": "registry.inspect",
-      "source": "runx-runtime/registry",
-      "effect": "read",
-      "approval": "none",
-      "artifacts": {
-        "kind": "wrapped",
-        "output": "registry_inspection",
-        "packet": "runx.registry.inspection.v1"
-      },
-      "execution_boundary": "native_capability"
-    },
-    {
-      "id": "registry.search",
-      "source": "runx-runtime/registry",
-      "effect": "read",
-      "approval": "none",
-      "artifacts": {
-        "kind": "wrapped",
-        "output": "registry_search",
-        "packet": "runx.registry.search.v1"
-      },
-      "execution_boundary": "native_capability"
-    },
-    {
       "id": "run.list",
       "source": "runx-runtime/runs",
       "effect": "read",
@@ -615,6 +591,30 @@
         "kind": "named",
         "output": "skill_validation",
         "packet": "runx.skill.validation.v1"
+      },
+      "execution_boundary": "native_capability"
+    },
+    {
+      "id": "skill.inspect",
+      "source": "runx-runtime/skills",
+      "effect": "read",
+      "approval": "none",
+      "artifacts": {
+        "kind": "wrapped",
+        "output": "skill_inspection",
+        "packet": "runx.skill.inspect.v1"
+      },
+      "execution_boundary": "native_capability"
+    },
+    {
+      "id": "skill.search",
+      "source": "runx-runtime/skills",
+      "effect": "read",
+      "approval": "none",
+      "artifacts": {
+        "kind": "wrapped",
+        "output": "skill_search",
+        "packet": "runx.skill.search.v1"
       },
       "execution_boundary": "native_capability"
     },

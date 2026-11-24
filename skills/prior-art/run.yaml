@@ -1,8 +1,7 @@
 version: "0.2.14"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: authoring
+visibility: public
+category: authoring
 default_method: prior-art-agent
 shared_inputs:
   objective:

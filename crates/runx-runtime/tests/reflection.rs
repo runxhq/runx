@@ -665,7 +665,7 @@ fn fixed_greet(target_dir: &str) -> serde_json::Value {
         "summary": "Make broken's compare agree, so its guard lets insist run.",
         "edits": [
             {"path": path, "edits": [
-                {"start_line": 2, "end_line": 1, "new": "catalog:\n  visibility: internal\n"},
+                {"start_line": 2, "end_line": 1, "new": "visibility: internal\n"},
                 {"start_line": 13, "end_line": 13, "new": "        inputs: {expected: b, actual: b}\n"},
             ]},
         ],

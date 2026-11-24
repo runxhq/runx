@@ -1,8 +1,7 @@
 version: "0.2.10"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: authoring
+visibility: public
+category: authoring
 
 methods:
   profile:

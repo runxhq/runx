@@ -2,7 +2,6 @@ use runx_contracts::JsonValue;
 
 use crate::{ValidationError, json_fields::JsonFieldReader};
 
-mod catalog;
 mod connectors;
 mod environment;
 mod governance;
@@ -10,7 +9,6 @@ mod markdown;
 mod method_definition;
 mod types;
 
-pub use catalog::{CatalogMetadata, CatalogVisibility};
 pub use connectors::ConnectorRequirement;
 pub(crate) use connectors::{bind_operation_steps, connector_requirements};
 pub use markdown::{agent_task_manual, agent_task_sections, parse_skill_markdown};
@@ -21,7 +19,6 @@ pub use types::{
     ValidateSkillOptions, ValidatedSkill, constrained_input_schema,
 };
 
-pub(crate) use catalog::validate_catalog_metadata;
 pub(crate) use environment::validate_environment_requirements;
 pub(crate) use governance::validate_input_fields;
 pub(crate) use method_definition::validate_method_definition;

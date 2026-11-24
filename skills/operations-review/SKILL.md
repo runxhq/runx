@@ -127,8 +127,8 @@ product gap. Do not invent a private workaround.
      possible later effect do not block a current read that does not need
      those credentials, approval or provider bindings.
    - Reuse a retained inspection when it establishes the exact proposed method.
-     Otherwise inspect that skill with `registry.inspect` before naming its
-     method and inputs; use one targeted `registry.search` only when the owner
+     Otherwise inspect that skill with `skill.inspect` before naming its
+     method and inputs; use one targeted `skill.search` only when the owner
      is unknown. Inspection is read-only and does not execute the route. If no
      useful action is supported, return no proposal or next-step lane; do not
      search the registry merely to fill the packet.

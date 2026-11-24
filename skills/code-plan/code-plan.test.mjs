@@ -11,7 +11,7 @@ const fixture = YAML.parse(
 );
 const inputs = () => ({
   ...structuredClone(fixture.inputs),
-  catalog_skills: [{ name: "github-issue-to-pr" }],
+  skills: [{ name: "github-issue-to-pr" }],
   work_plan_draft: structuredClone(fixture.host.answers.draft.work_plan_draft),
 });
 test("planning preserves an upstream source without invented authority", () => {
@@ -44,13 +44,13 @@ test("a malformed draft retains the supplied intake and its evidence", () => {
 });
 test("skill identity retains the publisher in matching and output", () => {
   const i = inputs();
-  i.catalog_skills = [{ name: "runx/github-issue-to-pr" }];
+  i.skills = [{ name: "runx/github-issue-to-pr" }];
   for (const skill of i.work_plan_draft.required_skills) skill.name = "runx/github-issue-to-pr";
   for (const step of i.work_plan_draft.orchestration_steps) step.skill = "runx/github-issue-to-pr@1.2.3#work";
   const actual = validate(i);
   assert.equal(actual.decision, "ready", JSON.stringify(actual.validation));
   assert.equal(actual.required_skills[0].name, "runx/github-issue-to-pr");
-  i.catalog_skills = [{ name: "other/github-issue-to-pr" }];
+  i.skills = [{ name: "other/github-issue-to-pr" }];
   const mismatched = validate(i);
   assert.equal(mismatched.decision, "blocked");
   assert.ok(mismatched.validation.findings.some((f) => f.code === "skills.unknown_skill"));

@@ -116,8 +116,7 @@ fn write_sequential_workflow_smoke_test(
     fs::write(
         package.join("run.yaml"),
         r#"minimum_runx: 0.12.0
-catalog:
-  visibility: internal
+visibility: internal
 methods:
   run:
     steps:

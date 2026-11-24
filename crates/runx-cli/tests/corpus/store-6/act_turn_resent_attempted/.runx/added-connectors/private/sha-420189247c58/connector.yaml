@@ -1,0 +1,167 @@
+schema: runx.connector.v1
+name: private
+title: Private
+description: The person's own data, such as memory and people. Its own file in the runx home, or its instance's url. Every call needs a term, only the package that owns a stream writes it, a stream's current entries can be searched, and a stream's standing keys are read apart from the others, each as of a date.
+category: agent-tools
+auth:
+  none: {}
+  credentials:
+    password:
+      kind: password
+      fields:
+        - {name: password, label: Private store password, secret: true, required: true}
+      delivery: {env: RUNX_PRIVATE_PASSWORD}
+parameters:
+  type: object
+  additionalProperties: false
+  properties:
+    url:
+      description: Where the streams live. sqlite:<path>, postgres:// or redis://, never with a password, which is the instance's credential. Without one, its own file in the runx home. An instance on a backend that can't search is refused when it's configured, never on a call.
+      type: string
+      minLength: 1
+      maxLength: 2048
+      pattern: "^(sqlite:.+|(postgres|postgresql|redis|rediss)://([^:@/]+@)?[^@]+)$"
+placements:
+  local:
+    auth: [none, credentials]
+operations:
+  events.append:
+    description: Append one event to a key when the key is at the expected version, or, as events, up to 200 on the stream's keys, each on a key of its own, committed together or not at all. The call's idempotency key makes a repeat with the same events a replay; the same key with a different event, or a key at another version, is a conflict, and nothing is appended. An event can be standing, can state the last date it's valid, and names the fields of its data a search matches it by.
+    verb: write
+    scopes: [store.append]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    credentials: [password]
+    guarantees: {provider_idempotency: enforced}
+    input_schema:
+      type: object
+      additionalProperties: false
+      oneOf: [{required: [stream, key, expected_version, type, data]}, {required: [stream, events]}]
+      properties:
+        stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as said:personal, stored under the calling package. No / and no #."}
+        key: {type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$", description: "One entity in its stream, with its own order and version. No #."}
+        expected_version: {type: integer, minimum: 0, maximum: 9007199254740990}
+        type: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"}
+        data: {type: object}
+        standing: {type: boolean, description: "The key is standing while this is its newest event, so a listing or a search reads it apart from the others."}
+        valid_until: {type: string, format: date, description: "The last date the event is valid: a listing or a search valid at a later date passes over its key while this is its newest event."}
+        searchable:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 128}
+          description: "The fields of data a search matches the key by while this is its newest event, each one data holds. Without it, the key is in no search."
+        events:
+          type: array
+          minItems: 1
+          maxItems: 200
+          description: "Several events on the stream, each on a key of its own, appended together or not at all, in place of key, expected_version, type and data."
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, expected_version, type, data]
+            properties:
+              key: {type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$"}
+              expected_version: {type: integer, minimum: 0, maximum: 9007199254740990}
+              type: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"}
+              data: {type: object}
+              standing: {type: boolean}
+              valid_until: {type: string, format: date}
+              searchable: {type: array, minItems: 1, maxItems: 16, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 128}}
+    result_fields: [schema, operation, stream, key, backend, result_digest, status, before_version, version, event, events, chain_digest]
+    implementation:
+      store: {}
+  events.read:
+    description: Read one page of a key's events in version order, after a version, or the latest page without one.
+    verb: read
+    scopes: [store.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    credentials: [password]
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [stream, key]
+      properties:
+        stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as said:personal, stored under the calling package. No / and no #."}
+        key: {type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$", description: "One entity in its stream, with its own order and version. No #."}
+        after_version: {type: integer, minimum: 0, maximum: 9007199254740991}
+        limit: {type: integer, minimum: 1, maximum: 500, default: 100}
+        package: {type: string, minLength: 1, maxLength: 214, pattern: "^([a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*|project:[A-Za-z0-9][A-Za-z0-9._-]*)$", description: "Another package's stream to read, under a term that names it. Never on a write."}
+    result_fields: [schema, operation, stream, key, backend, result_digest, version, events, last_version, has_more, chain_digest]
+    implementation:
+      store: {}
+  key.inspect:
+    description: Read a key's version, its newest event whole, and the digest that chains its events.
+    verb: read
+    scopes: [store.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    credentials: [password]
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [stream, key]
+      properties:
+        stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as said:personal, stored under the calling package. No / and no #."}
+        key: {type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@/-]*$", description: "One entity in its stream, with its own order and version. No #."}
+        package: {type: string, minLength: 1, maxLength: 214, pattern: "^([a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*|project:[A-Za-z0-9][A-Za-z0-9._-]*)$", description: "Another package's stream to read, under a term that names it. Never on a write."}
+    result_fields: [schema, operation, stream, key, backend, result_digest, version, last_event, chain_digest]
+    implementation:
+      store: {}
+  keys.list:
+    description: List one page of a stream's keys, newest commit first, each with its newest event whole, optionally only those whose newest event has one of the given types, only the standing keys or only the others, only those still valid at a date, and only those a prefix begins, which reads them in key order.
+    verb: read
+    scopes: [store.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    credentials: [password]
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [stream]
+      properties:
+        stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as said:personal, stored under the calling package. No / and no #."}
+        types:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 128}
+        standing: {type: boolean, description: "Only the standing keys, or only the others, read by an index of their own. Without it, every key."}
+        valid_at: {type: string, format: date, description: "Pass over a key whose newest event's valid_until is before this date."}
+        prefix: {type: string, pattern: "^[0-9a-f]{8,63}$", description: "Only the keys this begins, in key order, read as a range of the keys table's own primary key: a short handle's key, 8 to 63 lowercase hex characters."}
+        cursor: {type: string, minLength: 1, maxLength: 1024}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 50}
+        package: {type: string, minLength: 1, maxLength: 214, pattern: "^([a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*|project:[A-Za-z0-9][A-Za-z0-9._-]*)$", description: "Another package's stream to read, under a term that names it. Never on a write."}
+    result_fields: [schema, operation, stream, backend, result_digest, keys, next_cursor]
+    implementation:
+      store: {}
+  keys.search:
+    description: Rank one stream's keys by a full-text match against the fields each key's newest event names searchable, in score order with ties newest commit first, then by key, one page at a time, optionally only keys whose newest event has one of the given types, only the standing keys or only the others, and only those still valid at a date. It searches what's current, never history. The query is quoted, so its words are plain words.
+    verb: read
+    scopes: [store.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    credentials: [password]
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [stream, query]
+      properties:
+        stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as said:personal, stored under the calling package. No / and no #."}
+        query: {type: string, minLength: 1, maxLength: 512}
+        types:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 128}
+        standing: {type: boolean, description: "Only the standing keys, or only the others. Without it, every key."}
+        valid_at: {type: string, format: date, description: "Leave out a key whose newest event's valid_until is before this date."}
+        cursor: {type: string, minLength: 1, maxLength: 1024}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 20}
+    result_fields: [schema, operation, stream, backend, result_digest, matches, next_cursor]
+    implementation:
+      store: {}

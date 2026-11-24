@@ -1,8 +1,7 @@
 version: "0.1.10"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: growth
+visibility: public
+category: growth
 shared_inputs:
   key:
     type: string

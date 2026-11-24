@@ -1,9 +1,8 @@
 version: "0.1.9"
 minimum_runx: 0.12.0
 default_method: generate
-catalog:
-  visibility: public
-  category: security
+visibility: public
+category: security
 methods:
   generate:
     description: Generate a CycloneDX document and reusable inventory from one admitted local lockfile.

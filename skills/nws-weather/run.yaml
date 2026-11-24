@@ -1,9 +1,8 @@
 version: "0.1.10"
 minimum_runx: 0.12.0
 default_method: at-point
-catalog:
-  visibility: public
-  category: data
+visibility: public
+category: data
 methods:
   forecast:
     description: Read the National Weather Service forecast for a gridpoint, by its office and grid x and y.

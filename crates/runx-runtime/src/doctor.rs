@@ -239,9 +239,8 @@ fn discover_skill_diagnostics(root: &Path) -> Result<Vec<DoctorDiagnostic>, Runt
             if test_count == 0 {
                 // An internal package is a fixture or a part of another's,
                 // which that package's tests cover.
-                let covered_by_parent = manifest.catalog.as_ref().is_some_and(|catalog| {
-                    catalog.visibility == runx_parser::CatalogVisibility::Internal
-                });
+                let covered_by_parent =
+                    manifest.visibility == Some(runx_contracts::Visibility::Internal);
                 if covered_by_parent {
                     continue;
                 }

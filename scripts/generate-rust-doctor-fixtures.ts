@@ -78,16 +78,16 @@ methods:
     name: "skill-frontmatter-invalid",
     expectedExitCode: 1,
     files: [
-      file("skills/catalog-in-manual/SKILL.md", `---
-name: catalog-in-manual
-description: Doctor fixture whose frontmatter carries catalog metadata.
+      file("skills/category-in-manual/SKILL.md", `---
+name: category-in-manual
+description: Doctor fixture whose frontmatter carries its category.
 runx:
   category: content
 ---
 
-# Catalog in manual
+# Category in manual
 
-Catalog metadata belongs in run.yaml, so Agent Skills hosts reject this manual.
+A category belongs in run.yaml, so Agent Skills hosts reject this manual.
 `),
       file("skills/renamed-directory/SKILL.md", `---
 name: original-name

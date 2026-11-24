@@ -1,8 +1,7 @@
 version: "0.4.6"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: research
+visibility: public
+category: research
 
 methods:
   web-fetch:

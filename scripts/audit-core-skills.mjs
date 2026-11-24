@@ -115,7 +115,7 @@ function buildReport(options) {
       skill: name,
       visibility: record.visibility,
       claimed_visibility: decision?.visibility ?? null,
-      native_visibility: inspection.catalog?.visibility ?? null,
+      native_visibility: inspection.visibility ?? "public",
       claimed_execution: decision?.execution ?? null,
       closure: inspection.closure ?? null,
       archetype: decision?.archetype ?? null,
@@ -127,7 +127,9 @@ function buildReport(options) {
         fixtures: skillItem?.fixtures ?? 0,
         steps: skillItem?.steps ?? 0,
         method: inspection.method ?? null,
-        catalog: inspection.catalog ?? null,
+        visibility: inspection.visibility ?? null,
+        category: inspection.category ?? null,
+        tags: inspection.tags ?? [],
         package_digest: inspection.package_digest ?? null,
         manual_digest: inspection.manual_digest ?? null,
         methods: methodInspections.map((methodInspection) => ({
@@ -579,7 +581,7 @@ function runSelfTests() {
     name: "alpha",
     methods: ["default"],
     method: { name: "default", input_schema: { examples: [{ objective: "fixture" }] } },
-    catalog: { visibility: "public" },
+    visibility: "public",
     closure: {
       summary: "tool:data.read",
       components: ["tool:data.read"],

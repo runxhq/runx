@@ -380,9 +380,9 @@ an explicit custom overlay:
 - custom pages upsert by slug when a provider entry already exists, so
   `/integrations/zapier`, `/integrations/make`, and `/integrations/pipedream`
   can explain runx handoff rather than generic provider authentication
-- planned directory clients render as `catalog` until the package/app/listing is
-  actually public; only local or CI surfaces that work today can render as
-  `byo-ready`
+- a planned directory client shows as planned until its package, app or
+  listing is actually public; only local or CI surfaces that work today show
+  as ready to use
 - `runx connector use` is reserved for provider credentials and grants. It is
   not the way a workflow orchestrator connects to runx. n8n/Zapier/Make/Pipedream
   use scoped runx API credentials to call hosted run-skill endpoints; runx then

@@ -69,11 +69,12 @@ takes.
   observations only in the workspace's. A file that declares more waits for
   a start.
 - **Commands** a loop's runs give are its file's to say too:
-  `commands: {give: [view.read, loop.message, loop.run_now, loop.edit,
-  loop.new], write: [tidy]}`. They're the operations of runx's own `runx`
-  connector, and a run gives each as itself through the one execute the
-  person's CLI, MCP and app use: it reads the views the app draws, tells or
-  wakes a loop, the wake saying which run asked. A run's loop edit is a
+  `commands: {give: [loop.list, loop.read, today.read, loop.message,
+  loop.run_now, loop.edit, loop.new], write: [tidy]}`. They're the operations
+  of runx's own `runx` connector, each its own permission, and a run gives
+  each as itself through the one execute the person's CLI, MCP and app use:
+  it reads the loops and the day as the app draws them, tells or wakes a
+  loop, the wake saying which run asked. A run's loop edit is a
   proposal of its loop that the person accepts, unless `write` names the loop
   it edits; a new loop from a run is always one, its authority the person's.
   An answer, an accept or decline, a loop's removal, a run closed and what was

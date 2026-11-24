@@ -18,7 +18,7 @@ use std::sync::Arc;
 use runx_contracts::connector::ConnectorBinding;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
-    ApprovalGate, AuthorityVerb, BoundClosure, CallTarget, CatalogRule, JsonObject, JsonValue,
+    ApprovalGate, AuthorityVerb, BoundClosure, CallTarget, JsonObject, JsonValue, LoadRule,
     LoadedMethod, LoadedMethodInput, LoadedPackage, ProjectBinding, ResolutionRequest, SkillManual,
     TrustTier, TurnLoad, TurnTool,
 };
@@ -599,7 +599,7 @@ fn ruling(
     identity: &PackageIdentity,
     tier: Option<TrustTier>,
     beyond: &[&ConnectorBinding],
-    rules: &[CatalogRule],
+    rules: &[LoadRule],
     what: &str,
 ) -> Ruling {
     let project = identity.is_project();
@@ -623,7 +623,7 @@ fn ruling(
         Some(tier) => {
             let minimums = rules
                 .iter()
-                .filter_map(|rule| rule.catalog.map(|catalog| catalog.trust))
+                .filter_map(|rule| rule.registry.map(|registry| registry.trust))
                 .collect::<Vec<_>>();
             if minimums.is_empty() {
                 return Ruling::Refused(format!(
@@ -835,7 +835,7 @@ fn agree(
 /// package reads `community`.
 fn stated_tier(
     identity: &PackageIdentity,
-    rules: &[CatalogRule],
+    rules: &[LoadRule],
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,
 ) -> Option<TrustTier> {
@@ -845,8 +845,8 @@ fn stated_tier(
     rules
         .iter()
         .any(|rule| {
-            rule.catalog
-                .is_some_and(|catalog| catalog.trust != TrustTier::Community)
+            rule.registry
+                .is_some_and(|registry| registry.trust != TrustTier::Community)
         })
         .then(|| crate::registry::tiers::stated_tier(signed, env, paths))
 }
@@ -890,20 +890,20 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use runx_contracts::CatalogTrust;
+    use runx_contracts::RegistryTrust;
     use runx_contracts::connector::{ConnectorName, Digest};
 
     use super::*;
 
-    fn registry(trust: TrustTier) -> CatalogRule {
-        CatalogRule {
-            catalog: Some(CatalogTrust { trust }),
+    fn registry(trust: TrustTier) -> LoadRule {
+        LoadRule {
+            registry: Some(RegistryTrust { trust }),
             project: false,
         }
     }
 
-    const PROJECT: CatalogRule = CatalogRule {
-        catalog: None,
+    const PROJECT: LoadRule = LoadRule {
+        registry: None,
         project: true,
     };
 
@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn a_rule_of_one_kind_refuses_the_other() {
         let refused =
-            |identity: &PackageIdentity, tier: Option<TrustTier>, rule: CatalogRule| match ruling(
+            |identity: &PackageIdentity, tier: Option<TrustTier>, rule: LoadRule| match ruling(
                 identity,
                 tier,
                 &[],

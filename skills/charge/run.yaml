@@ -1,9 +1,8 @@
 version: "0.7.4"
 minimum_runx: 0.12.0
 default_method: charge
-catalog:
-  visibility: public
-  category: payments
+visibility: public
+category: payments
 shared_inputs:
   resource:
     type: string

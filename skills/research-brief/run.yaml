@@ -1,9 +1,8 @@
 version: "0.2.17"
 minimum_runx: 0.12.0
 default_method: brief
-catalog:
-  visibility: public
-  category: research
+visibility: public
+category: research
 
 shared_inputs:
   domain:

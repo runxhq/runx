@@ -1,9 +1,8 @@
 version: "0.4.13"
 minimum_runx: 0.12.0
 default_method: provider-respond
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 shared_inputs:
   repository:
     type: string

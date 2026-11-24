@@ -1,58 +1,19 @@
 repo	paths	text	why
 oss	^crates/runx-cli/tests/corpus/		stored runs, as each run wrote them
-oss	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher)\b)	step 7: the two run.yaml keys a kept package holds, a skill's catalog block and the load rule's catalog
-oss	.	\b(?:CatalogRule|CatalogTrust|SkillCatalog|CatalogVisibility|CatalogMetadata|validate_catalog_metadata|parse_catalog_tags|inspect_catalog|registry_catalog|insert_catalog_summary|CATALOG_FIELDS|catalogVisibility)(?:Contract)?\b	step 7: the types of the two keys, renamed with them
-oss	.	\b(?:catalog_visibility_defaults_to_public_when_absent|catalog_metadata_parses_to_typed_enums|unknown_catalog_values_fail_closed|catalog_carries_category_and_tags|catalog_rejects_repeated_tags|catalog_enforcement_keeps_explicit_internal_mock_methods_admissible|a_skills_entry_is_a_ref_or_a_catalog_rule|a_catalog_skill_loads_under_its_rule_and_runs_as_it_was_bound|an_authored_package_states_its_catalog_keeps_its_name_and_its_new_turns_read_memory|parser_catalog)\b	step 7: the tests of the two keys, renamed with them
-oss	^(?!crates/runx-runtime/src/(?:tool_catalogs|tools)/native/authoring/handlers\.rs$|crates/runx-runtime/src/packet_schemas\.rs$)	\bcatalog_(?:root|skills)\b	step 7: the authoring context's fields, which a kept package's code and bindings read
-oss	^crates/runx-parser/src/skill/catalog\.rs$		step 7: the parser of a skill's catalog block
-oss	^crates/runx-parser/tests/parser_catalog\.rs$		step 7: the tests of a skill's catalog block
-oss	^fixtures/doctor/skill-frontmatter-invalid/		step 7: the fixture of a catalog block in a manual
-oss	^scripts/generate-rust-doctor-fixtures\.ts$	[Cc]atalog	step 7: the fixture of a catalog block in a manual
-oss	.	\bcatalog\.(?:category|visibility|tags|publisher)\b	step 7: the keys, written as a path
-oss	.	`catalog:?`	step 7: the key, named in prose
-oss	^crates/runx-contracts/src/host_protocol\.rs$	\bcatalog\b	step 7: the load rule's `catalog` field
-oss	^crates/runx-contracts/src/skill_authoring\.rs$	\bcatalog\b	step 7: an authored package's `catalog` block
-oss	^crates/runx-contracts/src/skill_inspection\.rs$	\bcatalog\b	step 7: inspection's `catalog` block
-oss	^crates/runx-parser/src/manifest\.rs$	\bcatalog\b	step 7: the parser of run.yaml's `catalog` key
-oss	^crates/runx-parser/src/skill\.rs$	\bcatalog\b	step 7: the parser's `catalog` module
-oss	^crates/runx-parser/tests/parser_fixtures\.rs$	\bcatalog\b	step 7: a test of the `catalog` block
-oss	^crates/runx-parser/tests/parser_turn_limits\.rs$	\bcatalog\b	step 7: a test of the load rule's `catalog` field
-oss	^crates/runx-runtime/src/doctor\.rs$	\bcatalog\b	step 7: doctor's read of the `catalog` block
-oss	^crates/runx-runtime/src/execution/engine/step_handlers/load\.rs$	\bcatalog\b	step 7: the load rule's `catalog` field
-oss	^crates/runx-runtime/src/execution/skill_context\.rs$	\bcatalog\b	step 7: the skill context's `catalog` key
-oss	^crates/runx-runtime/src/list\.rs$	\bcatalog\b	step 7: the list's read of the `catalog` block
-oss	^crates/runx-runtime/src/registry/package_metadata\.rs$	\bcatalog\b	step 7: publication's read of the `catalog` block
-oss	^crates/runx-runtime/src/services/skill_packages/validation\.rs$	\bcatalog\b	step 7: authoring's check of the `catalog` block
-oss	^crates/runx-runtime/src/skill_package/inspection\.rs$	\bcatalog\b	step 7: inspection's read of the `catalog` block
-oss	^crates/runx-runtime/src/skill_package/inspection/closure\.rs$	\bcatalog\b	step 7: the closure's name for a load rule, `catalog:<tier>`
-oss	^crates/runx-runtime/src/skill_package/weighed\.rs$	\bcatalog\b	step 7: the skills view's read of the `catalog` block
-oss	^crates/runx-runtime/tests/skill_manual_context\.rs$	\bcatalog\b	step 7: a test of the skill context's `catalog` key
-oss	^tests/product/(runx-maintained-skills|payment-skill-profile-validation)\.test\.ts$	\bcatalog\b	step 7: a test of each skill's `catalog` block
-oss	^scripts/lib/skills\.mjs$	\bcatalog\b	step 7: the skills list's read of the `catalog` block
-oss	^scripts/audit-core-skills\.mjs$	\bcatalog\b	step 7: the audit's read of inspection's `catalog` block
-oss	.	(?<=load:)catalog(?=:)	step 7: the closure's name for a load rule, `catalog:<tier>`
 cloud	.	\bpg_catalog\b	Postgres's own system catalog
 cloud	^pnpm-workspace\.yaml$	\bcatalog:?	pnpm's catalog, which holds the adopted CLI's version
 cloud	(^|/)package\.json$	"catalog:"	pnpm's catalog protocol for the adopted CLI's version
 cloud	^deploy/adopted-cli-version\.mjs$		pnpm's catalog, which holds the adopted CLI's version
-cloud	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher)\b)	step 7: the two run.yaml keys a kept package holds, a skill's catalog block and the load rule's catalog
-cloud	.	\b(?:CatalogRule|CatalogTrust|SkillCatalog)(?:Contract)?\b	step 7: the types of the two keys, renamed with them
-cloud	.	\bcatalog_(?:root|skills)\b	step 7: the authoring context's fields, which a kept package's code and bindings read
-cloud	.	\bcatalog\.(?:category|visibility|tags|publisher)\b	step 7: the keys, written as a path
-cloud	.	`catalog:?`	step 7: the key, named in prose
-cloud	^tests/site-skill-references\.test\.ts$	\bcatalog\b	step 7: the test's read of each skill's catalog block
-cloud	.	pnpm catalog|"catalog:"|as catalog:	pnpm's catalog, which holds the adopted CLI's version
+cloud	.	pnpm catalog|as `?catalog:`?|!== "catalog:"|@runxhq/cli as catalog:	pnpm's catalog, which holds the adopted CLI's version
 cloud	^packages/receipts-store/src/postgres\.ts$	one catalog row	Postgres's system catalog
-cloud	^packages/api/src/execution-package-composition\.test\.ts$	"catalog:",	step 7: a test package's catalog block
 cloud	^packages/db/src/migrations\.test\.ts$	catalog_visibility|runx\.catalog-presentation\.v1|references/catalog\.md|catalog_kind	the test of migration 0109, which moves the names a stored version held
 cloud	^packages/registry/src/store\.ts$	references/catalog\.md	the file a version published before runx 0.12 holds its presentation in
 oss	^skills/extract/fixtures/rfc9110-http-semantics\.html$		RFC 9110 as the IETF published it, a test document
 oss	.	tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
 cloud	.	(?:\.\./oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
-fieldwork	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block an older fixture writes
+fieldwork	^tests/fixtures/	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:kind|audience)\b)	the block a fixture in the format before 0.12 writes, as that format wrote it
 fieldwork	^docs/decisions\.md$		Fieldwork's dated decision log, as each decision was written
 fieldwork	.	(?:\.\./runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
-frantic	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
 frantic	^(packages/core/src/mail/|packages/db/src/mail-delivery\.ts$|src/lib/nitrosend\.ts$|apps/api/src/(delivery-status-mail|nitrosend-message|operator-mail|operator-milestones|poster-mail)(\.test)?\.ts$|packages/core/src/(advisory-review\.test|exception-alert)\.ts$|docs/(email-plan|hire-an-agent)\.md$)	[Cc]atalog	Frantic's message catalog, its own word for the emails it sends
 frantic	^(apps/api/src/scheduled(\.pg)?(\.test)?\.ts$|packages/db/src/scheduler\.pg\.test\.ts$|docs/data-layer\.md$)	[Cc]atalog	Frantic's application job catalog, its own word
 frantic	^(src/lib/board/badges\.ts|src/components/LiveBadges\.astro|src/lib/live-hydration\.ts|docs/sworn-(system|handoff)\.md)$	[Cc]atalog	Frantic's badge catalog, its own word
@@ -77,19 +38,16 @@ frantic	^packages/core/src/mail/catalog(\.test)?\.ts$		Frantic's message catalog
 frantic	^packages/db/src/migrations\.generated\.ts$		generated from applied migrations
 frantic	.	(?:\.\./runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
 frantic-board	^verify/05-check-runx-skill-package\.sh$	catalog:?( block)?	a posted bounty's verifier, as it was posted
-runx-action	^\.github/workflows/smoke\.yml$	catalog:(?=\s*\n\s*kind:)	step 7: a smoke fixture's block, written in the format before 0.12
 ausca	^(?!runx/)		Ausca's own product, whose catalog is the list of offers it sells
-ausca	^runx/	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
 ausca	^runx/	(?:Ausca's|active|live|linked|the) catalog(?: revision| offer| limit)?|catalog (?:revision|offer)s?|catalog/source/offers\.yaml|[Tt]he catalog and linked schemas|offer's live catalog limit	Ausca's offer catalog, the offers it sells
 nitrosend	^(?!(?:skills|connectors|\.runx)/|\.agents/skills/support/|(?:.*/)?runx-[^/]*$)		Nitrosend's own product, outside its runx skills and connectors
-nitrosend	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block a skill not yet converted to 0.12 writes
-nitrosend	^skills/nitrosend/	filter_catalog_json|plan catalog|billing-status catalog|current catalog exposes|catalog together\.|catalog; unsupported filters	Nitrosend's own plan and segment filter catalogs
+nitrosend	^skills/nitrosend/	filter_catalog_json|filter catalog|plan catalog|billing-status catalog|current catalog exposes|catalog together\.|catalog; unsupported filters	Nitrosend's own plan and segment filter catalogs
 nitrosend	^skills/nitrosend/mcp-authoring-quality/	[Cc]atalog	Nitrosend's MCP composition contract and its own binding catalog
 plans	^plans/(?!0\.12/contracts/)		a plan, an evidence record or a review as it was written, in the words of its day
 plans	^(?!plans/)		the monorepo's own files outside its plans, which are its submodules' and theirs to check
 plans	^plans/0\.12/contracts/surface\.md$	[Cc]atalog	the contract that retires the word, naming what it retires
-plans	^plans/0\.12/contracts/	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher)\b)|`catalog`|\bcatalog\.(?:visibility|category|tags|publisher|audience|role|links|kind)\b	step 7: the two run.yaml keys, which the format contract states until the next store version, and the keys it retired
 plans	^plans/0\.12/contracts/run-yaml\.md$	public catalog confusors|skill-catalog\.md:142	what a past document claimed, quoted as it was
 plans	^plans/0\.12/contracts/schemas\.md$	packet catalog	a judgment of 8 November, in its words
 plans	^plans/0\.12/contracts/fieldwork\.md$	webhook catalog|the catalog later	Nitrosend's own webhook catalog
 plans	^plans/0\.12/contracts/files/		a package's files as the contract quotes them
+plans	^plans/0\.12/contracts/run-yaml\.md$	`catalog\.(?:audience|role|links|kind|visibility|category|tags)`|A load rule's `catalog: \{ trust \}`	the keys 0.12 retired, in its table of where each went

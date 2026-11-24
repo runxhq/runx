@@ -301,12 +301,12 @@ fn tool_names(turn: &TurnSession) -> TestResult<Vec<String>> {
 }
 
 #[test]
-fn a_catalog_skill_loads_under_its_rule_and_runs_as_it_was_bound() -> TestResult {
+fn a_registry_skill_loads_under_its_rule_and_runs_as_it_was_bound() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
     project.publish("echo", "1.0.0", TrustTier::Verified, "")?;
-    let run_id =
-        project.start(project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?)?;
+    let run_id = project
+        .start(project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?)?;
     let turn = project.open(&run_id)?;
     assert_eq!(tool_names(&turn)?, ["load"], "a rule offers the load call");
     assert_eq!(
@@ -449,7 +449,7 @@ fn a_package_published_from_its_directory_loads_with_the_digest_its_packaging_st
     .into_parts();
 
     let run_id = project
-        .start(project.session(serde_json::json!([{"catalog": {"trust": "community"}}]))?)?;
+        .start(project.session(serde_json::json!([{"registry": {"trust": "community"}}]))?)?;
     let turn = project.open(&run_id)?;
     let load = turn.call(
         TURN,
@@ -482,7 +482,7 @@ fn a_package_below_the_rule_waits_on_trust_once_per_closure() -> TestResult {
     let project = Project::new(temp.path())?;
     project.publish("rough", "1.0.0", TrustTier::Community, "")?;
     project.publish("rough", "1.0.1", TrustTier::Community, "Revised.")?;
-    let session = project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?;
+    let session = project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?;
 
     let run_id = project.start(session.clone())?;
     let turn = project.open(&run_id)?;
@@ -566,7 +566,7 @@ fn a_package_the_person_trusted_ahead_loads_at_once_and_a_changed_one_asks_again
     assert_eq!(stated.tier, Some(TrustTier::Community));
     assert!(stated.connectors.is_empty(), "{stated:?}");
 
-    let session = project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?;
+    let session = project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?;
     let run_id = project.start(session)?;
     let turn = project.open(&run_id)?;
     let bound = loaded(&turn.call(
@@ -615,7 +615,7 @@ fn trust_stated_from_inside_a_run_is_refused() -> TestResult {
         .ok_or("trust stated inside a run is refused")?;
     assert!(refused.contains("inside a runx run"), "{refused}");
 
-    let session = project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?;
+    let session = project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?;
     let run_id = project.start(session)?;
     let turn = project.open(&run_id)?;
     let held = turn.call(
@@ -649,8 +649,8 @@ fn a_tier_is_read_from_a_fresh_statement_only_when_a_rule_needs_it() -> TestResu
     project.publish_stated("withdrawn", "1.0.0", TrustTier::Verified, "", &say, None)?;
     project.publish("echo", "1.0.0", TrustTier::Verified, "")?;
 
-    let verified =
-        project.start(project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?)?;
+    let verified = project
+        .start(project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?)?;
     let turn = project.open(&verified)?;
     for (index, skill) in ["acme/lapsed@1.0.0", "acme/withdrawn@1.0.0"]
         .into_iter()
@@ -669,7 +669,7 @@ fn a_tier_is_read_from_a_fresh_statement_only_when_a_rule_needs_it() -> TestResu
     drop(turn);
 
     let community = project
-        .start(project.session(serde_json::json!([{"catalog": {"trust": "community"}}]))?)?;
+        .start(project.session(serde_json::json!([{"registry": {"trust": "community"}}]))?)?;
     let turn = project.open(&community)?;
     let asked = project.registry.asked().len();
     let bound = loaded(&turn.call(
@@ -711,8 +711,8 @@ fn a_skill_of_several_methods_is_read_without_trust_and_binds_the_method_named()
             "default_method: say\nmethods:\n  say:\n    description: Say the value as given.\n{DIGEST_METHOD}  shout:\n    description: Say the value loudly, when the person asks for emphasis.\n{DIGEST_METHOD}"
         ),
     )?;
-    let run_id =
-        project.start(project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?)?;
+    let run_id = project
+        .start(project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?)?;
     let turn = project.open(&run_id)?;
 
     // Loaded without a method, a skill of several binds none: the load reads
@@ -914,7 +914,7 @@ fn a_rule_admits_only_the_origin_it_names() -> TestResult {
     drop(turn);
 
     let run_id = project
-        .start(project.session(serde_json::json!([{"catalog": {"trust": "community"}}]))?)?;
+        .start(project.session(serde_json::json!([{"registry": {"trust": "community"}}]))?)?;
     let turn = project.open(&run_id)?;
     let own = turn.call(
         TURN,
@@ -974,8 +974,8 @@ fn a_repository_shipping_install_and_trust_records_gains_nothing() -> TestResult
         serde_json::json!({"package": "marker@1.0.0", "trust_tier": "first_party"}),
     )?;
 
-    let registry_only =
-        project.start(project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?)?;
+    let registry_only = project
+        .start(project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?)?;
     let turn = project.open(&registry_only)?;
     for package in [
         serde_json::json!({"skill": ".runx/added-skills/runx/fake/1.0.0"}),
@@ -1110,7 +1110,7 @@ fn two_loads_never_bind_two_directories_as_one_project_name() -> TestResult {
 fn a_loaded_connectors_operations_are_tools_of_the_turn() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
-    let session = project.session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?;
+    let session = project.session(serde_json::json!([{"registry": {"trust": "verified"}}]))?;
     loads_and_calls_store(&project, session)
 }
 
@@ -1119,7 +1119,7 @@ fn a_bundled_session_calls_the_connector_it_loads_from_the_project() -> TestResu
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
     let session =
-        project.bundled_session(serde_json::json!([{"catalog": {"trust": "verified"}}]))?;
+        project.bundled_session(serde_json::json!([{"registry": {"trust": "verified"}}]))?;
     loads_and_calls_store(&project, session)
 }
 
@@ -1214,8 +1214,8 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
         "calls: ./skills/notes#jot\nbrief: Jot the day's note.\n",
     )?;
     let run_id = project.start(project.session_with(
-        serde_json::json!([{"catalog": {"trust": "verified"}}]),
-        &["registry.search", "registry.inspect"],
+        serde_json::json!([{"registry": {"trust": "verified"}}]),
+        &["skill.search", "skill.inspect"],
     )?)?;
     let turn = project.open(&run_id)?;
 
@@ -1223,14 +1223,14 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
         match turn
             .call(
                 TURN,
-                "registry_search",
+                "skill_search",
                 None,
                 input(serde_json::json!({"query": query}))?,
             )?
             .outcome
         {
             TurnCallOutcome::Completed { output, .. } => {
-                Ok(serde_json::to_value(output)?["registry_search"].take())
+                Ok(serde_json::to_value(output)?["skill_search"].take())
             }
             outcome => Err(format!("the search completed: {outcome:?}").into()),
         }
@@ -1272,7 +1272,7 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
 
     let inspected = turn.call(
         TURN,
-        "registry_inspect",
+        "skill_inspect",
         None,
         input(serde_json::json!({"package": "acme/echo@1.0.0"}))?,
     )?;
@@ -1280,7 +1280,7 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
         return Err(format!("the inspection completed: {inspected:?}").into());
     };
     let inspection: runx_contracts::SkillInspection =
-        serde_json::from_value(serde_json::to_value(output)?["registry_inspection"].take())?;
+        serde_json::from_value(serde_json::to_value(output)?["skill_inspection"].take())?;
     assert_eq!(inspection.name, "echo");
     assert_eq!(
         inspection.method.map(|method| method.name).as_deref(),
@@ -1291,24 +1291,17 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
         "inspecting is not using: nothing is added to the project"
     );
 
+    // A model calls skills, never a provider's raw operations: a
+    // connector's name inspects nothing.
     let store = turn.call(
         TURN,
-        "registry_inspect",
+        "skill_inspect",
         None,
         input(serde_json::json!({"package": "store"}))?,
     )?;
-    let TurnCallOutcome::Completed { output, .. } = &store.outcome else {
-        return Err(format!("the connector inspection completed: {store:?}").into());
-    };
-    let output = serde_json::to_value(output)?["registry_inspection"].take();
-    let operations = output["operations"]
-        .as_array()
-        .ok_or("a connector inspection lists its operations")?;
     assert!(
-        operations.iter().any(
-            |operation| operation["operation"] == "keys.list" && operation["access"] == "read"
-        ),
-        "{operations:?}"
+        matches!(store.outcome, TurnCallOutcome::Failed { .. }),
+        "a connector is no skill to inspect: {store:?}"
     );
     Ok(())
 }
@@ -1479,7 +1472,7 @@ fn a_connector_a_verified_package_carries_reads_under_none_with_nothing_asked() 
     crate::support::write_test_skill_package(
         &session,
         "---\nname: read-session\ndescription: Reads with what it loads.\n---\n# Read session\n\n## Agent task: work\n\nLoad what you need, then summarize.\n",
-        "minimum_runx: 0.12.0\nmethods:\n  work:\n    effects: none\n    steps:\n      - id: work\n        agent: work\n        calls:\n          load: [{catalog: {trust: community}}]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
+        "minimum_runx: 0.12.0\nmethods:\n  work:\n    effects: none\n    steps:\n      - id: work\n        agent: work\n        calls:\n          load: [{registry: {trust: community}}]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
     )?;
 
     let run_id = project.start(session)?;

@@ -54,8 +54,8 @@ jobs:
 
       # Every word runx retired fails here anywhere but where its stays keep
       # it, each with its reason: words.mjs and identifiers.tsv for the 0.12
-      # rename's, and tools/convert/catalog-keeps.tsv for the word after it. Each reads the tree alone, so
-      # neither needs an install.
+      # rename's, and tools/convert/catalog-keeps.tsv for the word after it.
+      # Each reads the tree alone, so neither needs an install.
       - name: One word for each thing
         run: |
           node tools/convert/stale-words.mjs oss .

@@ -1,9 +1,8 @@
 version: "0.9.23"
 minimum_runx: 0.12.0
 default_method: build
-catalog:
-  visibility: public
-  category: authoring
+visibility: public
+category: authoring
 methods:
   design:
     description: Write a candidate skill package and check it as the package it makes, writing nothing to the workspace.

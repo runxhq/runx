@@ -1,9 +1,8 @@
 version: "0.1.12"
 minimum_runx: 0.12.0
 default_method: events
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 shared_inputs:
   calendar_id:
     type: string

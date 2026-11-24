@@ -1,8 +1,7 @@
 version: "0.1.11"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 methods:
   intake:
     description: Bound an ordinary engineering request and recommend a next lane without granting authority.

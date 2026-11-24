@@ -271,7 +271,7 @@ export function assertPublicSkill(material: PublicSkillMaterial): void {
   const metadata = material.metadata;
   if (metadata.visibility !== "public") return;
   if (!metadata.category) {
-    throw new Error("run.yaml catalog.category is required for a public skill.");
+    throw new Error("run.yaml's category is required for a public skill.");
   }
   declaredRegistryCategory("skill", metadata.category);
   const packageFiles = material.packageFiles ?? [];

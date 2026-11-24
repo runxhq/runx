@@ -2163,12 +2163,11 @@ fn a_run_starts_a_loop_only_on_the_revision_it_runs() -> TestResult {
 /// A loop's commands are runx's own connector's operations: one it doesn't
 /// have is refused at its place in the file, naming those it has, and each
 /// granted becomes a term with the verb and scopes its operation declares,
-/// over every operation that is the same permission: `view.read` gives each
-/// view's own typed read.
+/// for that operation alone: a read of one loop gives no read of the day.
 #[test]
 fn a_loops_commands_are_runxs_own_operations() -> TestResult {
     let wrong = runx_loops::LoopFile::parse(
-        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [view.read, loop.remove]}\n",
+        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [loop.read, loop.remove]}\n",
     )
     .err()
     .ok_or("a grant of no operation validated")?;
@@ -2178,13 +2177,13 @@ fn a_loops_commands_are_runxs_own_operations() -> TestResult {
         "it names the operations runx has: {wrong}"
     );
     let file = runx_loops::LoopFile::parse(
-        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [view.read, loop.message]}\n",
+        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [loop.read, loop.message]}\n",
     )?;
     let terms = file.commands.terms("runx/agent")?;
     assert_eq!(
         serde_json::json!(terms),
         serde_json::json!([
-            {"verbs": ["read"], "bounds": {"operations": ["runx/loop.list", "runx/loop.read", "runx/today.read", "runx/view.read"], "scopes": ["runx.view.read"], "targets": ["*"], "packages": ["runx/agent"]}},
+            {"verbs": ["read"], "bounds": {"operations": ["runx/loop.read"], "scopes": ["runx.loop.read"], "targets": ["*"], "packages": ["runx/agent"]}},
             {"verbs": ["write"], "bounds": {"operations": ["runx/loop.message"], "scopes": ["runx.loop.message"], "targets": ["*"], "packages": ["runx/agent"]}},
         ])
     );

@@ -1,0 +1,385 @@
+//! Search as tools (agent-sessions §4.2): `skill.search` finds skills where
+//! they are, in the workspace, among runx's own and in the registry, and
+//! `skill.inspect` reports one without adding it to the project (N6). A
+//! model calls skills, never a provider's raw operations, so neither finds
+//! a connector: a person finds one with `runx registry search`, and `runx
+//! skill inspect` reads the same inspection.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use runx_contracts::schema::RunxSchema;
+use runx_contracts::{
+    JsonObject, JsonValue, SkillHit, SkillHitMethod, SkillInspection, SkillSearchPacket,
+    SkillSource,
+};
+use serde::{Deserialize, Serialize};
+
+use super::NativeInvocation;
+use super::capability::{NativeCapability, TypedNativeCapability};
+use crate::RuntimeError;
+use crate::paths::RunxPaths;
+use crate::registry::resolve::{
+    AbsentPins, Holder, SkillResolverOptions, resolve_registry_target, resolve_skill_ref_details,
+};
+use crate::{
+    CapabilityApproval, CapabilityArtifacts, CapabilityDefinition, CapabilityEffect,
+    CapabilityField, CapabilityInput, CapabilityOutput,
+};
+
+const SEARCH: &str = "skill.search";
+const INSPECT: &str = "skill.inspect";
+
+/// The most hits a search returns.
+const MAX_HITS: u64 = 50;
+
+#[derive(Clone, Debug, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SearchInput {
+    pub(super) query: String,
+    pub(super) limit: u64,
+}
+
+impl CapabilityInput for SearchInput {
+    fn defaults() -> JsonObject {
+        JsonObject::from([(
+            "limit".to_owned(),
+            JsonValue::Number(runx_contracts::JsonNumber::U64(10)),
+        )])
+    }
+}
+
+impl CapabilityOutput for SkillSearchPacket {
+    fn line(&self) -> Option<String> {
+        let found = match self.hits.as_slice() {
+            [] => "nothing".to_owned(),
+            [hit] => hit.package.clone(),
+            hits => format!("{} skills", hits.len()),
+        };
+        Some(format!("found {found} for {:?}", self.query))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InspectInput {
+    /// A skill, as `skill.search` returns it.
+    pub(super) package: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) method: Option<String>,
+}
+
+impl CapabilityInput for InspectInput {}
+
+impl CapabilityOutput for SkillInspection {}
+
+fn search(
+    invocation: &NativeInvocation<'_, SearchInput>,
+) -> Result<SkillSearchPacket, RuntimeError> {
+    let inputs = invocation.inputs;
+    if !(1..=MAX_HITS).contains(&inputs.limit) {
+        return Err(super::invalid_input(
+            SEARCH,
+            format!("limit is 1-{MAX_HITS}"),
+        ));
+    }
+    let limit = usize::try_from(inputs.limit).unwrap_or(usize::MAX);
+    let query = Query::new(&inputs.query);
+    // What's here is found whether or not a registry answers: the project's
+    // own, what it added, and what runx carries.
+    let mut skills = held_skills(invocation.env, invocation.skill_directory, &query)?;
+    let registry_unsearched =
+        match resolve_registry_target(None, invocation.env).and_then(|target| {
+            crate::registry::resolve::search(&inputs.query, Some(limit), &target, invocation.env)
+        }) {
+            Ok(found) => {
+                for result in found.results {
+                    // A skill the project added is listed once, as it holds it.
+                    if skills
+                        .iter()
+                        .any(|(_, hit)| registry_name(&hit.package) == result.skill_id)
+                    {
+                        continue;
+                    }
+                    skills.push((0, registry_hit(result)));
+                }
+                None
+            }
+            Err(error) => Some(error.into_message()),
+        };
+    Ok(SkillSearchPacket {
+        query: inputs.query.clone(),
+        hits: ranked(skills, limit),
+        registry_unsearched,
+    })
+}
+/// A query's words: what a package's name, summary and methods are matched
+/// on, each word on its own, so a question finds what holds its words in any
+/// order. Words that say nothing of what a package does are passed over.
+struct Query {
+    words: Vec<String>,
+}
+
+const UNSAID: &[&str] = &[
+    "a", "an", "and", "are", "can", "do", "does", "for", "from", "how", "i", "in", "is", "it",
+    "its", "me", "my", "of", "on", "or", "our", "runx", "skill", "skills", "that", "the", "this",
+    "to", "use", "what", "which", "with", "you", "your",
+];
+
+impl Query {
+    fn new(text: &str) -> Self {
+        let mut words = Vec::new();
+        for word in words_of(text) {
+            if !UNSAID.contains(&word.as_str()) && !words.contains(&word) {
+                words.push(word);
+            }
+        }
+        Self { words }
+    }
+
+    /// How many of the query's words `texts` hold, a word matching another
+    /// that starts as it does (`price` and `pricing`); `None` when it holds
+    /// none of them. A query of no words matches everything, equally.
+    fn score(&self, texts: &[&str]) -> Option<usize> {
+        if self.words.is_empty() {
+            return Some(0);
+        }
+        let held = texts
+            .iter()
+            .flat_map(|text| words_of(text))
+            .collect::<Vec<_>>();
+        let score = self
+            .words
+            .iter()
+            .filter(|word| held.iter().any(|other| same_word(word, other)))
+            .count();
+        (score > 0).then_some(score)
+    }
+}
+
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn same_word(left: &str, right: &str) -> bool {
+    const STEM: usize = 4;
+    left == right
+        || (left.chars().count() >= STEM
+            && right.chars().count() >= STEM
+            && left.chars().take(STEM).eq(right.chars().take(STEM)))
+}
+
+/// Hits by how many of the query's words each holds, most first, the
+/// project's before runx's own before the registry's, then by name: the
+/// `limit` best.
+fn ranked(mut hits: Vec<(usize, SkillHit)>, limit: usize) -> Vec<SkillHit> {
+    let order = |source: SkillSource| match source {
+        SkillSource::Project => 0,
+        SkillSource::Bundled => 1,
+        SkillSource::Registry => 2,
+    };
+    hits.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| order(left.source).cmp(&order(right.source)))
+            .then_with(|| left.package.cmp(&right.package))
+    });
+    hits.into_iter().take(limit).map(|(_, hit)| hit).collect()
+}
+
+/// The skills this workspace can run without fetching anything, as its
+/// skills view weighs them: the project's own and those it added, then
+/// runx's own, each a person is offered and public. A part only
+/// other skills call is never found, and a package that doesn't load is
+/// passed over, as the view lists it apart.
+fn held_skills(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    query: &Query,
+) -> Result<Vec<(usize, SkillHit)>, RuntimeError> {
+    let unweighed = |message: String| super::invalid_input(SEARCH, message);
+    let (mut held, _broken) =
+        crate::skill_package::workspace_skills(env, cwd, &"workspace".into()).map_err(unweighed)?;
+    held.extend(crate::skill_package::bundled_skills().map_err(unweighed)?);
+    let mut hits = Vec::new();
+    for weighed in held
+        .into_iter()
+        .filter(|weighed| weighed.offered && weighed.listed)
+    {
+        let skill = weighed.skill;
+        let mut texts = vec![
+            skill.name.as_str(),
+            skill.description.as_deref().unwrap_or(""),
+        ];
+        for method in &skill.methods {
+            texts.push(method.name.as_str());
+            texts.push(method.purpose.as_deref().unwrap_or(""));
+        }
+        let Some(score) = query.score(&texts) else {
+            continue;
+        };
+        let calls = skill.calls.as_str();
+        let (package, source) = if let Some(registry) = calls.strip_prefix("registry:") {
+            (registry.to_owned(), SkillSource::Registry)
+        } else if let Some(path) = calls.strip_prefix("./") {
+            // The project package's path in the workspace, as a load and
+            // an inspect take it.
+            (path.to_owned(), SkillSource::Project)
+        } else {
+            (calls.to_owned(), SkillSource::Bundled)
+        };
+        hits.push((
+            score,
+            SkillHit {
+                publisher: package
+                    .split_once('/')
+                    .filter(|_| source != SkillSource::Project)
+                    .map(|(publisher, _)| publisher.to_owned()),
+                package,
+                source,
+                trust_tier: skill.tier,
+                summary: skill.description.clone(),
+                ships_loop: Some(skill.template.is_some()),
+                methods: skill
+                    .methods
+                    .into_iter()
+                    .map(|method| SkillHitMethod {
+                        name: method.name.into_string(),
+                        purpose: method.purpose,
+                        inputs: method.inputs,
+                        pauses: Some(method.pauses),
+                        spends: Some(method.spends),
+                    })
+                    .collect(),
+            },
+        ));
+    }
+    Ok(hits)
+}
+
+/// A registry's hit, by the package a load takes.
+fn registry_hit(result: crate::registry::RegistrySearchResult) -> SkillHit {
+    SkillHit {
+        package: match &result.version {
+            Some(version) => format!("{}@{version}", result.skill_id),
+            None => result.skill_id.clone(),
+        },
+        source: SkillSource::Registry,
+        publisher: result
+            .skill_id
+            .split_once('/')
+            .map(|(publisher, _)| publisher.to_owned()),
+        trust_tier: Some(result.trust_tier),
+        summary: result.summary,
+        // A registry's hit doesn't say whether its skill ships a loop.
+        ships_loop: None,
+        methods: result
+            .method_names
+            .into_iter()
+            .map(|name| SkillHitMethod {
+                name,
+                purpose: None,
+                inputs: Vec::new(),
+                // A registry's hit names its methods and says no more.
+                pauses: None,
+                spends: None,
+            })
+            .collect(),
+    }
+}
+
+/// A registry package's name without its version.
+fn registry_name(package: &str) -> &str {
+    package.split_once('@').map_or(package, |(name, _)| name)
+}
+
+fn inspect(
+    invocation: &NativeInvocation<'_, InspectInput>,
+) -> Result<SkillInspection, RuntimeError> {
+    let inputs = invocation.inputs;
+    let env = invocation.env;
+    let paths = RunxPaths::resolve(env, invocation.skill_directory);
+    let workspace = paths.workspace();
+    let resolved = resolve_skill_ref_details(
+        Path::new(&inputs.package),
+        workspace,
+        SkillResolverOptions {
+            env,
+            registry: None,
+            expected_digest: None,
+            absent_pins: AbsentPins::Report,
+            holder: Holder::Cache,
+        },
+    )
+    .map_err(|message| super::invalid_input(INSPECT, message))?;
+    crate::inspect_skill_readiness(
+        &resolved.runnable_path,
+        inputs.method.as_deref(),
+        None,
+        None,
+        env,
+        workspace,
+    )
+    .map_err(|error| super::invalid_input(INSPECT, error.to_string()))
+}
+
+const SEARCH_FIELDS: &[CapabilityField] = &[
+    CapabilityField {
+        name: "query",
+        description: "Words a skill's name, summary or methods hold, in any order; empty lists what the workspace holds.",
+    },
+    CapabilityField {
+        name: "limit",
+        description: "The most hits, 1-50.",
+    },
+];
+
+const INSPECT_FIELDS: &[CapabilityField] = &[
+    CapabilityField {
+        name: "package",
+        description: "A skill skill.search returned: a registry package, runx's own, or a project package's path.",
+    },
+    CapabilityField {
+        name: "method",
+        description: "The skill method to inspect; its default when omitted.",
+    },
+];
+
+static SEARCH_CAPABILITY: TypedNativeCapability<SearchInput, SkillSearchPacket> =
+    TypedNativeCapability::new(
+        CapabilityDefinition {
+            id: SEARCH,
+            source: "runx-runtime/skills",
+            summary: "Search the project, runx's own skills and the registry for skills: each hit's ref, publisher, trust tier, summary, and methods with their purposes and inputs, whether a run waits on the person or spends, whether it ships a loop, and whether the project, runx or the registry holds it. What the workspace holds is found when the registry can't be reached.",
+            effect: CapabilityEffect::Read,
+            approval: CapabilityApproval::None,
+            artifacts: CapabilityArtifacts::Wrapped {
+                output: "skill_search",
+                packet: "runx.skill.search.v1",
+            },
+            fields: SEARCH_FIELDS,
+        },
+        search,
+    );
+
+static INSPECT_CAPABILITY: TypedNativeCapability<InspectInput, SkillInspection> =
+    TypedNativeCapability::new(
+        CapabilityDefinition {
+            id: INSPECT,
+            source: "runx-runtime/skills",
+            summary: "Inspect a skill without adding it to the project: its methods with their inputs, effects, connectors and readiness.",
+            effect: CapabilityEffect::Read,
+            approval: CapabilityApproval::None,
+            artifacts: CapabilityArtifacts::Wrapped {
+                output: "skill_inspection",
+                packet: "runx.skill.inspect.v1",
+            },
+            fields: INSPECT_FIELDS,
+        },
+        inspect,
+    );
+
+pub(super) const CAPABILITIES: &[&dyn NativeCapability] =
+    &[&SEARCH_CAPABILITY, &INSPECT_CAPABILITY];

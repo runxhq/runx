@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use runx_contracts::PaidSkillOfferTerms;
 use runx_contracts::connector::{ConnectorName, Digest};
-use runx_parser::{CatalogMetadata, SkillMethodManifest, TestFixture, ValidatedSkill};
+use runx_parser::{SkillMethodManifest, TestFixture, ValidatedSkill};
 use serde::{Deserialize, Serialize};
 
 /// Parser-owned package metadata persisted by registry implementations.
@@ -77,15 +77,14 @@ pub(crate) fn project_registry_package_metadata(
     tests: &BTreeMap<String, TestFixture>,
     connectors: Vec<RegistryConnectorMetadata>,
 ) -> Result<RegistryPackageMetadata, String> {
-    let catalog = registry_catalog(manifest);
     Ok(RegistryPackageMetadata {
         name: skill.name.clone(),
         description: skill.description.clone(),
-        category: catalog.category.clone(),
+        category: manifest.and_then(|manifest| manifest.category.clone()),
         method_names: registry_method_names(manifest),
-        visibility: catalog.visibility.as_str().to_owned(),
+        visibility: registry_visibility(manifest).as_str().to_owned(),
         offers: registry_offers(manifest)?,
-        tags: registry_tags(&catalog),
+        tags: manifest.map(registry_tags).unwrap_or_default(),
         test_cases: registry_test_cases(tests),
         input_names: registry_input_names(manifest),
         skills: registry_skills(manifest),
@@ -163,14 +162,14 @@ fn registry_test_cases(tests: &BTreeMap<String, TestFixture>) -> Vec<RegistryTes
         .collect()
 }
 
-pub(crate) fn registry_catalog(manifest: Option<&SkillMethodManifest>) -> CatalogMetadata {
+/// Whether a host may offer the package: as its `run.yaml` states, else
+/// public.
+pub(crate) fn registry_visibility(
+    manifest: Option<&SkillMethodManifest>,
+) -> runx_contracts::Visibility {
     manifest
-        .and_then(|manifest| manifest.catalog.clone())
-        .unwrap_or(CatalogMetadata {
-            visibility: runx_parser::CatalogVisibility::Public,
-            category: None,
-            tags: Vec::new(),
-        })
+        .and_then(|manifest| manifest.visibility)
+        .unwrap_or(runx_contracts::Visibility::Public)
 }
 
 fn registry_input_names(manifest: Option<&SkillMethodManifest>) -> Vec<String> {
@@ -217,13 +216,13 @@ fn registry_method_names(manifest: Option<&SkillMethodManifest>) -> Vec<String> 
 }
 
 /// The package's tags, then its category as a tag.
-fn registry_tags(catalog: &CatalogMetadata) -> Vec<String> {
+fn registry_tags(manifest: &SkillMethodManifest) -> Vec<String> {
     unique(
-        catalog
+        manifest
             .tags
             .iter()
             .cloned()
-            .chain(catalog.category.clone())
+            .chain(manifest.category.clone())
             .collect(),
     )
 }

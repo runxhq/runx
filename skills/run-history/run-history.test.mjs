@@ -10,7 +10,7 @@ test("live history retains unreadable records and counts them toward its bound",
       runs: [{ skill: "constructor", state: "sealed", outcome: "completed" }],
       unreadable,
     },
-    authoring_context: { catalog_skills: [] },
+    authoring_context: { skills: [] },
   }).history_report;
   assert.equal(report.decision, "needs_more_evidence");
   assert.deepEqual(report.runs.unreadable, unreadable);

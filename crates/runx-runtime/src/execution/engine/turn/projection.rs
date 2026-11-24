@@ -35,7 +35,7 @@ pub use tools::{AgentToolDefinition, AgentToolNameMap, wire_tool_name, written_s
 /// The one call a turn runs a found skill's method by.
 pub(crate) const SKILL_CALL_TOOL: &str = "skill_call";
 
-const SKILL_CALL_SAYS: &str = "Call a method of a skill registry_search found: {skill, method, inputs}. inputs holds the method's inputs, each by its name, as the hit or registry_inspect lists them. It runs as a child of this turn and returns the method's result. A skill of one method needs no method. A skill below this turn's trust rule waits on the person's trust first.";
+const SKILL_CALL_SAYS: &str = "Call a method of a skill skill_search found: {skill, method, inputs}. inputs holds the method's inputs, each by its name, as the hit or skill_inspect lists them. It runs as a child of this turn and returns the method's result. A skill of one method needs no method. A skill below this turn's trust rule waits on the person's trust first.";
 
 const TURN_READ_SAYS: &str = "Read a context entry or an earlier call's whole result by its locator: current:<n> or historical:<n> for context, call:<n> for a call. A page is at most 32,000 characters from offset; next_offset reads on.";
 
@@ -251,7 +251,7 @@ pub(crate) fn skill_call(
     };
     let Some(skill) = text("skill") else {
         return unasked(
-            "skill_call names the skill it calls: skill, as registry_search gave its package.",
+            "skill_call names the skill it calls: skill, as skill_search gave its package.",
         );
     };
     // A method that takes nothing is called with no inputs at all.

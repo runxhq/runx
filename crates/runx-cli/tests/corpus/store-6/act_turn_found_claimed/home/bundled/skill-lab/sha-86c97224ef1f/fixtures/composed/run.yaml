@@ -1,0 +1,15 @@
+minimum_runx: 0.12.0
+visibility: internal
+methods:
+  run:
+    steps:
+      - id: skill-lab
+        skill: ../..#design
+        inputs:
+          objective: Add a governed release-notes skill
+          target_dir: skills/release-notes
+          project_context: runx OSS first-party skills
+      - id: digest
+        tool: data.digest
+        inputs:
+          value: $steps.skill-lab

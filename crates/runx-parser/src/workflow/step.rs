@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::{
-    AllowedOperation, CatalogRule, JsonObject, JsonValue, PacketId, SkillAllowance, TurnAllowance,
+    AllowedOperation, JsonObject, JsonValue, LoadRule, PacketId, SkillAllowance, TurnAllowance,
 };
 
 use super::binding::{
@@ -711,7 +711,7 @@ fn turn_allowance(value: &JsonValue, field: &str) -> Result<TurnAllowance, Valid
             let entry = format!("{field}.load[{index}]");
             let rule = rule
                 .clone()
-                .deserialize_into::<CatalogRule>()
+                .deserialize_into::<LoadRule>()
                 .map_err(|error| {
                     validation_error(format!("{entry} is not a load rule: {error}."))
                 })?;

@@ -49,13 +49,24 @@ pub enum RunxListStatus {
     Invalid,
 }
 
-/// Whether a host may offer a skill to a person or an agent. An internal
-/// skill, such as a workflow stage, runs only as part of the skill that owns it.
+/// Whether a host may offer a skill to a person or an agent, as its
+/// `run.yaml`'s `visibility` states it. An internal skill, such as a workflow
+/// stage, runs only as part of the skill that owns it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum RunxListVisibility {
+pub enum Visibility {
     Public,
     Internal,
+}
+
+impl Visibility {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Internal => "internal",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, RunxSchema)]
@@ -77,7 +88,7 @@ pub struct RunxListItem {
     pub status: RunxListStatus,
     /// A skill's visibility; public when its manifest declares none.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<RunxListVisibility>,
+    pub visibility: Option<Visibility>,
     /// A skill's description, from the frontmatter of its own `SKILL.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,

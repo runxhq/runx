@@ -177,26 +177,36 @@ fn load_context_skill_directory(
             &runx_contracts::sha256_prefixed(profile),
         );
     }
-    insert_catalog_summary(&mut data, package.manifest())?;
+    insert_listing(&mut data, package.manifest());
     let entry = manual_context_entry(step_id, reference, env, created_at, &package.package, data)?;
     super::prepared_skill::verify_prepared_artifact_at_use(env, &canonical_skill_path)?;
     Ok(entry)
 }
 
-fn insert_catalog_summary(
-    data: &mut JsonObject,
-    manifest: Option<&runx_parser::SkillMethodManifest>,
-) -> Result<(), RuntimeError> {
-    let Some(catalog) = manifest.and_then(|manifest| manifest.catalog.as_ref()) else {
-        return Ok(());
+/// The skill's visibility, category and tags, as its `run.yaml` states them.
+fn insert_listing(data: &mut JsonObject, manifest: Option<&runx_parser::SkillMethodManifest>) {
+    let Some(manifest) = manifest else {
+        return;
     };
-    let catalog = serde_json::to_value(catalog)
-        .and_then(serde_json::from_value)
-        .map_err(|source| {
-            RuntimeError::json("serializing the skill's visibility and category", source)
-        })?;
-    data.insert("catalog".to_owned(), catalog);
-    Ok(())
+    if let Some(visibility) = manifest.visibility {
+        insert_string(data, "visibility", visibility.as_str());
+    }
+    if let Some(category) = &manifest.category {
+        insert_string(data, "category", category);
+    }
+    if !manifest.tags.is_empty() {
+        data.insert(
+            "tags".to_owned(),
+            JsonValue::Array(
+                manifest
+                    .tags
+                    .iter()
+                    .cloned()
+                    .map(JsonValue::String)
+                    .collect(),
+            ),
+        );
+    }
 }
 
 /// The context entry of a context skill: its manual, with what describes it,

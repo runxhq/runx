@@ -1,9 +1,8 @@
 version: "0.2.18"
 minimum_runx: 0.12.0
 default_method: search
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 methods:
   assistant_decide:
     description: For an assistant watching Slack, read a decision thread and judge the authorized member's answer in it.

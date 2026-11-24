@@ -1,9 +1,8 @@
 version: "0.3.13"
 minimum_runx: 0.12.0
 default_method: operate
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 methods:
   operate:
     description: Review an operations snapshot you supply, ranking the findings, choosing the next action and its governed lane, and saying what approval and evidence it needs.
@@ -42,7 +41,7 @@ methods:
       - id: operate
         agent: operations-review
         calls:
-          tools: [registry.search, registry.inspect]
+          tools: [skill.search, skill.inspect]
         inputs:
           objective: $input.objective
           scope: $input.scope

@@ -1,9 +1,8 @@
 version: "0.4.13"
 minimum_runx: 0.12.0
 default_method: adopt
-catalog:
-  visibility: public
-  category: authoring
+visibility: public
+category: authoring
 methods:
   adopt:
     description: Capture local third-party source and apply a complete validated runx package through the canonical authoring engine.

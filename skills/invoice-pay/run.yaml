@@ -1,9 +1,8 @@
 version: "0.6.4"
 minimum_runx: 0.12.0
 default_method: invoice-pay
-catalog:
-  visibility: public
-  category: payments
+visibility: public
+category: payments
 shared_inputs:
   parent_payment_authority:
     description: Original parent payment mandate passed unchanged to pay; it grants no native authority.

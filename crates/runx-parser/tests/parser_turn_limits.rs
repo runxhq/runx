@@ -1,5 +1,5 @@
 use runx_contracts::{
-    AllowedOperation, CatalogRule, CatalogTrust, SkillAllowance, TrustTier, TurnAllowance,
+    AllowedOperation, LoadRule, RegistryTrust, SkillAllowance, TrustTier, TurnAllowance,
 };
 use runx_parser::{
     SkillMethodManifest, Source, StepKind, parse_method_manifest_yaml, validate_method_manifest,
@@ -148,7 +148,7 @@ methods:
 }
 
 #[test]
-fn a_skills_entry_is_a_ref_or_a_catalog_rule() -> Result<(), String> {
+fn a_skills_entry_is_a_ref_or_a_load_rule() -> Result<(), String> {
     let manifest = manifest(
         "session",
         r#"
@@ -160,7 +160,7 @@ methods:
         agent: work
         calls:
           skills: [./label]
-          load: [{catalog: {trust: verified}}, {project: true}]
+          load: [{registry: {trust: verified}}, {project: true}]
         inputs: $input
         outputs: {summary: {type: string}}
 "#,
@@ -170,14 +170,14 @@ methods:
         allowance.skills,
         [
             SkillAllowance::Skill("./label".into()),
-            SkillAllowance::Rule(CatalogRule {
-                catalog: Some(CatalogTrust {
+            SkillAllowance::Rule(LoadRule {
+                registry: Some(RegistryTrust {
                     trust: TrustTier::Verified,
                 }),
                 project: false,
             }),
-            SkillAllowance::Rule(CatalogRule {
-                catalog: None,
+            SkillAllowance::Rule(LoadRule {
+                registry: None,
                 project: true,
             }),
         ]
@@ -194,13 +194,13 @@ methods:
     for (rule, expected) in [
         (
             "{ project: false }",
-            "exactly one of `catalog` and `project: true`",
+            "exactly one of `registry` and `project: true`",
         ),
         (
-            "{ catalog: { trust: verified }, project: true }",
-            "exactly one of `catalog` and `project: true`",
+            "{ registry: { trust: verified }, project: true }",
+            "exactly one of `registry` and `project: true`",
         ),
-        ("{ catalog: { trust: anyone } }", "is not a load rule"),
+        ("{ registry: { trust: anyone } }", "is not a load rule"),
         ("{ registry: true }", "is not a load rule"),
     ] {
         let error = refusal("session", &loading(rule))?;
@@ -234,7 +234,7 @@ methods:
         agent: write
         calls:
           tools: [fs.read, fs.edit]
-          load: [{catalog: {trust: verified}}, {project: true}]
+          load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         inputs: $input
         outputs: {summary: {type: string}}

@@ -1,0 +1,67 @@
+name: build-revises-before-approval
+method: build
+inputs:
+  objective: Build a skill that returns a digest with its supplied label
+  target_dir: .runx-tmp/skill-lab-fixtures/fixture-labelled-digest
+setup:
+  authority: {effects: ask}
+host:
+  answers:
+    author/0#author:
+      change_draft:
+        decision: write
+        summary: Create the labelled digest skill.
+        deletes: []
+        writes:
+          - &manual
+            path: .runx-tmp/skill-lab-fixtures/fixture-labelled-digest/SKILL.md
+            contents: |
+              ---
+              name: fixture-labelled-digest
+              description: Return a digest of the label an operator supplies.
+              ---
+              # Labelled digest
+              Supply one label to receive its digest. This reads the label and changes nothing.
+          - path: .runx-tmp/skill-lab-fixtures/fixture-labelled-digest/run.yaml
+            contents: |
+              version: "0.1.0"
+              minimum_runx: 0.12.0
+              visibility: internal
+              methods:
+                digest:
+                  inputs:
+                    label: {type: string, description: The label to hash.}
+                  examples: [{}]
+                  steps:
+                    - id: digest
+                      tool: data.digest
+                      inputs: {value: $input.label}
+    author/3#author:
+      change_draft:
+        decision: write
+        summary: Supply the required label in the example.
+        deletes: []
+        writes:
+          - *manual
+          - path: .runx-tmp/skill-lab-fixtures/fixture-labelled-digest/run.yaml
+            contents: |
+              version: "0.1.0"
+              minimum_runx: 0.12.0
+              visibility: internal
+              methods:
+                digest:
+                  inputs:
+                    label: {type: string, description: The label to hash.}
+                  examples: [{label: Inbox}]
+                  steps:
+                    - id: digest
+                      tool: data.digest
+                      inputs: {value: $input.label}
+  approvals: {apply/tool: true}
+expect:
+  status: sealed
+  step_outputs:
+    apply:
+      subset:
+        apply_result:
+          verdict: validated_and_applied

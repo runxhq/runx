@@ -2491,35 +2491,6 @@ export const runxSchemaArtifacts = {
         "description": "What a call names, a turn's or a script's, as its step's ledger admits and records it. A turn is offered a tool, an operation or a skill its allowance lists, `ask` and `load` where its step allows them, and `script` where it offers a tool, an operation or a skill; a script is offered a tool, an operation or a skill its step's `calls` lists, `wait` and `read`.",
         "title": "CallTarget"
       },
-      "CatalogRule": {
-        "additionalProperties": false,
-        "description": "What a load admits: exactly one of `catalog`, the registry's packages at a trust tier or above, and `project: true`, the packages the project authored that reach only the connectors the turn already reaches; one that reaches another waits on the person's trust. A registry package the project installed keeps its registry identity, so only `catalog` admits it.",
-        "properties": {
-          "catalog": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogTrust"
-          },
-          "project": {
-            "const": true,
-            "type": "boolean"
-          }
-        },
-        "title": "CatalogRule",
-        "type": "object"
-      },
-      "CatalogTrust": {
-        "additionalProperties": false,
-        "properties": {
-          "trust": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier",
-            "description": "The lowest tier a load admits on its own; a package below it waits on the person's trust."
-          }
-        },
-        "required": [
-          "trust"
-        ],
-        "title": "CatalogTrust",
-        "type": "object"
-      },
       "Changed": {
         "additionalProperties": false,
         "description": "What a run told the person.",
@@ -2804,49 +2775,6 @@ export const runxSchemaArtifacts = {
           "events"
         ],
         "title": "ConnectorFeed",
-        "type": "object"
-      },
-      "ConnectorInspection": {
-        "additionalProperties": false,
-        "description": "A connector as `registry.inspect` reports it.",
-        "properties": {
-          "connector": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "operations": {
-            "items": {
-              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/InspectedOperation"
-            },
-            "type": "array"
-          },
-          "readiness": {
-            "description": "Each operation as ready as the project leaves it; none for a connector the project does not hold.",
-            "items": {
-              "$ref": "https://schemas.runx.ai/runx/readiness/v1.json"
-            },
-            "minItems": 1,
-            "type": "array"
-          },
-          "source": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillSource"
-          },
-          "trust_tier": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier"
-          },
-          "version": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "connector",
-          "description",
-          "source",
-          "operations"
-        ],
-        "title": "ConnectorInspection",
         "type": "object"
       },
       "ConnectorInstanceSchema": {
@@ -3414,7 +3342,7 @@ export const runxSchemaArtifacts = {
             "additionalProperties": false,
             "properties": {
               "view": {
-                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ControlView"
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ControlViewName"
               }
             },
             "required": [
@@ -3423,19 +3351,8 @@ export const runxSchemaArtifacts = {
             "type": "object"
           }
         ],
-        "description": "The host's own control surface (control.md §7), as an operation of runx's own connector says what it does: `{command: loop_run_now}`, one of its commands by its tool's name, given by the run as actor `run` through the same execute its person's channels use; or `{view: {}}`, one of its views read, by the uri the call names.",
+        "description": "The host's own control surface (control.md §7), as an operation of runx's own connector says what it does: `{command: loop_run_now}`, one of its commands by its tool's name, given by the run as actor `run` through the same execute its person's channels use; or `{view: loops}`, one of its views, read from the call's own typed arguments.",
         "title": "ControlImplementation"
-      },
-      "ControlView": {
-        "additionalProperties": false,
-        "description": "A view read: the one `name` names, from the call's own typed arguments, or, with none, whichever the call's uri names.",
-        "properties": {
-          "name": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ControlViewName"
-          }
-        },
-        "title": "ControlView",
-        "type": "object"
       },
       "ControlViewName": {
         "description": "A view a run reads by name, so nothing it's given builds an address.",
@@ -5852,32 +5769,6 @@ export const runxSchemaArtifacts = {
         "title": "InspectedInput",
         "type": "object"
       },
-      "InspectedOperation": {
-        "additionalProperties": false,
-        "description": "One operation of a connector, as a caller decides on it.",
-        "properties": {
-          "access": {
-            "description": "`read` or `mutate`, when the project holds the connector.",
-            "type": "string"
-          },
-          "approval_required": {
-            "description": "Whether every call waits on the person's approval of its exact input, when the project holds the connector.",
-            "type": "boolean"
-          },
-          "description": {
-            "type": "string"
-          },
-          "operation": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "operation",
-          "description"
-        ],
-        "title": "InspectedOperation",
-        "type": "object"
-      },
       "InspectedOutput": {
         "additionalProperties": false,
         "properties": {
@@ -6380,6 +6271,21 @@ export const runxSchemaArtifacts = {
         "title": "LiveRun",
         "type": "object"
       },
+      "LoadRule": {
+        "additionalProperties": false,
+        "description": "What a load admits: exactly one of `registry`, the registry's packages at a trust tier or above, and `project: true`, the packages the project authored that reach only the connectors the turn already reaches; one that reaches another waits on the person's trust. A registry package the project installed keeps its registry identity, so only `registry` admits it.",
+        "properties": {
+          "project": {
+            "const": true,
+            "type": "boolean"
+          },
+          "registry": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RegistryTrust"
+          }
+        },
+        "title": "LoadRule",
+        "type": "object"
+      },
       "LoadedMethod": {
         "additionalProperties": false,
         "description": "One method of a loaded skill, as a model chooses it.",
@@ -6562,7 +6468,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "gives_commands": {
-            "description": "What its runs ask of the workspace's runx, as runx's own connector's operations: `view.read`, and each command they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits for the person.",
+            "description": "What its runs ask of the workspace's runx, as runx's own connector's operations: each view they read, such as `loop.read`, and each command they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits for the person.",
             "items": {
               "type": "string"
             },
@@ -9072,15 +8978,6 @@ export const runxSchemaArtifacts = {
         "title": "PackageEval",
         "type": "object"
       },
-      "PackageKind": {
-        "description": "What a registry package is: a skill or a connector.",
-        "enum": [
-          "skill",
-          "connector"
-        ],
-        "title": "PackageKind",
-        "type": "string"
-      },
       "PaidSkillMethodOffer": {
         "additionalProperties": false,
         "description": "One immutable, registry-resolved method offer.",
@@ -11067,6 +10964,20 @@ export const runxSchemaArtifacts = {
         "title": "RegistrySkill",
         "type": "object"
       },
+      "RegistryTrust": {
+        "additionalProperties": false,
+        "properties": {
+          "trust": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/TrustTier",
+            "description": "The lowest tier a load admits on its own; a package below it waits on the person's trust."
+          }
+        },
+        "required": [
+          "trust"
+        ],
+        "title": "RegistryTrust",
+        "type": "object"
+      },
       "RegistryViewSchema": {
         "enum": [
           "runx.registry.v1"
@@ -12564,7 +12475,7 @@ export const runxSchemaArtifacts = {
             "type": "integer"
           },
           "visibility": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxListVisibility",
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Visibility",
             "description": "A skill's visibility; public when its manifest declares none."
           }
         },
@@ -12639,15 +12550,6 @@ export const runxSchemaArtifacts = {
           "invalid"
         ],
         "title": "RunxListStatus",
-        "type": "string"
-      },
-      "RunxListVisibility": {
-        "description": "Whether a host may offer a skill to a person or an agent. An internal skill, such as a workflow stage, runs only as part of the skill that owns it.",
-        "enum": [
-          "public",
-          "internal"
-        ],
-        "title": "RunxListVisibility",
         "type": "string"
       },
       "RunxStatus": {
@@ -13235,7 +13137,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CatalogRule"
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoadRule"
           }
         ],
         "description": "One entry of an allowance's `skills`: a child skill by name, or a load rule, which admits the skills and connectors a `load` call finds.",
@@ -13257,30 +13159,6 @@ export const runxSchemaArtifacts = {
         ],
         "title": "SkillApplyVerdict",
         "type": "string"
-      },
-      "SkillCatalog": {
-        "additionalProperties": false,
-        "description": "How the package is filed: its visibility, category and tags.",
-        "properties": {
-          "category": {
-            "type": "string"
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "type": "array"
-          },
-          "visibility": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "visibility"
-        ],
-        "title": "SkillCatalog",
-        "type": "object"
       },
       "SkillChangeBundleSchema": {
         "enum": [
@@ -13350,11 +13228,8 @@ export const runxSchemaArtifacts = {
       },
       "SkillHit": {
         "additionalProperties": false,
-        "description": "One package `registry.search` found.",
+        "description": "One skill `skill.search` found.",
         "properties": {
-          "kind": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/PackageKind"
-          },
           "methods": {
             "description": "A skill's methods, each with its purpose when its source states one.",
             "items": {
@@ -13364,7 +13239,7 @@ export const runxSchemaArtifacts = {
             "type": "array"
           },
           "package": {
-            "description": "What a load and `registry.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace.",
+            "description": "What a load and `skill.inspect` take: the registry package (`<publisher>/<name>@<version>`), or the project package's path in the workspace.",
             "type": "string"
           },
           "publisher": {
@@ -13386,7 +13261,6 @@ export const runxSchemaArtifacts = {
         },
         "required": [
           "package",
-          "kind",
           "source"
         ],
         "title": "SkillHit",
@@ -13706,7 +13580,7 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "SkillSource": {
-        "description": "Where a package is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`.",
+        "description": "Where a skill is: the registry publishes it, the project authored it, or runx bundles it in its binary, named `runx/<name>`.",
         "enum": [
           "registry",
           "project",
@@ -16507,6 +16381,15 @@ export const runxSchemaArtifacts = {
         "title": "VerdictSchema",
         "type": "string"
       },
+      "Visibility": {
+        "description": "Whether a host may offer a skill to a person or an agent, as its `run.yaml`'s `visibility` states it. An internal skill, such as a workflow stage, runs only as part of the skill that owns it.",
+        "enum": [
+          "public",
+          "internal"
+        ],
+        "title": "Visibility",
+        "type": "string"
+      },
       "WaitedRequest": {
         "additionalProperties": false,
         "description": "A request the run waits on: its address, the digest an answer binds to, and the request itself.",
@@ -19128,51 +19011,6 @@ export const runxSchemaArtifacts = {
     "type": "object",
     "x-runx-schema": "runx.reference.v1"
   } as JsonSchema,
-  "registry-inspection.schema.json": {
-    "$id": "https://schemas.runx.ai/runx/registry/inspection/v1.json",
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "anyOf": [
-      {
-        "$ref": "https://schemas.runx.ai/runx/skill/inspect/v1.json"
-      },
-      {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorInspection"
-      }
-    ],
-    "description": "What `registry.inspect` reports: a skill's inspection (`runx.skill.inspect.v1`), or a connector's.",
-    "title": "RegistryInspection",
-    "x-runx-packet": true,
-    "x-runx-schema": "runx.registry.inspection.v1"
-  } as JsonSchema,
-  "registry-search.schema.json": {
-    "$id": "https://schemas.runx.ai/runx/registry/search/v1.json",
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "additionalProperties": false,
-    "description": "What `registry.search` found for a query, in the project and the registry.",
-    "properties": {
-      "hits": {
-        "items": {
-          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHit"
-        },
-        "type": "array"
-      },
-      "query": {
-        "type": "string"
-      },
-      "registry_unsearched": {
-        "description": "Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same.",
-        "type": "string"
-      }
-    },
-    "required": [
-      "query",
-      "hits"
-    ],
-    "title": "RegistrySearchPacket",
-    "type": "object",
-    "x-runx-packet": true,
-    "x-runx-schema": "runx.registry.search.v1"
-  } as JsonSchema,
   "registry.schema.json": {
     "$id": "https://schemas.runx.ai/runx/registry/v1.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -19952,22 +19790,23 @@ export const runxSchemaArtifacts = {
         "pattern": "^sha256:[0-9a-f]{64}$",
         "type": "string"
       },
-      "catalog_root": {
-        "description": "Where the workspace's skills live, from its root.",
-        "minLength": 1,
-        "type": "string"
-      },
-      "catalog_skills": {
-        "items": {
-          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
-        },
-        "type": "array"
-      },
       "core_tools": {
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
         },
         "type": "array"
+      },
+      "skills": {
+        "description": "The workspace's skills a change can reuse.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ReusableEntry"
+        },
+        "type": "array"
+      },
+      "skills_root": {
+        "description": "Where the workspace's skills live, from its root.",
+        "minLength": 1,
+        "type": "string"
       },
       "target_dir": {
         "anyOf": [
@@ -20014,8 +19853,8 @@ export const runxSchemaArtifacts = {
       "target_files",
       "target_metrics",
       "target_inspection",
-      "catalog_root",
-      "catalog_skills",
+      "skills_root",
+      "skills",
       "core_tools"
     ],
     "title": "SkillAuthoringContext",
@@ -20132,8 +19971,9 @@ export const runxSchemaArtifacts = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
-      "catalog": {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillCatalog"
+      "category": {
+        "description": "Its registry category, a skill category of the registry's taxonomy.",
+        "type": "string"
       },
       "closure": {
         "additionalProperties": {},
@@ -20237,8 +20077,20 @@ export const runxSchemaArtifacts = {
       "status": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillInspectionStatus"
       },
+      "tags": {
+        "description": "The tags the registry searches it by.",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
       "version": {
         "type": "string"
+      },
+      "visibility": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Visibility",
+        "description": "Whether a host may offer it, as its `run.yaml` states; absent where it doesn't say, which is public."
       }
     },
     "required": [
@@ -20252,6 +20104,7 @@ export const runxSchemaArtifacts = {
     ],
     "title": "SkillInspection",
     "type": "object",
+    "x-runx-packet": true,
     "x-runx-schema": "runx.skill.inspect.v1"
   } as JsonSchema,
   "skill-output.schema.json": {
@@ -20332,6 +20185,35 @@ export const runxSchemaArtifacts = {
     "title": "SkillOutput",
     "type": "object",
     "x-runx-schema": "runx.skill_run.v1"
+  } as JsonSchema,
+  "skill-search.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/skill/search/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "What `skill.search` found for a query, in the project, among runx's own and in the registry.",
+    "properties": {
+      "hits": {
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillHit"
+        },
+        "type": "array"
+      },
+      "query": {
+        "type": "string"
+      },
+      "registry_unsearched": {
+        "description": "Why the registry couldn't be searched, when it couldn't: what the project and runx hold was searched all the same.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "query",
+      "hits"
+    ],
+    "title": "SkillSearchPacket",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.skill.search.v1"
   } as JsonSchema,
   "skill-validation-result.schema.json": {
     "$id": "https://schemas.runx.ai/runx/skill/validation-result/v1.json",

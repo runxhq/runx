@@ -34,7 +34,7 @@ impl Control<'_> {
     /// answers under, and what the read says it read.
     fn address(
         &self,
-        name: Option<ControlViewName>,
+        name: ControlViewName,
         by: &Answerers,
         arguments: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<(&'static str, String, String), Unperformed> {
@@ -44,12 +44,12 @@ impl Control<'_> {
         };
         let text = |field: &str| arguments.get(field).and_then(serde_json::Value::as_str);
         match name {
-            None | Some(ControlViewName::Loops) => Ok((
+            ControlViewName::Loops => Ok((
                 "loops",
                 "runx://loops".to_owned(),
                 "read the loops".to_owned(),
             )),
-            Some(ControlViewName::Loop) => {
+            ControlViewName::Loop => {
                 let name = text("loop")
                     .ok_or_else(|| unsent("loop.read takes the loop's name".to_owned()))?;
                 // Its address holds the workspace's id, which the loops
@@ -76,7 +76,7 @@ impl Control<'_> {
                     format!("read {name}"),
                 ))
             }
-            Some(ControlViewName::Today) => {
+            ControlViewName::Today => {
                 let query = ["from", "until"]
                     .into_iter()
                     .filter_map(|field| text(field).map(|value| (field, value)))
@@ -141,11 +141,11 @@ fn observed(value: serde_json::Value) -> Result<Observed, Unperformed> {
 
 impl Driver for Control<'_> {
     fn perform(&self, _item: Option<usize>) -> Result<Observed, Unperformed> {
-        let mut arguments = self.arguments()?;
+        let arguments = self.arguments()?;
         let by = self.by();
         match self.spec {
-            ControlImplementation::View(view) if view.name.is_some() => {
-                let (key, uri, said) = self.address(view.name, &by, &arguments)?;
+            ControlImplementation::View(view) => {
+                let (key, uri, said) = self.address(*view, &by, &arguments)?;
                 let mut views = self
                     .host
                     .read(&by, &uri)
@@ -158,20 +158,6 @@ impl Driver for Control<'_> {
                     views.swap_remove(0)
                 };
                 observed(serde_json::json!({ key: document, "said": said }))
-            }
-            ControlImplementation::View(_) => {
-                let Some(serde_json::Value::String(uri)) = arguments.remove("uri") else {
-                    return Err(Unperformed::NotSent {
-                        code: "invalid_input",
-                        reason: "a view is read by its uri".to_owned(),
-                    });
-                };
-                let views = self
-                    .host
-                    .read(&by, &uri)
-                    .map_err(|why| refused(why.into()))?;
-                let said = format!("read {uri}");
-                observed(serde_json::json!({ "uri": uri, "views": views, "said": said }))
             }
             ControlImplementation::Command(tool) => observed(
                 self.host

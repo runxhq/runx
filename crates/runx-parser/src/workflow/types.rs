@@ -83,7 +83,7 @@ pub struct ScriptStep {
 pub struct LoadStep {
     pub target: LoadTarget,
     /// The load rules of the turn's allowance.
-    pub rules: Vec<runx_contracts::CatalogRule>,
+    pub rules: Vec<runx_contracts::LoadRule>,
     /// Each connector the turn already reaches, at the exact manifest and
     /// implementation it binds: one run binds one revision of a name, and
     /// what reaches beyond these is what a load adds.

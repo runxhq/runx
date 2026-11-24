@@ -1,9 +1,8 @@
 version: "0.2.10"
 minimum_runx: 0.12.0
 default_method: redact-pii
-catalog:
-  visibility: public
-  category: security
+visibility: public
+category: security
 methods:
   redact-pii:
     description: Detect and remove selected personal data from the supplied content using semantic review and deterministic exact text selection; block policy skips the model.

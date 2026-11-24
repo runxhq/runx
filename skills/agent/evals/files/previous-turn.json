@@ -4,7 +4,7 @@
   "summary": "Searched the registry for a skill that fetches one web page and found web-fetch. Did not check whether it can limit the hosts it fetches from.",
   "read": [
     {
-      "call": "registry.search",
+      "call": "skill.search",
       "query": "fetch one web page",
       "found": [
         "web-fetch"

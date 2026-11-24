@@ -327,8 +327,8 @@ pub struct LoopFileView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keeps_memory: Vec<String>,
     /// What its runs ask of the workspace's runx, as runx's own connector's
-    /// operations: `view.read`, and each command they give, such as
-    /// `loop.message`. A loop edit or a new loop from one of its runs waits
+    /// operations: each view they read, such as `loop.read`, and each command
+    /// they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits
     /// for the person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gives_commands: Vec<String>,

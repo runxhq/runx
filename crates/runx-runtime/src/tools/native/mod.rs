@@ -27,8 +27,8 @@ mod policy;
 mod process;
 mod project_artifacts;
 mod receipt_tools;
-mod registry;
 mod run_tools;
+mod skill_tools;
 mod snapshot;
 mod verdict;
 mod workspace;
@@ -58,8 +58,8 @@ const CAPABILITY_GROUPS: &[&[&dyn NativeCapability]] = &[
     artifacts::CAPABILITIES,
     project_artifacts::CAPABILITIES,
     receipt_tools::CAPABILITIES,
-    registry::CAPABILITIES,
     run_tools::CAPABILITIES,
+    skill_tools::CAPABILITIES,
     verdict::CAPABILITIES,
     policy::CAPABILITIES,
     process::CAPABILITIES,

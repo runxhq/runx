@@ -5,8 +5,7 @@
 # each attempt judged by grade, a deterministic step, and decided by the one
 # rule.
 minimum_runx: 0.12.0
-catalog:
-  visibility: internal
+visibility: internal
 methods:
   sweep:
     description: Ask the routine each case of one phase, repeats times, and judge each attempt, reporting its verdict, how it ended, the model, host and usage its turn stated, and its receipt.

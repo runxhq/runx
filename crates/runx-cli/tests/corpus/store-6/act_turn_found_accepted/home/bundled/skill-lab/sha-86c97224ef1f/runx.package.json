@@ -1,0 +1,11 @@
+{
+  "schema": "runx.registry.package_bundle.v1",
+  "dependencies": [
+    {
+      "from": "fixtures/composed",
+      "reference": "../..",
+      "path": "."
+    }
+  ],
+  "connectors": []
+}

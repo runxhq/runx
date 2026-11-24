@@ -1,9 +1,8 @@
 version: "0.4.8"
 minimum_runx: 0.12.0
 default_method: draft
-catalog:
-  visibility: public
-  category: content
+visibility: public
+category: content
 shared_inputs:
   profile_schema:
     type: object

@@ -1,5 +1,5 @@
 export default function validateWorkPlan(inputs) {
-  const skillNames = new Set(records(inputs.catalog_skills).map((entry) => normalizedSkillName(entry.name)).filter(Boolean));
+  const skillNames = new Set(records(inputs.skills).map((entry) => normalizedSkillName(entry.name)).filter(Boolean));
   const findings = [];
   const draft = record(inputs.work_plan_draft);
   const sourceChangeSet = sourceChangeSetFromInputs(inputs);
@@ -48,7 +48,7 @@ export default function validateWorkPlan(inputs) {
         : "not_supplied",
       source_thread_locator_preserved: sourceThreadLocatorPreserved,
       source_context_available: Boolean(sourceChangeSet),
-      catalog_skills: normalized.catalog_skills,
+      called_skills: normalized.called_skills,
     },
     validation: {
       status: ready ? "pass" : "hold",
@@ -119,7 +119,7 @@ function validateDraft(value, state) {
     orchestration_steps: steps,
     required_skills: requiredSkills,
     open_questions: openQuestions,
-    catalog_skills: [...new Set(steps.map((step) => normalizedSkillName(step.skill)).filter((name) => name && name !== "approval"))].sort(),
+    called_skills: [...new Set(steps.map((step) => normalizedSkillName(step.skill)).filter((name) => name && name !== "approval"))].sort(),
     objective,
   };
 }
@@ -259,7 +259,7 @@ function emptyPlan() {
     orchestration_steps: [],
     required_skills: [],
     open_questions: [],
-    catalog_skills: [],
+    called_skills: [],
   };
 }
 

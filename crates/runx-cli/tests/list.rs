@@ -65,7 +65,7 @@ fn list_marks_a_workflow_stage_internal_with_its_own_description()
     )?;
     fs::write(
         stage.join("run.yaml"),
-        "version: 1.0.0\nminimum_runx: 0.12.0\ncatalog:\n  visibility: internal\nmethods:\n  draft:\n    steps:\n      - id: draft\n        agent: draft\n",
+        "version: 1.0.0\nminimum_runx: 0.12.0\nvisibility: internal\nmethods:\n  draft:\n    steps:\n      - id: draft\n        agent: draft\n",
     )?;
 
     let output = isolated_runx_command_with_inherited_cwd("list-workflow-stage")

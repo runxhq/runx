@@ -289,8 +289,7 @@ artifacts, or test cases, the package also carries a `run.yaml`:
 version: "0.1.1"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: public
+visibility: public
 
 methods:
   default:

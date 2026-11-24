@@ -1,11 +1,10 @@
 version: "0.1.10"
 minimum_runx: 0.12.0
 default_method: read
-catalog:
-  # runx's own agent: its loops and conversation call it, and a host that
-  # drives runx works the same session through runx mcp, never as a skill.
-  visibility: internal
-  category: code
+# runx's own agent: its loops and conversation call it, and a host that
+# drives runx works the same session through runx mcp, never as a skill.
+visibility: internal
+category: code
 
 methods:
   read:
@@ -37,10 +36,10 @@ methods:
           inherit: true
           entries: [$steps.recall.entries]
         calls:
-          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read]
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read]
           operations: [web/page.read, exa/search.query]
           skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
-          load: [{catalog: {trust: verified}}, {project: true}]
+          load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         inputs: $input
         outputs:
@@ -73,10 +72,10 @@ methods:
           inherit: true
           entries: [$steps.recall.entries]
         calls:
-          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
           operations: [web/page.read, exa/search.query]
           skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
-          load: [{catalog: {trust: verified}}, {project: true}]
+          load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         inputs: $input
         outputs:
@@ -91,9 +90,9 @@ methods:
       - id: session
         agent: session
         calls:
-          tools: [registry.search, registry.inspect, run.list, run.read, call.read, receipt.read]
+          tools: [skill.search, skill.inspect, run.list, run.read, call.read, receipt.read]
           operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.run, runx/loop.message, runx/loop.retry, runx/loop.skip, runx/loop.stop, runx/skill.install, runx/skill.remove]
-          load: [{catalog: {trust: verified}}, {project: true}]
+          load: [{registry: {trust: verified}}, {project: true}]
           # A host runs its own code: runx gives it calls, not a script.
           script: false
         outputs:
@@ -121,10 +120,10 @@ methods:
           inherit: true
           entries: [$steps.recall.entries]
         calls:
-          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, registry.search, registry.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
+          tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
           operations: [web/page.read, exa/search.query, runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.stop, runx/skill.install, runx/skill.remove]
           skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
-          load: [{catalog: {trust: verified}}, {project: true}]
+          load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         outputs:
           reply:

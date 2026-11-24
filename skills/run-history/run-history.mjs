@@ -37,7 +37,7 @@ export function finalizeHistory(inputs) {
     : records(record(inputs.run_list).runs);
   const skills = skillsOverride
     ? records(inputs.skills)
-    : records(authoring.catalog_skills);
+    : records(authoring.skills);
   const matchesSkill = (name) =>
     !prepared.skill_filter || stringValue(name)?.toLowerCase().includes(prepared.skill_filter.toLowerCase());
   const matchingRuns = historyOverride ? listedRuns.filter((row) => matchesSkill(row.skill)) : listedRuns;

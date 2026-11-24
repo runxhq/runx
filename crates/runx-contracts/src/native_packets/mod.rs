@@ -13,8 +13,8 @@ mod git;
 mod policy;
 mod process;
 mod receipts;
-mod registry;
 mod runs;
+mod skills;
 mod store;
 
 pub use approval::{ApprovalDecisionPacket, ApprovalDecisionStatus};
@@ -58,11 +58,8 @@ pub use receipts::{
     ReceiptQuerySchema, ReceiptQuerySource, ReceiptQueryVerification, ReceiptRead,
     ReceiptReadSchema, ReceiptReadStatus,
 };
-pub use registry::{
-    ConnectorInspection, InspectedOperation, PackageKind, RegistryInspection, RegistrySearchPacket,
-    SkillHit, SkillHitMethod, SkillSource,
-};
 pub use runs::{RUN_LIST_MAX_RUNS, RunList, RunListEntry, RunListSchema, UnreadableRun};
+pub use skills::{SkillHit, SkillHitMethod, SkillSearchPacket, SkillSource};
 pub use store::{
     MAX_BATCH_EVENTS, StoreAppendOperation, StoreAppended, StoreAppliedStatus, StoreBackend,
     StoreBatchApplied, StoreBatchAppliedEvent, StoreBatchConflicted, StoreBatchConflictedEvent,

@@ -32,7 +32,7 @@ export function indexSources(inputs) {
     "authoring_context",
   );
   const bundle = record(inputs.file_read_bundle);
-  const skills = records(authoring.catalog_skills)
+  const skills = records(authoring.skills)
     .map((entry) => ({
       name: stringValue(entry.name),
       path: stringValue(entry.path),

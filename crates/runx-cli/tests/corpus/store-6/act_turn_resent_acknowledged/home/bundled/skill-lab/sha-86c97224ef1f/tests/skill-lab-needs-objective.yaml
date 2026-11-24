@@ -1,0 +1,5 @@
+name: skill-lab-needs-objective
+method: design
+inputs: {}
+expect:
+  status: failure

@@ -129,16 +129,15 @@ fn skill_fixtures_match_expected() -> Result<(), String> {
 }
 
 #[test]
-fn catalog_carries_category_and_tags() -> Result<(), String> {
+fn a_package_states_its_category_and_tags() -> Result<(), String> {
     let manifest = validate_method_manifest(
         "docs-demo",
         parse_method_manifest_yaml(
             r#"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: content
-  tags: [docs, writing]
+visibility: public
+category: content
+tags: [docs, writing]
 methods:
   main:
     steps:
@@ -150,25 +149,21 @@ methods:
     )
     .map_err(|error| error.to_string())?;
 
-    let catalog = manifest.catalog.ok_or("catalog should be present")?;
-    assert_eq!(catalog.category.as_deref(), Some("content"));
-    assert_eq!(catalog.tags, vec!["docs".to_owned(), "writing".to_owned()]);
+    assert_eq!(manifest.category.as_deref(), Some("content"));
+    assert_eq!(manifest.tags, vec!["docs".to_owned(), "writing".to_owned()]);
     Ok(())
 }
 
 #[test]
-fn catalog_rejects_repeated_tags() -> Result<(), String> {
+fn a_repeated_tag_is_refused() -> Result<(), String> {
     let raw = parse_method_manifest_yaml(
-        "minimum_runx: 0.12.0\ncatalog:\n  visibility: public\n  tags: [docs, docs]\nmethods:\n  main:\n    steps:\n      - id: write\n        agent: write\n",
+        "minimum_runx: 0.12.0\nvisibility: public\ntags: [docs, docs]\nmethods:\n  main:\n    steps:\n      - id: write\n        agent: write\n",
     )
     .map_err(|error| error.to_string())?;
     let error = validate_method_manifest("docs-demo", raw)
         .err()
-        .ok_or("catalog.tags: [docs, docs] should be rejected")?;
-    assert!(
-        error.to_string().contains("catalog.tags repeats 'docs'"),
-        "{error}"
-    );
+        .ok_or("tags: [docs, docs] should be refused")?;
+    assert!(error.to_string().contains("tags repeats 'docs'"), "{error}");
     Ok(())
 }
 

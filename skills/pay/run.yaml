@@ -1,9 +1,8 @@
 version: "0.1.5"
 minimum_runx: 0.12.0
 default_method: pay
-catalog:
-  visibility: public
-  category: payments
+visibility: public
+category: payments
 methods:
   pay:
     description: Pay one exact resource using the explicitly selected held method and require its confirmed payment evidence.

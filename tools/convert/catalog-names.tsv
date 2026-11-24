@@ -108,6 +108,10 @@ oss	*	readNativeCatalog	readNativeSkills	the audit's skills
 oss	*	checkCurrentCatalog	checkCurrentSkills	the version check's skills
 oss	*	catalogPath	specsPath	the architecture check's command specs
 oss	*	catalog_visibility	visibility	a published package's visibility, as the registry stores it
+oss	*	CatalogRule	LoadRule	a load rule: the registry's packages at a tier, or the project's
+oss	*	CatalogTrust	RegistryTrust	the lowest registry tier a load admits on its own
+oss	*	catalog_root	skills_root	where the workspace's skills live
+oss	*	catalog_skills	skills	the workspace's skills a change can reuse
 cloud	*	HostedConnectorCatalog	HostedConnectors	the hosted connector manifests runx serves
 cloud	*	createHostedConnectorCatalog	createHostedConnectors	the hosted connector manifests runx serves
 cloud	*	ConnectorCatalog	ConnectorListing	the connectors the registry lists
@@ -216,6 +220,8 @@ cloud	*	skill-catalog	skill-discovery	the page on finding and proposing skills
 cloud	*	runx-weather-catalog	runx-weather-skills	a fixture's skills
 cloud	*	catalog_fit	skill_fit	prior-art's account of the adjacent skills
 cloud	*	catalog_digest	map_digest	knowledge-router's knowledge map, by digest
+cloud	*	catalog_root	skills_root	where the workspace's skills live
+cloud	*	catalog_skills	skills	the workspace's skills a change can reuse
 fieldwork	registry/build.mjs	catalog	entries	the skills Fieldwork publishes, by name
 fieldwork	rehearsal/	catalog	connectors	the connectors a rehearsal's workspace may bind
 fieldwork	*	catalog-presentation	registry-presentation	the presentation's schema

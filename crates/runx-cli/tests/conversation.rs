@@ -87,7 +87,7 @@ methods:
     fs::create_dir_all(root.join("loops"))?;
     fs::write(
         root.join("loops/boss.yaml"),
-        "calls: ./skills/boss#act\nbrief: Run the workspace.\ncommands:\n  give: [view.read, loop.run_now, loop.edit, loop.new]\n  write: [tidy]\n",
+        "calls: ./skills/boss#act\nbrief: Run the workspace.\ncommands:\n  give: [loop.list, loop.read, today.read, loop.run_now, loop.edit, loop.new]\n  write: [tidy]\n",
     )?;
     for (name, brief) in [("acme", "Count acme's ticks."), ("tidy", "Tidy the notes.")] {
         fs::write(
@@ -666,7 +666,7 @@ fn a_conversation_gives_only_its_commands_with_their_own_arguments() -> TestResu
     loops.message(&tidy, &person, "Run tidy twice.")?;
     fs::write(
         root.join("loops/runx.yaml"),
-        "calls: runx/agent#converse\nbrief: Answer the person.\ncommands: {give: [view.read, loop.run]}\n",
+        "calls: runx/agent#converse\nbrief: Answer the person.\ncommands: {give: [loop.list, loop.read, today.read, loop.run]}\n",
     )?;
     let passed = loops.pass(&conversation, runx_loops::now())?;
     let run = passed.woke.as_deref().ok_or("the conversation run")?;
@@ -798,7 +798,7 @@ fn running_out_of_rounds_gives_each_reader_its_next_step() -> TestResult {
     )?;
     fs::write(
         root.join("loops/runx.yaml"),
-        "calls: runx/agent#converse\nbrief: Answer the person.\ncommands: {give: [view.read]}\n",
+        "calls: runx/agent#converse\nbrief: Answer the person.\ncommands: {give: [loop.list, loop.read, today.read]}\n",
     )?;
     let passed = loops.pass(&conversation, runx_loops::now())?;
     assert!(passed.woke.is_some(), "{passed:?}");

@@ -1,9 +1,8 @@
 version: "0.1.5"
 minimum_runx: 0.12.0
 default_method: send
-catalog:
-  visibility: public
-  category: ops
+visibility: public
+category: ops
 connectors:
   reply:
     choose: $input.expected_provider

@@ -139,7 +139,7 @@ describe("public skill presentation", () => {
 
   it("refuses a public skill without a category, a presentation, a display title or a summary", () => {
     const withSummary = PRESENTATION.replace("title: Research brief", "title: Research brief\nsummary: Investigate a decision.");
-    expect(() => assertPublicSkill(publicSkill(withSummary, { category: undefined }))).toThrow("catalog.category is required");
+    expect(() => assertPublicSkill(publicSkill(withSummary, { category: undefined }))).toThrow("run.yaml's category is required");
     expect(() => assertPublicSkill(publicSkill(withSummary, { category: "not-a-category" }))).toThrow("is not a skill category");
     expect(() => assertPublicSkill(publicSkill(undefined))).toThrow("must declare a title");
     expect(() => assertPublicSkill(publicSkill(PRESENTATION))).toThrow("must declare a summary");

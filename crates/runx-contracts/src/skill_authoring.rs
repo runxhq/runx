@@ -318,8 +318,9 @@ pub struct SkillAuthoringContext {
     /// when the target does not exist.
     pub target_inspection: Option<JsonObject>,
     /// Where the workspace's skills live, from its root.
-    pub catalog_root: NonEmptyString,
-    pub catalog_skills: Vec<ReusableEntry>,
+    pub skills_root: NonEmptyString,
+    /// The workspace's skills a change can reuse.
+    pub skills: Vec<ReusableEntry>,
     pub core_tools: Vec<ReusableEntry>,
 }
 
@@ -345,8 +346,9 @@ pub struct SkillAuthoringBrief {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<SkillTargetBrief>,
     /// Where the workspace's skills live.
-    pub catalog_root: NonEmptyString,
-    pub catalog_skills: Vec<ReusableEntry>,
+    pub skills_root: NonEmptyString,
+    /// The workspace's skills a change can reuse.
+    pub skills: Vec<ReusableEntry>,
     pub core_tools: Vec<ReusableEntry>,
 }
 
@@ -362,7 +364,11 @@ pub enum SkillTargetBrief {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        catalog: Option<crate::SkillCatalog>,
+        visibility: Option<crate::Visibility>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
         methods: Vec<SkillMethodBrief>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         eval_queries: Vec<crate::package_evals::EvalQuery>,
@@ -414,7 +420,9 @@ impl From<&SkillAuthoringContext> for SkillAuthoringBrief {
                     name: inspected.name,
                     description: inspected.description,
                     version: inspected.version,
-                    catalog: inspected.catalog,
+                    visibility: inspected.visibility,
+                    category: inspected.category,
+                    tags: inspected.tags,
                     methods: inspected
                         .method_inspections
                         .into_iter()
@@ -449,8 +457,8 @@ impl From<&SkillAuthoringContext> for SkillAuthoringBrief {
             target_metrics: context.target_metrics.clone(),
             examples: Vec::new(),
             target,
-            catalog_root: context.catalog_root.clone(),
-            catalog_skills: context.catalog_skills.clone(),
+            skills_root: context.skills_root.clone(),
+            skills: context.skills.clone(),
             core_tools: context.core_tools.clone(),
         }
     }

@@ -1,9 +1,8 @@
 version: "0.3.14"
 minimum_runx: 0.12.0
 default_method: investigate
-catalog:
-  visibility: public
-  category: research
+visibility: public
+category: research
 
 shared_inputs:
   objective:

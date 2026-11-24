@@ -199,7 +199,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
                 methods,
                 loops: Vec::new(),
             },
-            public: public(manifest),
+            public: manifest.is_public(),
             default_method: manifest.default_method().map(|method| method.name.clone()),
             connectors,
         });
@@ -260,8 +260,8 @@ fn weighed_skill(
         loops: Vec::new(),
     };
     Ok(Some(WeighedSkill {
-        offered: offered(public(manifest), &skill),
-        listed: public(manifest),
+        offered: offered(manifest.is_public(), &skill),
+        listed: manifest.is_public(),
         skill,
     }))
 }
@@ -478,13 +478,6 @@ fn bundled_children(
                 .ok_or_else(|| format!("{skill} has no method {method}"))
         })
         .collect()
-}
-
-fn public(manifest: &runx_parser::SkillMethodManifest) -> bool {
-    manifest
-        .catalog
-        .as_ref()
-        .is_none_or(|catalog| catalog.visibility == runx_parser::CatalogVisibility::Public)
 }
 
 fn mark(loaded: &LoadedSkillPackage) -> Option<String> {

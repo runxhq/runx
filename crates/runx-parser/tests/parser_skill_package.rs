@@ -29,12 +29,12 @@ fn package(files: impl IntoIterator<Item = (&'static str, String)>) -> SkillPack
 }
 
 #[test]
-fn catalog_enforcement_keeps_explicit_internal_mock_methods_admissible() {
+fn an_internal_package_keeps_its_mock_methods_admissible() {
     let source = package([
         ("SKILL.md", manual("mock-pay")),
         (
             "run.yaml",
-            "minimum_runx: 0.12.0\ncatalog:\n  visibility: internal\nmethods:\n  mock:\n    steps:\n      - id: mock\n        tool: {module: main.mjs}\n"
+            "minimum_runx: 0.12.0\nvisibility: internal\nmethods:\n  mock:\n    steps:\n      - id: mock\n        tool: {module: main.mjs}\n"
                 .to_owned(),
         ),
         (
@@ -603,8 +603,7 @@ expect:
         (
             "fixtures/inspect/run.yaml",
             r#"minimum_runx: 0.12.0
-catalog:
-  visibility: internal
+visibility: internal
 methods:
   run:
     steps:
@@ -888,7 +887,7 @@ fn a_declared_category_must_be_a_skill_category_of_the_taxonomy() {
             (
                 "run.yaml",
                 format!(
-                    "minimum_runx: 0.12.0\ncatalog:\n  visibility: internal\n  category: {category}\nmethods:\n  main:\n    steps:\n      - id: run\n        tool: {{module: main.mjs}}\n"
+                    "minimum_runx: 0.12.0\nvisibility: internal\ncategory: {category}\nmethods:\n  main:\n    steps:\n      - id: run\n        tool: {{module: main.mjs}}\n"
                 ),
             ),
             (
