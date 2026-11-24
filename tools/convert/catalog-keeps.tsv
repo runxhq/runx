@@ -49,3 +49,6 @@ cloud	^packages/registry/src/store\.ts$	references/catalog\.md	the file a versio
 oss	^skills/extract/fixtures/rfc9110-http-semantics\.html$		RFC 9110 as the IETF published it, a test document
 oss	.	tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
 cloud	.	(?:\.\./oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
+fieldwork	.	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:visibility|category|tags|trust|publisher|kind|audience)\b)	step 7: the two run.yaml keys a kept package holds, and the block an older fixture writes
+fieldwork	^docs/decisions\.md$		Fieldwork's dated decision log, as each decision was written
+fieldwork	.	(?:\.\./runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file

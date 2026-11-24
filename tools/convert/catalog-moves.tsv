@@ -9,3 +9,4 @@ cloud	^apps/web/src/lib/home/catalog(\.test)?\.ts$	apps/web/src/lib/home/registr
 cloud	^packages/api/src/connectors/catalog\.ts$	packages/api/src/connectors/listing.ts	the connectors the registry lists
 cloud	^packages/auth/src/provider-credential/catalog\.private\.ts$	packages/auth/src/provider-credential/providers.private.ts	the providers runx lists
 cloud	^tests/catalog-skill-references\.test\.ts$	tests/site-skill-references.test.ts	the skills the site and the selection name
+fieldwork	(^|/)references/catalog\.md$	$1references/presentation.md	how the registry presents the package

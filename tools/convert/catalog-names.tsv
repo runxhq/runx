@@ -216,3 +216,6 @@ cloud	*	skill-catalog	skill-discovery	the page on finding and proposing skills
 cloud	*	runx-weather-catalog	runx-weather-skills	a fixture's skills
 cloud	*	catalog_fit	skill_fit	prior-art's account of the adjacent skills
 cloud	*	catalog_digest	map_digest	knowledge-router's knowledge map, by digest
+fieldwork	registry/build.mjs	catalog	entries	the skills Fieldwork publishes, by name
+fieldwork	rehearsal/	catalog	connectors	the connectors a rehearsal's workspace may bind
+fieldwork	*	catalog-presentation	registry-presentation	the presentation's schema
