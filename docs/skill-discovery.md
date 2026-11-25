@@ -203,7 +203,7 @@ evidence, not copied into the repo by default.
 | `content` | `brand-voice`, `content-package`, `contract-draft`, `ghostwrite`, `moltbook` |
 | `data` | `product-analytics`, `run-history`, `sql-analysis` |
 | `growth` | `cold-outreach`, `crm-update-plan`, `lead-enrichment`, `lead-qualify` |
-| `ops` | `github`, `code-intake`, `github-issue-triage`, `message-send`, `operations-review`, `postmortem-draft`, `webhook-handoff` |
+| `ops` | `github`, `code-intake`, `github-issue-triage`, `message`, `operations-review`, `postmortem-draft`, `webhook-handoff` |
 | `payments` | `charge`, `dispute-respond`, `pay`, `procurement-policy-check`, `refund`, `invoice-pay` |
 | `research` | `research-brief`, `research`, `web-search` |
 | `security` | `cve-audit`, `sbom-generate`, `vuln-triage`, `privacy-request-review`, `least-privilege`, `receipt-audit`, `redact-pii`, `sign-receipt` |

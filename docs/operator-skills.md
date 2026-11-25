@@ -80,7 +80,7 @@ Projects should operate themselves through the same surfaces they ship:
 - use `release` for release preparation, approval, publication handoff, and
   verification;
 - use `receipt-query` and receipt skills for proof and after-action review;
-- use `message-send` for live communications;
+- use `message` for email and `slack` for a Slack post or reply;
 - use provider/branded skills for provider-specific work;
 - use project-owned operator skills as the desk that diagnoses, routes, and
   verifies.

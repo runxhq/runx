@@ -5,10 +5,9 @@ the represented principal, exact audience, reviewed content and original source
 context, selected sender/account, policy or consent basis, approval requirement
 and provider readback.
 
-Use the current capability that owns the channel. `message-send` provides
-its declared Slack lanes; it is not an email or universal messaging transport.
-Mail/SMS belongs to the selected product skill, such as an operator's Nitrosend
-binding. Reddit, X and Moltbook account work belongs to the corresponding
+Use the current capability that owns the channel. `message` sends and receives
+email through the mail connector the run chooses, Nitrosend or another; `slack`
+posts and replies in Slack. Reddit, X and Moltbook account work belongs to the corresponding
 account skill. Inspect its actual methods before proposing execution.
 
 A draft, test, preview, schedule acknowledgement or recommendation does not

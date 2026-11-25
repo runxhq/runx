@@ -42,7 +42,7 @@ Owners come from the supplied record; do not invent an assignment.
 
 A draft with a known impact, a known cause and no declared open questions is
 `publishable`: ready for a human publication decision, with an unsent
-`message-send` proposal. This is not approval or delivery evidence.
+`message` proposal. This is not approval or delivery evidence.
 An unknown impact, a `suspected` or `unknown` cause, or any remaining question,
 returns `needs_more_evidence` even if the unknowns list is empty. The readable
 report still includes the supported timeline, explicit uncertainty and useful
@@ -57,7 +57,7 @@ new evidence on a new review; a previous receipt does not validate new claims.
 For composition, pass already captured incident evidence directly; this skill
 does not refetch systems or repeat provider effects. Downstream writers may
 reuse the returned document and structured result. Delivery of the exact
-reviewed content remains with `message-send` and its native approval and
+reviewed content remains with `message` and its native approval and
 provider readback. Incident tasks remain with the selected task owner.
 `publish_performed` is always false.
 

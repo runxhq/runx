@@ -61,7 +61,8 @@ and digests of the request and product context. `decision` is `ready` or `held`;
 `ready` means a reviewable triage result, not a resolved ticket.
 
 `delivery_status` is always `not_sent`. A customer draft can pass to
-`message-send` with its intended recipient, conversation reference and evidence.
+`message#send` by email, or `slack#reply` in a Slack thread, with its intended
+recipient, conversation reference and evidence.
 That operation owns delivery authority, approval, retry handling and readback.
 Engineering work can pass to `code-intake`; a billing or account review goes to
 the configured specialist. The skill does not create those tasks or claim that

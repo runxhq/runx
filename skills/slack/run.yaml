@@ -1,4 +1,4 @@
-version: "0.2.18"
+version: "0.3.0"
 minimum_runx: 0.12.0
 default_method: search
 visibility: public
@@ -388,3 +388,113 @@ methods:
             file_locator: $input.file_locator
         inputs:
           file_locator: $input.file_locator
+  post:
+    description: Post one exact message to a channel, under the person's approval, once under its key, and read it back.
+    inputs:
+      channel_locator:
+        type: string
+        description: Exact slack://workspace/channel destination.
+        pattern: ^slack://[A-Z][A-Z0-9]+/[CGD][A-Z0-9]+$
+        maxLength: 300
+      text:
+        type: string
+        description: The exact message, as the person approves it and Slack shows it.
+        minLength: 1
+        maxLength: 40000
+        pattern: \S
+      idempotency_key:
+        type: string
+        minLength: 1
+        maxLength: 255
+        description: The post's key, so a retry never posts twice.
+    examples:
+      - channel_locator: slack://T123ABC/C123ABC
+        text: Release 0.8.2 is live.
+        idempotency_key: release-0-8-2-live
+    result_from:
+      - readback
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs:
+          value: $input.text
+          encoding: utf8_text
+      - id: post
+        operation: slack/channel.post
+        idempotency_key: $input.idempotency_key
+        approval:
+          reason: Post this exact message to the channel.
+          type: slack_message
+        result:
+          required: [message_locator, conversation_locator, content_digest, occurred_at]
+          equals:
+            conversation_locator: $input.channel_locator
+            content_digest: $steps.digest.digest_result.digest
+        inputs:
+          channel_locator: $input.channel_locator
+          text: $input.text
+      - id: readback
+        operation: slack/channel.post.read
+        confirms: post
+        result:
+          required: [message_locator, conversation_locator, content_digest, occurred_at]
+          equals: $steps.post.provider_operation.result
+        inputs:
+          conversation_locator: $steps.post.provider_operation.result.conversation_locator
+          message_locator: $steps.post.provider_operation.result.message_locator
+          expected_text: $input.text
+  reply:
+    description: Reply in one thread with one exact message, under the person's approval, once under its key, and read it back.
+    inputs:
+      thread_locator:
+        type: string
+        description: Exact slack://workspace/channel/timestamp thread, as read_thread or a permalink gives it.
+        pattern: ^slack://[A-Z][A-Z0-9]+/[CGD][A-Z0-9]+/[0-9]+\.[0-9]+$
+        maxLength: 300
+      text:
+        type: string
+        description: The exact reply, as the person approves it and Slack shows it.
+        minLength: 1
+        maxLength: 40000
+        pattern: \S
+      idempotency_key:
+        type: string
+        minLength: 1
+        maxLength: 255
+        description: The reply's key, so a retry never replies twice.
+    examples:
+      - thread_locator: slack://T123ABC/C123ABC/1750000000.000001
+        text: Fixed in 1.4.1, thanks for the report.
+        idempotency_key: support-1750000000-000001-fixed
+    result_from:
+      - readback
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs:
+          value: $input.text
+          encoding: utf8_text
+      - id: reply
+        operation: slack/thread.reply
+        idempotency_key: $input.idempotency_key
+        approval:
+          reason: Send this exact reply in the thread.
+          type: slack_message
+        result:
+          required: [message_locator, conversation_locator, thread_locator, content_digest, occurred_at]
+          equals:
+            thread_locator: $input.thread_locator
+            content_digest: $steps.digest.digest_result.digest
+        inputs:
+          thread_locator: $input.thread_locator
+          text: $input.text
+      - id: readback
+        operation: slack/thread.reply.read
+        confirms: reply
+        result:
+          required: [message_locator, conversation_locator, thread_locator, content_digest, occurred_at]
+          equals: $steps.reply.provider_operation.result
+        inputs:
+          thread_locator: $input.thread_locator
+          message_locator: $steps.reply.provider_operation.result.message_locator
+          expected_text: $input.text

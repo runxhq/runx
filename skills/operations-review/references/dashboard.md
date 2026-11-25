@@ -69,7 +69,7 @@ card:
 Resolve small named actions from the current skills and connectors and the
 selected project profile. Examples of real owners are `receipt-query`,
 `run-history`, `least-privilege`, `pay`, `refund`,
-`message-send` for Slack and `release` for a configured project.
+`message` for email, `slack` for Slack, and `release` for a configured project.
 Product-specific checks and deployment belong to their owning project.
 
 A UI label does not create a canonical operation. Keep the exact inspected

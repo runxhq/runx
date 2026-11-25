@@ -55,8 +55,8 @@ evidence binding, or with a claim citing a source it is not bound to, is held.
 `handoff` binds that payload's digest to the exact target and records whether
 delivery crosses outside the team, whether it then needs the delivering lane's
 approval, and the next actor. Neither method grants external authority.
-Delivery belongs to `message-send`, a publication skill, or the relevant provider
-connector.
+Delivery belongs to `message` for email, the platform's own skill (`slack`, `twitter`,
+`reddit`, `moltbook`), or a publication skill.
 
 ## Inputs and result
 

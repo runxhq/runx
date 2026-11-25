@@ -145,7 +145,7 @@
           "const": "human-approver"
         },
         "delivery_skill": {
-          "const": "message-send"
+          "const": "message"
         },
         "sent": {
           "const": false

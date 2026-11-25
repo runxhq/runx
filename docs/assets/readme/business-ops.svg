@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="520" viewBox="0 0 1120 520" role="img" aria-labelledby="title desc">
   <title id="title">Business operations: launch team workspaces</title>
-  <desc id="desc">Northstar is launching team workspaces. Operations-review identifies the next actions from the launch snapshot; the operator coordinates execution. Lead-enrichment supplies customer facts for the audience. Release preparation leads to an approved, verified release. Release and product documentation inform content-package, which prepares the setup guide and announcement through research and ghostwrite. Message-send planning hands the announcement to Nitrosend or another email provider. Message-send also coordinates the launch through Slack. Product-analytics compares the workspace-to-first-invitation baseline with later adoption. Moving signals pause at approval boundaries.</desc>
+  <desc id="desc">Northstar is launching team workspaces. Operations-review identifies the next actions from the launch snapshot; the operator coordinates execution. Lead-enrichment supplies customer facts for the audience. Release preparation leads to an approved, verified release. Release and product documentation inform content-package, which prepares the setup guide and announcement through research and ghostwrite. Message sends each announcement email, approved and sent once, through Nitrosend or another mail connector. Slack's post coordinates the launch with the team. Product-analytics compares the workspace-to-first-invitation baseline with later adoption. Moving signals pause at approval boundaries.</desc>
   <defs>
     <style>
       :root{color-scheme:light dark;--bg:#fcfbf9;--card:#fff;--line:#e4e0d9;--ink:#242522;--muted:#666963;--faint:#93988d;--p:#7957be;--t:#087f79;--a:#b06c10;--o:#c95f2b;--b:#346ab6}
@@ -76,19 +76,19 @@
   <text class="code" x="353" y="289">research → ghostwrite</text>
   <text class="small" x="353" y="306">Setup guide + launch announcement</text>
   <rect class="card" x="724" y="219" width="188" height="96" rx="12"/>
-  <text class="code" x="739" y="249">message-send#plan</text>
-  <text class="label" x="739" y="274">Who · what · to whom</text>
-  <text class="small" x="739" y="298">Exact content + send plan</text>
+  <text class="code" x="739" y="249">message#send</text>
+  <text class="label" x="739" y="274">One exact email</text>
+  <text class="small" x="739" y="298">Approved · sent once by key</text>
   <rect class="card" x="962" y="219" width="130" height="96" rx="12"/>
   <text class="title" x="1027" y="249" text-anchor="middle">Nitrosend</text>
-  <text class="small" x="1027" y="273" text-anchor="middle">or email provider</text>
+  <text class="small" x="1027" y="273" text-anchor="middle">or mail connector</text>
   <text class="small" x="1027" y="298" text-anchor="middle">Send → read back</text>
   <path class="gate" d="M937 257 L947 267 L937 277 L927 267 Z" stroke="var(--t)"/>
   <rect class="card" x="335" y="373" width="330" height="96" rx="12"/>
   <rect x="335" y="387" width="3" height="68" rx="1.5" fill="var(--a)"/>
   <text class="eyebrow" x="353" y="395">TEAM COORDINATION</text>
-  <text class="title" x="353" y="422">message-send#send</text>
-  <text class="label" x="353" y="449">Plan → approval → post → read back</text>
+  <text class="title" x="353" y="422">slack#post</text>
+  <text class="label" x="353" y="449">Approval → post → read back</text>
   <rect class="card" x="724" y="373" width="188" height="96" rx="12"/>
   <text class="title" x="742" y="406">Slack</text>
   <text class="label" x="742" y="432">Exact channel + text</text>

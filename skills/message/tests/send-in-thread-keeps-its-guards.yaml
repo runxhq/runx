@@ -1,0 +1,60 @@
+# A follow-up in its thread: the Message-ID it follows, outreach, and the
+# time after which a reply from them holds it back all reach the connector.
+# A provider that queues it answers with no sent_at, and that's the result.
+name: message-send-in-thread-keeps-its-guards
+method: send
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  mail: {connector: mailsim}
+  to: priya@northwind.example
+  from_email: sam@acme.example
+  from_name: Sam at Acme
+  subject: "Re: Welcome to Acme"
+  body: Just checking this reached you.
+  in_reply_to: "<msg_1@mailsim.local>"
+  outreach: true
+  unless_inbound_since: "2026-11-25T04:00:00.000Z"
+  idempotency_key: onboarding-acme:priya@northwind.example:nudge
+  approval_reason: Send this follow-up to Priya at Northwind.
+host:
+  approvals:
+    send: true
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments:
+      connector_operation: message.send
+      to: priya@northwind.example
+      from_email: sam@acme.example
+      from_name: Sam at Acme
+      subject: "Re: Welcome to Acme"
+      body: Just checking this reached you.
+      in_reply_to: "<msg_1@mailsim.local>"
+      outreach: true
+      unless_inbound_since: "2026-11-25T04:00:00.000Z"
+      idempotency_key: runx:sha256:99f304bb3c97fb6b3a7006aede08457f03c12f81dba4f630ea82e81e2896204a
+      phase: perform
+    result: {id: msg_2, thread_id: thr_1, rfc_message_id: "<msg_2@mailsim.local>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, subject: "Re: Welcome to Acme", body: Just checking this reached you., in_reply_to: "<msg_1@mailsim.local>", outreach: true, unless_inbound_since: "2026-11-25T04:00:00.000Z", sent_at: null, scheduled_for: "2026-11-25T09:00:00.000Z"}
+  - tool: mailsim.mail
+    arguments:
+      connector_operation: message.send
+      to: priya@northwind.example
+      from_email: sam@acme.example
+      from_name: Sam at Acme
+      subject: "Re: Welcome to Acme"
+      body: Just checking this reached you.
+      in_reply_to: "<msg_1@mailsim.local>"
+      outreach: true
+      unless_inbound_since: "2026-11-25T04:00:00.000Z"
+      idempotency_key: runx:sha256:99f304bb3c97fb6b3a7006aede08457f03c12f81dba4f630ea82e81e2896204a
+      phase: readback
+      acknowledgement: {id: msg_2, thread_id: thr_1, rfc_message_id: "<msg_2@mailsim.local>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, subject: "Re: Welcome to Acme", body: Just checking this reached you., in_reply_to: "<msg_1@mailsim.local>", outreach: true, unless_inbound_since: "2026-11-25T04:00:00.000Z", sent_at: null, scheduled_for: "2026-11-25T09:00:00.000Z"}
+    result: {id: msg_2, thread_id: thr_1, rfc_message_id: "<msg_2@mailsim.local>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, subject: "Re: Welcome to Acme", body: Just checking this reached you., in_reply_to: "<msg_1@mailsim.local>", outreach: true, unless_inbound_since: "2026-11-25T04:00:00.000Z", sent_at: null, scheduled_for: "2026-11-25T09:00:00.000Z"}
+expect:
+  status: sealed
+  output:
+    subset:
+      provider_operation:
+        finality: confirmed
+        result: {id: msg_2, rfc_message_id: "<msg_2@mailsim.local>", sent_at: null, scheduled_for: "2026-11-25T09:00:00.000Z"}

@@ -58,7 +58,7 @@ expect:
           decision: publishable
           publish_proposal:
             gate: human-approver
-            delivery_skill: message-send
+            delivery_skill: message
             sent: false
           publish_performed: false
           validation:

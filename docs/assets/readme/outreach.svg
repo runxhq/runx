@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="454" viewBox="0 0 1120 454" role="img" aria-labelledby="title desc">
   <title id="title">Outreach: facts, fit, writing context and delivery</title>
-  <desc id="desc">Lead-enrichment feeds lead-qualify. Research, brand-voice, taste-profile and recipient contact eligibility feed cold-outreach. Inside it, ghostwrite admit precedes a writing turn and ghostwrite verify. The caller hands an accepted draft to message-send plan and a selected email provider. Approval gates delivery; readback and recipient outcomes inform future contact. Missing evidence or eligibility produces a hold.</desc>
+  <desc id="desc">Lead-enrichment feeds lead-qualify. Research, brand-voice, taste-profile and recipient contact eligibility feed cold-outreach. Inside it, ghostwrite admit precedes a writing turn and ghostwrite verify. The caller sends the accepted draft through message and the mail connector the run chooses. Approval gates delivery; readback and recipient outcomes inform future contact. Missing evidence or eligibility produces a hold.</desc>
   <defs>
     <style>
       :root{color-scheme:light dark;--bg:#fcfbf9;--card:#fff;--line:#e4e0d9;--ink:#242522;--muted:#666963;--p:#7957be;--t:#087f79;--a:#b06c10;--b:#346ab6}
@@ -49,7 +49,7 @@
   <rect class="card" x="838" y="187" width="232" height="54" rx="8"/>
   <text class="code" x="954" y="219" text-anchor="middle">ghostwrite#verify</text>
   <rect class="card" x="310" y="322" width="220" height="80" rx="11"/>
-  <text class="code" x="328" y="352">message-send#plan</text><text class="label" x="328" y="378">Exact draft + audience</text>
+  <text class="code" x="328" y="352">message#send</text><text class="label" x="328" y="378">Exact email, approved</text>
   <path d="M585 352 L595 362 L585 372 L575 362 Z" fill="var(--bg)" stroke="var(--t)" stroke-width="1.8"/>
   <text class="small" x="585" y="391" text-anchor="middle">Approval</text>
   <rect class="card" x="640" y="322" width="260" height="80" rx="11"/>

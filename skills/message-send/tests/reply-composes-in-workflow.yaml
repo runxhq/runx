@@ -1,6 +1,0 @@
-name: reply-composes-in-workflow
-package: fixtures/reply
-expect:
-  status: sealed
-  steps: [reply, digest]
-  receipt: {schema: runx.receipt.v1}

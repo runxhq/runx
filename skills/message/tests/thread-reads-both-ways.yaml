@@ -1,0 +1,19 @@
+name: message-thread-reads-both-ways
+method: thread
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  mail: {connector: mailsim}
+  thread_id: thr_1
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments: {connector_operation: thread.read, thread_id: thr_1}
+    result:
+      thread_id: thr_1
+      messages:
+        - {direction: out, at: "2026-11-25T04:00:00.000Z", id: msg_1, thread_id: thr_1, to: priya@northwind.example, subject: Welcome to Acme}
+        - {direction: in, at: "2026-11-25T04:10:00.000Z", id: evt_reply_1, thread_id: thr_1, from: priya@northwind.example, subject: "Re: Welcome to Acme"}
+expect:
+  status: sealed
+  steps: [read]

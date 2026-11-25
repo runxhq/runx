@@ -1,0 +1,20 @@
+# Declined at the gate: nothing reaches the connector, which the test would
+# fail on, since it declares no send.
+name: message-send-declined-sends-nothing
+method: send
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  mail: {connector: mailsim}
+  to: priya@northwind.example
+  from_email: sam@acme.example
+  from_name: Sam at Acme
+  subject: Welcome to Acme
+  body: Hi Priya, here's how we start.
+  idempotency_key: onboarding-acme:priya@northwind.example:welcome
+  approval_reason: Send this welcome to Priya at Northwind.
+host:
+  approvals:
+    send: false
+expect:
+  status: declined

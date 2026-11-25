@@ -44,7 +44,7 @@ operations:
         in_reply_to: {type: string, maxLength: 998, pattern: "^<[^<>\\s]+>$"}
         outreach: {type: boolean, description: A first contact, or a follow-up to someone who hasn't written.}
         unless_inbound_since: {type: string, format: date-time, description: "Not sent when the recipient has written since this time."}
-    result_fields: [id, thread_id, rfc_message_id, to, from_email, from_name, reply_to, subject, body, in_reply_to, sent_at]
+    result_fields: [id, thread_id, rfc_message_id, to, from_email, from_name, reply_to, subject, body, in_reply_to, sent_at, scheduled_for]
     implementation:
       process:
         tool: mailsim.mail
@@ -55,6 +55,7 @@ operations:
             - {expected: {source: argument, path: from_email}, observed: from_email}
             - {expected: {source: argument, path: subject}, observed: subject}
             - {expected: {source: argument, path: body}, observed: body}
+            - {expected: {source: argument, path: in_reply_to}, observed: in_reply_to}
             - {expected: {source: acknowledgement, path: id}, observed: id}
   message.read:
     description: Read one sent message by the key it was sent under or its id, with its status, which is sent, since mailsim sends at once. No item means no message has that key.

@@ -16,5 +16,5 @@
   "approval_context": {
     "approvals": []
   },
-  "operator_policy": "Route live sends through message-send and money movement through spend or refund."
+  "operator_policy": "Route live sends through message or slack and money movement through spend or refund."
 }

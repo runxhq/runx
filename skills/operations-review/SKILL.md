@@ -63,7 +63,7 @@ lives in SQLite, Postgres or Redis.
 - To duplicate a CLI command, release script, GitHub workflow, hosted endpoint,
   registry client, or provider SDK.
 - To bypass a human gate because the agent or UI believes the action is obvious.
-- To replace a domain skill from the registry, such as `message-send` or `release`,
+- To replace a domain skill from the registry, such as `message` or `release`,
   a payments lane, or a connector.
 - To operate from stale, missing, or unverifiable state while claiming readiness.
 - To put secrets, private keys, raw customer lists, or provider dumps into the
@@ -88,8 +88,9 @@ Ops desk packets name existing execution surfaces; they do not implement them.
 - `release` owns release preparation, approval, publish handoff, and
   post-release verification.
 - `receipt-query`, `receipt-audit`, and `run-history` own proof questions.
-- `message-send` owns its supported Slack delivery lanes. Email/SMS and social
-  delivery belong to the selected product or account skill and its native authority.
+- `message` owns email, sent and received through the selected mail connector;
+  `slack` owns Slack posts and replies. Social delivery belongs to the account's
+  platform skill and its native authority.
 - `pay`, `charge`, `refund`, and `invoice-pay` own money movement.
 - Project skills own product vocabulary and product-specific actions.
 - CLI commands, hosted API routes, and GitHub workflows remain deterministic
@@ -136,7 +137,7 @@ product gap. Do not invent a private workaround.
      existing release workflow/commands.
    - Audit questions route to `receipt-query`, `receipt-audit`, `run-history`,
      or `least-privilege`.
-   - Slack delivery routes through `message-send`; mail/SMS and social delivery route through their selected product/account capability.
+   - Email routes through `message`, Slack through `slack`; social delivery routes through the account's platform skill.
    - Payment collection, payout, refund, chargeback, or target changes route to
      the matching payment lane.
    - Board, thread, and provider actions route to the product's own governed

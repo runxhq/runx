@@ -1475,7 +1475,7 @@ The runx-maintained skills are explicit about why each package is public:
 
 - canonical governed skills: `charge`, `dispute-respond`,
   `skill-lab`, `skill-review`, `least-privilege`, `skill-adopt`,
-  `policy-draft`, `receipt-audit`, `refund`, `operations-review`, `message-send`, `pay`,
+  `policy-draft`, `receipt-audit`, `refund`, `operations-review`, `message`, `pay`,
   `invoice-pay`, `nws-weather`, `open-meteo-weather`
 - context skills: `brand-voice`, `taste-profile`
 

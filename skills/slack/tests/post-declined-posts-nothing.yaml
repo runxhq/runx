@@ -1,0 +1,21 @@
+# Declined at the gate: nothing reaches Slack, which the test would fail on,
+# since it answers no post.
+name: slack-post-declined-posts-nothing
+method: post
+inputs:
+  channel_locator: slack://T123/C456
+  text: Release 0.8.2 is live.
+  idempotency_key: release-0-8-2-live
+host:
+  approvals:
+    post: false
+providers:
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: slack-post-fixture
+      provider: slack
+      scopes: [channel.post, channel.post.read]
+    operations: []
+expect:
+  status: declined

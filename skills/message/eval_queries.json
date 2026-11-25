@@ -1,0 +1,12 @@
+[
+  {"query": "Email Priya at Northwind the welcome note once I approve it.", "should_trigger": true},
+  {"query": "Send this follow-up in the same thread as my last email to Sam.", "should_trigger": true},
+  {"query": "What replies came back to the outreach mailbox since we last looked?", "should_trigger": true},
+  {"query": "Read the inbox our loop's webhook missed and tell me what bounced.", "should_trigger": true},
+  {"query": "Show me the whole email thread with Lumen about the kickoff.", "should_trigger": true},
+  {"query": "Draft a warm reply to this customer email.", "should_trigger": false},
+  {"query": "Post 'deploy done' in #releases.", "should_trigger": false},
+  {"query": "Is this address allowed to be cold-emailed?", "should_trigger": false},
+  {"query": "Set up a Nitrosend campaign for our newsletter list.", "should_trigger": false},
+  {"query": "Reply in that Slack thread that we're on it.", "should_trigger": false}
+]

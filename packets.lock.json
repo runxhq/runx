@@ -27,7 +27,7 @@
     },
     {
       "id": "runx/contract-draft.draft.v1",
-      "digest": "sha256:f2ef88e44c032225767001a8608c2c8804d4c34adc4fe6383648faa9d7ab4ce2"
+      "digest": "sha256:f4a9996f5573b3f8f5cb6818e13250bc17cb553182baca3a2bd8d32083553807"
     },
     {
       "id": "runx/conversation-review.review.v1",
@@ -126,14 +126,6 @@
       "digest": "sha256:376cf8602adbf7bdd899e11120082c8df4e1bf250d407083a5b351ac1097e3bd"
     },
     {
-      "id": "runx/message-send.notification_plan.v1",
-      "digest": "sha256:48b829d1b58690b8b463c3de0d947eed5ffe7ae8413ed7631f3ee487e5af7142"
-    },
-    {
-      "id": "runx/message-send.plan.v1",
-      "digest": "sha256:00e5877942eeefe50d0f641a517a4cce983e291d4bafe2543b406d7dc7be233a"
-    },
-    {
       "id": "runx/moltbook.post.v1",
       "digest": "sha256:6a892d92ee294c94422e0fde9eb697046c5925742d3985990d844778796335a6"
     },
@@ -159,7 +151,7 @@
     },
     {
       "id": "runx/postmortem-draft.postmortem.v1",
-      "digest": "sha256:2bc4316945778f8ba11ef2e9b6506241ddcce3efe9c0f1fc0951db6089943d3e"
+      "digest": "sha256:cfeafbe26281752152921ed2b98d9504727462efb6e79a3da8a8119a06db7541"
     },
     {
       "id": "runx/prior-art.report.v1",

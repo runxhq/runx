@@ -113,6 +113,8 @@ function send(input) {
     rfc_message_id: `<${id}@mailsim.local>`,
     ...asked(input),
     sent_at: new Date().toISOString(),
+    // It sends at once, so nothing is ever scheduled.
+    scheduled_for: null,
   };
   append("sent.jsonl", message);
   return publicMessage(message);

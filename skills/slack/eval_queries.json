@@ -1,6 +1,6 @@
 [
-  {"query": "Post 'deploy done' in #releases.", "should_trigger": false},
-  {"query": "Reply in that Slack thread that we're on it.", "should_trigger": false},
+  {"query": "Post 'deploy done' in #releases.", "should_trigger": true},
+  {"query": "Reply in that Slack thread that we're on it.", "should_trigger": true},
   {"query": "Review this Slack thread with the client and prepare a reply.", "should_trigger": false},
   {"query": "Create a Slack channel for the launch team.", "should_trigger": false},
   {"query": "Invite Sam to the #design channel.", "should_trigger": false},
@@ -18,5 +18,8 @@
   {"query": "Which Slack messages mention me from the last day?", "should_trigger": true},
   {"query": "Pull the full thread for the incident discussion in #incidents so I can triage it.", "should_trigger": true},
   {"query": "Search Slack with the expression 'in:#releases after:2026-11-01 blocker'.", "should_trigger": true},
-  {"query": "Get the next page of that Slack search.", "should_trigger": true}
+  {"query": "Get the next page of that Slack search.", "should_trigger": true},
+  {"query": "Notify the #releases Slack channel that release 0.8.2 is live, after I approve it.", "should_trigger": true},
+  {"query": "Reply in this Slack thread with 'Fixed in 1.4.1, thanks for the report' and confirm it appeared.", "should_trigger": true},
+  {"query": "Email Priya the onboarding checklist.", "should_trigger": false}
 ]

@@ -12,7 +12,7 @@ inputs:
     runx_api: ok
   approval_context:
     approvals: []
-  operator_policy: Route live sends through message-send and money movement through spend or refund.
+  operator_policy: Route live sends through message or slack and money movement through spend or refund.
 expect:
   status: policy_denied
   # The read is refused at admission, before any step runs.
