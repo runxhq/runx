@@ -10,7 +10,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { SetupRequirementContract } from "@runxhq/contracts";
 import { rememberLoopSetup, useLoopSetup } from "../forms/SetupConnections.js";
 import { Field, useForm, type FieldProps, type Looks } from "../forms/Form.js";
-import { draftValue, forgetDrafts, readDraft, writeDraft } from "../forms/setupDrafts.js";
+import { draftValue, forgetDrafts, forgetLoopDrafts, readDraft, writeDraft } from "../forms/setupDrafts.js";
 import { useApp, useCore, useTool, useView } from "../store/app.js";
 import type { SheetOpen } from "../store/ui.js";
 import { answered, type FileTrigger, type LoopRef } from "../runx/source.js";
@@ -223,8 +223,7 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
   const remove = () => form.submit(async () => {
     if (!edit) return;
     const done = await commands.attempt("loop_remove", { workspace: edit.workspace, loop: edit.loop, expected_revision: read?.revision });
-    forgetDrafts(draftScope, ["setup", edit.workspace, edit.loop]);
-    forgetDrafts(draftScope, ["loop-edit", edit.workspace, edit.loop]);
+    forgetLoopDrafts(draftScope, edit.workspace, edit.loop);
     close(); commands.toast(answered(done)); location.hash = "#loops";
   });
 

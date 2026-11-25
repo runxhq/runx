@@ -2011,7 +2011,7 @@ export type LoopNoticeContract = {
 export type LoopProposalContract = {
   readonly at: string;
   readonly id: string;
-  /** Made against a revision the loop no longer runs, so only declined. */
+  /** Made against a file that's no longer what it acts on, or a start of a loop that runs since, so only declined. */
   readonly outdated: boolean;
   readonly proposal: ProposalContract;
   readonly run: string;
@@ -3028,7 +3028,7 @@ export type ProjectBindingContract = {
 
 export type ProofKindContract = "effect_evidence" | "effect_finality" | "credential_resolution";
 
-/** What a run proposes to its loop (§8): as its `loop` output holds it, or, for a change and a new loop, as a command the run gives (control.md §7) asks the person. */
+/** What a run proposes to its loop (§8): as its `loop` output holds it, or, for a change, a start, a removal and a new loop, as a command the run gives (control.md §7) asks the person. */
 export type ProposalContract = {
   readonly at: string;
   readonly kind: "wake";
@@ -3048,6 +3048,14 @@ export type ProposalContract = {
   readonly inputs?: JsonObject;
   readonly kind: "change";
   readonly loop?: string;
+  readonly why: string;
+} | {
+  readonly kind: "start";
+  readonly loop: string;
+  readonly why: string;
+} | {
+  readonly kind: "remove";
+  readonly loop: string;
   readonly why: string;
 } | {
   readonly brief: string;

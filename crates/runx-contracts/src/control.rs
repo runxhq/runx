@@ -145,20 +145,32 @@ pub struct LoopStartArgs {
     /// The loop's name.
     #[serde(rename = "loop")]
     pub name: LoopNameText,
+    /// The revision of its file that was read, as its view's
+    /// `written.revision` gives it: a file changed since is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<crate::Digest>,
+    /// Why, in the person's terms: a run's start waits for them with it.
+    #[serde(default)]
+    pub why: Option<NonEmptyString>,
 }
 
 /// Remove a loop, optionally against a revision the person reviewed.
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopRemoveArgs {
+    /// The loop's name.
     #[serde(rename = "loop")]
     pub name: LoopNameText,
+    /// The revision of its file that was read, as its view's
+    /// `written.revision` gives it: a file changed since is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<crate::Digest>,
+    /// Only a draft never started: the app's discard of one.
     #[serde(default)]
     pub draft_only: bool,
+    /// Why, in the person's terms: a run's removal waits for them with it.
+    #[serde(default)]
+    pub why: Option<NonEmptyString>,
 }
 
 /// A method of a loop's skill, run on the loop with inputs.
@@ -463,20 +475,28 @@ impl Kind {
                 "From a run it's the loop's brief and inputs, and it waits for the person to accept it; what wakes a loop stays theirs, unless the run's own loop file lets it write that loop.",
                 false,
             ),
+            // A start takes the file as written, which may widen what the
+            // loop does, and a stop may be the person's: only they start a
+            // loop, so a run's start waits for them, as its edit does.
             Self::LoopStart => by_run(
                 "loop.start",
-                "From a run it starts a loop again only on the revision it already runs.",
+                "From a run it waits for the person to accept it, then starts the loop on the file the run read.",
+                false,
+            ),
+            Self::LoopRemove => by_run(
+                "loop.remove",
+                "From a run it waits for the person to accept it.",
                 false,
             ),
             Self::LoopStop => by_run("loop.stop", "", false),
             Self::LoopRunNow => by_run(
                 "loop.run_now",
-                "From a run it answers once the run it wakes settles, within 45 seconds, with that run and what it returned; past that, it names the run to read.",
+                "From a run it answers once the run it wakes settles, within 45 seconds, with that run and what it returned; past that, it names the run to read. A run never wakes a stopped loop: loop.start proposes its start.",
                 false,
             ),
             Self::LoopRun => by_run(
                 "loop.run",
-                "From a run it never runs that run's own loop, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
+                "From a run it never runs that run's own loop or a stopped one, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
                 false,
             ),
             Self::LoopMessage => by_run(
@@ -503,8 +523,7 @@ impl Kind {
             ),
             // A goal is judged apart from the work: no run asks for its own
             // loop's check, or another's.
-            Self::LoopRemove
-            | Self::LoopCheck
+            Self::LoopCheck
             | Self::ProposalAccept
             | Self::ProposalDecline
             | Self::Answer
@@ -539,10 +558,10 @@ impl Kind {
                 "Check a loop's goal now: a run apart from its work judges it, and changes nothing."
             }
             Self::ProposalAccept => {
-                "Accept what a run proposed: a change, a new loop, or that its loop's job is done, which stops the loop."
+                "Accept what a run proposed: a change, a start, a removal, a new loop, or that its loop's job is done, which stops the loop."
             }
             Self::ProposalDecline => {
-                "Decline what a run proposed: a change, a new loop, or that its loop's job is done, which lets the loop go on."
+                "Decline what a run proposed: a change, a start, a removal, a new loop, or that its loop's job is done, which lets the loop go on."
             }
             Self::Answer => {
                 "Answer what a paused run waits on: approvals and questions are a person's, turns an agent's."

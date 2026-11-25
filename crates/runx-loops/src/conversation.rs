@@ -337,7 +337,11 @@ impl Loops {
                     Proposal::Reply { text } => {
                         json!({ "at": at, "from": name.as_str(), "run": run, "text": text })
                     }
-                    Proposal::Change { .. } | Proposal::NewLoop { .. } | Proposal::Done { .. } => {
+                    Proposal::Change { .. }
+                    | Proposal::Start { .. }
+                    | Proposal::Remove { .. }
+                    | Proposal::NewLoop { .. }
+                    | Proposal::Done { .. } => {
                         json!({ "at": at, "from": name.as_str(), "run": run, "proposed": id, "proposal": proposal })
                     }
                     Proposal::Wake { .. } | Proposal::Notice { .. } => return,

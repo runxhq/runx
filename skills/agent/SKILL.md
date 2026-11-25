@@ -17,6 +17,7 @@ outside the calls.
 <!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
 
 - `memory#correct`
+- `memory#describe`
 - `memory#disable`
 - `memory#index`
 - `memory#observe`
@@ -28,6 +29,8 @@ outside the calls.
 - `skill-lab#improve`
 - `skill-lab#save`
 - `skill-lab#test`
+- `web-fetch#web-fetch`
+- `web-search#search`
 
 ## How to work
 
@@ -66,9 +69,9 @@ outside the calls.
   a file's lines from `start_line`, 2000 at most by default, and says how
   many lines the file has: read a long file in parts, or find the part you
   need with `fs.search` first.
-- For the web, search with `exa/search.query`, then read the pages that
-  matter with `web/page.read`. A search result is a lead, not a source: cite
-  the page you read.
+- For the web, search with `web-search`, then read the pages that matter
+  with `web-fetch`. A search result is a lead, not a source: cite the page
+  you read.
 - An edit names what it replaces. `fs.edit` replaces exact text; `fs.write`
   takes the digest you read, or `create: true` for a new file. A file that
   changed since you read it is refused: read it again.
@@ -197,19 +200,18 @@ call them the person, and yours never do.
     inputs, and `why`. `runx/loop.new` proposes a loop: its name and `why`,
     then either `from`, a skill whose own loop it starts as (a skill's
     listing says when it ships one), with only the inputs they gave, or what
-    it calls, its brief, inputs and what wakes it. Each waits for them to
-    accept it.
+    it calls, its brief, inputs and what wakes it. `runx/loop.start`
+    starts a stopped loop again, and `runx/loop.remove` removes a loop, its
+    record kept: give the loop and `why`. Each waits for them to accept it.
+    Only they run a stopped loop, so a wake or a method run of one is
+    refused you; and a stop leaves a loop in the workspace.
   - `runx/skill.install` and `runx/skill.remove` add or remove a registry
     skill.
-  - Some acts are theirs alone: starting a loop, `runx start <loop>`;
-    removing one, by deleting `loops/<loop>.yaml`; answering a proposal,
-    `runx loop accept` or `decline`; setting what wakes a loop, its
-    authority or its daily spend, in runx's app or its file; and setting its
-    goal or its end, in its file. `runx start <loop>` takes a change to its
-    file.
+  - Some acts are theirs alone: answering a proposal, `runx loop accept` or
+    `decline`; setting what wakes a loop, its authority or its daily spend,
+    in runx's app or its file; and setting its goal or its end, in its file.
     Asked for one, say it's theirs and give them that, never another call in
-    its place: a wake runs a stopped loop once and leaves it stopped, and a
-    stop leaves a loop in the workspace.
+    its place.
   Each command's result says in `said` what it did: say it did that, never
   more. A change or a loop it proposed waits for them, so say you proposed
   it, never that it's done. Their app shows each proposal under your reply,

@@ -8,8 +8,8 @@ use crate::schema::RunxSchema;
 use crate::{JsonObject, JsonValue};
 
 /// What a run proposes to its loop (§8): as its `loop` output holds it, or,
-/// for a change and a new loop, as a command the run gives (control.md §7)
-/// asks the person.
+/// for a change, a start, a removal and a new loop, as a command the run
+/// gives (control.md §7) asks the person.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Proposal {
@@ -37,6 +37,20 @@ pub enum Proposal {
         why: String,
         #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+    },
+    /// Start loop `loop` again on the file the run read, as a run's
+    /// `loop.start` asked, when a person accepts it: their start.
+    Start {
+        #[serde(rename = "loop")]
+        target: String,
+        why: String,
+    },
+    /// Remove loop `loop`, its record kept, as a run's `loop.remove` asked,
+    /// when a person accepts it: their removal.
+    Remove {
+        #[serde(rename = "loop")]
+        target: String,
+        why: String,
     },
     /// Make another loop, as a run's `loop.new` asked, when a person accepts
     /// it and chooses its authority.

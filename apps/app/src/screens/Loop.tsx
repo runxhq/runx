@@ -16,7 +16,7 @@ import { Block, Btn, Chip, Confirm, Facts, Seg, Unread } from "../ui/kit.js";
 import { goalFacts } from "../ui/goal.js";
 import { KIND, OUTCOME, PAUSED, SAID, STATE, TALK } from "../ui/labels.js";
 import { qid, Track, Usage, waitingSel } from "../ui/marks.js";
-import { loopHref, proposalTitle, runHref, skillHref, skillOf } from "../ui/runs.js";
+import { loopHref, proposalTitle, proposedFor, runHref, skillHref, skillOf } from "../ui/runs.js";
 import { laneOf, useMonth } from "../ui/schedule.js";
 import { isLoopAction, loopSkill } from "../ui/skills.js";
 import { LoopTile, SkillTile } from "../ui/tiles.js";
@@ -88,7 +88,9 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
   const actionMethods = runAction ? bound?.methods.filter((method) => method.launches?.includes("loop_action")) ?? [] : [];
   const showAction = (method: string, inputs?: Readonly<Record<string, unknown>>) =>
     () => { ui.sheet.value = { mode: "action", workspace, loop: name, method, inputs }; };
-  const waiting = (today?.waiting ?? []).filter((run) => run.workspace === workspace && run.loop === name), proposals = (today?.proposals ?? []).filter((p) => p.workspace === workspace && p.loop === name);
+  const waiting = (today?.waiting ?? []).filter((run) => run.workspace === workspace && run.loop === name), proposals = (today?.proposals ?? []).filter((p) => p.workspace === workspace
+    // What its own runs proposed, and what another's, the conversation's, would do to it.
+    && (p.loop === name || proposedFor(p.loop, p.proposal.proposal) === name));
   const closeSetup = () => {
     rememberLoopSetup(at, false);
     if (resume) location.replace(loopHref(workspace, name));

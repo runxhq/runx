@@ -9,7 +9,8 @@ import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useMemo } from "preact/hooks";
 
-import { SetupWait } from "../../forms/SetupConnections.js";
+import { rememberLoopSetup, SetupWait } from "../../forms/SetupConnections.js";
+import { forgetLoopDrafts } from "../../forms/setupDrafts.js";
 import { Bare, Control, useForm, type FieldProps } from "../../forms/Form.js";
 import { at, type Schema } from "../../forms/schema.js";
 import { useApp, useCore, useTool, useView } from "../../store/app.js";
@@ -19,7 +20,7 @@ import { uri, type Decided, type DecidedAnswer, type DecidedProposal, type LoopP
 import { Icon } from "../../ui/icons.js";
 import { Block, Btn, Chip, Facts, type Fact } from "../../ui/kit.js";
 import { templateFacts } from "../../ui/goal.js";
-import { KIND, MANY, OUTCOME, PAUSED, SAID, STATE, UNREADY } from "../../ui/labels.js";
+import { KIND, MANY, OUTCOME, PAUSED, proposedWords, SAID, STATE, STATE_NOW, UNREADY } from "../../ui/labels.js";
 import { History, qid, Track, waitingSel } from "../../ui/marks.js";
 import { loopHref, proposalTitle, proposedFor, runHref, wakeClass, wakeWord, whyOf, wokenWords } from "../../ui/runs.js";
 import { laneOf, useMonth } from "../../ui/schedule.js";
@@ -71,16 +72,17 @@ function useAdvance() {
   };
 }
 
-/** Sends an answer with its rows going, from the press if they went then. Its toast is the person's own act in words;
-    runx's refusal brings the rows and the pick back, and says why. */
+/** Sends an answer with its rows going, from the press if they went then. Its toast is the person's own act in words,
+    and `after` takes what runx answered; runx's refusal brings the rows and the pick back, and says why. */
 function useSend() {
   const { ui, commands } = useApp();
-  return async <K extends Tool>(ids: readonly string[], tool: K, args: Args[K], words: readonly (string | null | undefined | false)[], landed = goes(ids)): Promise<boolean> => {
+  return async <K extends Tool>(ids: readonly string[], tool: K, args: Args[K], words: readonly (string | null | undefined | false)[], landed = goes(ids), after?: (done: Executed) => void): Promise<boolean> => {
     const from = ui.today.sel.peek();
     try {
       const done = await commands.attempt(tool, args);
       commands.toast(words);
       landed(done.at);
+      after?.(done);
       return true;
     } catch (error) {
       commands.toast([error instanceof Error ? error.message : String(error)], true);
@@ -240,7 +242,9 @@ function Change({ before, after }: { readonly before: string; readonly after: st
 /** What a proposal would write: a change to its loop's file, struck and marked against the file as it stands, or the
     loop it would make. */
 function Proposed({ workspace, loop: by, proposal }: { readonly workspace: string; readonly loop: string; readonly proposal: LoopProposal }) {
-  const pr = proposal.proposal, loop = proposedFor(by, pr), file = useView<LoopView>(uri.loop(workspace, loop)).data?.file;
+  // Only a change is drawn against the file it changes: a start or a removal acts on its loop whole, and a removed
+  // loop has no view to read.
+  const pr = proposal.proposal, loop = proposedFor(by, pr), file = useView<LoopView>(pr.kind === "change" ? uri.loop(workspace, loop) : null).data?.file;
   const pairs: [string, string, string][] = pr.kind === "change"
     ? [...(pr.brief != null ? [["brief", file?.brief ?? "", pr.brief] as [string, string, string]] : []), ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [`inputs.${key}`, String(file?.inputs?.[key] ?? ""), String(value)] as [string, string, string])]
     : [];
@@ -257,19 +261,29 @@ const whyProposed = (pr: LoopProposal["proposal"]) => ("why" in pr && pr.why?.tr
 
 /** A proposal's answers: accept it into its loop's file, or decline it, with the person's reason if they give one. */
 function ProposalFoot({ p }: { readonly p: WaitingProposal }) {
-  const advance = useAdvance(), send = useSend(), reason = useReason("proposal_decline", "/why");
-  const pr = p.proposal.proposal, id = `p:${p.proposal.id}`;
+  const { draftScope } = useApp(), advance = useAdvance(), send = useSend(), reason = useReason("proposal_decline", "/why");
+  const pr = p.proposal.proposal, id = `p:${p.proposal.id}`, words = proposedWords(pr.kind), target = proposedFor(p.loop, pr);
+  // An accepted removal forgets the loop's drafts, as the person's own removal does; an accepted start that needs setup
+  // first goes on to it at the loop it starts, as a loop the person makes does.
+  const accepted = (done: Executed) => {
+    if (pr.kind === "remove") forgetLoopDrafts(draftScope, p.workspace, target);
+    if (pr.kind === "start" && done.setup?.length) {
+      location.hash = loopHref(p.workspace, target);
+      rememberLoopSetup({ workspace: p.workspace, loop: target });
+    }
+  };
   const decide = (tool: "proposal_accept" | "proposal_decline", label: string) => () => {
     if (isGoing(id)) return;
     const why = reason.value.reason.trim() || undefined;
-    const sending = send([id], tool, { workspace: p.workspace, loop: p.loop, proposal: p.proposal.id, ...(tool === "proposal_decline" && why ? { why } : {}) }, [label, proposalTitle(p.loop, pr)]);
+    const sending = send([id], tool, { workspace: p.workspace, loop: p.loop, proposal: p.proposal.id, ...(tool === "proposal_decline" && why ? { why } : {}) }, [label, proposalTitle(p.loop, pr)],
+      undefined, tool === "proposal_accept" ? accepted : undefined);
     advance();
     void sending;
   };
   if (isGoing(id)) return <footer class="if"><em class="dim">Sending your answer…</em></footer>;
   return <footer class="if">
-    {p.proposal.outdated ? null : <Btn cls="go" kbd="A" onClick={decide("proposal_accept", pr.kind === "new_loop" ? "Made the loop" : pr.kind === "done" ? "Stopped" : "Accepted")}>{pr.kind === "new_loop" ? "Make the loop" : pr.kind === "done" ? "Stop the loop" : "Accept the change"}</Btn>}
-    <Btn onClick={decide("proposal_decline", pr.kind === "done" ? "Kept going" : "Declined")}>{pr.kind === "done" ? "Keep it going" : "Decline"}</Btn>
+    {p.proposal.outdated ? null : <Btn cls="go" kbd="A" onClick={decide("proposal_accept", words.accepted)}>{words.accept}</Btn>}
+    <Btn onClick={decide("proposal_decline", words.declined)}>{words.decline}</Btn>
     <Bare form={reason} pointer="/reason" />
   </footer>;
 }
@@ -337,19 +351,27 @@ function DecidedInsp({ d }: { readonly d: Decided }) {
   </InspHead>;
   const openLoop = d.loop ? <Btn onClick={() => { location.hash = loopHref(d.workspace, d.loop!); }}>Manage loop</Btn> : null;
   if (d.what.kind === "proposal") {
-    const w: DecidedProposal = d.what, pr = w.proposal.proposal, made = pr.kind === "new_loop" && w.accepted ? loopAt(d.workspace, pr.name) : undefined;
+    const w: DecidedProposal = d.what, pr = w.proposal.proposal, words = proposedWords(pr.kind), target = proposedFor(d.loop ?? "Its loop", pr);
+    // A change, a start or a removal acts on the loop it names, as it stands now: gone once removed.
+    const names = pr.kind === "change" || pr.kind === "start" || pr.kind === "remove", acted = names ? loopAt(d.workspace, target) : undefined;
+    const made = pr.kind === "new_loop" && w.accepted ? loopAt(d.workspace, pr.name) : undefined;
+    // What it acted on is the loop it names, not the conversation that proposed it.
     const then = pr.kind === "done" ? (w.accepted ? `${d.loop ?? "Its loop"} stopped.` : `${d.loop ?? "Its loop"} went on.`)
-      : !w.accepted ? "Nothing changed." : pr.kind !== "new_loop" ? `${d.loop ?? "Its loop"}'s file has it, from its next wake.`
+      : !w.accepted ? "Nothing changed."
+      : pr.kind === "start" ? (!acted ? `${target} is removed now.` : `${target} ${STATE_NOW[acted.state]}${acted.state === "running" ? "" : " now"}.`)
+      : pr.kind === "remove" ? `${target} was removed. Its record stays.`
+      : pr.kind !== "new_loop" ? `${target}'s file has it, from its next wake.`
       : !made ? `${pr.name} was made.` : made.state === "new" ? `${pr.name} is made and not started: it wakes once you start it.` : made.state === "running" ? `${pr.name} is made and started.` : `${pr.name} is made, and ${STATE[made.state].toLowerCase()}.`;
     return <article class="insp">
-      {head(w.accepted ? (pr.kind === "new_loop" ? "Made the loop" : pr.kind === "done" ? "Stopped" : "Accepted") : pr.kind === "done" ? "Kept going" : "Declined", w.proposal.run)}
+      {head(w.accepted ? words.accepted : words.declined, w.proposal.run)}
       <div tabIndex={0} aria-label="The item" class="ib">
         <div class="ex"><Proposed workspace={d.workspace} loop={d.loop ?? ""} proposal={w.proposal} /></div>
         <aside class="as">{whyProposed(pr)}{w.words?.trim() ? <Block label="Your words"><p class="msaid">{w.words}</p></Block> : null}<Block label="What happened next"><p class="then">{then}</p></Block></aside>
       </div>
       <footer class="if">
         {made?.can.includes("start") ? <Btn cls="go" kbd="A" onClick={() => void commands.run("loop_start", { workspace: d.workspace, loop: made.name })}>{`Start ${made.name}`}</Btn> : null}
-        {made ? <Btn onClick={() => { location.hash = loopHref(d.workspace, made.name); }}>{`Manage ${made.name}`}</Btn> : openLoop}
+        {made ? <Btn onClick={() => { location.hash = loopHref(d.workspace, made.name); }}>{`Manage ${made.name}`}</Btn>
+          : acted ? <Btn onClick={() => { location.hash = loopHref(d.workspace, acted.name); }}>{`Manage ${acted.name}`}</Btn> : names ? null : openLoop}
       </footer>
     </article>;
   }

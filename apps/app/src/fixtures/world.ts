@@ -539,7 +539,8 @@ export class World {
   }
   private proposals(): WaitingProposal[] {
     // A proposal is to a loop's file: one for a loop that's been removed goes with it.
-    return this.raw.requests.filter((q) => q.kind === "proposal" && !q.decided && (q.what.type === "new_loop" ? !!q.loop && !!this.loopNamed(q.loop) : q.what.type === "proposal" && this.loopNamed(q.what.target))).map((q): WaitingProposal => {
+    return this.raw.requests.filter((q) => q.kind === "proposal" && !q.decided && (q.what.type === "new_loop" ? !!q.loop && !!this.loopNamed(q.loop)
+      : (q.what.type === "proposal" || q.what.type === "start" || q.what.type === "remove") && this.loopNamed(q.what.target))).map((q): WaitingProposal => {
       const { by, proposal } = this.proposed(q);
       return { loop: by, workspace: this.wsOf(by), notice: noticeOf("proposal", this.wsOf(by), by, q.id), proposal };
     });
@@ -552,6 +553,8 @@ export class World {
       const { name, calls, brief, inputs, on, wakes_on } = q.what;
       return { by, proposal: { ...at, wakes_on, proposal: { kind: "new_loop", name, calls, brief, inputs: inputs ?? {}, on, why: q.said ?? "" } } };
     }
+    // A start or a removal names the loop it acts on, as the conversation's change does.
+    if (q.what.type === "start" || q.what.type === "remove") return { by, proposal: { ...at, proposal: { kind: q.what.type, loop: q.what.target, why: q.said ?? "" } } };
     const w = q.what as Extract<RawRequest["what"], { type: "proposal" }>;
     let brief = this.loopNamed(w.target)?.brief ?? ""; const inputs: Record<string, JsonValue> = {};
     for (const c of w.changes) { if (c.field === "brief") brief = brief.includes(c.after) ? brief : brief.replace(c.before, c.after); else inputs[c.field.replace(/^inputs\./, "")] = Number.isNaN(Number(c.after)) ? c.after : Number(c.after); }
@@ -1001,7 +1004,16 @@ export class World {
         }
         // A new loop is made as the person's own file would make it: written, not started.
         if (tool === "proposal_accept" && proposed.kind === "new_loop") this.make({ workspace: proposal.workspace, loop: proposed.name, calls: proposed.calls, brief: proposed.brief, inputs: proposed.inputs, on: proposed.on });
+        // A start or a removal is the person's own, of the loop it names.
+        const acted = proposed.kind === "start" || proposed.kind === "remove" ? this.loopNamed(proposed.loop) : undefined;
+        if (tool === "proposal_accept" && proposed.kind === "start" && acted) acted.state = "running";
+        if (tool === "proposal_accept" && proposed.kind === "remove" && acted) {
+          this.raw.loops = this.raw.loops.filter((other) => other !== acted);
+          this.sched = this.sched.filter((entry) => entry.loop !== acted.name);
+        }
         said = proposed.kind === "new_loop" ? (tool === "proposal_accept" ? `made ${proposed.name}, not started` : `declined the new loop ${proposed.name}`)
+          : proposed.kind === "start" ? (tool === "proposal_accept" ? `started ${proposed.loop} as ${proposal.loop}'s run proposed` : `declined starting ${proposed.loop}: it stays as it is`)
+          : proposed.kind === "remove" ? (tool === "proposal_accept" ? `removed ${proposed.loop} as ${proposal.loop}'s run proposed; its record stays` : `declined removing ${proposed.loop}: it stays`)
           : tool === "proposal_accept" ? `changed ${changes?.name} as proposed` : `declined the change to ${changes?.name}`;
         q.decided = { at: this.now, label: tool === "proposal_accept" ? q.options[0].label : "Declined", entry: { approved: tool === "proposal_accept", ...(a.why ? { reason: a.why } : {}) } };
         this.raw.decisions.push({ loop: loop!.name, at: this.now, said: tool === "proposal_accept" ? "accepted" : "declined", n: 1 });

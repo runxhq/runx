@@ -124,6 +124,52 @@ fn why_of(why: Option<&NonEmptyString>) -> Result<&str, ControlRefusal> {
         })
 }
 
+/// Whether loop `name` is stopped, refused when a run would wake it or run
+/// its method: a stopped loop runs only on the person's word, as it starts
+/// only on theirs, so the refusal names the call that proposes its start
+/// and what `once` they do themselves.
+fn stopped_for(
+    loops: &Loops,
+    giver: &Giver,
+    name: &LoopName,
+    once: &str,
+) -> Result<bool, ControlRefusal> {
+    let stopped = matches!(
+        loops.state(name).map_err(|error| error.to_string())?.status,
+        runx_loops::Status::Stopped { .. }
+    );
+    if stopped && matches!(giver, Giver::Run(_)) {
+        return Err(ControlRefusal {
+            why: format!(
+                "{name} is stopped, and only the person runs a stopped loop: runx/loop.start proposes starting it again, for them to accept, or they {once} themselves"
+            ),
+            field: Some("/loop".to_owned()),
+        });
+    }
+    Ok(stopped)
+}
+
+/// Run `run`'s start or removal of loop `name`, which waits for the person
+/// as a proposal of the run's loop, with its reason.
+fn propose_start_or_removal(
+    loops: &Loops,
+    run: &str,
+    name: &LoopName,
+    expected: Option<&str>,
+    (removes, why): (bool, Option<&NonEmptyString>),
+    now: DateTime<Utc>,
+) -> Result<(), ControlRefusal> {
+    let why = why_of(why)?;
+    let (from, _) = ran_from(loops, run)?;
+    loops
+        .propose_start_or_removal((&from, run), name, expected, (removes, why), now)
+        .map(|_| ())
+        .map_err(|error| ControlRefusal {
+            field: error.field().map(str::to_owned),
+            why: error.to_string(),
+        })
+}
+
 /// Give `command` in `workspace`, from whom its channel vouches for, at
 /// `now`.
 ///
@@ -324,42 +370,63 @@ pub(crate) fn execute(
             name,
             expected_revision,
             draft_only,
+            why,
         }) => {
             let name = loop_name(name)?;
-            loops
-                .remove_revision(
-                    &name,
-                    &giver.actor(),
-                    now,
-                    expected_revision.as_ref().map(|revision| revision.as_str()),
-                    *draft_only,
-                )
-                .map_err(fail)?;
-            format!("removed {name}; its record stays")
+            let expected = expected_revision.as_ref().map(|revision| revision.as_str());
+            if let Giver::Run(run) = &giver {
+                // A run's removal is the person's to make: it waits for them.
+                if *draft_only {
+                    return Err(ControlRefusal {
+                        why: "draft_only is the app's discard of a draft the person made: leave it out".to_owned(),
+                        field: Some("/draft_only".to_owned()),
+                    });
+                }
+                propose_start_or_removal(&loops, run, &name, expected, (true, why.as_ref()), now)?;
+                format!("proposed removing {name}: it waits for the person to accept it")
+            } else {
+                loops
+                    .remove_revision(&name, &giver.actor(), now, expected, *draft_only)
+                    .map_err(fail)?;
+                format!("removed {name}; its record stays")
+            }
         }
         Command::LoopStart(LoopStartArgs {
             name,
             expected_revision,
+            why,
         }) => {
             let name = loop_name(name)?;
-            match loops.start_revision(
-                &name,
-                &giver.actor(),
-                now,
-                expected_revision.as_ref().map(|revision| revision.as_str()),
-            ) {
-                Ok(_) => {
-                    crate::always_on::serve_workspace(workspace)?;
-                    format!("started {name}")
+            let expected = expected_revision.as_ref().map(|revision| revision.as_str());
+            match &giver {
+                // A run's start is the person's to make: it waits for them.
+                Giver::Run(run) => {
+                    propose_start_or_removal(
+                        &loops,
+                        run,
+                        &name,
+                        expected,
+                        (false, why.as_ref()),
+                        now,
+                    )?;
+                    format!("proposed starting {name} again: it waits for the person to accept it")
                 }
-                Err(runx_loops::LoopError::NeedsSetup(plan))
-                    if matches!(&giver, Giver::Person(_)) =>
-                {
-                    setup_revision = Some(plan.revision);
-                    setup = plan.requirements;
-                    format!("complete setup before starting {name}")
+                Giver::Person(_) | Giver::Agent(_) => {
+                    match loops.start_revision(&name, &giver.actor(), now, expected) {
+                        Ok(_) => {
+                            crate::always_on::serve_workspace(workspace)?;
+                            format!("started {name}")
+                        }
+                        Err(runx_loops::LoopError::NeedsSetup(plan))
+                            if matches!(&giver, Giver::Person(_)) =>
+                        {
+                            setup_revision = Some(plan.revision);
+                            setup = plan.requirements;
+                            format!("complete setup before starting {name}")
+                        }
+                        Err(error) => return Err(fail(error)),
+                    }
                 }
-                Err(error) => return Err(fail(error)),
             }
         }
         Command::LoopStop(StopArgs { name, why }) => {
@@ -382,13 +449,15 @@ pub(crate) fn execute(
         }
         Command::LoopRunNow(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            // A wake of a stopped loop runs it once: it says so, and how the
-            // loop starts again.
-            let stopped = matches!(
-                loops.state(&name).map_err(fail)?.status,
-                runx_loops::Status::Stopped { .. }
-            );
+            let stopped = stopped_for(
+                &loops,
+                &giver,
+                &name,
+                &format!("run it once with `runx run {name}`"),
+            )?;
             let woke = loops.run_now(&name, &giver.actor()).map_err(fail)?;
+            // The person's wake of a stopped loop runs it once: it says so,
+            // and how the loop starts again.
             let said = if stopped {
                 format!(
                     "{name} wakes now, once: it stays stopped, and `runx start {name}` starts it again"
@@ -418,6 +487,12 @@ pub(crate) fn execute(
                     field: Some("/loop".to_owned()),
                 });
             }
+            stopped_for(
+                &loops,
+                &giver,
+                &name,
+                &format!("run its {method} with `runx run {name} {method}`"),
+            )?;
             let given = match serde_json::to_value(inputs).map_err(|error| error.to_string())? {
                 Value::Object(given) => given,
                 _ => Map::new(),
@@ -504,29 +579,47 @@ pub(crate) fn execute(
         }) => {
             let name = loop_name(name)?;
             let proposed = proposed(&loops, &name, proposal.as_str());
-            loops
-                .accept(
-                    &name,
-                    proposal.as_str(),
-                    &giver.actor(),
-                    authority.as_deref(),
-                    now,
-                )
-                .map_err(fail)?;
-            match proposed {
-                Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
-                    format!("made {made}, not started")
+            let accepted = loops.accept(
+                &name,
+                proposal.as_str(),
+                &giver.actor(),
+                authority.as_deref(),
+                now,
+            );
+            // A start that needs setup first is accepted: the setup comes
+            // next, as the person's own start's does.
+            if let Err(runx_loops::LoopError::NeedsSetup(plan)) = accepted {
+                setup_revision = Some(plan.revision);
+                setup = plan.requirements;
+                let started = match &proposed {
+                    Some(runx_loops::Proposal::Start { target, .. }) => target.as_str(),
+                    _ => name.as_str(),
+                };
+                format!("accepted: complete setup before starting {started}")
+            } else {
+                accepted.map_err(fail)?;
+                match proposed {
+                    Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
+                        format!("made {made}, not started")
+                    }
+                    Some(runx_loops::Proposal::Start { target, .. }) => {
+                        crate::always_on::serve_workspace(workspace)?;
+                        format!("started {target} as {name}'s run proposed")
+                    }
+                    Some(runx_loops::Proposal::Remove { target, .. }) => {
+                        format!("removed {target} as {name}'s run proposed; its record stays")
+                    }
+                    Some(runx_loops::Proposal::Done { .. }) => {
+                        format!("stopped {name}: its run said its job is done")
+                    }
+                    // A change names the loop it changes where that's another
+                    // than the one whose run proposed it.
+                    Some(runx_loops::Proposal::Change {
+                        target: Some(changed),
+                        ..
+                    }) => format!("changed {changed} as {name}'s run proposed"),
+                    _ => format!("changed {name} as it proposed"),
                 }
-                Some(runx_loops::Proposal::Done { .. }) => {
-                    format!("stopped {name}: its run said its job is done")
-                }
-                // A change names the loop it changes where that's another
-                // than the one whose run proposed it.
-                Some(runx_loops::Proposal::Change {
-                    target: Some(changed),
-                    ..
-                }) => format!("changed {changed} as {name}'s run proposed"),
-                _ => format!("changed {name} as it proposed"),
             }
         }
         Command::ProposalDecline(DeclineArgs {
@@ -551,6 +644,12 @@ pub(crate) fn execute(
                 }
                 Some(runx_loops::Proposal::Done { .. }) => {
                     format!("{name} goes on: its job isn't done")
+                }
+                Some(runx_loops::Proposal::Start { target, .. }) => {
+                    format!("declined starting {target}: it stays as it is")
+                }
+                Some(runx_loops::Proposal::Remove { target, .. }) => {
+                    format!("declined removing {target}: it stays")
                 }
                 _ => format!("declined {name}'s change"),
             }
@@ -1262,8 +1361,9 @@ mod tests {
     use super::*;
 
     /// A run gives only what a run may: a person's command, an answer, an
-    /// accept or decline, a loop's removal, a run closed or what was seen, is
-    /// refused from a run on any channel, saying so.
+    /// accept or decline, a run closed or what was seen, is refused from a run
+    /// on any channel, saying so. A run's removal of a loop waits for the
+    /// person instead (tests/conversation.rs).
     #[test]
     fn a_run_never_gives_a_persons_command() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -1284,7 +1384,6 @@ mod tests {
                 "proposal_decline",
                 serde_json::json!({"loop": "acme", "proposal": "run_x/change/acme"}),
             ),
-            ("loop_remove", serde_json::json!({"loop": "acme"})),
             ("answer", serde_json::json!({"run": "run_x", "answers": {}})),
             ("run_close", serde_json::json!({"run": "run_x"})),
             (

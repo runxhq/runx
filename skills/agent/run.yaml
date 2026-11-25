@@ -37,8 +37,7 @@ methods:
           entries: [$steps.recall.entries]
         calls:
           tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read]
-          operations: [web/page.read, exa/search.query]
-          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
+          skills: [runx/web-search#search, runx/web-fetch#web-fetch, runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
           load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         inputs: $input
@@ -73,8 +72,7 @@ methods:
           entries: [$steps.recall.entries]
         calls:
           tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
-          operations: [web/page.read, exa/search.query]
-          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
+          skills: [runx/web-search#search, runx/web-fetch#web-fetch, runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember]
           load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         inputs: $input
@@ -121,8 +119,8 @@ methods:
           entries: [$steps.recall.entries]
         calls:
           tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
-          operations: [web/page.read, exa/search.query, runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.stop, runx/skill.install, runx/skill.remove]
-          skills: [runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
+          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.start, runx/loop.remove, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          skills: [runx/web-search#search, runx/web-fetch#web-fetch, runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
           load: [{registry: {trust: verified}}, {project: true}]
           ask: true
         outputs:

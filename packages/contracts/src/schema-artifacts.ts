@@ -6941,7 +6941,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "outdated": {
-            "description": "Made against a revision the loop no longer runs, so only declined.",
+            "description": "Made against a file that's no longer what it acts on, or a start of a loop that runs since, so only declined.",
             "type": "boolean"
           },
           "proposal": {
@@ -10127,6 +10127,50 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
+            "description": "Start loop `loop` again on the file the run read, as a run's `loop.start` asked, when a person accepts it: their start.",
+            "properties": {
+              "kind": {
+                "const": "start",
+                "type": "string"
+              },
+              "loop": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "loop",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove loop `loop`, its record kept, as a run's `loop.remove` asked, when a person accepts it: their removal.",
+            "properties": {
+              "kind": {
+                "const": "remove",
+                "type": "string"
+              },
+              "loop": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "loop",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "Make another loop, as a run's `loop.new` asked, when a person accepts it and chooses its authority.",
             "properties": {
               "brief": {
@@ -10174,7 +10218,7 @@ export const runxSchemaArtifacts = {
             "type": "object"
           }
         ],
-        "description": "What a run proposes to its loop (§8): as its `loop` output holds it, or, for a change and a new loop, as a command the run gives (control.md §7) asks the person.",
+        "description": "What a run proposes to its loop (§8): as its `loop` output holds it, or, for a change, a start, a removal and a new loop, as a command the run gives (control.md §7) asks the person.",
         "title": "Proposal"
       },
       "ProvenanceEntry": {

@@ -12,5 +12,5 @@ memory:
 # It gives runx's own commands, the ones its method declares, which runx
 # writes below as it makes this file. It reads what the person's app draws;
 # tells, wakes and stops loops; runs a loop's method; and retries or moves
-# on a paused one. A loop edit or a new loop it gives waits for the person
-# to accept. It never starts a loop the person stopped.
+# on a paused one. A loop edit, a new loop, a start or a removal it gives
+# waits for the person to accept: only they start a loop they stopped.

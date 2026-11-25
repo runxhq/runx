@@ -615,13 +615,14 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
         !fs::read_to_string(source.join("loops/runx.yaml"))?.contains("give:"),
         "the template lists none"
     );
-    assert!(
-        !made
-            .commands
-            .give
-            .iter()
-            .any(|operation| operation == "loop.start")
-    );
+    // It gives a start and a removal, each of which waits for the person
+    // (a_runs_start_and_removal_of_a_loop_wait_for_the_person).
+    for operation in ["loop.start", "loop.remove"] {
+        assert!(
+            made.commands.give.iter().any(|given| given == operation),
+            "{file}"
+        );
+    }
     let runx = runx_loops::LoopName::new("runx")?;
     let loops = loops(&root)?.conversing(runx.clone());
     let state = loops.state(&runx)?;
@@ -884,5 +885,148 @@ fn running_out_of_rounds_gives_each_reader_its_next_step() -> TestResult {
         "{terminal}"
     );
     assert_eq!(model.finish()?.len(), 2);
+    Ok(())
+}
+
+/// A run's start of a loop and its removal of one are the person's to make:
+/// each waits for them as its loop's proposal, with the run's reason, and
+/// their accept is their own start or removal, on the file the run read. A
+/// run's wake of a stopped loop is refused, naming the call that proposes
+/// its start. A start without a reason, of a loop that runs already, and a
+/// removal of the run's own loop are each refused, saying why.
+#[test]
+fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
+    let root = temp_root("runx-run-start-remove");
+    let keeper = root.join("skills/keeper");
+    fs::create_dir_all(&keeper)?;
+    fs::write(
+        keeper.join("SKILL.md"),
+        "---\nname: keeper\ndescription: Starts and removes loops.\n---\n\nStarts and removes loops.\n",
+    )?;
+    fs::write(
+        keeper.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  act:\n    steps:\n      - id: act\n        script: {module: keeper.mjs, export: act}\n        calls:\n          operations: [runx/loop.read, runx/loop.run_now, runx/loop.start, runx/loop.remove]\n        max_calls: 10\n        outputs:\n          said: {type: array, items: {type: string}}\n",
+    )?;
+    fs::write(
+        keeper.join("keeper.mjs"),
+        r#"export async function act(ctx) {
+  const give = async (key, operation, input) => {
+    try {
+      return (await ctx.operation(operation, input, { idempotency_key: `keeper:${key}` })).provider_operation.result.said;
+    } catch (error) {
+      return `refused: ${error.message}`;
+    }
+  };
+  const acme = (await ctx.operation("runx/loop.read", { loop: "acme" })).provider_operation.result.loop;
+  return {
+    said: [
+      await give("wake", "runx/loop.run_now", { loop: "acme" }),
+      await give("start", "runx/loop.start", { loop: "acme", expected_revision: acme.written.revision, why: "the person asked to start acme again" }),
+      await give("unsaid", "runx/loop.start", { loop: "acme" }),
+      await give("running", "runx/loop.start", { loop: "tidy", why: "start it" }),
+      await give("remove", "runx/loop.remove", { loop: "tidy", why: "the person asked to delete tidy" }),
+      await give("own", "runx/loop.remove", { loop: "keeper", why: "go" }),
+    ],
+  };
+}
+"#,
+    )?;
+    let count = root.join("skills/count");
+    fs::create_dir_all(&count)?;
+    fs::write(
+        count.join("SKILL.md"),
+        "---\nname: count\ndescription: Counts.\n---\n\nCounts.\n",
+    )?;
+    fs::write(
+        count.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  count:\n    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: 1}\n",
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/keeper.yaml"),
+        "calls: ./skills/keeper#act\nbrief: Keep the loops.\ncommands:\n  give: [loop.read, loop.run_now, loop.start, loop.remove]\n",
+    )?;
+    for (name, brief) in [("acme", "Count acme's ticks."), ("tidy", "Tidy the notes.")] {
+        fs::write(
+            root.join(format!("loops/{name}.yaml")),
+            format!("calls: ./skills/count#count\nbrief: {brief}\n"),
+        )?;
+    }
+    for name in ["keeper", "acme", "tidy"] {
+        ok(&runx(&root, &["start", name])?)?;
+    }
+    ok(&runx(&root, &["stop", "acme"])?)?;
+
+    let ran = runx(&root, &["run", "keeper", "act", "--json"])?;
+    ok(&ran)?;
+    let output: serde_json::Value = serde_json::from_slice(&ran.stdout)?;
+    let said: Vec<&str> = output["result"]["said"]
+        .as_array()
+        .ok_or("what it said")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(
+        said[0].contains(
+            "acme is stopped, and only the person runs a stopped loop: runx/loop.start proposes starting it again, for them to accept, or they run it once with `runx run acme` themselves"
+        ),
+        "{output}"
+    );
+    assert_eq!(
+        said[1], "proposed starting acme again: it waits for the person to accept it",
+        "{output}"
+    );
+    assert!(said[2].contains(runx_loops::GIVE_WHY), "{output}");
+    assert!(said[3].contains("tidy is running already"), "{output}");
+    assert_eq!(
+        said[4], "proposed removing tidy: it waits for the person to accept it",
+        "{output}"
+    );
+    assert!(
+        said[5].contains("a run doesn't start or remove itself"),
+        "{output}"
+    );
+
+    // Nothing is started or removed until the person accepts.
+    let loops = loops(&root)?;
+    let name = |text: &str| runx_loops::LoopName::new(text);
+    assert!(matches!(
+        loops.state(&name("acme")?)?.status,
+        runx_loops::Status::Stopped { .. }
+    ));
+    assert!(root.join("loops/tidy.yaml").exists());
+    let proposals = loops.state(&name("keeper")?)?.proposals;
+    let id = |starts: bool| {
+        proposals
+            .values()
+            .find(|pending| match &pending.proposal {
+                runx_loops::Proposal::Start { target, why } => {
+                    starts && target == "acme" && why == "the person asked to start acme again"
+                }
+                runx_loops::Proposal::Remove { target, .. } => !starts && target == "tidy",
+                _ => false,
+            })
+            .map(|pending| pending.id.clone())
+            .ok_or(format!("{proposals:?}"))
+    };
+    let (start, removal) = (id(true)?, id(false)?);
+    assert_eq!(proposals.len(), 2, "{proposals:?}");
+
+    // Their accept is their own start, and their own removal.
+    let accepted = runx(&root, &["loop", "accept", "keeper", &start])?;
+    ok(&accepted)?;
+    assert!(
+        String::from_utf8_lossy(&accepted.stdout).contains("started acme as keeper's run proposed")
+    );
+    let acme = loops.state(&name("acme")?)?;
+    assert_eq!(acme.status, runx_loops::Status::Running, "{acme:?}");
+    let accepted = runx(&root, &["loop", "accept", "keeper", &removal])?;
+    ok(&accepted)?;
+    assert!(
+        String::from_utf8_lossy(&accepted.stdout)
+            .contains("removed tidy as keeper's run proposed; its record stays")
+    );
+    assert!(!root.join("loops/tidy.yaml").exists());
+    assert!(loops.state(&name("keeper")?)?.proposals.is_empty());
     Ok(())
 }

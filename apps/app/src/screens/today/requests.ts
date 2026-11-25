@@ -7,7 +7,7 @@ import type {
   Call, Changed, Content, Decided, FailingLoop, NextWake, Overdue, Request, RunAfter, ScheduleLane, TodayView, Unready, Wake, WaitingProposal, WaitingRequest, WaitingRun,
 } from "../../runx/views.js";
 import type { Count } from "../../store/ui.js";
-import { APPROVE, ASKS, KIND, OUTCOME, SAID } from "../../ui/labels.js";
+import { APPROVE, ASKS, KIND, OUTCOME, proposedWords, SAID } from "../../ui/labels.js";
 import { proposalTitle, targetOf, wakeClass } from "../../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../../ui/time.js";
 import { qid } from "../../ui/marks.js";
@@ -132,7 +132,8 @@ export function decidedText(d: Decided): readonly [string, string] {
   if (d.what.kind === "close") return [`${d.what.skill}#${d.what.method}`, "Stopped the run"];
   if (d.what.kind === "proposal") {
     const pr = d.what.proposal.proposal;
-    return [proposalTitle(d.loop ?? "", pr), d.what.accepted ? (pr.kind === "new_loop" ? "Made the loop" : "Accepted") : "Declined"];
+    const said = proposedWords(pr.kind);
+    return [proposalTitle(d.loop ?? "", pr), d.what.accepted ? said.accepted : said.declined];
   }
   const r = d.what.waited.request, given = answersGiven(r, d.what.value).join(", ");
   const said = [SAID[d.what.said] ?? d.what.said, given].filter(Boolean).join(": ");
@@ -200,8 +201,9 @@ export function changedFields(p: WaitingProposal): string[] {
   const pr = p.proposal.proposal;
   if (pr.kind === "change") return [...(pr.brief != null ? ["brief"] : []), ...Object.keys(pr.inputs ?? {}).map((key) => `inputs.${key}`)];
   if (pr.kind === "new_loop") return [pr.name];
-  // A run's done asks whether its loop's job is over: what it says is why.
-  if (pr.kind === "done") return [pr.why];
+  // A run's done asks whether its loop's job is over, and its start or removal acts on a loop whole: what each says
+  // is why.
+  if (pr.kind === "done" || pr.kind === "start" || pr.kind === "remove") return [pr.why];
   return [pr.kind];
 }
 

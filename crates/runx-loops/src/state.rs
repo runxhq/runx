@@ -635,7 +635,11 @@ impl LoopState {
                     // end.
                     Proposal::Done { .. }
                         if !matches!(self.status, Status::Running | Status::Paused { .. }) => {}
-                    Proposal::Done { .. } | Proposal::Change { .. } | Proposal::NewLoop { .. } => {
+                    Proposal::Done { .. }
+                    | Proposal::Change { .. }
+                    | Proposal::Start { .. }
+                    | Proposal::Remove { .. }
+                    | Proposal::NewLoop { .. } => {
                         self.proposals.insert(
                             id.clone(),
                             Pending {

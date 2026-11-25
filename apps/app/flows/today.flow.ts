@@ -92,6 +92,32 @@ test("a loop made from a proposal is said not started, and starts from its decis
   await expect(t.foot.getByRole("button", { name: "Start lead-refresh" })).toHaveCount(0);
 });
 
+test("a start the conversation proposes is the person's to accept, and its decision names the loop it started", async ({ page, open }) => {
+  await open("heavy");
+  const t = today(page);
+  await t.row("Start weekly-digest").click();
+  await t.foot.getByRole("button", { name: "Start it" }).click();
+  await expect(t.toast).toContainText("Started");
+
+  await t.history.click();
+  await t.row("Start weekly-digest").click();
+  await expect(t.panel).toContainText("weekly-digest started.");
+  await expect(t.foot.getByRole("button", { name: "Manage weekly-digest" })).toBeVisible();
+});
+
+test("a removal the conversation proposes is the person's to accept, and its decision names the loop it removed", async ({ page, open }) => {
+  await open("heavy");
+  const t = today(page);
+  await t.row("Remove inbox-brief").click();
+  await t.foot.getByRole("button", { name: "Remove it" }).click();
+  await expect(t.toast).toContainText("Removed");
+
+  await t.history.click();
+  await t.row("Remove inbox-brief").click();
+  await expect(t.panel).toContainText("inbox-brief was removed. Its record stays.");
+  await expect(t.foot.getByRole("button", { name: /^Manage/ })).toHaveCount(0);
+});
+
 test("a run the person stops is in History as stopped", async ({ page, open }) => {
   await open("mixed");
   const t = today(page);

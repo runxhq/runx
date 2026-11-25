@@ -13,7 +13,7 @@ const names = [
   "skill-lab", "skill-review", "skill-adopt", "diagnose-skill-run",
   "run-history", "receipt-query", "receipt-audit", "least-privilege",
   "policy-draft", "sign-receipt", "agent",
-  "revert", "memory", "reflect",
+  "revert", "memory", "reflect", "web-search", "web-fetch",
 ];
 const binary = resolveNativeRunxBinary();
 const skills = names.map((name) => {

@@ -571,6 +571,21 @@ function heavy() {
     what: { type: "operation", reason: "Install a registry skill in a workspace to keep it there, verified as it's written. Running one needs no install.", payload: { skill: "proof/redact-pii" } },
     trail: [{ target: "skill.install", arg: "proof/redact-pii", result: "waiting on you", waiting: true }],
     options: [{ id: "approve", label: "Approve", primary: true }, { id: "decline", label: "Decline" }] });
+  // Asked to start a loop they stopped, and to remove one, the conversation's run proposes each: only the person starts
+  // or removes a loop, so each waits on their accept.
+  s.loops.find((loop) => loop.name === "weekly-digest").state = "stopped";
+  s.messages.push({ loop: "runx", who: "you", text: "start weekly-digest again", at: H(15, 20), took: 12,
+    reply: "I've proposed starting `weekly-digest` again. It stays stopped until you accept it." });
+  s.requests.push({ id: "q44", kind: "proposal", loop: "weekly-digest", run: ["runx", H(15, 20)], since: H(15, 20.2), digest: "3b8e05f2d9a1c764", proof: false,
+    what: { type: "start", target: "weekly-digest" }, said: "You asked to start weekly-digest again.",
+    trail: [{ target: "loop_start", arg: "weekly-digest", ms: 120, result: "proposed: it waits on you" }],
+    options: [{ id: "accept", label: "Start it", primary: true }, { id: "decline", label: "Decline" }] });
+  s.messages.push({ loop: "runx", who: "you", text: "remove inbox-brief, I read the inbox myself now", at: H(15, 30), took: 11,
+    reply: "I've proposed removing `inbox-brief`. Its record stays, and nothing is removed until you accept it." });
+  s.requests.push({ id: "q45", kind: "proposal", loop: "inbox-brief", run: ["runx", H(15, 30)], since: H(15, 30.2), digest: "c61f4a07e2b93d58", proof: false,
+    what: { type: "remove", target: "inbox-brief" }, said: "You read the inbox yourself now.",
+    trail: [{ target: "loop_remove", arg: "inbox-brief", ms: 110, result: "proposed: it waits on you" }],
+    options: [{ id: "accept", label: "Remove it", primary: true }, { id: "decline", label: "Decline" }] });
   return s;
 }
 

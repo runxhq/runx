@@ -2551,7 +2551,7 @@ fn a_run_starts_a_loop_only_on_the_revision_it_runs() -> TestResult {
 #[test]
 fn a_loops_commands_are_runxs_own_operations() -> TestResult {
     let wrong = runx_loops::LoopFile::parse(
-        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [loop.read, loop.remove]}\n",
+        b"calls: runx/agent#converse\nbrief: Answer.\ncommands: {give: [loop.read, proposal.accept]}\n",
     )
     .err()
     .ok_or("a grant of no operation validated")?;

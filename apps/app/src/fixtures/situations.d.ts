@@ -39,6 +39,8 @@ export type What =
   | { type: "question"; text: string; note?: boolean }
   | { type: "retry"; target: string; arg: string; attempts: number; failure: Failure }
   | { type: "proposal"; target: string; validated: boolean; checks: string[]; changes: { field: string; before: string; after: string }[] }
+  /** A start or a removal of a loop the conversation's run proposes, which only the person's accept does. */
+  | { type: "start" | "remove"; target: string }
   /** A loop a run proposes making, its wakes in runx's words as well as its file's. */
   | { type: "new_loop"; name: string; calls: string; brief: string; inputs?: JsonObject; on: FileTrigger[]; wakes_on: string[] }
   | { type: "memory"; method: string; quote: string; line: string; purpose: string; stream: string; date: string; from: string; likely?: { handle: string; line: string }[] }

@@ -28,6 +28,12 @@ export function forgetDrafts(scope: string, identity?: readonly unknown[]) {
   } catch { /* Storage can be disabled. */ }
 }
 
+/** Forget a removed loop's setup and edit drafts, so a later loop of its name starts from none of them. */
+export function forgetLoopDrafts(scope: string, workspace: string, loop: string) {
+  forgetDrafts(scope, ["setup", workspace, loop]);
+  forgetDrafts(scope, ["loop-edit", workspace, loop]);
+}
+
 /** Keep declared, editable fields, including invalid values a person still needs to fix. */
 export function draftValue(schema: Schema | undefined, value: unknown): unknown {
   if (!schema || schema.writeOnly || schema.format === "password") return undefined;

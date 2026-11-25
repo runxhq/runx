@@ -355,6 +355,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         LoopAction::Start { name } => Some(Command::LoopStart(LoopStartArgs {
             name: LoopNameText(name.clone()),
             expected_revision: None,
+            why: None,
         })),
         LoopAction::Stop { name, why } => Some(Command::LoopStop(StopArgs {
             name: LoopNameText(name.clone()),
@@ -692,7 +693,7 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
     for pending in &summary.proposals {
         let answer = if pending.outdated {
             format!(
-                "made against a revision the loop no longer runs: `runx loop decline {name} {}`",
+                "it no longer stands against the loop as it is now: `runx loop decline {name} {}`",
                 pending.id
             )
         } else if matches!(pending.proposal, Proposal::Done { .. }) {
@@ -800,6 +801,8 @@ fn ending(ending: &Ending) -> String {
 fn proposal_line(proposal: &Proposal) -> String {
     match proposal {
         Proposal::Change { why, .. } => format!("a change: {why}"),
+        Proposal::Start { target, why } => format!("start {target} again: {why}"),
+        Proposal::Remove { target, why } => format!("remove {target}: {why}"),
         Proposal::NewLoop { name, why, .. } => format!("a new loop {name}: {why}"),
         Proposal::Wake { why, .. } => format!("a wake: {why}"),
         Proposal::Notice { text, .. } => text.clone(),

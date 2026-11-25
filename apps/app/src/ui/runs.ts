@@ -47,9 +47,10 @@ export const loopSetupHref = (workspace: string, name: string) => `#setup/${part
 export const runHref = (workspace: string, run: string) => `#run/${part(workspace)}/${part(run)}`;
 export const skillHref = (pkg: string) => `#skill/${part(pkg)}`;
 
-/** What a proposal is, as its title: the loop it would make, or the loop whose file it changes. */
-/** The loop a proposal changes: the one that made it, or the loop it names, as the workspace's conversation proposes
-    for any loop. */
-export const proposedFor = (loop: string, pr: { readonly kind: string; readonly loop?: string }) => (pr.kind === "change" && pr.loop ? pr.loop : loop);
+/** The loop a proposal acts on: the one that made it, or the loop it names, as the workspace's conversation proposes
+    a change, a start or a removal of any loop. */
+export const proposedFor = (loop: string, pr: { readonly kind: string; readonly loop?: string }) => pr.loop ?? loop;
+/** What a proposal is, as its title: the loop it would make, or the loop it changes, starts, removes or stops. */
 export const proposalTitle = (loop: string, pr: { readonly kind: string; readonly name?: string; readonly loop?: string }) =>
-  pr.kind === "new_loop" ? `New loop ${pr.name ?? ""}` : pr.kind === "done" ? `Stop ${loop}: its job is done` : `Change ${proposedFor(loop, pr)}`;
+  pr.kind === "new_loop" ? `New loop ${pr.name ?? ""}` : pr.kind === "done" ? `Stop ${loop}: its job is done`
+    : pr.kind === "start" ? `Start ${proposedFor(loop, pr)}` : pr.kind === "remove" ? `Remove ${proposedFor(loop, pr)}` : `Change ${proposedFor(loop, pr)}`;

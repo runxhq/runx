@@ -1,7 +1,7 @@
 /* The app's only words of its own: fixed labels, each for one of runx's enums.
    Everything else on a screen is runx's. */
 
-import type { Actor, LoopSummary, Unready } from "../runx/views.js";
+import type { Actor, LoopProposal, LoopSummary, Unready } from "../runx/views.js";
 
 /** The workspace's conversation, by the name the person talks to runx through, wherever its loop would be named. */
 export const TALK = "Talk to runx";
@@ -15,6 +15,8 @@ export const OUTCOME: Record<string, string> = { done: "Done", failed: "Failed",
 /** What the person said to a request, by runx's word for it. */
 export const SAID: Record<string, string> = { approved: "Approved", declined: "Declined", answered: "Answered", "sent again": "Sent again", "not sent again": "Not sent again" };
 export const SERVING: Record<string, string> = { answers: "answers", busy: "busy", starting: "starting", fails: "fails", waiting: "waiting" };
+/** How a loop stands now, as a sentence says it after the loop's name: one phrase for each of runx's states. */
+export const STATE_NOW: Record<LoopSummary["state"], string> = { running: "started", new: "is new", not_ready: "isn't ready", stopped: "is stopped", paused: "is paused", failing: "is failing", couldnt_run: "couldn't run" };
 export const STATE: Record<string, string> = { new: "New", not_ready: "Not ready", running: "On", stopped: "Stopped", paused: "Paused", failing: "Failing", couldnt_run: "Couldn't run" };
 export const WOKEN: Record<string, string> = { clock: "its clock", proposed: "a wake it proposed", feed: "its feed", gap: "a gap in its feed", webhook: "its webhook", message: "your message", manual: "you", person: "you" };
 /** Who woke a run, in a loop's history's narrow column. */
@@ -32,6 +34,19 @@ export const RETRIER: Record<Actor["kind"], string> = { person: "you", run: "run
 export const UNREADY: Record<Unready["what"], string> = { model: "Model", connection: "Connection", store: "Workspace", workspace: "Workspace" };
 export const PART: Record<string, string> = { policy: "runx's own words", instructions: "The step's instructions", manuals: "Manuals", context: "Run context", calls: "Earlier calls", tools: "Tools", transcript: "Transcript" };
 export const PART_CLASS: Record<string, string> = { policy: "policy", instructions: "step", manuals: "manuals", context: "context", calls: "work", tools: "tools", transcript: "transcript" };
+/** The kinds of a run's proposal that wait on the person: a wake, a notice and a reply never do. */
+export type Proposes = Exclude<LoopProposal["proposal"]["kind"], "wake" | "notice" | "reply">;
+/** What the person's answer to each kind of proposal reads: its accept and decline, and the word each is kept as, the
+    one set its panel, its history and the thread say. */
+export const PROPOSED: Record<Proposes, { readonly accept: string; readonly accepted: string; readonly decline: string; readonly declined: string }> = {
+  change: { accept: "Accept the change", accepted: "Accepted", decline: "Decline", declined: "Declined" },
+  start: { accept: "Start it", accepted: "Started", decline: "Decline", declined: "Declined" },
+  remove: { accept: "Remove it", accepted: "Removed", decline: "Decline", declined: "Declined" },
+  new_loop: { accept: "Make the loop", accepted: "Made the loop", decline: "Decline", declined: "Declined" },
+  done: { accept: "Stop the loop", accepted: "Stopped", decline: "Keep it going", declined: "Kept going" },
+};
+/** The words for the answers to a proposal of `kind`: only a kind that waits on the person reaches an answer. */
+export const proposedWords = (kind: LoopProposal["proposal"]["kind"]) => PROPOSED[kind as Proposes];
 export const APPROVE: Record<string, string> = { message: "Approve and send", change: "Approve", command: "Approve and run", document: "Approve", table: "Approve" };
 /** Why runx can't be reached, as the link says it: in full, and in a word for the sidebar. */
 export const DOWN: Record<string, string> = { offline: "runx isn't connected", silent: "runx didn't answer", unreachable: "runx can't be reached", unlinked: "runx no longer knows this browser" };

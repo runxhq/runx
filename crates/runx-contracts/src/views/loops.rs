@@ -379,7 +379,8 @@ pub struct LoopProposal {
     /// loop's own wakes are said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes_on: Vec<String>,
-    /// Made against a revision the loop no longer runs, so only declined.
+    /// Made against a file that's no longer what it acts on, or a start of a
+    /// loop that runs since, so only declined.
     pub outdated: bool,
 }
 
