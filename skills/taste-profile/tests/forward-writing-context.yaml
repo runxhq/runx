@@ -2,6 +2,8 @@ name: taste-profile-forwards-to-two-writing-tasks
 package: fixtures/forward-writing-context
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     synthesize:
       decision: ready
       surfaces:
@@ -48,8 +50,18 @@ host:
                 decision: applies
                 reason: This writing task uses the declared channel and audience of the supplied profile; its factual claims remain separately sourced.
         review_checklist: []
+    social-plan/write/0/author#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Receipts
+          body: Receipts make the governed workflow visible.
+          claims:
+            - {claim: "Receipts make the governed workflow visible.", source_digests: ["sha256:85310466267008db9a6d9fc10a0e5fa25c34e0850857d8e3643058f3cd6fe05f"]}
+        review_checklist: []
+        context_binding: {applied: []}
     draft:
-      twitter_plan:
+      plan:
         decision: ready
         objective: Prepare one exact public update about governed receipts.
         principal: account:@runx
@@ -57,7 +69,7 @@ host:
           - act_id: act-001
             kind: post
             params:
-              text: Receipts make the governed workflow visible.
+              say: [Receipts make the governed workflow visible.]
             consequence: public_send
             rationale: Applies the admitted operational-clarity rule.
         context_bindings:

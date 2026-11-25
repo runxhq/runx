@@ -37,7 +37,7 @@ inputs:
     validation: {status: pass, findings: []}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, hold]
+  steps: [admit, hold]
   step_outputs:
     hold:
       subset:

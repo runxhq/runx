@@ -12,29 +12,28 @@ inputs:
   - Mara built the wholesale checkout for Morrow Coffee.
 host:
   answers:
-    plan:
-      angle: {decision: ready, reason: Mara has experience with this kind of build., reply: Availability in January, update: ""}
-    draft:
+    # Its reader holds the subject, which names the previous client, and
+    # holds the revision too, so the email is withheld for that reason.
+    reader:
+      reading: {decision: hold, reason: "\"Shopify build for Morrow Coffee\" names the previous client: name North Pier Coffee's wholesale build."}
+    author:
       content_draft:
         decision: ready
         draft:
           title: Shopify build for Morrow Coffee
           body: Can you take on a wholesale build for North Pier Coffee in January?
           claims: []
+        review_checklist: []
         context_binding: {applied: []}
-    quality:
-      quality:
-        decision: hold
-        reason: The subject names the previous client instead of the client offering this project.
-        contact: []
-        contact: []
 expect:
   status: sealed
-  steps: [admit-evidence, admit, plan, draft, quality, hold-quality]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
-    hold-quality:
+    review:
       subset:
         outreach_review:
           decision: hold
           draft: null
           delivery_status: not_sent
+          blockers: ["the draft was withheld: \"Shopify build for Morrow Coffee\" names the previous client: name North Pier Coffee's wholesale build."]
+  receipt: {schema: runx.receipt.v1}

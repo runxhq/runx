@@ -32,8 +32,12 @@ stay on the correspondence path. Every draft remains unsent and any outward
 message must pass its configured human approval and provider readback.
 
 The result binds the exact source reference, digest, and thread locator. It
-reports `reply`, `follow_up`, `coding`, `no_action`, or `needs_context`. For a
-reply it includes the exact draft text; for coding it includes the quoted
+reports `reply`, `follow_up`, `coding`, `no_action`, or `needs_context`. A
+reply is written by `ghostwrite#draft`, answering the message under review
+from what the sender may say: their own messages in the thread and any
+`facts` given, such as a confirmed answer or their availability. A reply
+with nothing to say from them, or one ghostwrite withholds, holds for
+context. For a reply it includes the exact draft text; for coding it includes the quoted
 request; for a follow-up it includes a concrete, unscheduled task proposal.
 Inspection exposes the exact review input and agent result shapes. Empty or null
 message/quote fields are unused for that decision kind; a reply still needs
@@ -53,6 +57,12 @@ at most four conversations however large they are. It takes at most 800
 conversations, the most whose outcomes the script worker's 64 MiB holds when
 every review packet is at its largest.
 
+## Composes
+
+<!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
+
+- `ghostwrite#draft`
+
 ## Procedure
 
 Pass one complete normalized thread, its exact source binding, and the bounded
@@ -65,13 +75,13 @@ richer evidence, such as `github-issue-triage` for a GitHub issue.
 
 ## Agent task: conversation-review
 
-Return one `draft` with `kind`, `summary`, `reason`, `draft_message`,
-`request_quote`, and optional `follow_up_task`. Use `kind: coding` only for a request to change code, tests,
+Return one `draft` with `kind`, `summary`, `reason`, `request_quote`, and
+optional `follow_up_task`. Use `kind: coding` only for a request to change code, tests,
 documentation, or a software product, and copy the supporting request phrase
 verbatim into `request_quote`. Use `reply` for ordinary correspondence even if
 it mentions a product. Do not infer an engineering task from an update,
-question, marketing opportunity, or quoted code. A reply draft must answer only
-what the admitted thread supports and must not promise work already done.
+question, marketing opportunity, or quoted code. A reply is written after
+this judgment, from the thread and the sender's facts.
 
 
 The `operate` method composes the same review with the shared source and work

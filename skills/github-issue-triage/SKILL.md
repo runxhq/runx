@@ -20,6 +20,12 @@ analysis lane stops at a draft. Select `post` explicitly to consume that exact
 packet under a scoped comment grant and require provider readback without
 repeating triage.
 
+## Composes
+
+<!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
+
+- `ghostwrite#draft`
+
 ## When to use it
 
 Use the default method when the operator has a repository and issue number and
@@ -91,10 +97,12 @@ ids, provider state, promises, or completed work.
 
 ## Agent task: github-issue-triage-respond
 
-Draft one helpful maintainer response grounded only in the admitted issue
-evidence. Preserve repository, issue number, title, and state exactly. Do not
-claim work is complete unless the snapshot proves it. The draft is not sent.
-Set `response_draft.channel` to `github_issue_comment`.
+Judge the maintainer's next action from the admitted issue evidence: the
+issue's profile, the response's stance and the follow-up actions. Preserve
+repository, issue number, title, and state exactly. The comment itself is
+written after this judgment by `ghostwrite#draft`, answering the issue's own
+words from its identity and any `facts` the maintainer gives, so it states no
+fix, cause or completed work those don't hold. Nothing is sent.
 
 Prepared-evidence drafting (`respond`) and queue judgment (`discover`) offer no
 provider operations or other tool calls. The default’s workflow owns its one issue

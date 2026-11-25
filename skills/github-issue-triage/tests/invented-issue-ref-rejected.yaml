@@ -9,6 +9,18 @@ inputs:
     body: The docs mention two different output directories.
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Sourcey output path
+          body: Thanks for flagging this. Which output directory did you expect Sourcey to use?
+          claims:
+          - {claim: 'This issue is open and titled "Sourcey output path is unclear".', source_digests: ["sha256:7742a43a92b2eb82a460138df83f1cb19302cc97d6298d9f4bb8ff98201cc9c7"]}
+        review_checklist: []
+        context_binding: {applied: []}
     draft:
       issue_profile:
         repository: runxhq/runx
@@ -16,11 +28,10 @@ host:
         title: Invented issue
         state: closed
       response_strategy: {stance: answer}
-      response_draft: {channel: github_issue_comment, body: This was fixed.}
       follow_up_actions: []
 expect:
   status: sealed
-  steps: [digest-snapshot, admit, draft, finalize]
+  steps: [digest-snapshot, admit, draft, brief, reply, finalize]
   step_outputs:
     finalize:
       subset:

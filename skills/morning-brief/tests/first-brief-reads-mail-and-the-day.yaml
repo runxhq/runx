@@ -55,6 +55,8 @@ providers:
           next_page_token: ""
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     judge:
       draft:
         decision: brief

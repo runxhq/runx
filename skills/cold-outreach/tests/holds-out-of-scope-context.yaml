@@ -56,17 +56,17 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    plan:
-      angle:
+    author:
+      content_draft:
         decision: needs_more_evidence
-        reason: The brand voice is scoped to platform engineers on Reddit; applicability to an email for documentation maintainers has not been established.
-        reply: ""
-        update: ""
+        draft: null
+        review_checklist: [The brand voice is scoped to platform engineers on Reddit; it doesn't apply to an email for documentation maintainers.]
+        context_binding: {applied: []}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, plan, hold-plan]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
-    hold-plan:
+    review:
       subset:
         outreach_review:
           decision: hold

@@ -25,7 +25,7 @@ inputs:
 host:
   answers:
     draft:
-      twitter_plan:
+      plan:
         decision: ready
         objective: Delete my zero-engagement posts from before 2019 and unfollow one inactive account.
         principal: account:@example

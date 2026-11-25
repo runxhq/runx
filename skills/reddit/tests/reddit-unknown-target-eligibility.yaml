@@ -2,6 +2,32 @@ name: reddit-unknown-target-eligibility
 package: fixtures/discovery
 host:
   answers:
+    research/write/0/author#reader:
+      reading: {decision: ready, reason: ""}
+    research/write/0/author#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: how can i tell if a request reached my server?
+          body: the browser reports a failed request, but i cannot tell whether it reached my server. what should i check first in the network tab and server logs?
+          claims:
+            - claim: the browser reports a failed request, but i cannot tell whether it reached my server. what should i check first in the network tab and server logs?
+              source_digests: ["sha256:678c0fb39ec0658ae085746cc15752705d9891150626530708a242bed92922a7"]
+        review_checklist: []
+        context_binding: {applied: []}
+    research/write/1/author#reader:
+      reading: {decision: ready, reason: ""}
+    research/write/1/author#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Re
+          body: does it appear in the network tab? that should tell you whether the browser actually sent it.
+          claims:
+            - claim: does it appear in the network tab? that should tell you whether the browser actually sent it.
+              source_digests: ["sha256:02ad20015b401de803acf401e3c93d5a4b4c9e030bf5c0d0044af7155d0252e0"]
+        review_checklist: []
+        context_binding: {applied: []}
     research:
       research:
         status: drafted
@@ -72,8 +98,9 @@ host:
             kind: post
             subreddit: learnprogramming
             target_url: https://www.reddit.com/r/learnprogramming/submit
-            title: how can i tell if a request reached my server?
-            body: the browser reports a failed request, but i cannot tell whether it reached my server. what should i check first in the network tab and server logs?
+            say:
+            - the browser reports a failed request, but i cannot tell whether it reached my server. what should i check first in the network tab and server logs?
+            replying_to: ''
             allow_bare_urls: false
             target_author: ''
           why_useful: One specific reproducible question for a community where this type of help is welcome.
@@ -83,8 +110,9 @@ host:
             kind: comment
             subreddit: learnprogramming
             target_url: https://www.reddit.com/r/learnprogramming/comments/abc123/example/
-            title: ''
-            body: does it appear in the network tab? that should tell you whether the browser actually sent it.
+            say:
+            - does it appear in the network tab? that should tell you whether the browser actually sent it.
+            replying_to: ''
             allow_bare_urls: false
             target_author: ''
           why_useful: Adds a concrete check missing from the current replies.

@@ -159,3 +159,63 @@ export function complete(inputs) {
     visibility: inputs.contribution.visibility, readback_uri: inputs.provider_operation.readback_uri,
     contribution_id: inputs.record.event.id}};
 }
+
+/** How a contribution is written for Reddit, whichever account writes it. */
+const CONVENTIONS = {
+  post: 'Lead with the actual problem or observation, and ask for something specific.',
+  comment: 'Answer the person and respond to their contribution: never turn it into a review of their workflow or an explanation of our own process. No automatic agreement or generic praise, and a follow-up question only for a genuine uncertainty.',
+};
+
+/** The account's voice and Reddit's conventions, as its writer is told them. */
+function voiceGuide(voice, action) {
+  const casing = { lowercase: 'Write in lowercase, as this account does.', sentence_case: 'Write in sentence case.', preserve: '' }[voice.casing] ?? '';
+  return [
+    casing,
+    ...voice.principles,
+    ...(voice.examples.length ? ['How this account writes, in its own words:', ...voice.examples.map((example) => '"' + example + '"')] : []),
+    CONVENTIONS[action.kind] ?? '',
+    'Plain text for Reddit\'s editor: no Markdown links' + (action.allow_bare_urls ? '.' : ', and no URL.'),
+  ].filter(Boolean).join('\n');
+}
+
+/**
+ * Each draft's words, written by ghostwrite in the account's voice from what
+ * the research found to say, answering the post or comment a comment replies
+ * to. A draft ghostwrite withholds leaves the research, its reason kept.
+ */
+export async function write(ctx, inputs) {
+  const research = inputs.research;
+  const voice = inputs.account.config.voice;
+  const drafts = [];
+  const unknowns = [...research.unknowns];
+  for (const draft of research.drafts) {
+    const { say, replying_to, ...action } = draft.action;
+    const post = action.kind === 'post';
+    const { content_draft_packet: written } = await ctx.skill('../ghostwrite#draft', {
+      objective: `Write a Reddit ${action.kind} for r/${action.subreddit} as u/${research.account_id}${post ? ', with a title of at most 300 characters' : ''}. ${draft.why_useful}`,
+      audience: `the people of r/${action.subreddit}`,
+      channel: `reddit ${action.kind}`,
+      facts: say,
+      ...(!post && replying_to.trim() ? { replying_to } : {}),
+      voice_guide: voiceGuide(voice, action),
+    });
+    const packet = written?.data ?? written ?? {};
+    const body = typeof packet.draft?.body === 'string' ? packet.draft.body.trim() : '';
+    if (packet.decision !== 'ready' || packet.validation?.status !== 'pass' || !body) {
+      const reason = (packet.review_checklist ?? []).find((entry) => typeof entry === 'string' && entry.trim());
+      const why = reason ?? "what it says is not supported";
+      unknowns.push(("The draft for " + action.target_url + " was withheld: " + why).slice(0, 2000));
+      continue;
+    }
+    drafts.push({ ...draft, action: { ...action, title: post ? String(packet.draft.title ?? '').trim() : '', body } });
+  }
+  const withheld = research.drafts.length > 0 && drafts.length === 0;
+  return {
+    research: {
+      ...research,
+      drafts,
+      unknowns: unknowns.slice(-12),
+      ...(withheld ? { status: 'held', next_step: 'Find what the account can say before drafting again.' } : {}),
+    },
+  };
+}

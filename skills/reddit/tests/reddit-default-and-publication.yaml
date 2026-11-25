@@ -11,6 +11,19 @@ inputs:
     target_author: ''
 host:
   answers:
+    research/write/0/author#reader:
+      reading: {decision: ready, reason: ""}
+    research/write/0/author#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Re
+          body: does the error happen before the request reaches the server? the network tab should show whether it was sent.
+          claims:
+            - claim: does the error happen before the request reaches the server? the network tab should show whether it was sent.
+              source_digests: ["sha256:b7c8cb783f38ccc44fa03a6989645674e0b342e438890c68da3e5022d0430bf8"]
+        review_checklist: []
+        context_binding: {applied: []}
     research:
       research:
         status: drafted
@@ -43,8 +56,9 @@ host:
             kind: comment
             subreddit: learnprogramming
             target_url: https://www.reddit.com/r/learnprogramming/comments/abc123/example/
-            title: ''
-            body: does the error happen before the request reaches the server? the network tab should show whether it was sent.
+            say:
+            - does the error happen before the request reaches the server? the network tab should show whether it was sent.
+            replying_to: ''
             allow_bare_urls: false
             target_author: ''
           why_useful: Suggests a concrete debugging observation.

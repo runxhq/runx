@@ -77,13 +77,7 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    plan:
-      angle:
-        decision: ready
-        reason: Example Ops has a specific documentation review it can offer.
-        reply: ""
-        update: ""
-    draft:
+    author:
       content_draft:
         decision: ready
         draft:
@@ -104,13 +98,13 @@ host:
           - packet_digest: sha256:9a9a92aabb8cc8feeb088441cf4272f70931ab2b8ec059b21121fd4d63669738
             applied_rules: [Prefer a question to an assumption.]
             scope_review: {decision: applies, reason: The admitted context addresses this email to documentation maintainers.}
-    quality:
-      quality: {decision: ready, reason: "", contact: []}
+    reader:
+      reading: {decision: ready, reason: ""}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, plan, draft, quality, assemble, verify, digest-draft, review]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
-    verify:
+    write:
       subset:
         content_draft_packet:
           decision: ready

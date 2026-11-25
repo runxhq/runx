@@ -9,18 +9,18 @@ inputs:
       - next_action
 host:
   answers:
-    reconcile:
-      update_draft:
-        updates:
-          - record_id: acct-1
-            field: owner
-            to: kim
-            evidence_quote: move the account to Kim
+    extract:
+      extraction:
+        value: {"acct-1": {"owner": "kim"}}
+        citations: [{"pointer": "/acct-1/owner", "quote": "move the account to Kim"}]
+        missing_fields: []
+
 expect:
   status: sealed
   steps:
     - digest-transcript
     - digest-records
+    - read-plan
     - reconcile
     - finalize
   step_outputs:

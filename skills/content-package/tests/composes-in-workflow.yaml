@@ -2,6 +2,8 @@ name: content-package-composes-in-workflow
 package: fixtures/composed
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     synthesize:
       research_candidate:
         decision: ready

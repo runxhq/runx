@@ -44,12 +44,23 @@ inputs:
     reply: private-reply
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: "Re: Registry completion status"
+          body: The native fixes are verified locally. The full registry work is still in progress, including final registry parity. No CI or release has run.
+          claims:
+          - {claim: Native fixes passed local acceptance; the registry work and its parity are unfinished, and no CI or release ran., source_digests: ["sha256:6b117462618664f2c33d520436febc9ab70bb383eea7f84cfb2a43230a7b5e0e"]}
+        review_checklist: []
+        context_binding: {applied: []}
     review#judge:
       draft:
         kind: reply
         summary: The requester asks whether registry completion is finished.
         reason: The supplied checkpoint says the remaining skill work and registry parity are unfinished.
-        draft_message: The native fixes are verified locally. The full registry work is still in progress, including final registry parity. No CI or release has run.
         request_quote: ""
 expect:
   status: sealed

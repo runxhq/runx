@@ -41,13 +41,18 @@ publishes, posts, sends, or claims provider acknowledgement.
 
 ## Methods and chain boundaries
 
-`draft` composes `admit`, one writing turn and `verify`. `admit` binds a ready
-research packet or the exact supplied facts by its native digest and optionally admits
-digest-bound `brand-voice` and `taste-profile` context. The writer bases each
-material claim on admitted evidence. `verify` checks the declared claim and
-context bindings and withholds unsupported quantities. Review the prose for
-unsupported conclusions before publishing. A skill that owns its writing
-judgment composes `admit` and `verify` around its own writing turn.
+`draft` composes `admit`, `write` and `verify`, and is how every skill
+writes: a message to a person, a reply, a post or a brief. `admit` binds a
+ready research packet or the exact supplied facts by its native digest and
+optionally admits digest-bound `brand-voice` and `taste-profile` context.
+`write` is one writing turn and its reader's read: the writer bases each
+material claim on admitted evidence, and the reader holds a draft with a real
+problem for its reader. `verify` finishes the draft with its footer and the
+thread's subject, checks the declared claim and context bindings, and
+withholds unsupported quantities and a follow-up that repeats the thread.
+What verification finds, or what the reader held it for, is revised once. A
+calling skill keeps its own judgment (who to write to, whether to answer)
+and gives the writer the objective, the evidence and the thread.
 
 `package` converts a validated draft bound to its evidence into a deterministic
 channel payload, bound to its digest, in `not_sent` state; a draft without an
@@ -78,7 +83,8 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   channel adjustments matter; taste principles, examples and dislikes matter.
 - `memory`, optional, names the memory levels to recall from before writing,
   with `focus` saying what the draft answers, so what's known about it comes
-  first. What's recalled reaches the writing turn as context entries. It tells
+  first. Without a focus, or for a reply, only the person's standing rules
+  are recalled. What's recalled reaches the writing turn as context entries. It tells
   the writer what's already known, such as what someone has said before, and
   it's never evidence: a claim cites only admitted sources, so a fact from
   memory a draft may state has to come in among its `facts`.
@@ -90,6 +96,15 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   claim made for the sender never cites it, so a price, a discount, a date or
   a term only their message holds can be reported as theirs and never agreed
   to: "Yes, 50% off stands" is withheld.
+- `follows`, optional, is the sender's earlier messages in the thread this
+  one follows, oldest first, with what has passed between them since, said
+  plainly. It's the writer's and the reader's context, never evidence. The
+  draft keeps the first message's subject, and one that repeats a run of
+  words an earlier message said is revised or withheld.
+- `footer`, optional, is the sender's exact sign-off and any notice the
+  sending policy requires. It's appended unchanged after the writer's last
+  line, a sign-off the writer added that it repeats goes, and the numbers it
+  holds count as admitted.
 - `verify` takes the evidence context `admit` returned and the candidate draft
   written from it. The admitted context, not the candidate, is the authority
   for source digests and context rules.
@@ -165,6 +180,54 @@ message to understand what to answer. If a detail from their message is
 necessary in the reply, include it in the claim list with its own attribution.
 Cite the sender's exact confirmed answer for a question it resolves.
 
+For a message to one person, such as an email, write as the sender named in
+the objective: "I" for your own work and "you" for the reader. A brief may
+name the sender in the third person; write it in your own voice. Decide first
+whether the evidence gives this reader a reason to hear from the sender: what
+they're in a position to do, what the sender can actually bring, and why it
+fits their work. Eligibility, a job title or company news can identify a
+person, and the offer still has to make sense for them. Return
+`needs_more_evidence` for a message that would rest on a guessed need, an
+invented commitment or an offer the evidence doesn't hold.
+
+Put the work, the answer or the opportunity in the first sentence, and give
+the detail the reader needs to decide. If their past work explains why you
+wrote, a brief reference by name will do; leave out how you found it. Keep
+your own role as short as the reader needs to know who's asking. When you
+answer a known request, give the answer. Greet the reader or call them "you",
+and skip sentences about them in the third person.
+
+End with at most one short, direct question, for the one thing you need next
+that the reader can supply or decide. For a proof, ask for the material or
+where to get it; approving work they haven't seen comes later. Leave the
+request out of the lines before it, and leave it off when the message needs
+no answer. Cut "Are you open to" and "move forward with".
+
+Use plain words and contractions, in the sender's own register. Cut
+apologies, praise, throat-clearing and lines like "I'm reaching out", "I saw
+you publicly asked" and "I've been authorized to share". Keep the research
+trail and approval language off the page. Give the subject a plain name the
+reader recognises at a glance. Use periods and commas, never em dashes or en
+dashes. Use a number, duration, price or date only when the message needs it,
+copied whole with its qualifier and unit: "roughly two weeks" stays in those
+words. If the fit is uncertain, say so plainly. Don't assume internal
+problems, budget, earlier commitments or that a public statement was made to
+the sender. Leave the sign-off and any notices to the footer, which is added
+after you write.
+
+When `follows` is given, this message follows the sender's earlier messages
+in the thread, and `follows.history` says what has passed between you: go by
+it. The subject stays the thread's. Say the one new thing straight away, and
+nothing the earlier messages said. Never say the reader answered, agreed,
+spoke or met with you unless the history says so. Return
+`needs_more_evidence` when the evidence holds nothing new worth their time.
+The reader can still say nothing, and you don't guess whether they read the
+earlier messages.
+
+Read it back once. Keep the sentences you'd say to someone, with related
+ideas together, as in a note to a colleague, and make any edit the facts you
+have support.
+
 Use the runtime's memory labels. `person_confirmed` entries whose purpose is
 `mandate` or `procedure` are the person's standing rules. Other entries say
 what's already known: what someone said, asked or agreed. Use those facts to
@@ -188,6 +251,26 @@ Only `evidence_context.writing_contexts` supplies admitted writing packets for
 `context_binding: {applied: []}`.
 
 
+## Agent task: ghostwrite-reader
+
+Read `draft` as its reader would, and decide whether it's ready for the
+sender to review. Read the actual words against the objective, the admitted
+evidence in `evidence_context` and, when given, `follows`. The footer and the
+thread's subject are added after this read.
+
+Hold for a real problem that would matter to the reader: a subject that
+names something else, a statement the sender can't vouch for from the
+evidence, a recap of the reader followed by a generic pitch, an ask that
+doesn't say what the reader should do, or, for a follow-up, a note that
+repeats the earlier messages or implies an answer, a call or a meeting the
+history doesn't hold. A supported offer of a specific job, a proof or an
+answer can pass when the reader can tell what it is and how to respond.
+Apply the person's standing rules.
+
+Return `reading` with `decision: ready` and an empty `reason`, or `hold` with
+the exact problem words quoted and the one fix that matters most, in one
+sentence. The writer revises a hold once, and its revision is read again.
+
 ## Writing from supplied facts
 
 For a short update or explanation, provide the actual factual statements as
@@ -201,8 +284,8 @@ chosen by the writer. A binding check establishes which admitted source the
 writer cited. Review whether the source supports the claim and whether the
 source itself is reliable.
 
-Composing skills can pass facts into admit and keep their own one writing turn
-between admit and verify. Researched callers retain the original packet and its
+Composing skills pass their facts to `draft` and keep their own judgment
+outside it. Researched callers retain the original packet and its
 exact digest. Existing evidence_pack callers need no conversion, and package
 and handoff keep the same input/output contracts and unsent delivery posture.
 

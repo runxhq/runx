@@ -23,6 +23,12 @@ to the smallest evidence-backed act set that satisfies the objective. Existing
 post and user ids must come from supplied evidence, never memory or guesswork;
 name missing evidence as a blocker.
 
+## Composes
+
+<!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
+
+- `ghostwrite#draft`
+
 ## What this skill does
 
 Seven methods:
@@ -249,9 +255,13 @@ For the `plan` method, build `twitter_plan` this way:
    `quote`, `like`, `mute`, and `block` must come from `evidence_json` or an
    explicit operator-supplied id. If the evidence is missing or stale, name it
    as a blocker; never invent or approximate an id.
-3. Write public content into the act params verbatim: the exact `text` or
-   `texts` to publish, shaped by `brand_context` when supplied. Do not plan a
-   summary of what will be written; approval binds the exact words.
+3. For a `post`, `reply`, `quote` or `thread`, put in `params.say` the facts
+   its words state, each one the operator gave or the evidence holds, and its
+   `in_reply_to` or `quote_of`. `ghostwrite#draft` writes the words from them,
+   shaped by `brand_context` when supplied, answering the post an act replies
+   to or quotes, and the plan carries the exact `text` or `texts` it wrote, so
+   approval binds the exact words. An act ghostwrite withholds holds the plan
+   with its reason.
 4. Give every act a stable `act_id` (`act-001` onward), its `kind`, `params`,
    its `consequence` from the table, and a one-line `rationale` tied to the
    objective or the operator's stated criteria.
@@ -370,8 +380,9 @@ the act caps bound each run.
 ## Agent task: twitter-plan
 
 Follow the `plan` procedure and act vocabulary above. Return one
-`twitter_plan` containing `decision`, `objective`, `principal`, typed `acts`,
+plan containing `decision`, `objective`, `principal`, typed `acts`,
 approval gates, evidence locators, open questions, blockers, and a truthful success
-checkpoint. Every referenced post or user id must be grounded in supplied
-evidence, and every public word must appear verbatim in the act params. A plan
+checkpoint, as `plan`. Every referenced post or user id must be grounded in
+supplied evidence. A public act carries `params.say`, the facts its words
+state; its words are written after this turn. A plan
 never executes, publishes, deletes, follows, or otherwise mutates the account.

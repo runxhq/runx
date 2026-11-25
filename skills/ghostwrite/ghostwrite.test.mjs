@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  draftFeedback,
+  finished,
+  foldReading,
   prepareContent,
   prepareEvidence,
   prepareHandoff,
   inventedNumbers,
   recallPlan,
+  repeated,
   reviewContextUse,
 } from "./ghostwrite.mjs";
 const digest = "sha256:" + "a".repeat(64);
@@ -329,6 +333,24 @@ test("a draft recalls from memory only when it's given levels, focused on what i
   assert.deepEqual(recallPlan({ memory: [], focus: "their question" }), { memory_recall: { path: "none" } });
   const levels = [{ level: "brand", brand: "acme" }];
   assert.deepEqual(recallPlan({ memory: levels, focus: " their question " }), { memory_recall: { path: "index", inputs: { levels, focus: "their question" } } });
-  assert.deepEqual(recallPlan({ memory: levels }), { memory_recall: { path: "index", inputs: { levels } } });
+  assert.deepEqual(recallPlan({ memory: levels }), { memory_recall: { path: "index", inputs: { levels, standing_only: true } } });
   assert.deepEqual(recallPlan({ memory: levels, replying_to: "Their reply" }), { memory_recall: { path: "index", inputs: { levels, standing_only: true } } });
 });
+
+test("a reader's hold is revised once, then withholds the draft", () => {
+  const candidate = { decision: "ready", draft: { title: "T", body: "B", claims: [] } };
+  const hold = { decision: "hold", reason: "\"Since we last spoke\": they haven't spoken." };
+  const held = foldReading({ content_draft: candidate, reading: hold }).content_draft;
+  assert.deepEqual(draftFeedback({ candidate: held, verified: { validation: { status: "pass" } } }), { revise: true, findings: [hold.reason] });
+  assert.deepEqual(foldReading({ content_draft: candidate, reading: hold, revision: {} }).content_draft, { ...candidate, decision: "needs_more_evidence", review_checklist: [hold.reason] });
+  assert.deepEqual(foldReading({ content_draft: candidate, reading: { decision: "ready", reason: "" } }).content_draft, candidate);
+});
+
+test("a draft goes out under its thread's subject with the footer once, and a follow-up repeats nothing", () => {
+  const follows = { earlier: [{ subject: "Your guide", body: "We will review one release pipeline for free and show you where the risk hides.", sent_at: "2026-11-17T00:00:00Z" }], history: "One email, no reply." };
+  const done = finished({ title: "New", body: "Hi Lee,\n\nOne more thing.\n\nThanks,\nJo" }, "Jo\nPrint shop", follows);
+  assert.deepEqual(done, { title: "Your guide", body: "Hi Lee,\n\nOne more thing.\n\nJo\nPrint shop" });
+  assert.equal(repeated("As I said, we will review one release pipeline for free.", follows.earlier), "we will review one release pipeline for free");
+  assert.equal(repeated("The review now covers rollback rehearsals.", follows.earlier), null);
+});
+

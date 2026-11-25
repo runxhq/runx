@@ -24,24 +24,28 @@ fn response(request: &Value) -> TestResult<Value> {
             "rationale": "The admitted company industry is B2B software.",
             "fact_fields": ["company.industry"]
         })).collect::<Vec<_>>()}})
-    } else if context["task"] == "cold-outreach-plan" {
-        json!({"angle": {"decision": "ready", "reason": "The sender can show its workflow to a fictional B2B software team.", "reply": "", "update": ""}})
-    } else if context["task"] == "cold-outreach-review" {
-        json!({"quality": {"decision": "ready", "reason": "", "contact": []}})
+    } else if context["task"] == "ghostwrite-reader" {
+        json!({"reading": {"decision": "ready", "reason": ""}})
     } else {
-        if context["task"] != "cold-outreach-draft" {
+        if context["task"] != "ghostwrite-draft" {
             return Err("the selected writing task did not reach the model".into());
         }
-        // The writer cites the admitted evidence it was given, by digest.
-        let cited = inputs["evidence_context"]["sources"]
+        // The writer cites the admitted evidence it was given, by digest,
+        // and offers what its objective says the sender offers.
+        let evidence = &inputs["evidence_context"];
+        let cited = evidence["source_digests"]
             .as_array()
             .ok_or("no admitted sources")?
             .iter()
-            .filter_map(|entry| entry["source_digest"].as_str())
+            .filter_map(Value::as_str)
             .collect::<Vec<_>>();
+        let offer = evidence["objective"]
+            .as_str()
+            .and_then(|objective| objective.split("The offer: ").nth(1))
+            .ok_or("no offer")?;
         json!({"content_draft": {
             "decision": "ready",
-            "draft": {"title": inputs["offer"], "body": format!("Your company sells B2B software. {}", inputs["offer"].as_str().ok_or("no offer")?),
+            "draft": {"title": offer, "body": format!("Your company sells B2B software. {offer}"),
                 "claims": [{"claim": "The fictional company sells B2B software.", "source_digests": cited}]},
             "review_checklist": ["Confirm current contact eligibility before any send."],
             "context_binding": {"applied": []}
@@ -366,6 +370,7 @@ fn project(root: &Path, reuse: bool) -> TestResult<PathBuf> {
         "lead-enrichment",
         "lead-qualify",
         "ghostwrite",
+        "extract",
         "brand-voice",
         "taste-profile",
         "research",
@@ -494,9 +499,9 @@ fn prove(reuse: bool, local: bool) -> TestResult {
         "first prepare: {pending}"
     );
     if !local {
-        // One qualification a lead, and three writing turns a lead: its
-        // plan, its draft and its review.
-        assert_eq!(initial_counts, (3, 9));
+        // One qualification a lead, and two writing turns a lead:
+        // ghostwrite's writer and its reader.
+        assert_eq!(initial_counts, (3, 6));
     }
     assert_eq!(
         pending["requests"].as_array().map(Vec::len),

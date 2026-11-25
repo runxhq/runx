@@ -1,4 +1,4 @@
-version: "0.4.8"
+version: "0.5.0"
 minimum_runx: 0.12.0
 default_method: draft
 visibility: public
@@ -63,7 +63,7 @@ shared_inputs:
     type: string
     description: The message this draft answers, as its writer wrote it, with who wrote it and when. It's admitted as evidence of what its writer said, never of what's true and never of what the sender agreed, so a claim may report it as theirs, and no claim made for the sender rests on it.
     minLength: 1
-    maxLength: 8000
+    maxLength: 65536
     optional: true
   brand_context:
     packet: runx/brand-voice.context.v1
@@ -72,6 +72,32 @@ shared_inputs:
   taste_context:
     packet: runx/taste-profile.context.v1
     description: Validated runx/taste-profile.context.v1 packet.
+    optional: true
+  follows:
+    type: object
+    description: The sender's earlier messages in the thread this one follows, oldest first, and what has passed between them since, said plainly. The writer's context, never evidence. A draft that follows them keeps the first one's subject and says nothing they said.
+    additionalProperties: false
+    required: [earlier, history]
+    properties:
+      earlier:
+        type: array
+        minItems: 1
+        maxItems: 10
+        items:
+          type: object
+          additionalProperties: false
+          required: [subject, body, sent_at]
+          properties:
+            subject: {type: string, minLength: 1, maxLength: 998}
+            body: {type: string, minLength: 1, maxLength: 20000}
+            sent_at: {type: string, format: date-time}
+      history: {type: string, minLength: 1, maxLength: 2000}
+    optional: true
+  footer:
+    type: string
+    description: The sender's exact sign-off and any notice the sending policy requires, appended unchanged after the body. The writer leaves the sign-off to it.
+    minLength: 1
+    maxLength: 3000
     optional: true
 methods:
   draft:
@@ -98,7 +124,7 @@ methods:
       taste_context: {}
       memory:
         type: array
-        description: The memory levels to recall what's known from before the draft is written, as runx/memory#index takes them. What it recalls reaches the writing turn as context, never as evidence a claim may cite. Without them nothing is recalled.
+        description: The memory levels to recall what's known from before the draft is written, as runx/memory#index takes them. What it recalls reaches the writing turn as context, never as evidence a claim may cite. Without them nothing is recalled, and without a focus only the person's standing rules are.
         minItems: 1
         maxItems: 8
         items:
@@ -117,6 +143,8 @@ methods:
         maxLength: 512
         optional: true
       replying_to: {}
+      follows: {}
+      footer: {}
     result_from:
       - reject
       - keep
@@ -170,6 +198,7 @@ methods:
           voice_guide: $input.voice_guide
           memory_recall: $steps.recall-plan.memory_recall
           profile_schema: $steps.admit.profile_schema
+          follows: $input.follows
         outputs:
           content_draft: {type: object}
       - id: finalize
@@ -181,6 +210,8 @@ methods:
           evidence_context: $steps.admit.evidence_context
           content_draft: $steps.author.content_draft
           quoted: $input.quoted
+          footer: $input.footer
+          follows: $input.follows
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: review-draft
@@ -198,6 +229,7 @@ methods:
           voice_guide: $input.voice_guide
           memory_recall: $steps.recall-plan.memory_recall
           profile_schema: $steps.admit.profile_schema
+          follows: $input.follows
           revision:
             candidate: $steps.author.content_draft
             findings: $steps.review-draft.findings
@@ -210,6 +242,8 @@ methods:
           evidence_context: $steps.admit.evidence_context
           content_draft: $steps.revise.content_draft
           quoted: $input.quoted
+          footer: $input.footer
+          follows: $input.follows
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: keep
@@ -219,14 +253,15 @@ methods:
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1}
   write:
-    description: Author or revise a candidate for verification from one admitted evidence context.
+    description: Author or revise a candidate for verification from one admitted evidence context, and read it as its reader would before it's verified.
     inputs:
       evidence_context: {type: object}
       voice_guide: {type: string, optional: true}
       memory_recall: {type: object}
       revision: {type: object, optional: true}
       profile_schema: {}
-    result_from: [author]
+      follows: {}
+    result_from: [withheld, read]
     steps:
       - id: recall
         when: {value: $input.memory_recall.path, equals: index}
@@ -242,6 +277,7 @@ methods:
         inputs:
           evidence_context: $input.evidence_context
           voice_guide: $input.voice_guide
+          follows: $input.follows
           revision: $input.revision
         outputs:
           content_draft:
@@ -290,8 +326,46 @@ methods:
               - draft
               - context_binding
               - review_checklist
+      - id: withheld
+        when: {value: $steps.author.content_draft.decision, not_equals: ready}
+        tool: {module: ghostwrite.mjs, export: asWritten}
+        inputs: {content_draft: $steps.author.content_draft}
+        outputs:
+          content_draft: {type: object}
+      - id: reader
+        when: {value: $steps.author.content_draft.decision, equals: ready}
+        agent: ghostwrite-reader
+        calls: {script: false}
+        context:
+          inherit: false
+          entries: [$steps.recall.entries]
+        inputs:
+          draft: $steps.author.content_draft.draft
+          evidence_context: $input.evidence_context
+          voice_guide: $input.voice_guide
+          follows: $input.follows
+        outputs:
+          reading:
+            type: object
+            additionalProperties: false
+            required: [decision, reason]
+            properties:
+              decision: {enum: [ready, hold]}
+              reason:
+                type: string
+                maxLength: 800
+                description: Empty when ready. On a hold, the exact problem words and the one fix that matters most.
+      - id: read
+        when: {value: $steps.author.content_draft.decision, equals: ready}
+        tool: {module: ghostwrite.mjs, export: foldReading}
+        inputs:
+          content_draft: $steps.author.content_draft
+          reading: $steps.reader.reading
+          revision: $input.revision
+        outputs:
+          content_draft: {type: object}
   admit:
-    description: Admit the evidence packet, and any voice or taste context, that a draft may use, by digest. For a skill that composes its own writing turn.
+    description: Admit the evidence packet, and any voice or taste context, that a draft may use, by digest.
     inputs:
       objective: {}
       audience: {}
@@ -360,7 +434,7 @@ methods:
           evidence_context: {type: object}
           profile_schema: {type: object}
   verify:
-    description: Check a draft's claim and writing-context bindings against the admitted evidence and withhold unsupported quantities.
+    description: Finish a draft with its sign-off and the subject of the thread it follows, then check its claim and writing-context bindings against the admitted evidence, withholding unsupported quantities and a follow-up that repeats what the thread said.
     inputs:
       evidence_context:
         description: Evidence context returned by `admit`, the authority for source digests and context rules.
@@ -373,6 +447,8 @@ methods:
         maxItems: 10
         items: {type: string, maxLength: 3000}
         optional: true
+      footer: {}
+      follows: {}
     result_from:
       - reject
       - finalize
@@ -434,6 +510,8 @@ methods:
           evidence_context: $input.evidence_context
           content_draft: $input.content_draft
           quoted: $input.quoted
+          footer: $input.footer
+          follows: $input.follows
         outputs:
           reviewed_draft: {type: object}
           review_context: {type: object}

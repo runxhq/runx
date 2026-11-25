@@ -379,79 +379,37 @@ methods:
     result_from: [reject-post, finalize-post]
     steps:
       - id: admit-scan
+        tool: {module: moltbook.mjs, export: admitScan}
         inputs:
           scan_packet: $input.scan_packet
           outline: $input.outline
-        tool: {module: moltbook.mjs, export: admitScan}
-        outputs:
-          post_context: {type: object}
-
-      - id: author
-        when:
-          value: $steps.admit-scan.post_context.decision
-          equals: ready
-        agent: moltbook-post
-        outputs:
-          post_draft:
-            type: object
-            properties:
-              decision:
-                type: string
-                enum: [ready_for_handoff, needs_more_evidence, needs_review]
-              post_payload:
-                type: object
-                properties:
-                  channel:
-                    type: string
-                  submolt:
-                    type: string
-                  title:
-                    type: string
-                  body:
-                    type: string
-                  claims:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        claim:
-                          type: string
-                        source_ids:
-                          type: array
-                          items:
-                            type: string
-              moderation_notes:
-                type: object
-                properties:
-                  final_check:
-                    type: array
-                    items:
-                      type: string
-              follow_up_plan:
-                type: object
-                properties:
-                  monitor_for:
-                    type: array
-                    items:
-                      type: string
-            required:
-              - decision
-            if:
-              properties:
-                decision:
-                  pattern: ^ready
-            then:
-              required:
-                - post_payload
-                - moderation_notes
-                - follow_up_plan
-        inputs:
           submolt: $input.submolt
           community_context: $input.community_context
           operator_guidance: $input.operator_guidance
+        outputs:
+          post_context: {type: object}
+          writing:
+            type: object
+            description: What ghostwrite#draft is given to write the post, as its inputs.
+
+      - id: write
+        when:
+          value: $steps.admit-scan.post_context.decision
+          equals: ready
+        skill: ../ghostwrite#draft
+        inputs: $steps.admit-scan.writing
+
+      - id: payload
+        when:
+          value: $steps.admit-scan.post_context.decision
+          equals: ready
+        tool: {module: moltbook.mjs, export: postPayload}
+        inputs:
+          submolt: $input.submolt
           post_context: $steps.admit-scan.post_context
-          scan_packet: $input.scan_packet
-          outline: $input.outline
+          written: $steps.write.content_draft_packet
+        outputs:
+          post_draft: {type: object}
 
       - id: digest-post
         when:
@@ -459,7 +417,7 @@ methods:
           equals: ready
         tool: data.digest
         inputs:
-          value: $steps.author.post_draft.post_payload
+          value: $steps.payload.post_draft.post_payload
 
       - id: reject-post
         when:
@@ -479,7 +437,7 @@ methods:
         inputs:
           submolt: $input.submolt
           post_context: $steps.admit-scan.post_context
-          post_draft: $steps.author.post_draft
+          post_draft: $steps.payload.post_draft
           payload_digest: $steps.digest-post.digest_result.digest
         tool: {module: moltbook.mjs, export: finalizePost}
         outputs:

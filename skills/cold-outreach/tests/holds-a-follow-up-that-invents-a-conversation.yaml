@@ -47,46 +47,60 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    plan:
-      angle:
-        decision: ready
-        reason: The review now covers rollback rehearsals.
-        reply: ""
-        update: The review now covers rollback rehearsals.
-    draft:
+    reader:
+      reading: {decision: ready, reason: ""}
+    # The first draft says the first email again, which ghostwrite sends
+    # back; the revision drops it but says the two spoke, which the
+    # sequence never held, and extract quotes it from the draft.
+    author:
       content_draft:
         decision: ready
         draft:
           title: A review of your public guide
-          body: "Since we last spoke, the review has grown to cover rollback rehearsals. As I said, we will review one release pipeline for free and show you where the risk hides.\n\nExample team"
+          body: "Since we last spoke, the review has grown to cover rollback rehearsals. As I said, we will review one release pipeline for free and show you where the risk hides."
           claims:
           - claim: The sender offers a bounded documentation review.
             source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
         review_checklist: []
         context_binding: {applied: []}
-    quality:
-      quality:
+    write/revise#author:
+      content_draft:
         decision: ready
-        reason: ""
-        contact:
-          - {quote: "Since we last spoke", says: they_spoke}
-          - {quote: "As I said", says: sender_wrote}
+        draft:
+          title: A review of your public guide
+          body: "Since we last spoke, the review has grown to cover rollback rehearsals."
+          claims:
+          - claim: The sender offers a bounded documentation review.
+            source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
+        review_checklist: []
+        context_binding: {applied: []}
+    extract:
+      extraction:
+        value: {replied: [], spoke: [Since we last spoke], met: []}
+        citations: [{pointer: /spoke/0, quote: Since we last spoke}]
+        missing_fields: []
 expect:
   status: sealed
-  steps: [admit-evidence, admit, plan, draft, quality, assemble, verify, digest-draft, review]
+  steps: [admit, write, digest-draft, contact-check, contact, review-follow-up]
   step_outputs:
     admit:
       subset:
         contact_brief:
           follows:
             history: You have sent the recipient one email, on 17 November 2026. They have not replied. You have not spoken or met, and nothing else has passed between you.
-    review:
+    write:
+      subset:
+        content_draft_packet:
+          decision: ready
+          draft:
+            title: A review of your public guide
+            body: "Since we last spoke, the review has grown to cover rollback rehearsals.\n\nExample team"
+    review-follow-up:
       subset:
         outreach_review:
           decision: hold
           draft_status: withheld
           draft: null
           blockers:
-            - "a follow-up says what the sequence hasn't, and this repeats: \"we will review one release pipeline for free and show you where the risk hides\""
             - "a follow-up goes to someone who hasn't answered, and this says otherwise: \"Since we last spoke\""
   receipt: {schema: runx.receipt.v1}

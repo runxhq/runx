@@ -6,7 +6,7 @@ inputs:
 host:
   answers:
     draft:
-      twitter_plan:
+      plan:
         decision: needs_input
         objective: Delete all my bad old posts.
         principal: account:@example

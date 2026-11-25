@@ -1,4 +1,4 @@
-version: "0.1.11"
+version: "0.2.0"
 minimum_runx: 0.12.0
 visibility: public
 category: ops
@@ -56,6 +56,7 @@ methods:
         optional: true
     result_from:
     - finalize
+    - finalize-reply
     examples:
     - support_request:
         source: helpdesk:ticket-5512
@@ -91,7 +92,6 @@ methods:
           - product_evidence
           - missing_context
           - operator_notes
-          - draft_email
           additionalProperties: false
           properties:
             classification:
@@ -161,24 +161,24 @@ methods:
                 type: string
                 minLength: 1
                 maxLength: 2000
-            draft_email:
-              type:
-              - object
-              - 'null'
-              required:
-              - subject
-              - body
-              additionalProperties: false
-              properties:
-                subject:
-                  type: string
-                  minLength: 1
-                  maxLength: 2000
-                body:
-                  type: string
-                  minLength: 1
-                  maxLength: 20000
+    - id: brief
+      tool: {module: support-triage.mjs, export: writing}
+      inputs:
+        support_request: $input.support_request
+        product_evidence: $input.product_evidence
+        policy: $input.policy
+        draft: $steps.judge.draft
+      outputs:
+        write: {type: boolean}
+        writing:
+          type: object
+          description: What ghostwrite#draft is given to write the reply, as its inputs, when the judgment supports one.
+    - id: reply
+      when: {value: $steps.brief.write, equals: true}
+      skill: ../ghostwrite#draft
+      inputs: $steps.brief.writing
     - id: finalize
+      when: {value: $steps.brief.write, equals: false}
       tool:
         module: support-triage.mjs
       inputs:
@@ -186,6 +186,22 @@ methods:
         product_evidence: $input.product_evidence
         policy: $input.policy
         draft: $steps.judge.draft
+        request_digest: $steps.request-digest.digest_result.digest
+        context_digest: $steps.context-digest.digest_result.digest
+      outputs:
+        support_triage_packet:
+          type: object
+          packet: runx/support-triage.reply.v1
+    - id: finalize-reply
+      when: {value: $steps.brief.write, equals: true}
+      tool:
+        module: support-triage.mjs
+      inputs:
+        support_request: $input.support_request
+        product_evidence: $input.product_evidence
+        policy: $input.policy
+        draft: $steps.judge.draft
+        written: $steps.reply.content_draft_packet
         request_digest: $steps.request-digest.digest_result.digest
         context_digest: $steps.context-digest.digest_result.digest
       outputs:

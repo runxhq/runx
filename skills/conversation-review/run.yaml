@@ -1,4 +1,4 @@
-version: "0.1.11"
+version: "0.2.0"
 minimum_runx: 0.12.0
 default_method: review
 visibility: public
@@ -64,7 +64,14 @@ methods:
       source_complete:
         type: boolean
         description: Whether the source reader proved the supplied context complete.
-    result_from: [finalize]
+      facts:
+        type: array
+        description: What the sender may say in a reply beyond their own messages in the thread, such as a confirmed answer, their availability or a product fact. A reply is written from these and the sender's own messages alone, so one with nothing to say from them is held for context.
+        minItems: 1
+        maxItems: 50
+        items: {type: string, minLength: 1, maxLength: 4000}
+        optional: true
+    result_from: [finalize, finalize-reply]
     examples:
       - title: Export job keeps timing out
         body: Is there a way to run the export overnight? It keeps timing out for us.
@@ -93,7 +100,6 @@ methods:
               - kind
               - summary
               - reason
-              - draft_message
               - request_quote
             properties:
               kind:
@@ -113,11 +119,6 @@ methods:
                 minLength: 1
                 maxLength: 1000
                 pattern: \S
-              draft_message:
-                type:
-                  - string
-                  - "null"
-                maxLength: 4000
               request_quote:
                 type:
                   - string
@@ -136,7 +137,26 @@ methods:
           source_locator: $input.source_locator
           source_digest: $input.source_digest
           thread_locator: $input.thread_locator
+      - id: brief
+        tool: {module: conversation-review.mjs, export: writing}
+        inputs:
+          title: $input.title
+          body: $input.body
+          thread: $input.thread
+          source_complete: $input.source_complete
+          facts: $input.facts
+          draft: $steps.judge.draft
+        outputs:
+          write: {type: boolean}
+          writing:
+            type: object
+            description: What ghostwrite#draft is given to write the reply, as its inputs, when the review is a reply it can write.
+      - id: reply
+        when: {value: $steps.brief.write, equals: true}
+        skill: ../ghostwrite#draft
+        inputs: $steps.brief.writing
       - id: finalize
+        when: {value: $steps.brief.write, equals: false}
         inputs:
           source_locator: $input.source_locator
           source_digest: $input.source_digest
@@ -146,6 +166,23 @@ methods:
           thread: $input.thread
           source_complete: $input.source_complete
           draft: $steps.judge.draft
+        tool: {module: conversation-review.mjs, export: finalizeConversation}
+        outputs:
+          conversation_packet:
+            type: object
+            packet: runx/conversation-review.review.v1
+      - id: finalize-reply
+        when: {value: $steps.brief.write, equals: true}
+        inputs:
+          source_locator: $input.source_locator
+          source_digest: $input.source_digest
+          thread_locator: $input.thread_locator
+          title: $input.title
+          body: $input.body
+          thread: $input.thread
+          source_complete: $input.source_complete
+          draft: $steps.judge.draft
+          written: $steps.reply.content_draft_packet
         tool: {module: conversation-review.mjs, export: finalizeConversation}
         outputs:
           conversation_packet:

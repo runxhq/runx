@@ -1,4 +1,4 @@
-version: "0.1.10"
+version: "0.2.0"
 minimum_runx: 0.12.0
 default_method: reddit
 visibility: public
@@ -310,8 +310,8 @@ methods:
                     - kind
                     - subreddit
                     - target_url
-                    - title
-                    - body
+                    - say
+                    - replying_to
                     - allow_bare_urls
                     - target_author
                     additionalProperties: false
@@ -330,14 +330,17 @@ methods:
                         type: string
                         minLength: 1
                         maxLength: 2048
-                      title:
+                      say:
+                        type: array
+                        description: What the contribution's words state, each a fact the account can stand behind or the thread holds. Its words are written from these alone.
+                        minItems: 1
+                        maxItems: 20
+                        items: {type: string, minLength: 1, maxLength: 2000}
+                      replying_to:
                         type: string
+                        description: For a comment, the post or comment it answers, word for word as read, with who wrote it. Empty for a post.
                         minLength: 0
-                        maxLength: 300
-                      body:
-                        type: string
-                        minLength: 1
-                        maxLength: 10000
+                        maxLength: 40000
                       allow_bare_urls:
                         type: boolean
                       target_author:
@@ -375,6 +378,18 @@ methods:
         prior_evidence: $input.prior_evidence
         account: $steps.load.account
         account_id: $input.account_id
+    - id: write
+      script: {module: reddit.mjs, export: write}
+      inputs:
+        research: $steps.research.research
+        account: $steps.load.account
+      calls:
+        skills: [../ghostwrite#draft]
+      # At most five drafts, each written once, and the reads of what it returns.
+      max_calls: 100
+      effects: none
+      outputs:
+        research: {type: object}
     - id: target-check
       tool:
         module: reddit.mjs
@@ -403,7 +418,7 @@ methods:
               type: integer
               minimum: 0
       inputs:
-        research: $steps.research.research
+        research: $steps.write.research
         account: $steps.load.account
   configure:
     description: Store a non-secret binding for one Reddit account.

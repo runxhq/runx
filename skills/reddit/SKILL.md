@@ -34,6 +34,12 @@ expertise or firsthand experience. Account configuration contains only non-secre
 voice settings. A persistent normal Brave session is required; do not
 copy profiles, export cookies or toggle browser security settings.
 
+## Composes
+
+<!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
+
+- `ghostwrite#draft`
+
 ## Browser operation
 
 Read references/browser.md before account setup or browser work. The selected
@@ -330,6 +336,11 @@ work. Never submit. Load the account voice and browser instructions. Report what
 actually observed, compare post communities and comment threads when target
 discovery is requested, include sources outside draft text, and return a `provisional` draft when
 public evidence is enough but browser identity or eligibility is unavailable.
+A draft names its target and, in `say`, what its words state, each a fact the
+account can stand behind or the thread holds; a comment quotes in
+`replying_to` the post or comment it answers, word for word with who wrote
+it. `ghostwrite#draft` then writes each draft's words in the account's voice,
+and a draft it withholds leaves the research with its reason.
 Return `needs_browser` only when required evidence cannot be obtained without
 the browser, and `held` for disallowed rules or known ineligibility.
 

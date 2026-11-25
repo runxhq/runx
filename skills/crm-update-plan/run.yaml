@@ -1,4 +1,4 @@
-version: "0.1.10"
+version: "0.2.0"
 minimum_runx: 0.12.0
 visibility: public
 category: growth
@@ -63,54 +63,27 @@ methods:
         tool: data.digest
         inputs:
           value: $input.crm_records
-      - id: reconcile
-        agent: crm-update-plan-reconcile
-        outputs:
-          update_draft:
-            type: object
-            required:
-              - updates
-            additionalProperties: false
-            properties:
-              updates:
-                type: array
-                maxItems: 200
-                items:
-                  type: object
-                  required:
-                    - record_id
-                    - field
-                    - to
-                    - evidence_quote
-                  additionalProperties: false
-                  properties:
-                    record_id:
-                      type: string
-                      minLength: 1
-                      maxLength: 500
-                      pattern: \S
-                    field:
-                      type: string
-                      minLength: 1
-                      maxLength: 200
-                      pattern: \S
-                    to:
-                      description: Exact intended provider/domain field value; null or an empty string may deliberately clear a field when supported by the transcript.
-                    evidence_quote:
-                      type: string
-                      minLength: 1
-                      maxLength: 4000
-                      pattern: \S
+      - id: read-plan
+        tool: {module: crm-update-plan.mjs, export: reading}
         inputs:
-          transcript: $input.transcript
           crm_records: $input.crm_records
           crm_schema: $input.crm_schema
+        outputs:
+          schema: {type: object}
+          objective: {type: string}
+      - id: reconcile
+        skill: ../extract#extract
+        inputs:
+          content: $input.transcript
+          source_id: call transcript
+          schema: $steps.read-plan.schema
+          objective: $steps.read-plan.objective
       - id: finalize
         inputs:
           transcript: $input.transcript
           crm_records: $input.crm_records
           crm_schema: $input.crm_schema
-          update_draft: $steps.reconcile.update_draft
+          extraction: $steps.reconcile.structured_extraction_result
           transcript_digest: $steps.digest-transcript.digest_result.digest
           records_digest: $steps.digest-records.digest_result.digest
         tool:

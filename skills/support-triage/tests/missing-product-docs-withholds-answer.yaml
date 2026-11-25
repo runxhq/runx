@@ -19,9 +19,6 @@ host:
         missing_context: []
         operator_notes:
         - No account state was read.
-        draft_email:
-          subject: 'Re: How do I verify my sending domain?'
-          body: Open Settings > Domains and select Verify.
 expect:
   status: sealed
   step_outputs:

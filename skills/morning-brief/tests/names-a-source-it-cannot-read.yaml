@@ -17,6 +17,8 @@ providers:
     result: {cursor: "0", more: false, events: []}
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     author:
       content_draft:
         decision: ready

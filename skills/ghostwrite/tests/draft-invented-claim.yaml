@@ -17,6 +17,8 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     author:
       content_draft:
         decision: ready
