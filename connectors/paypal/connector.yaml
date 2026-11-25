@@ -343,7 +343,7 @@ operations:
           currency: acknowledgement.currency
           reference: acknowledgement.reference
           links: acknowledgement.links
-  payment.paypal:
+  payment.charge:
     description: Capture one buyer-approved, single-unit order on the selected merchant. Confirmation requires independent order and capture reads matching the approved identity, amount and currency.
     verb: write
     scopes:
@@ -747,7 +747,7 @@ operations:
           amount_decimal: acknowledgement.amount_decimal
           currency: acknowledgement.currency
           status: acknowledgement.status
-  payment.paypal.refund:
+  payment.refund:
     description: Refund an original capture on its merchant and currency. PayPal enforces the remaining balance; independent readback must confirm the refund terms and its exact original-capture relationship.
     verb: write
     scopes:

@@ -40,7 +40,7 @@ function render(operation, request, args, extra = {}) {
 }
 
 test("a cold caller can construct the exact Stripe collection from native inspection", () => {
-  const call = render("payment.stripe", "collect", input);
+  const call = render("payment.charge", "collect", input);
   assert.equal(call.method, "POST");
   assert.equal(call.url, "https://api.stripe.com/v1/payment_intents");
   assert.equal(call.headers["content-type"], "application/x-www-form-urlencoded");
@@ -55,10 +55,10 @@ test("a cold caller can construct the exact Stripe collection from native inspec
 });
 
 test("collection reads the selected account before the write and the original PaymentIntent afterwards", () => {
-  const account = render("payment.stripe", "account", input);
+  const account = render("payment.charge", "account", input);
   assert.equal(account.method, "GET");
   assert.equal(account.url, "https://api.stripe.com/v1/account");
-  const readback = render("payment.stripe", "payment", input, { responses: { write: { json: { payment_id: "pi_original42" } } } });
+  const readback = render("payment.charge", "payment", input, { responses: { write: { json: { payment_id: "pi_original42" } } } });
   assert.equal(readback.method, "GET");
   assert.equal(readback.url, "https://api.stripe.com/v1/payment_intents/pi_original42");
   assert.equal(readback.body, undefined);
@@ -68,30 +68,30 @@ test("collection reads the selected account before the write and the original Pa
 
 test("a refund names the original payment and uses the same native key, without marketplace transfers", () => {
   const terms = { account_id: "acct_northstar", payment_id: "pi_original42", amount_minor: 500, currency: "aud" };
-  const original = render("payment.stripe.refund", "original", terms);
+  const original = render("payment.refund", "original", terms);
   assert.equal(original.url, "https://api.stripe.com/v1/payment_intents/pi_original42");
-  const call = render("payment.stripe.refund", "refund", terms);
+  const call = render("payment.refund", "refund", terms);
   assert.deepEqual(Object.fromEntries(new URLSearchParams(call.body)), { amount: "500", payment_intent: "pi_original42", "metadata[runx_effect_key]": effectKey });
   assert.equal(call.headers["idempotency-key"], effectKey);
   assert.equal(call.headers["stripe-account"], terms.account_id);
-  assert.equal(render("payment.stripe.refund", "refund_read", terms, { responses: { write: { json: { refund_id: "re_original42" } } } }).url, "https://api.stripe.com/v1/refunds/re_original42");
+  assert.equal(render("payment.refund", "refund_read", terms, { responses: { write: { json: { refund_id: "re_original42" } } } }).url, "https://api.stripe.com/v1/refunds/re_original42");
 });
 
 test("invalid amounts and identifiers fail the exposed input contract", () => {
   for (const patch of [{ amount_minor: 0 }, { amount_minor: 0.5 }, { amount_minor: 100000000 }, { currency: "USDC" }, { account_id: "acct_northstar/../../other" }, { payment_method_id: "pm_42?account=other" }]) {
-    assert.equal(typeof operationInputError(manifest.operations["payment.stripe"], { ...input, ...patch }), "string");
+    assert.equal(typeof operationInputError(manifest.operations["payment.charge"], { ...input, ...patch }), "string");
   }
   assert.equal(typeof operationInputError(manifest.operations["payment.stripe.lookup"], { account_id: "acct_northstar", effect_key: "' OR amount>0" }), "string");
 });
 
 test("merchant collection is not advertised as a buyer wallet or an unlimited replay guarantee", () => {
   assert.equal(manifest.pays, undefined);
-  assert.equal(manifest.operations["payment.stripe"].guarantees?.provider_idempotency ?? "none", "none");
-  assert.equal(manifest.operations["payment.stripe.refund"].guarantees?.provider_idempotency ?? "none", "none");
-  assert.equal(manifest.operations["payment.stripe"].approval, "required");
-  assert.equal(manifest.operations["payment.stripe.refund"].approval, "required");
-  assert.equal(manifest.operations["payment.stripe"].amount, undefined);
-  assert.deepEqual(manifest.operations["payment.stripe.refund"].amount, {
+  assert.equal(manifest.operations["payment.charge"].guarantees?.provider_idempotency ?? "none", "none");
+  assert.equal(manifest.operations["payment.refund"].guarantees?.provider_idempotency ?? "none", "none");
+  assert.equal(manifest.operations["payment.charge"].approval, "required");
+  assert.equal(manifest.operations["payment.refund"].approval, "required");
+  assert.equal(manifest.operations["payment.charge"].amount, undefined);
+  assert.deepEqual(manifest.operations["payment.refund"].amount, {
     units: { $argument: "/amount_minor" },
     currency: { $argument: "/currency" },
   });

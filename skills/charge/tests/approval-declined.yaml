@@ -34,7 +34,7 @@ inputs:
   idempotency_seed: charge-test-0000001
 host:
   approvals:
-    settle: false
+    charge: false
 providers:
   hosted:
     principal_id: charge-fixture

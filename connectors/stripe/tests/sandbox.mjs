@@ -74,13 +74,13 @@ function publicRefund(body) {
 }
 async function refund(amount, label) {
   const args = { account_id: evidence.account_id, payment_id: evidence.payment.payment_id, amount_minor: amount, currency: "usd" };
-  const original = success(await request("payment.stripe.refund", "original", args, label));
+  const original = success(await request("payment.refund", "original", args, label));
   if (original.id !== args.payment_id || original.currency !== "usd" || original.status !== "succeeded") throw new Error("Original refund payment did not match");
-  const result = await request("payment.stripe.refund", "refund", args, label);
+  const result = await request("payment.refund", "refund", args, label);
   if (!result.ok) return result;
   const write = publicRefund(result.body);
   evidence.refunds.push(write); save();
-  const read = success(await request("payment.stripe.refund", "refund_read", args, label, { write: { json: write } }));
+  const read = success(await request("payment.refund", "refund_read", args, label, { write: { json: write } }));
   check(read.id === write.refund_id && read.payment_intent === args.payment_id && read.amount === amount && read.currency === "usd" && read.status === "succeeded", `${label}: independent refund readback`);
   return { ok: true, refund: write, args };
 }
@@ -96,22 +96,22 @@ try {
   check(/^acct_[A-Za-z0-9]+$/.test(account.id), "credential identifies the merchant account");
   evidence.account_id = account.id; save();
   const args = { account_id: account.id, amount_minor: 150, currency: "usd", payment_method_id: "pm_card_visa", reference: run };
-  const before = success(await request("payment.stripe", "account", args, "collect"));
+  const before = success(await request("payment.charge", "account", args, "collect"));
   check(before.id === args.account_id, "collection account precondition");
   step = "collection submission";
   evidence.collection_key = effect("collect"); evidence.collection_submission_started = true; save();
-  const collection = success(await request("payment.stripe", "collect", args, "collect"));
+  const collection = success(await request("payment.charge", "collect", args, "collect"));
   evidence.payment = publicPayment(collection); evidence.refunds = []; save();
   check(collection.livemode === false, "collection is explicitly test mode");
   step = "collection readback";
-  const read = success(await request("payment.stripe", "payment", args, "collect", { write: { json: evidence.payment } }));
+  const read = success(await request("payment.charge", "payment", args, "collect", { write: { json: evidence.payment } }));
   check(read.id === collection.id && read.status === "succeeded" && read.amount === 150 && read.amount_received === 150 && read.currency === "usd" && read.metadata.runx_reference === run, "independent collection readback matches all terms");
-  const duplicate = success(await request("payment.stripe", "collect", args, "collect"));
+  const duplicate = success(await request("payment.charge", "collect", args, "collect"));
   check(duplicate.id === collection.id, "same collection key returns the original payment");
   step = "partial refund";
   const first = await refund(50, "first-refund");
   check(first.ok, "first partial refund succeeds");
-  const repeated = success(await request("payment.stripe.refund", "refund", first.args, "first-refund"));
+  const repeated = success(await request("payment.refund", "refund", first.args, "first-refund"));
   check(repeated.id === first.refund.refund_id, "same refund key returns the original refund");
   step = "concurrent partial refunds";
   const competing = await Promise.all([refund(50, "competing-50"), refund(75, "competing-75")]);

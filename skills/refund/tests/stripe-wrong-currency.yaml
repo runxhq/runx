@@ -15,7 +15,7 @@ env:
   STRIPE_API_KEY: fixture-stripe-key
 host:
   approvals:
-    stripe: true
+    refund: true
 providers:
   http:
     - request:

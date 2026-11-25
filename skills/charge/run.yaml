@@ -1,8 +1,15 @@
-version: "0.7.4"
+version: "0.8.0"
 minimum_runx: 0.12.0
 default_method: charge
 visibility: public
 category: payments
+connectors:
+  # The merchant connectors a run may choose, each collecting a payment as
+  # payment.charge and refunding one as payment.refund, the one list of
+  # them charge and refund share.
+  payments:
+    choose: $input.connector
+    from: [stripe, paypal, coinbase/cdp]
 shared_inputs:
   resource:
     type: string
@@ -25,13 +32,9 @@ methods:
     inputs:
       connector:
         type: string
-        description: The merchant connector whose selected account receives the payment.
-        enum:
-          - stripe
-          - paypal
-          - coinbase/cdp
+        description: The merchant connector whose selected account receives the payment, one of the payments slot's.
       request:
-        description: Exact public arguments of the selected connector operation. Run `runx connector inspect <connector>` for its owning input_schema. Supply identifiers and terms, never provider keys, card data, SPTs or bearer credentials.
+        description: Exact public arguments of the selected connector's payment.charge. Run `runx connector inspect <connector>` for its input_schema. Supply identifiers and terms, never provider keys, card data, SPTs or bearer credentials.
       idempotency_seed:
         type: string
         description: Stable caller-owned key for this unchanged payment or checkout.
@@ -87,16 +90,12 @@ methods:
             maxTimeoutSeconds: 300
           request_binding_digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
         idempotency_seed: northstar-resource-42
-    result_from:
-      - stripe
-      - paypal
-      - readback
+    result_from: [charge]
     steps:
-      - id: stripe
-        when:
-          value: $input.connector
-          equals: stripe
-        operation: stripe/payment.stripe
+      # The connector reads the payment back and returns only one collected
+      # on exactly the approved terms; its readback is the check.
+      - id: charge
+        operation: payments/payment.charge
         inputs: $input.request
         idempotency_key: $input.idempotency_seed
         approval:
@@ -105,97 +104,26 @@ methods:
         result:
           required:
             - payment_id
+            - currency
+            - status
+          # Each connector's own evidence of the payment, kept when it gives it.
+          optional:
             - amount_minor
             - amount_received
-            - currency
-            - status
+            - amount_decimal
             - charge_id
-            - reference
-          equals:
-            status: succeeded
-      - id: paypal
-        when:
-          value: $input.connector
-          equals: paypal
-        operation: paypal/payment.paypal
-        inputs: $input.request
-        idempotency_key: $input.idempotency_seed
-        approval:
-          reason: Approve capturing this exact buyer-approved order on the selected merchant account.
-          type: payment_charge
-        result:
-          required:
-            - payment_id
             - order_id
             - account_id
-            - amount_decimal
-            - currency
-            - status
             - reference
-          equals:
-            status: COMPLETED
-      - id: settle
-        operation: coinbase/cdp/payment.x402.merchant.settle
-        idempotency_key: $input.idempotency_seed
-        approval:
-          reason: Approve settling this exact payment before the paid resource is released.
-          type: payment_charge
-        result:
-          required:
-            - payment_id
             - idempotency_key
             - request_binding_digest
             - resource
-            - amount_minor
-            - currency
-            - status
             - settlement_id
             - payer
             - pay_to
             - network
             - asset
             - settled_at
-          equals:
-            status: settled
-            request_binding_digest: $input.request.request_binding_digest
-            resource: $input.request.resource
-            amount_minor: $input.request.amount_minor
-            currency: $input.request.currency
-        inputs: $input.request
-        when:
-          value: $input.connector
-          equals: coinbase/cdp
-      - id: readback
-        operation: coinbase/cdp/payment.x402.merchant.read
-        result:
-          required:
-            - payment_id
-            - idempotency_key
-            - request_binding_digest
-            - resource
-            - amount_minor
-            - currency
-            - status
-            - settlement_id
-            - payer
-            - pay_to
-            - network
-            - asset
-            - settled_at
-          equals:
-            payment_id: $steps.settle.provider_operation.result.payment_id
-            idempotency_key: $steps.settle.provider_operation.result.idempotency_key
-            request_binding_digest: $input.request.request_binding_digest
-            resource: $input.request.resource
-            amount_minor: $input.request.amount_minor
-            currency: $input.request.currency
-            status: settled
-        inputs:
-          resource: $input.request.resource
-          payment_id: $steps.settle.provider_operation.result.payment_id
-        when:
-          value: $input.connector
-          equals: coinbase/cdp
   quote:
     description: Quote the x402 payment a buyer must make for a resource, before any payment is taken.
     inputs:

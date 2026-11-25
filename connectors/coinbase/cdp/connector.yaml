@@ -51,8 +51,8 @@ operations:
     target:
       template: {"$argument": "/resource"}
     result_fields: [quote_contract, resource, amount_minor, currency, accepts, quote_digest]
-  payment.x402.merchant.settle:
-    description: Verify and settle one x402 payment for a resource.
+  payment.charge:
+    description: Verify and settle one x402 payment for a resource, then read it back. Only a settled payment whose resource, amount, currency and request binding are the request's returns.
     verb: write
     approval: required
     scopes: [payment.x402.merchant.write]
@@ -83,8 +83,8 @@ operations:
     target:
       template: {"$argument": "/resource"}
     result_fields: [payment_contract, payment_id, idempotency_key, request_binding_digest, resource, amount_minor, currency, status, settlement_ambiguous, reason, evidence_contract, payment_payload_digest, payment_requirements_digest, verification_uri, settlement_id, payer, pay_to, network, asset, asset_decimals, settled_at]
-  payment.x402.merchant.refund:
-    description: Refund all or part of one settled x402 payment.
+  payment.refund:
+    description: Refund all or part of one settled x402 payment, then read the refund back. Only a settled refund of the original payment, for the requested amount and currency, returns.
     verb: write
     approval: required
     scopes: [payment.x402.merchant.write]

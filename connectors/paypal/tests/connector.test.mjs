@@ -56,38 +56,38 @@ test("order creation exposes the buyer approval path without claiming payment", 
 });
 
 test("capture requires an approved order and exact merchant terms before dispatch", () => {
-  const operation = manifest.operations["payment.paypal"];
+  const operation = manifest.operations["payment.charge"];
   const checks = operation.implementation.http.preconditions[0].matches;
   for (const path of ["account_id", "order_id", "amount_decimal", "currency", "reference"]) {
     assert.ok(checks.some((check) => check.expected.source === "argument" && check.expected.path === path && check.observed === path));
   }
   assert.ok(checks.some((check) => check.expected.value === "APPROVED" && check.observed === "order_status"));
   assert.ok(checks.some((check) => check.expected.value === "CAPTURE" && check.observed === "intent"));
-  assert.equal(render("payment.paypal", "approved_order", collect).url, "https://api-m.paypal.com/v2/checkout/orders/ORDER42");
-  const write = render("payment.paypal", "capture", collect);
+  assert.equal(render("payment.charge", "approved_order", collect).url, "https://api-m.paypal.com/v2/checkout/orders/ORDER42");
+  const write = render("payment.charge", "capture", collect);
   assert.equal(write.url, "https://api-m.paypal.com/v2/checkout/orders/ORDER42/capture");
   assert.deepEqual(JSON.parse(write.body), {});
   const acknowledged = { payment_id: "CAPTURE42" };
-  assert.equal(render("payment.paypal", "capture_read", collect, acknowledged).url, "https://api-m.paypal.com/v2/payments/captures/CAPTURE42");
+  assert.equal(render("payment.charge", "capture_read", collect, acknowledged).url, "https://api-m.paypal.com/v2/payments/captures/CAPTURE42");
   assert.equal(operation.implementation.http.readbacks.length, 2);
   assert.equal(operation.amount, undefined, "incoming collection does not debit an outgoing budget");
 });
 
 test("a refund's wire amount is the same exact amount admitted by the native budget", () => {
-  const request = render("payment.paypal.refund", "refund", refund);
+  const request = render("payment.refund", "refund", refund);
   assert.equal(request.url, "https://api-m.paypal.com/v2/payments/captures/CAPTURE42/refund");
   assert.deepEqual(JSON.parse(request.body), { amount: { value: "5.00", currency_code: "USD" }, custom_id: key });
   // The native budget admits the amount from the same arguments the wire sends.
-  assert.deepEqual(manifest.operations["payment.paypal.refund"].amount, {
+  assert.deepEqual(manifest.operations["payment.refund"].amount, {
     units: { $minor_units: { decimal: { $argument: "/amount_decimal" }, scale: { $argument: "/precision" } } },
     currency: { $argument: "/currency" },
   });
-  assert.equal(render("payment.paypal.refund", "original_capture", refund).url, "https://api-m.paypal.com/v2/payments/captures/CAPTURE42");
-  assert.equal(render("payment.paypal.refund", "refund_read", refund, { refund_id: "REFUND42" }).url, "https://api-m.paypal.com/v2/payments/refunds/REFUND42");
+  assert.equal(render("payment.refund", "original_capture", refund).url, "https://api-m.paypal.com/v2/payments/captures/CAPTURE42");
+  assert.equal(render("payment.refund", "refund_read", refund, { refund_id: "REFUND42" }).url, "https://api-m.paypal.com/v2/payments/refunds/REFUND42");
 });
 
 test("the declared currency precision refuses rounding and a smaller budget representation", () => {
-  const operation = manifest.operations["payment.paypal.refund"];
+  const operation = manifest.operations["payment.refund"];
   for (const currency of operation.input_schema.properties.currency.enum) {
     const zero = ["HUF", "JPY", "TWD"].includes(currency);
     const args = { ...refund, currency, amount_decimal: zero ? "500" : "5.00", precision: zero ? 0 : 2 };
@@ -98,7 +98,7 @@ test("the declared currency precision refuses rounding and a smaller budget repr
 });
 
 test("refund confirmation binds the original capture through full relationship objects", () => {
-  const readback = manifest.operations["payment.paypal.refund"].implementation.http.readbacks[0];
+  const readback = manifest.operations["payment.refund"].implementation.http.readbacks[0];
   const relationship = readback.matches.find((check) => check.expected.source === "template");
   assert.equal(relationship.observed, "relationships.*");
   const value = renderTemplate(relationship.expected.value, { arguments: refund, responses: { write: { json: { refund_id: "REFUND42" } } } });
@@ -124,7 +124,7 @@ test("app authentication and processor-private answers stay inside custody", () 
     }
   }
   assert.equal(manifest.pays, undefined, "merchant app credentials do not advertise buyer-wallet authority");
-  for (const patch of [{ payment_id: "OTHER/../../capture" }, { account_id: "app-not-merchant" }, { original_status: "PENDING" }]) assert.equal(typeof operationInputError(manifest.operations["payment.paypal.refund"], { ...refund, ...patch }), "string");
+  for (const patch of [{ payment_id: "OTHER/../../capture" }, { account_id: "app-not-merchant" }, { original_status: "PENDING" }]) assert.equal(typeof operationInputError(manifest.operations["payment.refund"], { ...refund, ...patch }), "string");
 });
 
 test("an uncertain capture can be observed by its original order without another submission", () => {
@@ -133,19 +133,19 @@ test("an uncertain capture can be observed by its original order without another
   assert.equal(call.url, "https://api-m.paypal.com/v2/checkout/orders/ORDER42");
   assert.equal(call.body, undefined);
   assert.ok(manifest.operations["payment.paypal.lookup"].result_fields.includes("payment_id"));
-  for (const name of ["payment.paypal.order.create", "payment.paypal", "payment.paypal.refund"]) {
+  for (const name of ["payment.paypal.order.create", "payment.charge", "payment.refund"]) {
     const decode = manifest.operations[name].implementation.http.decode;
-    assert.deepEqual(Object.keys(decode.at(-1).fields).sort(), name === "payment.paypal" ? ["order_id", "payment_id"] : [name.endsWith("create") ? "order_id" : "refund_id"]);
+    assert.deepEqual(Object.keys(decode.at(-1).fields).sort(), name === "payment.charge" ? ["order_id", "payment_id"] : [name.endsWith("create") ? "order_id" : "refund_id"]);
   }
 });
 
 test("sandbox selection binds authentication, requests and approval targets to the same host", () => {
   const api_host = "api-m.sandbox.paypal.com";
   const args = { ...collect, api_host };
-  const operation = manifest.operations["payment.paypal"];
+  const operation = manifest.operations["payment.charge"];
   const http = operation.implementation.http;
   assert.equal(renderOAuth2TokenEndpoint(http.auth.app.token_url, { arguments: args }, http.allowed_hosts), `https://${api_host}/v1/oauth2/token`);
-  assert.equal(render("payment.paypal", "capture", args).url, `https://${api_host}/v2/checkout/orders/ORDER42/capture`);
+  assert.equal(render("payment.charge", "capture", args).url, `https://${api_host}/v2/checkout/orders/ORDER42/capture`);
   assert.equal(renderTemplate(operation.target.template, { arguments: args }), `paypal://${api_host}/${terms.account_id}/orders/ORDER42`);
   for (const bad of ["attacker.example", "api-m.paypal.com@attacker.example", "api-m.sandbox.paypal.com:8443", undefined]) {
     assert.equal(typeof operationInputError(operation, { ...args, api_host: bad }), "string");

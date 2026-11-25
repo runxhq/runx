@@ -11,9 +11,11 @@ captures a buyer-approved order, and Coinbase CDP settles the buyer's x402
 authorization against its original quote. The selected connector instance fixes
 the account; an unavailable account never selects another method.
 
-Run `runx connector inspect <connector>` to read the exact operation input schema.
-The default method takes that public `request`, the connector name and a stable
-`idempotency_seed`. Its examples show each supported method. Provider-specific
+Each merchant connector offers the collection as `payment.charge`, so the
+default method is one step on the payments slot: the run's `connector` chooses
+which. Run `runx connector inspect <connector>` to read its `payment.charge`
+input schema. The method takes that public `request`, the connector name and a
+stable `idempotency_seed`. Its examples show each supported method. Provider-specific
 arguments stay with their owning connector, rather than becoming another payment
 API in the skill. Never supply card data, SPTs, wallet keys, API keys or bearer
 credentials. Credentials belong to the connector's configured custody.
@@ -28,10 +30,11 @@ identifiers. The native operation owns admission, human approval, the provider
 request key, acknowledgement custody and readback. Stripe must independently
 return `succeeded` with the approved amount received; PayPal must independently
 return `COMPLETED` for the original merchant, order, amount and currency. The
-x402 lane retains its separate read of the original settled payment and returns
-the original quote, resource and settlement evidence. Its confirmed readback must
-retain the settlement's provider retry key and the caller's original request
-binding digest; a changed identity is refused. Incoming collection does
+x402 connector settles and reads the payment back, returning the original
+quote, resource and settlement evidence only for a settled payment whose
+resource, amount, currency and request binding digest are the request's; a
+changed identity is refused. Each check is the connector's readback, and the
+skill keeps whatever evidence of the payment the connector returns. Incoming collection does
 not consume an outgoing spending allowance.
 
 The result remains the selected provider's bounded native operation packet.
