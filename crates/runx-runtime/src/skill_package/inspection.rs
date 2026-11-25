@@ -647,6 +647,7 @@ fn launch_local_setup(
     Ok(requirements)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_record_setup(
     package: &LoadedSkillPackage,
     method: &runx_parser::SkillMethodDefinition,

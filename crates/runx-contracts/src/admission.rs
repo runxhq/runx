@@ -351,7 +351,7 @@ pub enum ConnectorSetupChoice {
 mod tests {
     use super::{SetupRequirement, group_setup_requirements};
 
-    fn row(use_: &str, operation: &str, scope: &str) -> SetupRequirement {
+    fn row(use_: &str, operation: &str, scope: &str) -> serde_json::Result<SetupRequirement> {
         let digest = format!("sha256:{}", "a".repeat(64));
         serde_json::from_value(serde_json::json!({
             "kind": "connector",
@@ -374,7 +374,6 @@ mod tests {
                 },
             },
         }))
-        .expect("a setup row")
     }
 
     fn shown(requirements: &[SetupRequirement]) -> Vec<(Vec<String>, Vec<String>)> {
@@ -394,11 +393,11 @@ mod tests {
     }
 
     #[test]
-    fn two_uses_of_one_provider_keep_their_own_account_choice() {
+    fn two_uses_of_one_provider_keep_their_own_account_choice() -> serde_json::Result<()> {
         let mut requirements = vec![
-            row("mail", "message.read", "mail.read"),
-            row("mail", "eligibility.read", "eligibility.read"),
-            row("inbox", "message.read", "mail.read"),
+            row("mail", "message.read", "mail.read")?,
+            row("mail", "eligibility.read", "eligibility.read")?,
+            row("inbox", "message.read", "mail.read")?,
         ];
         group_setup_requirements(&mut requirements);
         let mail = (
@@ -410,5 +409,6 @@ mod tests {
             vec!["mail.read".to_owned()],
         );
         assert_eq!(shown(&requirements), [mail.clone(), mail, inbox]);
+        Ok(())
     }
 }

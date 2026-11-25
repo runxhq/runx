@@ -1548,7 +1548,7 @@ impl Loops {
             return Err(LoopError::Invalid("inputs: a map".to_owned()));
         };
         if let Some(goal) = &file.goal {
-            self.evaluator(&file, goal)
+            self.evaluator(file, goal)
                 .map_err(|why| LoopError::Refused(format!("it can't start until {why}")))?;
         }
         self.check_feeds(file)?;

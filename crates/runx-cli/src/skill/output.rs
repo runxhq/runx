@@ -472,23 +472,21 @@ fn write_pending_requests(
             let id = object_string(request, "id").unwrap_or("<unknown>");
             let kind = object_string(request, "kind").unwrap_or("<unknown>");
             writeln!(writer, "- {kind}: {id}")?;
-            if kind == "setup" {
-                if let Some(rows) = request.get("requirements") {
-                    if let Ok(rows) = rows
-                        .clone()
-                        .deserialize_into::<Vec<runx_contracts::SetupRequirement>>()
-                    {
-                        let scope = serde_json::json!({"subject": {"kind": "run",
-                            "run": object_string(object, "run_id"), "request_digest": digest,
-                        }});
-                        for row in rows {
-                            write!(
-                                writer,
-                                "  {}",
-                                super::setup_line(&row, &scope, resume.receipt_dir)
-                            )?;
-                        }
-                    }
+            if kind == "setup"
+                && let Some(rows) = request.get("requirements")
+                && let Ok(rows) = rows
+                    .clone()
+                    .deserialize_into::<Vec<runx_contracts::SetupRequirement>>()
+            {
+                let scope = serde_json::json!({"subject": {"kind": "run",
+                    "run": object_string(object, "run_id"), "request_digest": digest,
+                }});
+                for row in rows {
+                    write!(
+                        writer,
+                        "  {}",
+                        super::setup_line(&row, &scope, resume.receipt_dir)
+                    )?;
                 }
             }
             if let Some(purchase) = request.get("purchase").and_then(JsonValue::as_object) {

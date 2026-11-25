@@ -2087,9 +2087,9 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
             .start(&acme, &runx_contracts::Actor::run("test"), now)
             .is_err()
     );
-    let missing = loops
-        .start(&acme, &kam(), now)
-        .expect_err("the named authority is missing");
+    let Err(missing) = loops.start(&acme, &kam(), now) else {
+        return Err("the named authority is missing".into());
+    };
     assert!(
         missing
             .to_string()

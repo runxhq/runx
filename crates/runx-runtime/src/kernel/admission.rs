@@ -1212,6 +1212,7 @@ fn held(
 /// The readiness of every operation a skill's connectors block lists, from
 /// the instances and evidence present here and the grants `authority` states,
 /// for calls made from `chain`. A projection, never an admission.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn skill_readiness(
     skill_dir: &Path,
     requirements: &BTreeMap<String, ConnectorRequirement>,

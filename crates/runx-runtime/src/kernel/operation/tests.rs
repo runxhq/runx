@@ -1473,7 +1473,8 @@ fn a_grant_bound_to_another_revision_or_none_is_never_confirmed() {
 }
 
 #[test]
-fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call() {
+fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call()
+-> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new(&["channel.post"]);
     for grant in fixture.provider.grants.lock().unwrap().iter_mut() {
         grant["credential_material_bound"] = serde_json::json!(false);
@@ -1489,7 +1490,7 @@ fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call() {
         .admit_as("post", &post("hi"), Some(&authority))
         .expect_err("unusable material");
     let RuntimeEffectError::Setup { readiness } = error else {
-        panic!("expected a setup wait, got {error:?}");
+        return Err(format!("expected a setup wait, got {error:?}").into());
     };
     let setup = readiness.setup.expect("a repair for the hosted grant");
     assert_eq!(
@@ -1501,6 +1502,7 @@ fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call() {
         ],
     );
     assert!(sent(&fixture).is_empty());
+    Ok(())
 }
 
 #[test]
