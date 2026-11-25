@@ -79,7 +79,7 @@ impl Worker {
             inputs: serde_json::json!({}),
             references: Vec::new(),
             limits: InvocationLimits {
-                cpu_milliseconds: runx_contracts::javascript_worker::MAX_CPU_MILLISECONDS,
+                cpu_milliseconds: None,
                 ..InvocationLimits::default()
             },
             max_calls: calls,

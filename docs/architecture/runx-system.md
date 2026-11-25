@@ -247,13 +247,12 @@ than pass a growing completed-history array to the next run. The host owns
 continuation and scheduling.
 
 Runtime-owned ceilings are 4 MiB source, 4 MiB input, 4 MiB output, 64 MiB
-JavaScript heap, 4 MiB JavaScript stack, 30 seconds of CPU time, and 4,096 queued
-jobs. A worker's CPU time defaults to two seconds. Module tools and script
-steps may declare `cpu_seconds` from 1 through 30. For a script, the budget
-applies to the initial exchange and each call result's continuation, both live
-and on replay. Waiting on a call does not spend this budget. A script step may
-read `ctx.now()` 10,000 times apart from its calls; the read past that throws,
-and the step fails even if the script catches it. Other package limits
+JavaScript heap, 4 MiB JavaScript stack, and 4,096 queued jobs. CPU time has no
+limit unless a module tool or script step declares `cpu_seconds`, of any
+length, 1 or more: work runs until it ends, fails or is stopped. For a script,
+a declared budget applies to the initial exchange and each call result's
+continuation, both live and on replay. Waiting on a call does not spend it. A
+script step may read `ctx.now()` as often as it needs. Other package limits
 may narrow but never widen the runtime ceiling. A worker that spends no CPU
 time and answers nothing for 60 seconds is discarded as unresponsive.
 The worker starts with a cleared environment, a non-workspace current

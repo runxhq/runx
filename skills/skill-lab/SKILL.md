@@ -468,9 +468,8 @@ unless the failure shows that they need to change.
   configuration; credentials stay on the native credential/provider boundary.
   The worker process itself has an empty ambient environment and no workspace
   path, filesystem, network, clock, randomness, subprocess, credential, or
-  provider surface. An invocation may spend two seconds of CPU time by default;
-  a worker tool may declare `cpu_seconds` from 1 through 30 when irreducible
-  computation genuinely needs it. The worker is ECMAScript, not a browser: use the frozen
+  provider surface. An invocation runs until its work ends; a worker tool may
+  declare `cpu_seconds`, of any length, to bound its CPU time. The worker is ECMAScript, not a browser: use the frozen
   `runx.parseUrl(value)` helper for absolute URLs and do not assume Web or Node
   globals exist. Use `runx.parseData(source, format)` for bounded JSON, YAML or
   TOML syntax decoding, with package-specific interpretation kept in the domain

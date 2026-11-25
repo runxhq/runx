@@ -198,24 +198,24 @@ fn javascript_worker_hostile_promises_are_immediate_and_job_bounded()
 #[test]
 fn javascript_worker_hostile_infinite_loop_is_bounded_and_recoverable()
 -> Result<(), Box<dyn std::error::Error>> {
+    // A loop runs until its work ends unless its tool limits its CPU time.
     let hostile = JavaScriptPackage::new("export default () => { while (true) {} };")?;
-    let result = hostile.invoke(JsonObject::new());
+    let result = hostile.invoke_with_cpu_seconds(JsonObject::new(), 1);
     assert!(
         result.is_err() || result.is_ok_and(|output| output.status == InvocationStatus::Failure),
         "infinite loop unexpectedly completed"
     );
-    // The engine counts a call frame's loop iterations, so a loop that calls
-    // a short loop stays far within its iteration limit and spins until the
-    // invocation's CPU time runs out: only the CPU limit stops it.
+    // A loop spread across calls is stopped the same way: by the CPU time
+    // its tool declared.
     let spinning = JavaScriptPackage::new(
         "const pass = () => { for (let index = 0; index < 1000; index += 1) {} }; export default () => { for (;;) pass(); };",
     )?;
-    let output = spinning.invoke(JsonObject::new())?;
+    let output = spinning.invoke_with_cpu_seconds(JsonObject::new(), 1)?;
     assert_eq!(output.status, InvocationStatus::Failure);
     assert!(
         output
             .failure_message()
-            .is_some_and(|message| message.contains("ms CPU time limit")),
+            .is_some_and(|message| message.contains("1000 ms CPU time limit")),
         "{:?}",
         output.failure_message()
     );

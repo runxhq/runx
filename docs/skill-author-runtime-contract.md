@@ -61,9 +61,10 @@ values are omitted. The worker OS environment remains empty. Use this channel
 only for non-secret runtime configuration; credentials remain unavailable and
 must flow through native credential or provider capabilities. `cpu_seconds` is
 the worker's CPU time, not wall time, so a loaded machine doesn't cut a module
-short. It defaults to two seconds and may be declared from 1 through 30. A
-worker that spends no CPU and answers nothing for 60 seconds is discarded as
-unresponsive.
+short. There is none by default: a module runs until its work ends, fails
+or is stopped, and a tool that wants a bound declares one of any length, 1 or
+more. A worker that exits, or spends no CPU and answers nothing for 60
+seconds, is discarded as unresponsive.
 
 A script step can declare the same option with
 `script: { module: batch.mjs, export: prepare, cpu_seconds: 10 }`.
@@ -73,9 +74,8 @@ or approval does not consume the worker's CPU budget. A waiting script keeps
 its worker until another JavaScript invocation needs the slot, and then
 continues from its recorded calls.
 
-A script step can read `ctx.now()` up to 10,000 times, apart from its
-`max_calls`. The read past that throws, and the step fails even if the script
-catches it. A replay returns each recorded read's original time.
+A script step can read `ctx.now()` as often as it needs, apart from its
+`max_calls`. A replay returns each recorded read's original time.
 
 ## Volume and artifact pages
 

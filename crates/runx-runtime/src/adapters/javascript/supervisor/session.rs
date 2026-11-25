@@ -240,13 +240,14 @@ impl WorkerSession {
     }
 
     /// Run one invocation: it may spend `cpu_budget` of the worker process's
-    /// CPU time, and the worker is discarded once it has spent no CPU time and
+    /// CPU time when it has one, and runs until it answers otherwise. The
+    /// worker is discarded once it exits, or has spent no CPU time and
     /// answered nothing for [`UNRESPONSIVE_AFTER`] by `clock`.
     pub(super) fn invoke(
         &mut self,
         invocation_id: &str,
         request: WorkerRequest,
-        cpu_budget: Duration,
+        cpu_budget: Option<Duration>,
         clock: &dyn Clock,
     ) -> Result<WorkerInvocationResult, RuntimeError> {
         if self.terminated {
@@ -284,7 +285,7 @@ impl WorkerSession {
                 },
                 Verdict::OverBudget => format!(
                     "deterministic JavaScript worker exceeded its {} ms CPU time limit",
-                    cpu_budget.as_millis()
+                    cpu_budget.unwrap_or_default().as_millis()
                 ),
                 Verdict::Unresponsive => format!(
                     "deterministic JavaScript worker spent no CPU time and answered nothing for {} s, so it is discarded as unresponsive",

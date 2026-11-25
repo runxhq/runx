@@ -64,11 +64,13 @@ fn invocation_limits(cpu_seconds: Option<u64>) -> Result<InvocationLimits, Runti
     let mut limits = InvocationLimits::default();
     if let Some(cpu_seconds) = cpu_seconds {
         limits.cpu_milliseconds =
-            cpu_seconds
-                .checked_mul(1_000)
-                .ok_or_else(|| RuntimeError::JavaScriptWorker {
-                    message: "JavaScript CPU limit overflowed milliseconds".to_owned(),
-                })?;
+            Some(
+                cpu_seconds
+                    .checked_mul(1_000)
+                    .ok_or_else(|| RuntimeError::JavaScriptWorker {
+                        message: "JavaScript CPU limit overflowed milliseconds".to_owned(),
+                    })?,
+            );
     }
     limits
         .validate()

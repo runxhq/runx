@@ -16,8 +16,8 @@ use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 
 use runx_contracts::javascript_worker::{
-    MAX_SCRIPT_CLOCK_READS, ScriptCall, ScriptCallOutcome, ScriptCallTarget, ScriptContext,
-    ScriptEnding, ScriptReference, ScriptRejection, ScriptSettlement,
+    ScriptCall, ScriptCallOutcome, ScriptCallTarget, ScriptContext, ScriptEnding, ScriptReference,
+    ScriptRejection, ScriptSettlement,
 };
 use runx_contracts::{ArtifactLabels, CallTarget, JsonObject, JsonValue, TurnCallOutcome};
 use runx_parser::ScriptStep;
@@ -340,13 +340,10 @@ where
         if calls > max {
             break Err(format!("the script reached its max_calls of {max_calls}"));
         }
-        // The clock reads this report adds to the record, by position. The
-        // worker ends a script at its clock limit, so new reads past it are
-        // the worker's fault, and none of them is recorded. A record from
-        // before the limit can hold more, and still replays.
+        // The clock reads this report adds to the record, by position.
         let read = {
             let clock = ledger.clock()?;
-            let read = passed
+            passed
                 .calls
                 .iter()
                 .filter_map(|call| match call.target {
@@ -355,16 +352,7 @@ where
                     }
                     _ => None,
                 })
-                .collect::<BTreeMap<_, _>>();
-            if !read.is_empty() && clock.len() + read.len() > MAX_SCRIPT_CLOCK_READS as usize {
-                return Err(RuntimeError::EngineInvariant {
-                    context: "recording a script's clock reads",
-                    message: format!(
-                        "script step {step_id} reported more than {MAX_SCRIPT_CLOCK_READS} clock reads"
-                    ),
-                });
-            }
-            read
+                .collect::<BTreeMap<_, _>>()
         };
         if let Some(last) = passed.calls.last() {
             next_position = last.position + 1;

@@ -1,7 +1,7 @@
 //! Tool step targets: a tool by name, a deterministic worker module, or a
 //! trusted host process.
 
-use runx_contracts::javascript_worker::{MAX_CPU_MILLISECONDS, MAX_INPUT_BYTES};
+use runx_contracts::javascript_worker::MAX_INPUT_BYTES;
 use runx_contracts::{JsonObject, JsonValue};
 use runx_core::policy::admit_agent_tool;
 
@@ -104,11 +104,11 @@ pub(super) fn validate_cpu_seconds(
     value: Option<&JsonValue>,
     field: &str,
 ) -> Result<Option<u64>, ValidationError> {
+    // Any length a task needs: only none at all, or more than milliseconds can count, is refused.
     let seconds = optional_u64(value, field)?;
-    let maximum = MAX_CPU_MILLISECONDS / 1_000;
-    if seconds.is_some_and(|seconds| !(1..=maximum).contains(&seconds)) {
+    if seconds.is_some_and(|seconds| seconds == 0 || seconds.checked_mul(1_000).is_none()) {
         return Err(validation_error(format!(
-            "{field} must be between 1 and {maximum}."
+            "{field} must be a whole number of seconds, at least 1."
         )));
     }
     Ok(seconds)

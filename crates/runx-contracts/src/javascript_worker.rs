@@ -7,9 +7,10 @@ use thiserror::Error;
 /// What a runtime and its worker agree on when the worker starts: the wire,
 /// and the helpers a module may call. A script step names no `requires`, so
 /// a worker without a helper the runtime's modules call is refused here, at
-/// its handshake, before any step runs. 5 added `Runx.sha256`, and 6 gives
-/// a replay its recorded clock reads as ranges.
-pub const PROTOCOL_VERSION: u16 = 6;
+/// its handshake, before any step runs. 5 added `Runx.sha256`, 6 gives a
+/// replay its recorded clock reads as ranges, and 7 sets a CPU limit only
+/// where a tool or step asked for one.
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -39,15 +40,11 @@ impl WorkerApi {
 /// `max_calls`. Set from what recovery costs, since recovery replays a
 /// step's whole record in one pass of the worker (the worker's
 /// `script_replay` bench, 9 November 2026): replay is linear, about 3 to
-/// 4 µs a recorded call, so a record at this ceiling replays in about 30 ms,
-/// under 2% of the 2 s a pass may take by default. The pass's frame binds first:
+/// 4 µs a recorded call, so a record at this ceiling replays in about 30 ms.
+/// The pass's frame binds first:
 /// at this ceiling a call's result averages at most about 1 KiB inline in the
 /// worker's 10 MiB frame.
 pub const MAX_SCRIPT_CALLS: u32 = 10_000;
-/// The most `ctx.now()` reads one script step may make, apart from its
-/// calls. The record keeps each read as its own event (10,000 recorded in
-/// about 0.7 s on a debug build), and a replay is given them as ranges.
-pub const MAX_SCRIPT_CLOCK_READS: u32 = 10_000;
 
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -60,10 +57,6 @@ pub const MAX_OUTPUT_PART_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_STDERR_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUED_JOBS: u32 = 4_096;
-/// The CPU time one invocation may spend by default, and at most: the
-/// supervisor reads it from the worker process's CPU clock.
-pub const DEFAULT_CPU_MILLISECONDS: u64 = 2_000;
-pub const MAX_CPU_MILLISECONDS: u64 = 30_000;
 /// Maximum number of isolated JavaScript worker processes retained by one
 /// runtime. Each process executes exactly one invocation at a time.
 pub const MAX_WORKER_POOL_SIZE: usize = 4;
@@ -86,8 +79,11 @@ pub struct InvocationLimits {
     pub output_bytes: usize,
     pub heap_bytes: u64,
     pub stack_bytes: usize,
-    /// The CPU time the invocation may spend, which the supervisor enforces.
-    pub cpu_milliseconds: u64,
+    /// The CPU time the invocation may spend, read from the worker process's
+    /// CPU clock, when its tool or step set one. By default there is none:
+    /// the work runs until it ends, fails or is stopped, and a worker that
+    /// dies or stops answering is discarded whatever it was allowed.
+    pub cpu_milliseconds: Option<u64>,
     pub queued_jobs: u32,
 }
 
@@ -99,7 +95,7 @@ impl Default for InvocationLimits {
             output_bytes: MAX_OUTPUT_BYTES,
             heap_bytes: JAVASCRIPT_HEAP_BYTES,
             stack_bytes: JAVASCRIPT_STACK_BYTES,
-            cpu_milliseconds: DEFAULT_CPU_MILLISECONDS,
+            cpu_milliseconds: None,
             queued_jobs: MAX_QUEUED_JOBS,
         }
     }
@@ -117,8 +113,7 @@ impl InvocationLimits {
             || self.heap_bytes != maximum.heap_bytes
             || self.stack_bytes == 0
             || self.stack_bytes > maximum.stack_bytes
-            || self.cpu_milliseconds == 0
-            || self.cpu_milliseconds > MAX_CPU_MILLISECONDS
+            || self.cpu_milliseconds == Some(0)
             || self.queued_jobs == 0
             || self.queued_jobs > maximum.queued_jobs
         {

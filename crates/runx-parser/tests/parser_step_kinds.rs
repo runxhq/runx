@@ -41,14 +41,14 @@ fn a_process_tool_parses_its_command_and_input_mode() -> Result<(), String> {
 #[test]
 fn a_worker_tool_parses_a_portable_module() -> Result<(), String> {
     let method = method(
-        "      - id: run\n        tool: {module: domain/workflow.mjs, export: execute, cpu_seconds: 30}\n",
+        "      - id: run\n        tool: {module: domain/workflow.mjs, export: execute, cpu_seconds: 86400}\n",
     )?;
     let StepKind::Tool(ToolTarget::Worker(worker)) = &only_step(&method).kind else {
         return Err("expected a worker tool".to_owned());
     };
     assert_eq!(worker.module, "domain/workflow.mjs");
     assert_eq!(worker.export.as_deref(), Some("execute"));
-    assert_eq!(worker.cpu_seconds, Some(30));
+    assert_eq!(worker.cpu_seconds, Some(86400));
     Ok(())
 }
 
@@ -152,7 +152,8 @@ fn a_worker_rejects_process_fields_escapes_and_bad_bounds() {
         "{module: ../escape.mjs}",
         "{module: domain.mjs, command: node}",
         "{module: domain.mjs, args: [extra]}",
-        "{module: domain.mjs, cpu_seconds: 31}",
+        // Any length is a task's to declare, but not more than milliseconds can count.
+        "{module: domain.mjs, cpu_seconds: 18446744073709552}",
         "{module: domain.mjs, cpu_seconds: 0}",
         // A worker's limit is its CPU time; a wall-clock timeout is a process's.
         "{module: domain.mjs, timeout_seconds: 5}",
@@ -655,11 +656,11 @@ fn a_script_step_refuses_what_a_script_cannot_do() {
         ),
         (
             "script: {module: batch.mjs, cpu_seconds: 0}\n        max_calls: 2\n",
-            "script.cpu_seconds must be between 1 and 30",
+            "script.cpu_seconds must be a whole number of seconds, at least 1",
         ),
         (
-            "script: {module: batch.mjs, cpu_seconds: 31}\n        max_calls: 2\n",
-            "script.cpu_seconds must be between 1 and 30",
+            "script: {module: batch.mjs, cpu_seconds: 18446744073709552}\n        max_calls: 2\n",
+            "script.cpu_seconds must be a whole number of seconds, at least 1",
         ),
         (
             "script: {module: batch.mjs}\n        max_calls: 2\n        context: {skills: [release]}\n",

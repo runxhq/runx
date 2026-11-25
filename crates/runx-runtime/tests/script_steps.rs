@@ -2712,14 +2712,14 @@ fn a_fixed_step_a_person_declines_seals_its_run_declined() -> TestResult {
 }
 
 /// A worker limit ends the script's step where it stands: a loop past the
-/// engine's bound, a stack past its depth and memory past the worker's heap
-/// never reach the script's catch, and the step fails. (A single buffer the
+/// CPU time its step declared, a stack past its depth and memory past the
+/// worker's heap never reach the script's catch, and the step fails. (A single buffer the
 /// heap can't hold is the language's own RangeError, which a script may
 /// catch: the heap's bound holds, and nothing past it was allocated.)
 #[test]
 fn a_worker_limit_never_reaches_a_scripts_catch() -> TestResult {
     for (limit, body) in [
-        ("loop", "while (true) {}"),
+        ("cpu", "while (true) {}"),
         ("stack", "const recurse = () => recurse(); recurse();"),
         (
             "memory",
@@ -2734,6 +2734,13 @@ fn a_worker_limit_never_reaches_a_scripts_catch() -> TestResult {
                 "export default async function (ctx) {{\n  try {{\n    {body}\n  }} catch (caught) {{\n    return {{ done: `caught ${{caught}}` }};\n  }}\n  return {{ done: \"past it\" }};\n}}\n"
             ),
         )?;
+        // A loop runs until the work ends unless its step limits it.
+        let profile = skill_dir.join("run.yaml");
+        let limited = std::fs::read_to_string(&profile)?.replace(
+            "script: {module: prepare.mjs}",
+            "script: {module: prepare.mjs, cpu_seconds: 1}",
+        );
+        std::fs::write(&profile, limited)?;
         let ended = run(temp.path(), skill_dir)?;
         let output = object(&ended.output)?;
         assert_eq!(

@@ -109,7 +109,7 @@ impl JavaScriptWorkerSupervisor {
         pass: ScriptPassInvocation,
     ) -> Result<(LiveScript<'_>, WorkerInvocationResult), RuntimeError> {
         let invocation_id = self.invocation_id();
-        let cpu_budget = Duration::from_millis(pass.limits.cpu_milliseconds);
+        let cpu_budget = pass.limits.cpu_milliseconds.map(Duration::from_millis);
         let request = WorkerRequest::Pass(Box::new(ScriptPassRequest {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: invocation_id.clone(),
@@ -149,7 +149,10 @@ impl JavaScriptWorkerSupervisor {
         after_acquire: impl FnOnce(),
     ) -> Result<WorkerInvocationOutcome, RuntimeError> {
         let invocation_id = self.invocation_id();
-        let cpu_budget = Duration::from_millis(invocation.limits.cpu_milliseconds);
+        let cpu_budget = invocation
+            .limits
+            .cpu_milliseconds
+            .map(Duration::from_millis);
         let worker_path = invocation.worker_path;
         let request = WorkerRequest::Invoke(Box::new(WorkerInvocationRequest {
             protocol_version: PROTOCOL_VERSION,
@@ -170,14 +173,14 @@ impl JavaScriptWorkerSupervisor {
         )
     }
 
-    /// Send `request` on a leased worker and read its answer within
-    /// `cpu_budget` of the worker's CPU time; a worker that failed in a way
-    /// that leaves it unusable is discarded.
+    /// Send `request` on a leased worker and read its answer, within
+    /// `cpu_budget` of the worker's CPU time when it has one; a worker that
+    /// failed in a way that leaves it unusable is discarded.
     fn exchange(
         &self,
         invocation_id: &str,
         request: WorkerRequest,
-        cpu_budget: Duration,
+        cpu_budget: Option<Duration>,
         worker_path: Option<&str>,
         after_acquire: impl FnOnce(),
     ) -> Result<WorkerInvocationOutcome, RuntimeError> {
@@ -236,8 +239,8 @@ impl JavaScriptWorkerSupervisor {
 pub(super) struct LiveScript<'a> {
     lease: pool::WorkerLease<'a>,
     invocation_id: String,
-    /// The CPU time each exchange with the script may spend.
-    cpu_budget: Duration,
+    /// The CPU time each exchange with the script may spend, if limited.
+    cpu_budget: Option<Duration>,
     clock: &'a dyn Clock,
     ended: bool,
     /// Its worker failed, and is ended with the script.

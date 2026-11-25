@@ -151,11 +151,12 @@ methods:
 }
 
 #[test]
-fn a_clock_limit_cannot_be_caught_to_make_more_calls() -> TestResult {
-    // The same script reaches its limit alike when it runs through and when
-    // a crash after its first call rebuilds it from the record.
-    let ending = |crash: Option<&str>| -> TestResult<(Value, usize, u32)> {
-        let root = crate::support::temp_root("script-reliability-clock-limit");
+fn a_script_reads_the_clock_as_often_as_its_work_needs() -> TestResult {
+    // Past the 10,000 reads runx once cut a script off at, the step goes on,
+    // and it ends alike whether it runs through or a crash after its first
+    // call rebuilds it from the record.
+    let ending = |crash: Option<&str>| -> TestResult<(Value, usize)> {
+        let root = crate::support::temp_root("script-reliability-clock-reads");
         write_skill(
             &root,
             r#"minimum_runx: 0.12.0
@@ -171,17 +172,14 @@ methods:
             r#"export default async function (ctx) {
   for (let read = 0; read < 6000; read++) ctx.now();
   await ctx.tool("data.digest", {value: "first"});
-  try {
-    for (let read = 0; read < 4001; read++) ctx.now();
-  } catch {
-    await ctx.tool("data.digest", {value: "must not run"});
-  }
+  for (let read = 0; read < 6000; read++) ctx.now();
+  await ctx.tool("data.digest", {value: "second"});
   return {done: true};
 }
 "#,
         )?;
         if let Some(crash) = crash {
-            let stopped = run(&root, "clock-limit")
+            let stopped = run(&root, "clock-reads")
                 .env("RUNX_CRASH_AT", crash)
                 .output()?;
             assert!(
@@ -190,37 +188,17 @@ methods:
             );
             assert_eq!(clock_events(&root)?.len(), 6000);
         }
-        let ended = run(&root, "clock-limit").output()?;
+        let ended = run(&root, "clock-reads").output()?;
         let result: Value = serde_json::from_slice(&ended.stdout)?;
-        assert_eq!(result["outcome"], "failed", "{result}");
-        let db = rusqlite::Connection::open_with_flags(
-            root.join(".runx/kernel-v2.sqlite"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        let calls: u32 = db.query_row(
-            "SELECT count(DISTINCT json_extract(data, '$.index')) FROM kernel_events WHERE event_type = 'call'",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok((
-            result["error"]["message"].clone(),
-            clock_events(&root)?.len(),
-            calls,
-        ))
+        assert_eq!(result["outcome"], "completed", "{result}");
+        Ok((result["result"].clone(), clock_events(&root)?.len()))
     };
-    let (message, reads, calls) = ending(None)?;
-    assert!(
-        message
-            .as_str()
-            .is_some_and(|message| message.contains("10000 clock reads")),
-        "{message}"
-    );
-    // Every read up to the limit is recorded, and the call attempted after
-    // the throw was caught never is.
-    assert_eq!((reads, calls), (10_000, 1));
+    let (result, reads) = ending(None)?;
+    assert_eq!(result["done"], true, "{result}");
+    assert_eq!(reads, 12_000);
     assert_eq!(
         ending(Some("after_execution@collect/6000"))?,
-        (message, reads, calls)
+        (result, reads)
     );
     Ok(())
 }
