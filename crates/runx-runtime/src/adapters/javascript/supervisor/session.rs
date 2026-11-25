@@ -3,7 +3,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use runx_contracts::javascript_worker::{
     MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerFate, WorkerRequest, WorkerResponse, write_frame,
@@ -16,11 +16,6 @@ use super::response_reader::{WorkerFrameResult, read_responses};
 use super::watch::{Clock, CpuClock, SAMPLE_EVERY, UNRESPONSIVE_AFTER, Verdict, Watch};
 use super::{WorkerInvocationResult, lock, stopping, worker_error};
 
-// This bounds process startup and the protocol handshake, not JavaScript
-// execution. A freshly downloaded macOS binary may remain in dyld while the OS
-// performs first-launch policy verification, so this must tolerate cold-host
-// startup without weakening the independently governed invocation CPU limit.
-const WORKER_START_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESIDENT_WORKERS: usize = 64;
 static RESIDENT_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -205,16 +200,18 @@ impl WorkerSession {
                     RuntimeError::io("starting JavaScript worker stderr capture", source)
                 })?,
         );
-        let deadline = Instant::now() + WORKER_START_TIMEOUT;
+        // A worker greets when it has started, however long its host takes to
+        // let it (a binary new to macOS waits on its first-launch check), and
+        // one that exits instead is seen when its pipe closes. A stop ends the
+        // wait either way.
         session.send_request(WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
         })?;
         let ready = loop {
             session.check_stop()?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match session.receive_response(remaining.min(SAMPLE_EVERY)) {
+            match session.receive_response(SAMPLE_EVERY) {
                 Ok(ready) => break ready,
-                Err(mpsc::RecvTimeoutError::Timeout) if !remaining.is_zero() => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(error) => {
                     return Err(session.failure_with_stderr(format!(
                         "deterministic JavaScript worker did not complete its handshake: {error}"
