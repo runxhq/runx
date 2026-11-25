@@ -163,21 +163,40 @@ pub(crate) fn execute(
     let said = match command {
         Command::LoopNew(NewArgs {
             name,
+            from,
             calls,
             brief,
             inputs,
             on,
             why,
         }) => {
-            let wakes: Vec<_> = on.iter().map(|wake| wake.0.clone()).collect();
+            // A run's new loop waits for the person, so it says why.
+            let why = match &giver {
+                Giver::Run(_) => why_of(why.as_ref())?.to_owned(),
+                Giver::Person(_) | Giver::Agent(_) => why
+                    .as_ref()
+                    .map(|why| why.as_str().to_owned())
+                    .unwrap_or_default(),
+            };
+            // Whoever asks, a new loop is made the one way, from what it
+            // says or from a skill's own loop.
+            let new = loops
+                .asked_loop(runx_loops::AskedLoop {
+                    name: name.0.clone(),
+                    from: from.as_ref().map(|skill| skill.0.clone()),
+                    calls: calls.as_ref().map(|calls| calls.0.clone()),
+                    brief: brief.as_ref().map(|brief| brief.as_str().to_owned()),
+                    inputs: inputs.clone(),
+                    on: on
+                        .as_ref()
+                        .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
+                    why,
+                })
+                .map_err(fail)?;
             match &giver {
                 Giver::Person(_) | Giver::Agent(_) => {
                     let name = loop_name(name)?;
-                    setup_revision = Some(
-                        loops
-                            .create(&name, &calls.0, brief.as_str(), inputs.clone(), wakes)
-                            .map_err(fail)?,
-                    );
+                    setup_revision = Some(loops.create(&name, new).map_err(fail)?);
                     format!("made {name}, not started")
                 }
                 // A run's new loop is the person's to make, choosing its
@@ -185,18 +204,7 @@ pub(crate) fn execute(
                 Giver::Run(run) => {
                     let (from, revision) = ran_from(&loops, run)?;
                     loops
-                        .propose_new_loop(
-                            (&from, run, &revision),
-                            runx_loops::NewLoop {
-                                calls: calls.0.clone(),
-                                name: name.0.clone(),
-                                brief: brief.as_str().to_owned(),
-                                inputs: inputs.clone(),
-                                on: wakes,
-                                why: why_of(why.as_ref())?.to_owned(),
-                            },
-                            now,
-                        )
+                        .propose_new_loop((&from, run, &revision), new, now)
                         .map_err(fail)?;
                     format!(
                         "proposed the new loop {}: it waits for the person to accept it",

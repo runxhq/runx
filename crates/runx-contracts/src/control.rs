@@ -8,7 +8,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::loops::{CallsText, LoopNameText, WakeText};
+use crate::loops::{CallsText, LoopNameText, SkillText, WakeText};
 use crate::schema::{NonEmptyString, RunxSchema};
 use crate::{JsonObject, ResumeDocument};
 
@@ -223,23 +223,35 @@ pub struct DeclineArgs {
     pub why: Option<String>,
 }
 
-/// A new loop: its name, the method it calls, its brief, its inputs, and
-/// what wakes it, each as a loop file writes it.
+/// A new loop: its name, and either the loop a skill ships to start as, or
+/// the method it calls, its brief and what wakes it; each as a loop file
+/// writes it.
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewArgs {
     /// The new loop's name.
     #[serde(rename = "loop")]
     pub name: LoopNameText,
-    /// The method it calls.
-    pub calls: CallsText,
-    /// What it's for, in a sentence or two: it's given to every run.
-    pub brief: NonEmptyString,
-    /// The method's inputs, as runx://skills gives each method's.
+    /// A skill whose shipped loop it starts as: what it calls, its goal,
+    /// end and commands as the package writes them. Its brief, inputs and
+    /// wakes are the package's unless given here.
+    #[serde(default)]
+    pub from: Option<SkillText>,
+    /// The method it calls; a skill's shipped loop names its own.
+    #[serde(default)]
+    pub calls: Option<CallsText>,
+    /// What it's for, in a sentence or two: it's given to every run. Needed
+    /// unless it starts as a skill's loop.
+    #[serde(default)]
+    pub brief: Option<NonEmptyString>,
+    /// The method's inputs, as runx://skills gives each method's. Starting as
+    /// a skill's loop, each given replaces that loop's own.
     #[serde(default)]
     pub inputs: JsonObject,
     /// What wakes it, besides the person's messages and running it now.
-    pub on: Vec<WakeText>,
+    /// Needed unless it starts as a skill's loop.
+    #[serde(default)]
+    pub on: Option<Vec<WakeText>>,
     /// Why, in the person's terms: a run's new loop waits for them with it.
     #[serde(default)]
     pub why: Option<NonEmptyString>,
@@ -507,7 +519,9 @@ impl Kind {
     /// What it does.
     pub const fn description(self) -> &'static str {
         match self {
-            Self::LoopNew => "Make a loop: its file written, not started.",
+            Self::LoopNew => {
+                "Make a loop, its file written, not started: from a skill's own loop, or from the method it calls, its brief and what wakes it."
+            }
             Self::LoopEdit => {
                 "Edit a loop as its file was read. Only the person sets authority, daily spend, goal and end."
             }

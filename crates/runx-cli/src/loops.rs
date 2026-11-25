@@ -33,6 +33,7 @@ pub enum LoopAction {
     New {
         skill: String,
         name: String,
+        inputs: Map<String, Value>,
     },
     Show {
         name: String,
@@ -125,6 +126,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
         ["loop", "new", skill, name] => LoopAction::New {
             skill: owned(skill),
             name: owned(name),
+            inputs: inputs.clone(),
         },
         ["loop", "show", name] => LoopAction::Show { name: owned(name) },
         ["loop", "retry", name] => LoopAction::Retry { name: owned(name) },
@@ -212,7 +214,7 @@ pub(crate) fn converse(
         return Ok(None);
     }
     loops
-        .from_template(CONVERSATION_SKILL, to)
+        .from_template(CONVERSATION_SKILL, to, runx_contracts::JsonObject::new())
         .map_err(|error| error.to_string())?;
     match loops.start(to, by, now) {
         Ok(_) => {
@@ -300,9 +302,12 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         LoopAction::New {
             skill,
             name: loop_name,
+            inputs,
         } => {
+            let inputs = serde_json::from_value(Value::Object(inputs.clone()))
+                .map_err(|error| format!("--inputs: {error}"))?;
             let path = loops
-                .from_template(skill, &name(loop_name)?)
+                .from_template(skill, &name(loop_name)?, inputs)
                 .map_err(|error| error.to_string())?;
             // A first loop makes its directory a workspace: read it again as
             // one.
@@ -313,7 +318,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
                 return Ok(Done::Text(listing));
             }
             return Ok(Done::Text(format!(
-                "made {}: fill in its inputs, then `runx start {loop_name}`\n\n{listing}",
+                "made {}, not started: `runx start {loop_name}` starts it\n\n{listing}",
                 path.display()
             )));
         }

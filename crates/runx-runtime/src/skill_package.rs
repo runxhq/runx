@@ -15,6 +15,7 @@ use crate::filesystem::{DirectoryEntry, read_dir_sorted};
 mod inspection;
 pub(crate) mod kept;
 mod resolve;
+mod shipped_loop;
 mod weighed;
 
 pub use weighed::{
@@ -32,6 +33,7 @@ pub use inspection::{
 };
 pub(crate) use inspection::{inspect_loaded_closure_binding, project_launch_setup};
 pub use resolve::resolve_local_skill_reference;
+pub use shipped_loop::{OWN_PACKAGE, ShippedLoop, method_commands, shipped_loop};
 
 #[derive(Clone, Debug)]
 pub struct LoadedSkillPackage {

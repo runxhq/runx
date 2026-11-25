@@ -42,10 +42,10 @@ mod install;
 pub mod interrupt;
 pub mod kernel;
 mod lifecycle;
-pub mod loop_file;
 #[cfg(feature = "link")]
 pub mod link;
 pub mod list;
+pub mod loop_file;
 mod observations;
 mod output_contract;
 mod packet_schemas;
@@ -254,8 +254,10 @@ pub use skill_package::{
     LaunchSetup, LoadedSkillPackage, SkillInspectionError, WeighedSkill, bundled_skills,
     hit_methods, inspect_connector_readiness, inspect_skill_package, inspect_skill_readiness,
     launch_setup, load_validated_skill_package, method_opens_turns, package_named,
-    resolve_local_skill_reference, skill_connectors, unheld_registry_refs_at, workspace_skills,
+    resolve_local_skill_reference, shipped_loop, skill_connectors, unheld_registry_refs_at,
+    workspace_skills,
 };
+pub use skill_package::{OWN_PACKAGE, ShippedLoop, method_commands};
 pub use test::{
     PackageTestCase, PackageTestReport, TestExpectedStatus, TestFixtureError, TestOptions,
     TestProcesses, TestReplayError, TestReplayOutput, load_test_fixture, replay_test_fixture,

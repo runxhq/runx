@@ -87,6 +87,33 @@ the CLI, use `runx connector setup --json` with a pending request digest or
 loop revision and the chosen use IDs. Enter credentials in the host's
 secure prompt and pass only the stored secret name to the setup action.
 
+## Shipping a loop
+
+A skill meant to keep running ships its loop at `loops/<name>.yaml`, one per
+package: what it calls, its brief, inputs and wakes, its goal and end, the
+memory it reads and keeps and its policy, as any loop file writes them. It
+names its own methods as `.#<method>`, and a loop made from it calls them as
+the skill it's made from:
+
+```yaml
+calls: .#cycle
+brief: Find people who fit our offer and follow up on replies.
+on: [{at: "08:00", days: [mon, tue, wed, thu, fri], tz: Australia/Hobart}]
+goal:
+  says: Five positive replies a fortnight.
+  evaluator: .#measure
+  window: 14d
+  revise: .#strategise
+```
+
+The package is refused when its loop isn't one: when it calls another
+skill's method or one that doesn't run as a loop, when its goal's check or
+revise isn't a method of its own, or when it names an authority, which the
+person chooses. A loop that lists no commands gives those its method
+declares, written into the loop made from it. Leave out the inputs only the
+person can give: `loop.new` with `from` takes them, each in place of the
+loop's own.
+
 ## JavaScript module boundary
 
 A pure package module needs no manifest, wrapper, environment parsing, stdout

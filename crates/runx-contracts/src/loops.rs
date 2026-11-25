@@ -49,6 +49,13 @@ pub enum Proposal {
         #[serde(default)]
         on: Vec<JsonValue>,
         why: String,
+        /// The skill whose loop it starts as, when it names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// What that loop's file writes besides the above, as accepting it
+        /// writes it: its goal, end, commands, memory and policy.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        template: JsonObject,
     },
 }
 
@@ -147,6 +154,24 @@ impl RunxSchema for LoopNameText {
             "maxLength": 64,
             "errorMessage": "A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.",
             "description": "Lowercase letters, digits and hyphens, starting with a letter.",
+        })
+    }
+}
+
+/// A skill that ships a loop, as a loop names what it calls without its
+/// method: one runx bundles or a registry added, such as `runx/reflect`, or a
+/// workspace's own by its path, such as `./skills/outreach`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SkillText(pub String);
+
+impl RunxSchema for SkillText {
+    fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "string",
+            "pattern": "^[^#\\s]+$",
+            "errorMessage": "Name the skill alone, such as runx/reflect or ./skills/outreach.",
+            "description": "A skill that ships a loop, such as runx/reflect or ./skills/outreach.",
         })
     }
 }

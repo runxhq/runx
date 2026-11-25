@@ -130,8 +130,8 @@ pub struct MethodInput {
     pub description: Option<String>,
 }
 
-/// The loop a skill ships to start from, in its file's own words: what a new
-/// loop from it is prefilled with.
+/// The loop a skill ships to start from, as a loop made from it writes it:
+/// what a new loop from it is prefilled with, and what it is for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopTemplate {
@@ -144,6 +144,34 @@ pub struct LoopTemplate {
     /// What wakes it, each as the file writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<crate::loops::WakeText>,
+    /// What it's for, judged apart from its work (loop.md §19), as its file
+    /// writes it. Absent, it repeats its method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<WrittenGoal>,
+    /// When its job is over (§20), as its file writes it. Absent, it runs
+    /// until the person stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
+    /// runx's own commands its runs give.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gives: Vec<String>,
+}
+
+/// A loop's goal as its file writes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WrittenGoal {
+    /// The goal in the person's words.
+    pub says: String,
+    /// The method that judges it, `<skill>#<method>`.
+    pub evaluator: String,
+    /// How far back each check looks.
+    pub window: String,
+    /// What a met goal does to the loop.
+    pub met: crate::loops::GoalMet,
+    /// The method of the loop's skill a miss starts, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revise: Option<String>,
 }
 
 /// A loop that calls a skill.

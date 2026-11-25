@@ -7114,7 +7114,7 @@ export const runxSchemaArtifacts = {
       },
       "LoopTemplate": {
         "additionalProperties": false,
-        "description": "The loop a skill ships to start from, in its file's own words: what a new loop from it is prefilled with.",
+        "description": "The loop a skill ships to start from, as a loop made from it writes it: what a new loop from it is prefilled with, and what it is for.",
         "properties": {
           "brief": {
             "type": "string"
@@ -7124,6 +7124,22 @@ export const runxSchemaArtifacts = {
             "errorMessage": "Write what it calls as <skill>#<method>, such as acme/outreach#cycle.",
             "pattern": "^[^#\\s]+#[^#\\s]+$",
             "type": "string"
+          },
+          "ends": {
+            "description": "When its job is over (§20), as its file writes it. Absent, it runs until the person stops it.",
+            "type": "string"
+          },
+          "gives": {
+            "description": "runx's own commands its runs give.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "goal": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WrittenGoal",
+            "description": "What it's for, judged apart from its work (loop.md §19), as its file writes it. Absent, it repeats its method."
           },
           "inputs": {
             "additionalProperties": {},
@@ -10119,6 +10135,10 @@ export const runxSchemaArtifacts = {
               "calls": {
                 "type": "string"
               },
+              "from": {
+                "description": "The skill whose loop it starts as, when it names one.",
+                "type": "string"
+              },
               "inputs": {
                 "additionalProperties": {},
                 "type": "object"
@@ -10133,6 +10153,12 @@ export const runxSchemaArtifacts = {
               "on": {
                 "items": {},
                 "type": "array"
+              },
+              "template": {
+                "additionalProperties": {},
+                "description": "What that loop's file writes besides the above, as accepting it writes it: its goal, end, commands, memory and policy.",
+                "minProperties": 1,
+                "type": "object"
               },
               "why": {
                 "type": "string"
@@ -17310,6 +17336,40 @@ export const runxSchemaArtifacts = {
           }
         },
         "title": "WorkspaceProfile",
+        "type": "object"
+      },
+      "WrittenGoal": {
+        "additionalProperties": false,
+        "description": "A loop's goal as its file writes it.",
+        "properties": {
+          "evaluator": {
+            "description": "The method that judges it, `<skill>#<method>`.",
+            "type": "string"
+          },
+          "met": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GoalMet",
+            "description": "What a met goal does to the loop."
+          },
+          "revise": {
+            "description": "The method of the loop's skill a miss starts, when it names one.",
+            "type": "string"
+          },
+          "says": {
+            "description": "The goal in the person's words.",
+            "type": "string"
+          },
+          "window": {
+            "description": "How far back each check looks.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "says",
+          "evaluator",
+          "window",
+          "met"
+        ],
+        "title": "WrittenGoal",
         "type": "object"
       },
       "WrittenLoopFile": {

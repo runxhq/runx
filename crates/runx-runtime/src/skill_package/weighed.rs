@@ -191,7 +191,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
                 tier: Some(TrustTier::FirstParty),
                 description: package.skill.description.clone(),
                 mark: mark(&loaded),
-                template: template(&loaded),
+                template: template(&loaded, bundled.skill_id.as_str()),
                 package_digest: loaded.package.package_digest.as_str().into(),
                 default_method: manifest
                     .default_method()
@@ -232,26 +232,27 @@ fn weighed_skill(
         ),
         PackageIdentity::Project { .. } => (manifest.version.as_deref().map(Into::into), None),
     };
+    let calls = match &identity {
+        PackageIdentity::Project { .. } => format!(
+            "./{}",
+            crate::path_util::project_path(paths.workspace(), &loaded.package_root)
+        ),
+        PackageIdentity::Signed(signed) => {
+            format!("registry:{}@{}", signed.name, signed.version)
+        }
+        PackageIdentity::Bundled { .. } => identity.name(),
+    };
+    let template = template(&loaded, &calls);
     let skill = Skill {
         name: manifest.skill.as_str().into(),
-        calls: match &identity {
-            PackageIdentity::Project { .. } => format!(
-                "./{}",
-                crate::path_util::project_path(paths.workspace(), &loaded.package_root)
-            ),
-            PackageIdentity::Signed(signed) => {
-                format!("registry:{}@{}", signed.name, signed.version)
-            }
-            PackageIdentity::Bundled { .. } => identity.name(),
-        }
-        .into(),
+        calls: calls.into(),
         package: identity.name().into(),
         workspace: Some(workspace.clone()),
         version,
         tier,
         description: loaded.package.skill.description.clone(),
         mark: mark(&loaded),
-        template: template(&loaded),
+        template,
         package_digest: loaded.package.package_digest.as_str().into(),
         default_method: manifest
             .default_method()
@@ -275,29 +276,51 @@ fn offered(public: bool, skill: &Skill) -> bool {
     })
 }
 
-/// The loop `loaded` ships to start from, in its file's own words.
-fn template(loaded: &LoadedSkillPackage) -> Option<LoopTemplate> {
-    let path = loaded.package.loop_template.as_deref()?;
-    let document: serde_json::Value =
-        runx_parser::parse_yaml_document(loaded.package.file_text(path)?).ok()?;
-    let text = |key: &str| {
-        document
-            .get(key)
-            .and_then(|value| value.as_str())
+/// The loop `loaded` ships to start from, as a loop made from it as skill
+/// `named` writes it, read the one way every door reads it: none when it
+/// ships none, or ships one that isn't a loop, which inspecting it says.
+fn template(loaded: &LoadedSkillPackage, named: &str) -> Option<LoopTemplate> {
+    let document = super::shipped_loop(&loaded.package, named).ok()??.document;
+    let at = |pointer: &str| document_at(&document, pointer);
+    let text = |pointer: &str| {
+        at(pointer)
+            .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     };
+    let goal = text("/goal/says").map(|says| runx_contracts::views::WrittenGoal {
+        says,
+        evaluator: text("/goal/evaluator").unwrap_or_default(),
+        window: text("/goal/window").unwrap_or_default(),
+        met: at("/goal/met")
+            .and_then(|met| serde_json::from_value(met.clone()).ok())
+            .unwrap_or_default(),
+        revise: text("/goal/revise"),
+    });
     Some(LoopTemplate {
-        calls: text("calls").map(runx_contracts::loops::CallsText),
-        brief: text("brief"),
-        inputs: document
-            .get("inputs")
+        calls: text("/calls").map(runx_contracts::loops::CallsText),
+        brief: text("/brief"),
+        inputs: at("/inputs")
             .and_then(|inputs| serde_json::from_value(inputs.clone()).ok())
             .unwrap_or_default(),
-        on: document
-            .get("on")
+        on: at("/on")
             .and_then(|on| serde_json::from_value(on.clone()).ok())
             .unwrap_or_default(),
+        goal,
+        ends: text("/ends"),
+        gives: at("/commands/give")
+            .and_then(|give| serde_json::from_value(give.clone()).ok())
+            .unwrap_or_default(),
     })
+}
+
+/// The value at `pointer` in `document`.
+fn document_at<'a>(
+    document: &'a serde_json::Map<String, serde_json::Value>,
+    pointer: &str,
+) -> Option<&'a serde_json::Value> {
+    let mut parts = pointer.trim_start_matches('/').split('/');
+    let first = document.get(parts.next()?)?;
+    parts.try_fold(first, |value, part| value.get(part))
 }
 
 /// Each method of `loaded`, weighed over its closure, and each method's

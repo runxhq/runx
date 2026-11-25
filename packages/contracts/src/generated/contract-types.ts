@@ -2083,11 +2083,17 @@ export type LoopsViewContract = {
 
 export type LoopsViewSchemaContract = "runx.loops.v1";
 
-/** The loop a skill ships to start from, in its file's own words: what a new loop from it is prefilled with. */
+/** The loop a skill ships to start from, as a loop made from it writes it: what a new loop from it is prefilled with, and what it is for. */
 export type LoopTemplateContract = {
   readonly brief?: string;
   /** <skill>#<method>, such as runx/reflect#reflect or ./skills/tidy#count. */
   readonly calls?: string;
+  /** When its job is over (§20), as its file writes it. Absent, it runs until the person stops it. */
+  readonly ends?: string;
+  /** runx's own commands its runs give. */
+  readonly gives?: readonly string[];
+  /** What it's for, judged apart from its work (loop.md §19), as its file writes it. Absent, it repeats its method. */
+  readonly goal?: WrittenGoalContract;
   readonly inputs?: JsonObject;
   /** What wakes it, each as the file writes it. */
   readonly on?: readonly ({
@@ -3046,10 +3052,14 @@ export type ProposalContract = {
 } | {
   readonly brief: string;
   readonly calls: string;
+  /** The skill whose loop it starts as, when it names one. */
+  readonly from?: string;
   readonly inputs?: JsonObject;
   readonly kind: "new_loop";
   readonly name: string;
   readonly on?: readonly JsonValue[];
+  /** What that loop's file writes besides the above, as accepting it writes it: its goal, end, commands, memory and policy. */
+  readonly template?: JsonObject;
   readonly why: string;
 };
 
@@ -5773,6 +5783,20 @@ export type WorkspaceProfileContract = {
 
 /** Where the work stands after the run: done, waiting on a follow-up, or held. */
 export type WorkStateContract = "satisfied" | "follow_up" | "held";
+
+/** A loop's goal as its file writes it. */
+export type WrittenGoalContract = {
+  /** The method that judges it, `<skill>#<method>`. */
+  readonly evaluator: string;
+  /** What a met goal does to the loop. */
+  readonly met: GoalMetContract;
+  /** The method of the loop's skill a miss starts, when it names one. */
+  readonly revise?: string;
+  /** The goal in the person's words. */
+  readonly says: string;
+  /** How far back each check looks. */
+  readonly window: string;
+};
 
 /** A loop's file as written now: what a person edits, in its own words. */
 export type WrittenLoopFileContract = {

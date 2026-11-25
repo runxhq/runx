@@ -165,7 +165,11 @@ fn load_publish_package(
     } else {
         subject_path.as_path()
     };
-    Ok(crate::load_validated_skill_package(load_path)?)
+    let loaded = crate::load_validated_skill_package(load_path)?;
+    // A package publishes with the loop it ships checked, as it installs.
+    crate::shipped_loop(&loaded.package, crate::OWN_PACKAGE)
+        .map_err(|error| RegistryPublishPackageError::invalid(error.to_string()))?;
+    Ok(loaded)
 }
 
 /// A `signature.json` is the registry's name for a version it signed, so a

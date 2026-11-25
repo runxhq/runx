@@ -1,9 +1,9 @@
-# The loop `runx loop new registry:runx/morning-brief@0.1.0 <name>` copies:
+# The loop `runx loop new registry:runx/morning-brief@0.1.0 <name>` makes:
 # a brief each morning at seven. Set `tz` to your own zone, the mailbox's
 # connector, and the repositories and calendar to read. It sends nothing:
 # the brief is its run's result, waiting in runx when you look, with what it
 # read from each source and what it couldn't.
-calls: registry:runx/morning-brief@0.1.0#brief
+calls: .#brief
 brief: Each morning, tell the person what needs them in what arrived since the last brief, what's on the rest of their day, and what couldn't be read.
 inputs:
   reader: morning

@@ -2,7 +2,7 @@
 # this template, as loop `runx`, the first time anything is said to runx, and
 # a message said to a loop whose method answers none comes here, about that
 # loop. Each message wakes it; nothing else does.
-calls: runx/agent#converse
+calls: .#converse
 brief: Answer what the person tells runx about this workspace, from the record of its runs and loops, its files and their memory, and do what they ask as far as they allow.
 # It reads the person's memory and the workspace's, and keeps what they
 # confirm and what it finds about the workspace.

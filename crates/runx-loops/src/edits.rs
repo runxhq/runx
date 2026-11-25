@@ -98,7 +98,7 @@ impl Loops {
         }))
     }
 
-    /// A person makes loop `name`, calling `calls` on `on` with `inputs`, its
+    /// A person makes loop `name` as `new` says ([`Loops::asked_loop`]), its
     /// file written and the loop not started. The same checks hold as for a
     /// new loop a run proposes: the name is free, the file reads, and the
     /// inputs fit the method. Returns the revision token for this file.
@@ -106,23 +106,9 @@ impl Loops {
     /// # Errors
     ///
     /// Returns why it was refused, or the file couldn't be written.
-    pub fn create(
-        &self,
-        name: &LoopName,
-        calls: &str,
-        brief: &str,
-        inputs: JsonObject,
-        on: Vec<JsonValue>,
-    ) -> Result<String, LoopError> {
+    pub fn create(&self, name: &LoopName, mut new: NewLoop) -> Result<String, LoopError> {
         let _change = self.lock_file_change(name)?;
-        let mut new = NewLoop {
-            calls: calls.to_owned(),
-            name: name.as_str().to_owned(),
-            brief: brief.to_owned(),
-            inputs,
-            on,
-            why: String::new(),
-        };
+        name.as_str().clone_into(&mut new.name);
         let state = check_new_loop(self, &mut new, true)?;
         let bytes = new_loop_bytes(&new, None).map_err(LoopError::Invalid)?;
         if self.write_new(name, &bytes)? {

@@ -535,6 +535,9 @@ fn validate_install_candidate(
         &candidate.package_files,
     )
     .map_err(|error| unreadable(error.to_string()))?;
+    // The loop it ships is checked as its package is.
+    crate::shipped_loop(&package, crate::OWN_PACKAGE)
+        .map_err(|error| unreadable(error.to_string()))?;
     let method_names = validate_install_binding_manifest(
         &install.skill.name,
         package.root_manifest(),

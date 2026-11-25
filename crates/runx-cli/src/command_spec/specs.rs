@@ -193,7 +193,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         name: "loop",
         top_level_usage: &["runx loop new|show|accept|decline|retry|skip|message|token ..."],
         usage: &[
-            "runx loop new <skill> <name>",
+            "runx loop new <skill> <name> [--inputs <json>]",
             "runx loop show <loop> [-j|--json]",
             "runx loop accept <loop> <proposal> [--authority <name>]",
             "runx loop decline <loop> <proposal> [--why <words>]",

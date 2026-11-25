@@ -40,7 +40,7 @@ pub use file::{
     Met, OnFailure, Policy, Span, Spend, Trigger, digest,
 };
 pub use pass::{Passed, PersonRunStart, Waiting, Wake, stamp};
-pub use proposals::NewLoop;
+pub use proposals::{AskedLoop, NewLoop};
 pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
 pub use schedule::{Range, schedule_lanes, told, wake_of};
 pub use state::{

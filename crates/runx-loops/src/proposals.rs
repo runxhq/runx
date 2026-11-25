@@ -58,7 +58,7 @@ struct Change<'a> {
     inputs: Option<&'a JsonObject>,
 }
 
-/// A new loop, as a run proposes it and a person's accept writes it.
+/// A new loop, as a person or a run makes it and its file is written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewLoop {
     pub calls: String,
@@ -66,6 +66,25 @@ pub struct NewLoop {
     pub brief: String,
     pub inputs: JsonObject,
     pub on: Vec<JsonValue>,
+    pub why: String,
+    /// The skill whose loop it starts as, when it names one.
+    pub from: Option<String>,
+    /// What that loop's file writes besides the above: its goal, end,
+    /// commands, memory and policy.
+    pub template: JsonObject,
+}
+
+/// What `loop.new` asks for: a loop named `name`, starting as the loop skill
+/// `from` ships when it names one, with the `calls`, `brief`, `inputs` and
+/// `on` it gives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AskedLoop {
+    pub name: String,
+    pub from: Option<String>,
+    pub calls: Option<String>,
+    pub brief: Option<String>,
+    pub inputs: JsonObject,
+    pub on: Option<Vec<JsonValue>>,
     pub why: String,
 }
 
@@ -352,6 +371,14 @@ pub(crate) fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<V
     if !new.on.is_empty() {
         written.insert("on".to_owned(), value(&new.on)?);
     }
+    for (key, value) in &new.template {
+        if !matches!(
+            key.as_str(),
+            "calls" | "brief" | "inputs" | "on" | "authority"
+        ) {
+            written.insert(key.clone(), self::value(value)?);
+        }
+    }
     if let Some(authority) = authority {
         written.insert("authority".to_owned(), Value::String(authority.to_owned()));
     }
@@ -497,6 +524,92 @@ impl Loops {
         Ok(id)
     }
 
+    /// The new loop `asked` asks for. Starting as skill `from`'s own loop,
+    /// it's that loop's file, its methods named as `from`, with the brief,
+    /// inputs and wakes asked for in place of its own, each input on its
+    /// own; otherwise it's the method it calls, its brief and its wakes,
+    /// each needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it can't be made, at the field it's about.
+    pub fn asked_loop(&self, asked: AskedLoop) -> Result<NewLoop, LoopError> {
+        let AskedLoop {
+            name,
+            from,
+            calls,
+            brief,
+            inputs,
+            on,
+            why,
+        } = asked;
+        let Some(from) = from else {
+            let needed = |field: &str, says: &str| {
+                LoopError::at(
+                    field,
+                    format!("{says}, unless it starts as a skill's own loop, with from"),
+                )
+            };
+            return Ok(NewLoop {
+                calls: calls
+                    .ok_or_else(|| needed("/calls", "a new loop names the method it calls"))?,
+                brief: brief.ok_or_else(|| needed("/brief", "a new loop says what it's for"))?,
+                on: on.ok_or_else(|| needed("/on", "a new loop says what wakes it"))?,
+                name,
+                inputs,
+                why,
+                from: None,
+                template: JsonObject::new(),
+            });
+        };
+        let skill = self
+            .skill_path(&Calls {
+                skill: from.clone(),
+                method: String::new(),
+            })
+            .map_err(|why| LoopError::at("/from", why))?;
+        let loaded = runx_runtime::load_validated_skill_package(&skill)
+            .map_err(|error| LoopError::at("/from", error))?;
+        let shipped = runx_runtime::shipped_loop(&loaded.package, &from)
+            .map_err(|error| LoopError::at("/from", format!("{from}: {error}")))?
+            .ok_or_else(|| LoopError::at("/from", format!("{from} ships no loop")))?;
+        let mut template: JsonObject = serde_json::from_value(Value::Object(shipped.document))
+            .map_err(|error| LoopError::Invalid(error.to_string()))?;
+        let text = |value: Option<JsonValue>| match value {
+            Some(JsonValue::String(text)) => Some(text),
+            _ => None,
+        };
+        let shipped_calls = text(template.remove("calls")).unwrap_or_default();
+        if let Some(calls) = calls
+            && calls != shipped_calls
+        {
+            return Err(LoopError::at(
+                "/calls",
+                format!("{from}'s loop calls {shipped_calls}: leave calls out to start as it"),
+            ));
+        }
+        let shipped_brief = text(template.remove("brief"));
+        let mut merged = match template.remove("inputs") {
+            Some(JsonValue::Object(inputs)) => inputs,
+            _ => JsonObject::new(),
+        };
+        merged.extend(inputs);
+        let shipped_on = match template.remove("on") {
+            Some(JsonValue::Array(on)) => on,
+            _ => Vec::new(),
+        };
+        Ok(NewLoop {
+            calls: shipped_calls,
+            name,
+            brief: brief.or(shipped_brief).unwrap_or_default(),
+            inputs: merged,
+            on: on.unwrap_or(shipped_on),
+            why,
+            from: Some(from),
+            template,
+        })
+    }
+
     /// Run `run` of loop `from`, under its revision `revision`, proposing a
     /// new loop as a command: a proposal of `from`, which the person accepts,
     /// choosing its authority, or declines. Its id. One whose file wouldn't
@@ -531,6 +644,8 @@ impl Loops {
                     inputs: new.inputs,
                     on: new.on,
                     why: new.why,
+                    from: new.from,
+                    template: new.template,
                 },
                 refused: None,
                 at: stamp(now),
@@ -634,6 +749,8 @@ impl Loops {
                 inputs,
                 on,
                 why,
+                from,
+                template,
             } => {
                 let mut new = NewLoop {
                     calls,
@@ -642,6 +759,8 @@ impl Loops {
                     inputs,
                     on,
                     why,
+                    from,
+                    template,
                 };
                 check_new_loop(self, &mut new, false)?;
                 LoopName::new(&new.name)?;

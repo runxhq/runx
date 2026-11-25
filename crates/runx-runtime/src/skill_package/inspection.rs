@@ -28,6 +28,9 @@ use crate::RuntimeError;
 pub enum SkillInspectionError {
     #[error("connector execution binding is invalid: {0}")]
     ConnectorBinding(String),
+    /// The loop the package ships isn't one.
+    #[error("{0}")]
+    ShippedLoop(#[from] crate::loop_file::LoopFileError),
     #[error(transparent)]
     Runtime(Box<RuntimeError>),
     #[error("skill has no method '{method}'")]
@@ -905,6 +908,9 @@ pub(crate) fn inspect_loaded_skill_package(
     env: Option<&BTreeMap<String, String>>,
 ) -> Result<SkillInspection, SkillInspectionError> {
     let loaded = Arc::new(loaded);
+    // The loop it ships is checked as the package is, here and wherever the
+    // package is checked, never only when a loop is made from it.
+    super::shipped_loop(&loaded.package, super::OWN_PACKAGE)?;
     let mut output = base_inspection(&loaded)?;
     if let Some(env) = env {
         output.distribution_digest =

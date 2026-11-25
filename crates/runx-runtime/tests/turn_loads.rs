@@ -1212,7 +1212,7 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
     std::fs::create_dir_all(project.root.join("skills/notes/loops"))?;
     std::fs::write(
         project.root.join("skills/notes/loops/notes.yaml"),
-        "calls: ./skills/notes#jot\nbrief: Jot the day's note.\n",
+        "calls: .#jot\nbrief: Jot the day's note.\n",
     )?;
     let run_id = project.start(project.session_with(
         serde_json::json!([{"registry": {"trust": "verified"}}]),

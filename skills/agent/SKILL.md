@@ -186,8 +186,10 @@ loop.
     `runx/loop.skip` moves it past that batch. Only when they ask.
   - `runx/loop.edit` changes a loop's brief or inputs: read its view first,
     then give the loop, the `revision` its view gave, the whole new brief or
-    inputs, and `why`. `runx/loop.new` proposes a loop: its name, what it
-    calls, its brief, inputs, what wakes it, and `why`. Each waits for them to
+    inputs, and `why`. `runx/loop.new` proposes a loop: its name and `why`,
+    then either `from`, a skill whose own loop it starts as (a skill's
+    listing says when it ships one), with only the inputs they gave, or what
+    it calls, its brief, inputs and what wakes it. Each waits for them to
     accept it.
   - `runx/skill.install` and `runx/skill.remove` add or remove a registry
     skill.

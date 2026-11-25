@@ -135,6 +135,40 @@ methods:
 
 /// The workspace at `root`'s loops, its conversation `runx`, as runx opens
 /// them.
+/// A person's `loop.new` of `name` from the method it calls, its brief,
+/// inputs and wakes, made the one way the control command makes it.
+trait Calling {
+    fn create_calling(
+        &self,
+        name: &LoopName,
+        calls: &str,
+        brief: &str,
+        inputs: runx_contracts::JsonObject,
+        on: Vec<runx_contracts::JsonValue>,
+    ) -> Result<String, runx_loops::LoopError>;
+}
+
+impl Calling for Loops {
+    fn create_calling(
+        &self,
+        name: &LoopName,
+        calls: &str,
+        brief: &str,
+        inputs: runx_contracts::JsonObject,
+        on: Vec<runx_contracts::JsonValue>,
+    ) -> Result<String, runx_loops::LoopError> {
+        let new = self.asked_loop(runx_loops::AskedLoop {
+            name: name.as_str().to_owned(),
+            calls: Some(calls.to_owned()),
+            brief: Some(brief.to_owned()),
+            inputs,
+            on: Some(on),
+            ..runx_loops::AskedLoop::default()
+        })?;
+        self.create(name, new)
+    }
+}
+
 fn open(root: &Path) -> TestResult<Loops> {
     Ok(Loops::open(env(root), root, orchestrator()?)?.conversing(LoopName::new("runx")?))
 }
@@ -1877,7 +1911,7 @@ fn two_creates_publish_one_loop_and_return_only_its_revision() -> TestResult {
     let barrier = std::sync::Barrier::new(2);
     let create = |brief: &str| {
         barrier.wait();
-        loops.create(
+        loops.create_calling(
             &name,
             "./skills/ticker#tick",
             brief,
@@ -1910,7 +1944,7 @@ fn discarding_a_loop_invalidates_actions_for_an_identical_replacement() -> TestR
     let name = LoopName::new("acme")?;
     let make = || {
         loops
-            .create(
+            .create_calling(
                 &name,
                 "./skills/ticker#tick",
                 "Count once.",
@@ -1953,7 +1987,7 @@ fn activation_and_discard_of_one_draft_cannot_both_commit() -> TestResult {
     write_skill(temp.path())?;
     let loops = open(temp.path())?;
     let name = LoopName::new("acme")?;
-    let revision = loops.create(
+    let revision = loops.create_calling(
         &name,
         "./skills/ticker#tick",
         "Count once.",
@@ -1980,6 +2014,140 @@ fn activation_and_discard_of_one_draft_cannot_both_commit() -> TestResult {
     Ok(())
 }
 
+/// A skill `acme` at `root` that ships a loop with a goal: its cycle counts
+/// a label it's given and one it keeps, measure judges it and strategise
+/// revises it.
+fn write_shipping_skill(root: &Path) -> TestResult {
+    let dir = root.join("skills/acme");
+    std::fs::create_dir_all(dir.join("loops"))?;
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: acme\ndescription: Ships its own loop.\n---\n\nCounts.\n",
+    )?;
+    let step = "    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: counted}\n";
+    std::fs::write(
+        dir.join("run.yaml"),
+        format!(
+            "minimum_runx: 0.12.0\nmethods:\n  cycle:\n    inputs:\n      label: {{type: string}}\n      keep: {{type: string}}\n{step}  measure:\n{step}  strategise:\n{step}"
+        ),
+    )?;
+    std::fs::write(
+        dir.join("loops/acme.yaml"),
+        "calls: .#cycle\nbrief: Count what wakes it.\ninputs: {label: shipped, keep: kept}\non: [{every: 1d}]\ngoal: {says: Ten counts a fortnight., evaluator: .#measure, window: 14d, revise: .#strategise}\n",
+    )?;
+    Ok(())
+}
+
+/// A loop that starts as a skill's own loop is that loop's file: what it
+/// calls and its goal's check and revise named as the skill it's made from,
+/// its inputs with each one asked for in place of its own. Asking it to call
+/// another method, or to start as a skill that ships no loop, is refused at
+/// the field it's about, and a loop no skill's loop starts needs what it
+/// calls.
+#[test]
+fn a_loop_starts_as_a_skills_own_loop_with_what_is_asked_in_its_place() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_shipping_skill(root)?;
+    let loops = open(root)?;
+    let asked = |inputs: serde_json::Value| -> TestResult<runx_loops::AskedLoop> {
+        Ok(runx_loops::AskedLoop {
+            name: "counts".to_owned(),
+            from: Some("./skills/acme".to_owned()),
+            inputs: serde_json::from_value(inputs)?,
+            ..runx_loops::AskedLoop::default()
+        })
+    };
+    let counts = LoopName::new("counts")?;
+    loops.create(
+        &counts,
+        loops.asked_loop(asked(serde_json::json!({"label": "asked"}))?)?,
+    )?;
+    let file = runx_loops::LoopFile::parse(&std::fs::read(counts.path(root))?)?;
+    assert_eq!(file.calls.to_string(), "./skills/acme#cycle");
+    let goal = file.goal.ok_or("the skill's loop has a goal")?;
+    assert_eq!(goal.evaluator.to_string(), "./skills/acme#measure");
+    assert_eq!(goal.revise.as_deref(), Some("strategise"));
+    assert_eq!(
+        serde_json::json!(file.inputs),
+        serde_json::json!({"label": "asked", "keep": "kept"})
+    );
+    assert_eq!(file.on.len(), 1);
+
+    let field = |made: Result<runx_loops::NewLoop, runx_loops::LoopError>| {
+        made.err()
+            .map(|error| (error.field().map(str::to_owned), error.to_string()))
+    };
+    let mut another = asked(serde_json::json!({}))?;
+    another.calls = Some("./skills/acme#measure".to_owned());
+    let refused = field(loops.asked_loop(another)).ok_or("another method is refused")?;
+    assert_eq!(refused.0.as_deref(), Some("/calls"), "{refused:?}");
+    let mut none = asked(serde_json::json!({}))?;
+    none.from = Some("./skills/ticker".to_owned());
+    let refused = field(loops.asked_loop(none)).ok_or("a skill with no loop is refused")?;
+    assert_eq!(refused.0.as_deref(), Some("/from"), "{refused:?}");
+    assert!(refused.1.contains("ships no loop"), "{refused:?}");
+    let bare = runx_loops::AskedLoop {
+        name: "bare".to_owned(),
+        ..runx_loops::AskedLoop::default()
+    };
+    let refused = field(loops.asked_loop(bare)).ok_or("a loop with nothing to call is refused")?;
+    assert_eq!(refused.0.as_deref(), Some("/calls"), "{refused:?}");
+    Ok(())
+}
+
+/// A run's new loop that starts as a skill's own loop waits for the person
+/// with that loop's whole file, its goal included, and accepting it writes
+/// that file: nothing is read from the package again.
+#[test]
+fn a_runs_new_loop_from_a_skills_own_loop_waits_with_its_whole_file() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_shipping_skill(root)?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    loops.create_calling(
+        &acme,
+        "./skills/ticker#tick",
+        "Count Acme's ticks.",
+        serde_json::from_value(serde_json::json!({"label": "acme"}))?,
+        Vec::new(),
+    )?;
+    let now = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), now)?;
+    let revision = loops.state(&acme)?.active.ok_or("acme runs a revision")?;
+    let new = loops.asked_loop(runx_loops::AskedLoop {
+        name: "counts".to_owned(),
+        from: Some("./skills/acme".to_owned()),
+        why: "So the counts are judged.".to_owned(),
+        ..runx_loops::AskedLoop::default()
+    })?;
+    let id = loops.propose_new_loop((&acme, "run_acme", &revision), new, now)?;
+    let pending = loops
+        .state(&acme)?
+        .proposals
+        .get(&id)
+        .cloned()
+        .ok_or("it waits")?;
+    let runx_loops::Proposal::NewLoop { from, template, .. } = pending.proposal else {
+        return Err("a new loop is proposed".into());
+    };
+    assert_eq!(from.as_deref(), Some("./skills/acme"));
+    assert!(template.contains_key("goal"), "{template:?}");
+    // The package changes, and what's accepted is what was proposed.
+    std::fs::remove_file(root.join("skills/acme/loops/acme.yaml"))?;
+    loops.accept(&acme, &id, &kam(), None, now)?;
+    let counts = LoopName::new("counts")?;
+    let file = runx_loops::LoopFile::parse(&std::fs::read(counts.path(root))?)?;
+    assert_eq!(
+        file.goal.map(|goal| goal.evaluator.to_string()).as_deref(),
+        Some("./skills/acme#measure")
+    );
+    Ok(())
+}
+
 #[test]
 fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_changed_is_refused()
 -> TestResult {
@@ -2003,7 +2171,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     };
     let unfit: runx_contracts::JsonObject =
         serde_json::from_value(serde_json::json!({"colour": "red"}))?;
-    let refused = loops.create(
+    let refused = loops.create_calling(
         &acme,
         "./skills/ticker#tick",
         "Count Acme's ticks.",
@@ -2011,7 +2179,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         on.clone(),
     );
     assert_eq!(field(refused).as_deref(), Some("/inputs/colour"));
-    let refused = loops.create(
+    let refused = loops.create_calling(
         &acme,
         "./skills/ticker#tick",
         "Count Acme's ticks.",
@@ -2023,7 +2191,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     );
     assert_eq!(field(refused).as_deref(), Some("/on/1"));
     assert!(!root.join("loops/acme.yaml").exists());
-    loops.create(
+    loops.create_calling(
         &acme,
         "./skills/ticker#tick",
         "Count Acme's ticks.",
@@ -2031,7 +2199,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         on.clone(),
     )?;
     assert_eq!(
-        field(loops.create(&acme, "./skills/ticker#tick", "Again.", inputs("acme")?, on))
+        field(loops.create_calling(&acme, "./skills/ticker#tick", "Again.", inputs("acme")?, on))
             .as_deref(),
         Some("/loop"),
         "a name already taken is refused"
@@ -2115,7 +2283,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     // again.
     assert!(matches!(loops.state(&acme)?.status, Status::Stopped { .. }));
     assert!(!loops.names()?.contains(&acme));
-    loops.create(
+    loops.create_calling(
         &acme,
         "./skills/ticker#tick",
         "Count again.",

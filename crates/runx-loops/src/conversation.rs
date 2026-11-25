@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{HostStatus, MessageAnswer, RunCounts};
-use runx_contracts::{Actor, ContextEntry};
+use runx_contracts::{Actor, ContextEntry, JsonObject};
 use serde_json::{Value, json};
 
-use crate::file::{Calls, LoopFile, LoopName};
+use crate::file::LoopName;
 use crate::pass::{fresh, stamp};
 use crate::records::{Ending, InboxEvent, Proposal, RecordEvent};
 use crate::{LoopError, Loops, context};
@@ -102,82 +102,28 @@ impl Loops {
             .is_ok_and(|skill| method_answers(&skill, &file.calls.method).unwrap_or(false)))
     }
 
-    /// Write skill `skill`'s loop template as loop `name`'s file, one no loop
-    /// here has.
+    /// Make loop `name` as skill `skill`'s own loop, with `inputs` in place
+    /// of its own, as `loop.new` with `from` makes it: its file written, the
+    /// loop not started.
     ///
     /// # Errors
     ///
-    /// Returns why the skill doesn't resolve, ships no template that's a
-    /// loop, or the file couldn't be written.
-    pub fn from_template(&self, skill: &str, name: &LoopName) -> Result<PathBuf, LoopError> {
-        let target = name.path(&self.cwd);
-        if target.exists() {
-            return Err(LoopError::at(
-                "/loop",
-                format!("{} exists", target.display()),
-            ));
-        }
-        let skill_path = self
-            .skill_path(&Calls {
-                skill: skill.to_owned(),
-                method: String::new(),
-            })
-            .map_err(|why| LoopError::at("/calls", why))?;
-        let loaded = runx_runtime::load_validated_skill_package(&skill_path)
-            .map_err(|error| LoopError::at("/calls", error))?;
-        let package = &loaded.package;
-        let bytes = package
-            .loop_template
-            .as_deref()
-            .and_then(|path| package.file_bytes(path))
-            .ok_or_else(|| LoopError::at("/calls", format!("{skill} ships no loop template")))?;
-        let file = LoopFile::parse(bytes).map_err(|error| {
-            LoopError::at(
-                "/calls",
-                format!("{skill}'s loop template isn't a loop: {error}"),
-            )
+    /// Returns why the skill ships no loop that's one, it can't be made, or
+    /// the file couldn't be written.
+    pub fn from_template(
+        &self,
+        skill: &str,
+        name: &LoopName,
+        inputs: JsonObject,
+    ) -> Result<PathBuf, LoopError> {
+        let new = self.asked_loop(crate::proposals::AskedLoop {
+            name: name.as_str().to_owned(),
+            from: Some(skill.to_owned()),
+            inputs,
+            ..crate::proposals::AskedLoop::default()
         })?;
-        let target_skill = self
-            .skill_path(&file.calls)
-            .map_err(|why| LoopError::at("/calls", why))?;
-        runx_runtime::check_method_launch(
-            &target_skill,
-            &file.calls.method,
-            runx_contracts::views::SkillLaunch::Loop,
-        )
-        .map_err(|why| LoopError::at("/calls", why))?;
-        // A template that lists no commands is granted the ones its method
-        // declares, written into the file, where the person reads what it
-        // may give: the package lists them once, in its method.
-        let give = if file.commands == crate::file::Commands::default() {
-            method_commands(&target_skill, &file.calls.method)
-                .map_err(|why| LoopError::at("/calls", why))?
-        } else {
-            Vec::new()
-        };
-        if give.is_empty() {
-            self.write_whole(name, bytes)?;
-            return Ok(target);
-        }
-        let mut granted = bytes.to_vec();
-        if !granted.ends_with(b"\n") {
-            granted.push(b'\n');
-        }
-        granted.extend_from_slice(
-            format!(
-                "# runx's own commands its runs give, as its method declares them.\ncommands:\n  give: [{}]\n",
-                give.join(", ")
-            )
-            .as_bytes(),
-        );
-        LoopFile::parse(&granted).map_err(|error| {
-            LoopError::at(
-                "/calls",
-                format!("{skill}'s method declares a command no loop gives: {error}"),
-            )
-        })?;
-        self.write_whole(name, &granted)?;
-        Ok(target)
+        self.create(name, new)?;
+        Ok(name.path(&self.cwd))
     }
 
     /// Whether the inbox events `from` to `through` of loop `name` hold a
@@ -495,37 +441,6 @@ pub(crate) fn method_answers(skill: &Path, method: &str) -> Result<bool, String>
         .find_map(|profile| profile.methods.get(method))
         .map(|definition| definition.answers == Some(runx_parser::Answers::Messages))
         .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))
-}
-
-/// runx's own commands method `method` of the package at `skill` declares,
-/// in the order its steps list them: the operations of runx's connector its
-/// turns and scripts may call.
-fn method_commands(skill: &Path, method: &str) -> Result<Vec<String>, String> {
-    let loaded =
-        runx_runtime::load_validated_skill_package(skill).map_err(|error| error.to_string())?;
-    let definition = loaded
-        .package
-        .profiles
-        .values()
-        .find_map(|profile| profile.methods.get(method))
-        .ok_or_else(|| format!("{} has no method {method}", loaded.package.skill.name))?;
-    let mut commands = Vec::new();
-    for step in &definition.workflow.steps {
-        let allowance = match &step.kind {
-            runx_parser::StepKind::Agent(task) => &task.allowance,
-            runx_parser::StepKind::Script(script) => &script.allowance,
-            _ => continue,
-        };
-        for allowed in &allowance.operations {
-            let operation = allowed.operation.as_str();
-            if allowed.requirement.as_str() == runx_parser::CONTROL_CONNECTOR
-                && !commands.iter().any(|listed| listed == operation)
-            {
-                commands.push(operation.to_owned());
-            }
-        }
-    }
-    Ok(commands)
 }
 
 /// Where `text` first names loop `name` by its whole name, whatever its

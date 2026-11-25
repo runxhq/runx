@@ -58,9 +58,22 @@ runx run
 
 A loop file names one entry method of a skill, its brief and inputs, what
 wakes it (`on`), the authority its runs act under, the memory they read and
-keep, the commands they give, and its policy. `runx loop new <skill> <name>` copies a skill's
-template; `runx start <name>` starts it, once its inputs are what the method
-takes.
+keep, the commands they give, and its policy. `runx start <name>` starts it,
+once its inputs are what the method takes.
+
+A skill may ship one loop, `loops/<name>.yaml` in its package, naming its
+own methods as `.#<method>`, as a step of its `run.yaml` does. It's checked
+when the package is: inspected, checked by skill-lab, installed or
+published. It calls a method of its own that runs as a loop, its goal's
+check and revise are its own methods, and it names no authority, which is
+the person's. `loop.new` with `from: <skill>` makes a loop from it, and so
+does `runx loop new <skill> <name> [--inputs <json>]`: its file is the
+skill's loop, its methods named as that skill, with the brief, wakes and
+each input given in place of its own, and its goal, end and commands as the
+package writes them. A run's `loop.new` from a skill waits for the person
+with that whole file, and accepting it writes what they read. `loop.new`
+takes no goal of its own: a loop's goal comes from a skill's loop the
+person accepts, or from their own `loop.edit`.
 
 - **Memory** a loop's runs read and keep is its file's to say:
   `memory: {read: [personal, workspace], keep: [said, observed]}`. runx makes

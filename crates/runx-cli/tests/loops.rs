@@ -1,5 +1,6 @@
-//! `runx loop new`: a loop from the template its skill ships, checked as a
-//! loop before it's written, and never over a loop that's there.
+//! `runx loop new`: a loop from the loop its skill ships, made as `loop.new`
+//! with `from` makes it, checked as a loop before it's written, and never
+//! over a loop that's there.
 
 use std::fs;
 
@@ -25,13 +26,22 @@ fn a_loop_starts_from_the_template_its_skill_ships() -> TestResult {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let written = fs::read(root.join("loops/daily.yaml"))?;
-    assert_eq!(
-        written,
-        fs::read(repo_root()?.join("skills/reflect/loops/reflect.yaml"))?
-    );
-    let file = runx_loops::LoopFile::parse(&written)?;
+    // It's the skill's own loop, its method named as the skill it's made
+    // from: what it reads, keeps and wakes on as the package writes it.
+    let file = runx_loops::LoopFile::parse(&fs::read(root.join("loops/daily.yaml"))?)?;
+    let shipped = runx_loops::LoopFile::parse(&fs::read(
+        repo_root()?.join("skills/reflect/loops/reflect.yaml"),
+    )?)?;
     assert_eq!(file.calls.to_string(), "runx/reflect#reflect");
+    assert_eq!(
+        (&file.brief, &file.inputs, &file.on, &file.memory),
+        (
+            &shipped.brief,
+            &shipped.inputs,
+            &shipped.on,
+            &shipped.memory
+        )
+    );
 
     let again = runx(&root, &["loop", "new", "runx/reflect", "daily"])?;
     assert!(!again.status.success());
@@ -41,7 +51,7 @@ fn a_loop_starts_from_the_template_its_skill_ships() -> TestResult {
     assert!(!none.status.success());
     assert_eq!(
         String::from_utf8_lossy(&none.stderr),
-        "runx: runx/memory ships no loop template\n"
+        "runx: runx/memory ships no loop\n"
     );
     assert!(!root.join("loops/remembering.yaml").exists());
     Ok(())
@@ -65,9 +75,10 @@ fn a_template_that_isn_t_a_loop_is_never_copied() -> TestResult {
     assert!(!made.status.success());
     let said = String::from_utf8_lossy(&made.stderr);
     assert!(
-        said.starts_with("runx: ./skills/watch's loop template isn't a loop: "),
+        said.starts_with("runx: ./skills/watch: loops/daily.yaml: "),
         "{said}"
     );
+    assert!(said.contains("names no method"), "{said}");
     assert!(!root.join("loops/daily.yaml").exists());
     Ok(())
 }
@@ -99,7 +110,7 @@ methods:
     fs::create_dir_all(package.join("loops"))?;
     fs::write(
         package.join("loops/intake.yaml"),
-        "calls: ./skills/code-intake#parse\nbrief: Read the next issue.\n",
+        "calls: .#parse\nbrief: Read the next issue.\n",
     )?;
     for (args, message) in [
         (
