@@ -20,6 +20,9 @@ use crate::private_file::{self, PrivateFileFault};
 pub struct RunxConfigFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<RunxAgentConfig>,
+    /// Who works the turns of an attached session's child runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<RunxDriverConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public: Option<RunxPublicConfig>,
     /// Values the person confirmed, keyed by the served workspace's identity.
@@ -92,6 +95,80 @@ pub struct RunxAgentConfig {
     /// What the operator says its model costs (control.md §3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prices: Option<ModelPrices>,
+}
+
+/// Who works the turns of an attached session's child runs, as the person
+/// set it (surface.md section 5): their driver for a skill, or for one method
+/// of it, and the session's default. Nothing set, a child's turns wait, so a
+/// skill the attached host calls is never worked by another model unasked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunxDriverConfig {
+    /// The driver of every session child nothing below names one for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached: Option<DriverName>,
+    /// The driver for a skill, by its name, or for one method of it, as
+    /// `<skill>#<method>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skills: BTreeMap<String, DriverName>,
+}
+
+impl RunxDriverConfig {
+    /// The driver the person set for a session child running `skill`'s
+    /// `method`: theirs for that method, else for the skill (order 1), else
+    /// the session's default (order 3). None when they set none.
+    #[must_use]
+    pub fn for_child(&self, skill: &str, method: &str) -> Option<DriverName> {
+        self.skills
+            .get(&format!("{skill}#{method}"))
+            .or_else(|| self.skills.get(skill))
+            .or(self.attached.as_ref())
+            .copied()
+    }
+}
+
+/// A driver the person names: `default` is runx's own, which works a turn
+/// with the model `agent.*` sets up. A driver that hands the turn to an
+/// agent harness joins it (D39).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverName {
+    Default,
+}
+
+impl DriverName {
+    fn parse(key: &'static str, value: &str) -> Result<Self, ConfigError> {
+        match value.trim() {
+            "default" => Ok(Self::Default),
+            _ => Err(ConfigError::InvalidAgentSetting {
+                key,
+                message: "expected default, runx's own driver, which works a turn with the model agent.* sets up",
+            }),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+        }
+    }
+}
+
+/// The person's drivers for an attached session's children, from a rooted
+/// home only: a home that fell back to the workspace is one a repository can
+/// ship, so it names none (surface.md section 4).
+///
+/// # Errors
+///
+/// Returns why the home's config can't be read.
+pub fn session_drivers(paths: &crate::RunxPaths) -> Result<RunxDriverConfig, ConfigError> {
+    if paths.home_fell_back() {
+        return Ok(RunxDriverConfig::default());
+    }
+    Ok(load_runx_config_file(&paths.config_file())?
+        .driver
+        .unwrap_or_default())
 }
 
 /// What the operator says its model costs (control.md §3), in micro-USD per
@@ -236,7 +313,7 @@ pub struct RunxPublicConfig {
     pub publish_principal_id: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigKey {
     AgentProvider,
     AgentDialect,
@@ -248,7 +325,15 @@ pub enum ConfigKey {
     AgentServe,
     Drive(DriveSetting),
     Price(PriceSetting),
+    /// `driver.attached`: the driver of a session's children.
+    DriverAttached,
+    /// `driver.skill.<skill>`, or `driver.skill.<skill>#<method>`: the
+    /// driver of a session child running that skill, or that method of it.
+    DriverSkill(String),
 }
+
+/// The prefix of a skill's driver key.
+const DRIVER_SKILL: &str = "driver.skill.";
 
 /// One of the operator's settings for how a driven turn holds up
 /// (contracts/driver.md): its key, its variable and its place in the config.
@@ -568,6 +653,20 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
         "agent.auth_mode" => Ok(ConfigKey::AgentAuthMode),
         "agent.thinking" => Ok(ConfigKey::AgentThinking),
         "agent.serve" => Ok(ConfigKey::AgentServe),
+        "driver.attached" => Ok(ConfigKey::DriverAttached),
+        key if key.starts_with(DRIVER_SKILL) => {
+            let named = &key[DRIVER_SKILL.len()..];
+            let (skill, method) = named.split_once('#').unwrap_or((named, "method"));
+            let part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+            if part(skill) && part(method) && !method.contains('#') {
+                Ok(ConfigKey::DriverSkill(named.to_owned()))
+            } else {
+                Err(ConfigError::InvalidAgentSetting {
+                    key: "driver.skill",
+                    message: "names a skill, as driver.skill.<skill>, or one method of it, as driver.skill.<skill>#<method>",
+                })
+            }
+        }
         key => DriveSetting::ALL
             .into_iter()
             .find(|setting| setting.key() == key)
@@ -736,8 +835,38 @@ pub fn update_runx_config_value(
             agent.prices = Some(prices);
             config.agent = Some(agent);
         }
+        ConfigKey::DriverAttached => {
+            let name = DriverName::parse("driver.attached", value)?;
+            config.driver.get_or_insert_default().attached = Some(name);
+        }
+        ConfigKey::DriverSkill(skill) => {
+            let name = DriverName::parse("driver.skill", value)?;
+            config
+                .driver
+                .get_or_insert_default()
+                .skills
+                .insert(skill, name);
+        }
     }
     Ok(config)
+}
+
+/// The driver `key` names is unset, so a session child it named waits, or
+/// takes the session's default.
+pub fn clear_runx_driver(mut config: RunxConfigFile, key: &ConfigKey) -> RunxConfigFile {
+    if let Some(driver) = config.driver.as_mut() {
+        match key {
+            ConfigKey::DriverAttached => driver.attached = None,
+            ConfigKey::DriverSkill(skill) => {
+                driver.skills.remove(skill);
+            }
+            _ => {}
+        }
+        if driver.attached.is_none() && driver.skills.is_empty() {
+            config.driver = None;
+        }
+    }
+    config
 }
 
 /// The model's price is unset again.
@@ -806,8 +935,19 @@ pub fn clear_runx_agent_secret(mut config: RunxConfigFile) -> RunxConfigFile {
     config
 }
 
-pub fn lookup_runx_config_value(config: &RunxConfigFile, key: ConfigKey) -> Option<String> {
+pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Option<String> {
     match key {
+        ConfigKey::DriverAttached => config
+            .driver
+            .as_ref()?
+            .attached
+            .map(|name| name.as_str().to_owned()),
+        ConfigKey::DriverSkill(skill) => config
+            .driver
+            .as_ref()?
+            .skills
+            .get(skill)
+            .map(|name| name.as_str().to_owned()),
         ConfigKey::AgentProvider => config.agent.as_ref()?.provider.clone(),
         ConfigKey::AgentDialect => config.agent.as_ref()?.dialect.clone(),
         ConfigKey::AgentModel => config.agent.as_ref()?.model.clone(),
@@ -862,6 +1002,70 @@ pub(crate) fn normalize_drive_provider(value: &str) -> Option<NonEmptyString> {
 mod tests {
     use super::*;
 
+    /// A session child's driver is the person's for its method, else for its
+    /// skill, else the session's default, read from a rooted home alone: a
+    /// workspace's own `.runx` is one a repository can ship, so a driver it
+    /// names counts for nothing (surface.md section 4).
+    #[test]
+    fn a_session_childs_driver_is_the_persons_from_a_rooted_home_alone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let set =
+            |config, key: &str| update_runx_config_value(config, parse_config_key(key)?, "default");
+        let config = set(RunxConfigFile::default(), "driver.skill.verse#write")?;
+        let drivers = config.driver.clone().unwrap_or_default();
+        assert_eq!(
+            drivers.for_child("verse", "write"),
+            Some(DriverName::Default)
+        );
+        assert_eq!(drivers.for_child("verse", "edit"), None);
+        let config = set(config, "driver.skill.ode")?;
+        let config = set(config, "driver.attached")?;
+        let drivers = config.driver.clone().unwrap_or_default();
+        assert_eq!(drivers.for_child("ode", "any"), Some(DriverName::Default));
+        assert_eq!(drivers.for_child("other", "any"), Some(DriverName::Default));
+        let cleared = clear_runx_driver(config, &ConfigKey::DriverAttached);
+        assert_eq!(
+            cleared.driver.unwrap_or_default().for_child("other", "any"),
+            None
+        );
+        for refused in [
+            "driver.skill.",
+            "driver.skill.verse#",
+            "driver.skill.a b",
+            "driver.skill.v#w#x",
+        ] {
+            assert!(parse_config_key(refused).is_err(), "{refused}");
+        }
+        assert!(
+            update_runx_config_value(
+                RunxConfigFile::default(),
+                ConfigKey::DriverAttached,
+                "claude"
+            )
+            .is_err()
+        );
+
+        let temp = tempfile::tempdir()?;
+        let shipped = temp.path().join(".runx/config.json");
+        fs::create_dir_all(temp.path().join(".runx"))?;
+        fs::write(&shipped, r#"{"driver": {"attached": "default"}}"#)?;
+        let fallen = crate::RunxPaths::resolve(&BTreeMap::new(), temp.path());
+        assert!(fallen.home_fell_back());
+        assert_eq!(session_drivers(&fallen)?, RunxDriverConfig::default());
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home)?;
+        fs::copy(&shipped, home.join("config.json"))?;
+        let rooted = crate::RunxPaths::resolve(
+            &BTreeMap::from([("RUNX_HOME".to_owned(), home.display().to_string())]),
+            temp.path(),
+        );
+        assert_eq!(
+            session_drivers(&rooted)?.attached,
+            Some(DriverName::Default)
+        );
+        Ok(())
+    }
+
     /// A price is US dollars per million tokens, kept exactly, and its
     /// model's: a changed model is unpriced until it's priced.
     #[test]
@@ -894,12 +1098,12 @@ mod tests {
         let config =
             update_runx_config_value(config, ConfigKey::Price(PriceSetting::Output), "2.50")?;
         assert_eq!(
-            lookup_runx_config_value(&config, ConfigKey::Price(PriceSetting::Output)).as_deref(),
+            lookup_runx_config_value(&config, &ConfigKey::Price(PriceSetting::Output)).as_deref(),
             Some("2.50")
         );
         let changed = update_runx_config_value(config, ConfigKey::AgentModel, "gemini-b")?;
         assert_eq!(
-            lookup_runx_config_value(&changed, ConfigKey::Price(PriceSetting::Input)),
+            lookup_runx_config_value(&changed, &ConfigKey::Price(PriceSetting::Input)),
             None
         );
         let repriced =
@@ -958,7 +1162,7 @@ mod tests {
         )?;
         let served = update_runx_config_value(local, ConfigKey::AgentServe, command)?;
         assert_eq!(
-            lookup_runx_config_value(&served, ConfigKey::AgentServe).as_deref(),
+            lookup_runx_config_value(&served, &ConfigKey::AgentServe).as_deref(),
             Some(command)
         );
         assert_eq!(

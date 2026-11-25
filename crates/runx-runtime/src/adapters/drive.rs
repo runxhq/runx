@@ -46,14 +46,16 @@ use crate::http::{
 /// transient text-only reply without letting a persistently silent model spin.
 const MAX_EMPTY_TURN_RESAMPLES: u32 = 3;
 
-/// The drive a run consents to, with the bound on its rounds, and whether
-/// each turn is driven only on a model that costs nothing.
+/// The drive a run consents to, with the bound on its rounds, whether each
+/// turn is driven only on a model whose spend runx can bound, and whether a
+/// turn it can't work ends saying why.
 pub(crate) struct Drive {
     env: BTreeMap<String, String>,
     skill_directory: PathBuf,
     /// The rounds each turn may have, when the run or the operator limits them.
     max_rounds: Option<u32>,
     bounded_only: bool,
+    ends_unworkable: bool,
 }
 
 impl Drive {
@@ -68,7 +70,31 @@ impl Drive {
             skill_directory,
             max_rounds,
             bounded_only,
+            ends_unworkable: false,
         }
+    }
+
+    /// The drive of an attached session's children: bounded, as a run
+    /// nobody watches is, and ending a turn it can't work failed, saying
+    /// what would let it, where an unattended run's waits. The session's
+    /// call is the host's now, and its child's driver is fixed, so nothing
+    /// would take a waiting turn further (surface.md section 5).
+    pub(crate) fn for_session_children(
+        env: BTreeMap<String, String>,
+        skill_directory: PathBuf,
+        max_rounds: Option<u32>,
+    ) -> Self {
+        Self {
+            ends_unworkable: true,
+            ..Self::new(env, skill_directory, max_rounds, true)
+        }
+    }
+
+    /// The answer of a turn this drive can't work, for `why`: failed, for a
+    /// drive that says so; none, so it waits, for any other.
+    fn unworkable(&self, why: impl FnOnce() -> String) -> Option<JsonValue> {
+        self.ends_unworkable
+            .then(|| crate::execution::outcome::failed_answer(why(), None))
     }
 
     /// Whether the configured model runs on this machine, at a loopback
@@ -108,13 +134,38 @@ impl Drive {
                 )))
             })?
         else {
-            return Ok(None);
+            return Ok(self.unworkable(|| {
+                "runx has no model set up to work this turn: set agent.provider and agent.model with `runx config set`, and the calls made after it are worked with it".to_owned()
+            }));
         };
         // A run nobody watches calls only a model whose spend runx can bound,
-        // read now, at this turn: on any other the turn is the host's. Its
-        // money limit bounds what it spends.
-        if self.bounded_only && config.pricing.is_none() {
-            return Ok(None);
+        // read now, at this turn, and one that charges only within a money
+        // limit the run states: on any other the turn is the host's.
+        if self.bounded_only {
+            match config.pricing {
+                None => {
+                    return Ok(self.unworkable(|| {
+                        format!(
+                            "runx works a turn nobody watches only on a model whose spend it can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or serve a model on this machine, and the calls made after it are worked",
+                            config.model,
+                            config.provider.as_str()
+                        )
+                    }));
+                }
+                Some(pricing)
+                    if pricing != crate::config::Pricing::default()
+                        && turn.money_limit().is_none() =>
+                {
+                    return Ok(self.unworkable(|| {
+                        format!(
+                            "{} on {} charges, and this session states no money limit to bound it: save an authority with max_spend_micro_usd (`runx authority save <name> <file>`), then start the session with `runx mcp --authority <name>`",
+                            config.model,
+                            config.provider.as_str()
+                        )
+                    }));
+                }
+                Some(_) => {}
+            }
         }
         // This agent harness starts each turn from its act alone, and has no tools
         // of its own and no second reviewer, so it meets only a fresh context.
@@ -133,8 +184,19 @@ impl Drive {
             return Err(fail(refusal));
         }
         // What its model already said in this turn, which this pass takes
-        // again in place of asking it, so it goes on from there.
+        // again in place of asking it, so it goes on from there: limited as
+        // it was when its model was first asked, whatever the setting is
+        // now, so a replayed reply meets the round it was given in. A turn
+        // its calls recorded no limit for has none: one recorded before
+        // runx kept the limit replays safely so, since no round it had is
+        // then its last.
         let history = turn.model_history()?;
+        let max_rounds = if history.calls > 0 {
+            history.rounds
+        } else {
+            self.max_rounds
+        };
+        let replied_by = history.model;
         let replaying = history
             .replies
             .into_iter()
@@ -167,8 +229,8 @@ impl Drive {
             Some(schema @ JsonValue::Object(_)) => schema.clone(),
             _ => runx_contracts::output_value_schema(envelope.output.as_ref()),
         };
-        let single_round = self.max_rounds == Some(1);
-        let policy_bytes = opening_policy(self.max_rounds).len() as u64 + 2;
+        let single_round = max_rounds == Some(1);
+        let policy_bytes = opening_policy(max_rounds).len() as u64 + 2;
         let final_result_output = envelope.output.clone();
         let final_result_schema = envelope.output_schema.clone();
         let holds = turn.holds();
@@ -183,6 +245,7 @@ impl Drive {
             replaying,
             prior_model_usage: (history.calls, history.usage),
             visible_results: BTreeMap::new(),
+            asked: false,
         };
         for result in &earlier {
             calls.present(&TurnCallView::from(*result));
@@ -252,7 +315,7 @@ impl Drive {
         let loop_config = AgentLoopConfig {
             model: config.model.clone(),
             pricing: config.pricing,
-            max_rounds: self.max_rounds,
+            max_rounds,
             limits: config.limits,
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: MAX_EMPTY_TURN_RESAMPLES,
@@ -276,6 +339,14 @@ impl Drive {
                     None => failure,
                 })
             })?;
+        // The model that answered: the one asked in this pass, else the one
+        // whose recorded reply this pass took again, never today's in its
+        // place.
+        let answered_by = if calls.asked {
+            config.model.clone()
+        } else {
+            replied_by.unwrap_or_else(|| config.model.clone())
+        };
         end.answer
             .map(|answer| {
                 // It states what it always meets, a fresh context, the
@@ -283,7 +354,7 @@ impl Drive {
                 // as the host, through its provider.
                 crate::execution::outcome::with_met_requirements(answer, &DRIVE_MEETS)
                     .and_then(|answer| {
-                        crate::execution::outcome::with_stated_model(answer, &config.model)
+                        crate::execution::outcome::with_stated_model(answer, &answered_by)
                     })
                     .and_then(|answer| {
                         crate::execution::outcome::with_stated_usage(
@@ -341,6 +412,8 @@ struct TurnCalls<'a> {
     /// Calls represented in this pass's transcript, keyed by their locator
     /// index. The value records whether their exact output can be forwarded.
     visible_results: BTreeMap<u32, bool>,
+    /// Whether this pass asked its model, past the replies it took again.
+    asked: bool,
 }
 
 impl TurnCalls<'_> {
@@ -428,6 +501,7 @@ impl ToolExecutor for TurnCalls<'_> {
     }
 
     fn model_calling(&mut self, most_micro_usd: Option<u64>) -> Result<(), ModelMeterError> {
+        self.asked = true;
         self.turn
             .reserve_model_call(most_micro_usd)
             .map_err(|error| match error {

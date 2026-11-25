@@ -457,6 +457,8 @@ pub enum ModelMeterError {
 struct Meter<'a> {
     model: &'a str,
     round: u32,
+    /// The rounds the turn may have, when they're limited.
+    rounds: Option<u32>,
     pricing: Option<Pricing>,
     /// The sizes of the parts the prompt's opening turns were built from.
     parts: PromptParts,
@@ -585,6 +587,7 @@ impl Meter<'_> {
         };
         runx_contracts::ModelCall {
             round: self.round,
+            rounds: self.rounds,
             model: self.model.into(),
             served_by: reply
                 .and_then(|reply| reply.served_by.clone())
@@ -1075,6 +1078,7 @@ where
         let meter = Meter {
             model: &config.model,
             round,
+            rounds: config.max_rounds,
             pricing: config.pricing,
             parts,
         };
@@ -1656,6 +1660,7 @@ mod tests {
         let meter = Meter {
             model: "fixture-model",
             round: 1,
+            rounds: Some(1),
             pricing: Some(Pricing {
                 input: 1_000_000,
                 output: 2_000_000,

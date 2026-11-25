@@ -263,7 +263,7 @@ fn completed(call: &impl crate::support::Viewed) -> bool {
 
 /// The one approval `call` waits on, of gate type `gate_type`.
 fn waits_on(call: &TurnCallResult, gate_type: &str) -> TestResult<runx_contracts::ApprovalGate> {
-    let TurnCallOutcome::Pending { waiting } = &call.outcome else {
+    let TurnCallOutcome::Pending { waiting, .. } = &call.outcome else {
         return Err(format!("the call waits on the person: {call:?}").into());
     };
     match waiting.as_slice() {

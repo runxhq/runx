@@ -131,6 +131,57 @@ impl TurnSession {
         crate::tools::native::holds(self.run.workspace.env(), self.run.workspace.cwd())
     }
 
+    /// The address of the run's own open turn, which an attached host's
+    /// session works: the run's turn, never a child's.
+    pub fn own_turn(&self) -> Result<Option<String>, SkillRunError> {
+        Ok(self
+            .waiting()?
+            .into_iter()
+            .find_map(|request| match request {
+                ResolutionRequest::Turn { id, .. } if !id.as_str().contains('#') => {
+                    Some(id.as_str().to_owned())
+                }
+                _ => None,
+            }))
+    }
+
+    /// Close a session's turn at `turn`, once every call it made has
+    /// settled: answer it with what its host, `host` where it is known,
+    /// made, and the run seals completed. One with a call still waiting
+    /// stays open, and is taken further and closed once that settles
+    /// (surface.md section 4).
+    pub fn close(
+        &self,
+        turn: &str,
+        host: Option<&runx_contracts::TurnHost>,
+    ) -> Result<Option<RunResult>, SkillRunError> {
+        let status = self.status(turn)?;
+        if status.calls.iter().any(|call| {
+            matches!(
+                call.outcome,
+                runx_contracts::TurnCallViewOutcome::Pending { .. }
+            )
+        }) {
+            return Ok(None);
+        }
+        let summary = match status.calls.len() {
+            0 => "Its host attached and made no call.".to_owned(),
+            1 => "Its host made 1 call.".to_owned(),
+            made => format!("Its host made {made} calls."),
+        };
+        let mut answer = JsonValue::Object(JsonObject::from([(
+            "summary".to_owned(),
+            JsonValue::String(summary),
+        )]));
+        if let Some(host) = host {
+            answer = crate::execution::outcome::with_stated_host(answer, host).map_err(invalid)?;
+        }
+        let JsonValue::Object(answer) = answer else {
+            return Err(invalid("a session's answer is an object"));
+        };
+        self.complete(turn, answer).map(Some)
+    }
+
     /// The turn at `turn` as its agent reads it: its act, its tools and its
     /// calls.
     pub fn status(&self, turn: &str) -> Result<TurnStatus, SkillRunError> {
@@ -703,7 +754,7 @@ mod tests {
         let address = "answer";
         assert!(matches!(
             &session.status(address)?.calls[0].outcome,
-            runx_contracts::TurnCallViewOutcome::Pending { waiting } if matches!(waiting.as_slice(), [ResolutionRequest::Retry { .. }])
+            runx_contracts::TurnCallViewOutcome::Pending { waiting, .. } if matches!(waiting.as_slice(), [ResolutionRequest::Retry { .. }])
         ));
         let early = session
             .complete(

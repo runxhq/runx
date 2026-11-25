@@ -98,7 +98,7 @@ pub trait Turn {
             .calls()?
             .into_iter()
             .filter_map(|call| match call.outcome {
-                TurnCallOutcome::Pending { waiting } => Some((call.index, waiting)),
+                TurnCallOutcome::Pending { waiting, .. } => Some((call.index, waiting)),
                 _ => None,
             })
             .collect())
@@ -222,6 +222,10 @@ pub trait Turn {
 
     /// The model's recorded attempts and the replies the driver acted on.
     fn model_history(&self) -> Result<ModelHistory<JsonValue>, RuntimeError>;
+
+    /// The money limit the run states, in micro-USD, which its model's
+    /// spend is held against. None when it states none.
+    fn money_limit(&self) -> Option<u64>;
 }
 
 /// Make the call the turn offers as `tool`.
@@ -1338,7 +1342,7 @@ where
             _ => return Ok(Vec::new()),
         };
         Ok(match ended.outcome {
-            TurnCallOutcome::Pending { waiting } => waiting,
+            TurnCallOutcome::Pending { waiting, .. } => waiting,
             _ => Vec::new(),
         })
     }
@@ -2893,9 +2897,11 @@ where
             CallOutcome::Pending(_)
             | CallOutcome::Claimed(_)
             | CallOutcome::Executing
-            | CallOutcome::Child(_) => TurnCallOutcome::Pending {
-                waiting: self.requests(outcome)?.unwrap_or_default(),
-            },
+            | CallOutcome::Child(_) => {
+                let waiting = self.requests(outcome)?.unwrap_or_default();
+                let turns = self.others_turns(&waiting)?;
+                TurnCallOutcome::Pending { waiting, turns }
+            }
             CallOutcome::Cancelled => TurnCallOutcome::Cancelled,
             CallOutcome::Waited(_) | CallOutcome::Read(_) | CallOutcome::TooLarge { .. } => {
                 return Err(RuntimeError::EngineInvariant {
@@ -2915,6 +2921,45 @@ where
             call_id: made.call_id.clone().map(Into::into),
             outcome,
         })
+    }
+
+    /// The open turns among `waiting` another driver works than this
+    /// turn's run's: the skill and method each is a turn of, which a view of
+    /// the call shows in place of its invocation (surface.md section 4).
+    fn others_turns(
+        &self,
+        waiting: &[ResolutionRequest],
+    ) -> Result<Vec<runx_contracts::WaitedTurn>, RuntimeError> {
+        let run = &self.scope.runtime.options.run;
+        let mut viewer = None;
+        let mut turns = Vec::new();
+        for request in waiting {
+            let ResolutionRequest::Turn { id, .. } = request else {
+                continue;
+            };
+            let viewer = match viewer {
+                Some(viewer) => viewer,
+                None => *viewer.insert(
+                    crate::execution::run_record::worked_by(run.store(), run.run_id())?
+                        .map(|(driver, ..)| driver),
+                ),
+            };
+            let owner = crate::execution::run_record::run_of_address(
+                crate::execution::run_record::root_run_id(run.run_id()),
+                id.as_str(),
+            );
+            if let Some((driver, skill, method)) =
+                crate::execution::run_record::worked_by(run.store(), &owner)?
+                && Some(driver) != viewer
+            {
+                turns.push(runx_contracts::WaitedTurn {
+                    id: id.clone(),
+                    skill: skill.into(),
+                    method: method.into(),
+                });
+            }
+        }
+        Ok(turns)
     }
 
     fn requests(
@@ -3777,6 +3822,16 @@ where
         self.invocation
     }
 
+    fn money_limit(&self) -> Option<u64> {
+        self.ledger
+            .scope
+            .runtime
+            .options
+            .run_authority
+            .as_ref()
+            .and_then(|authority| authority.max_spend_micro_usd)
+    }
+
     fn reserve_model_call(&mut self, most_micro_usd: Option<u64>) -> Result<(), RuntimeError> {
         self.model_spend = None;
         // An unpriced model's call holds nothing: it runs only where a
@@ -3802,11 +3857,7 @@ where
             super::super::run_record::calls_key(run.run_id(), scope.step_id, scope.attempt)
         );
         // A run with no money limit still records what each call cost.
-        let limit = options
-            .run_authority
-            .as_ref()
-            .and_then(|authority| authority.max_spend_micro_usd)
-            .unwrap_or(u64::MAX);
+        let limit = self.money_limit().unwrap_or(u64::MAX);
         let intent = runx_contracts::sha256_prefixed(key.as_bytes());
         let holding =
             |error: String| RuntimeError::effect_state("holding a model call's spend", error);
@@ -3902,7 +3953,12 @@ where
                 // commit: settle against the ledger as it now stands.
                 Err(crate::execution::run_record::RunRecordError::Contended { .. })
                     if held.is_some() => {}
-                recorded => return recorded.map_err(RuntimeError::from),
+                recorded => {
+                    recorded.map_err(RuntimeError::from)?;
+                    #[cfg(feature = "crash-points")]
+                    crate::crash::at("after_model_reply", &run.address(scope.step_id));
+                    return Ok(());
+                }
             }
         }
     }
@@ -3920,6 +3976,8 @@ where
             calls,
             usage,
             replies,
+            rounds,
+            model,
         } = run.model_history(scope.step_id, scope.attempt)?;
         let replies = replies
             .iter()
@@ -3929,6 +3987,8 @@ where
             calls,
             usage,
             replies,
+            rounds,
+            model,
         })
     }
 
@@ -4187,7 +4247,7 @@ where
     }
 
     fn conclude(&mut self, executed: ExecutedCall) -> Result<TurnCallResult, RuntimeError> {
-        self.ledger.conclude_executed(executed)
+        self.ledger.conclude(executed)
     }
 
     fn settle(&mut self, host: &mut dyn Host, index: u32) -> Result<TurnCallResult, RuntimeError> {

@@ -144,8 +144,22 @@ impl Host for AnsweringHost<'_> {
     }
 
     /// The turn's calls answer through the host itself: each call records
-    /// the answers it consumed, never the step that holds the turn.
+    /// the answers it consumed, never the step that holds the turn. A turn
+    /// the run waited on is the one it waited on, checked before anything
+    /// works it, so no call is settled or made under a turn that changed.
     fn drive_turn(&mut self, turn: &mut dyn super::turn::Turn) -> Result<(), RuntimeError> {
+        let id = &turn.invocation().id;
+        if let Some(held) = self.held.filter(|held| held.id == id.as_str()) {
+            let current = request_digest(&runx_contracts::ResolutionRequest::Turn {
+                id: id.clone(),
+                invocation: Box::new(turn.invocation().clone()),
+            })?;
+            if held.digest != current {
+                return Err(RuntimeError::ContinuationRejected {
+                    reason: format!("{} is not the request the run waited on", held.id),
+                });
+            }
+        }
         self.host.drive_turn(turn)
     }
 
@@ -171,6 +185,27 @@ impl Host for AnsweringHost<'_> {
 
     fn answers_each_call(&self) -> bool {
         self.host.answers_each_call()
+    }
+
+    fn child_driver(
+        &self,
+        skill: &str,
+        method: &str,
+    ) -> Result<Option<runx_contracts::RunDriver>, RuntimeError> {
+        self.host.child_driver(skill, method)
+    }
+
+    fn enter_child(
+        &mut self,
+        driver: Option<runx_contracts::RunDriver>,
+        skill: &str,
+        method: &str,
+    ) -> Option<crate::host::Working> {
+        self.host.enter_child(driver, skill, method)
+    }
+
+    fn leave_child(&mut self, parent: Option<crate::host::Working>) {
+        self.host.leave_child(parent);
     }
 }
 

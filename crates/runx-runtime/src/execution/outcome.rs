@@ -175,7 +175,6 @@ pub(crate) fn with_stated_usage(
 /// # Errors
 ///
 /// Returns an error when the answer isn't an object.
-#[cfg(any(feature = "agent", feature = "mcp"))]
 pub(crate) fn with_stated_host(
     answer: JsonValue,
     host: &runx_contracts::TurnHost,
@@ -185,7 +184,6 @@ pub(crate) fn with_stated_host(
 }
 
 /// `answer` with `value` at its `key`.
-#[cfg(any(feature = "agent", feature = "mcp"))]
 fn stating(answer: JsonValue, key: &str, value: JsonValue) -> Result<JsonValue, String> {
     let JsonValue::Object(mut answer) = answer else {
         return Err(format!("an answer that states its {key} is an object"));

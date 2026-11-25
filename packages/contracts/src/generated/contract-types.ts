@@ -2374,6 +2374,8 @@ export type ModelCallContract = {
   readonly request?: ArtifactContract;
   /** The round of the turn it belongs to, from 1. A reply asked for again is another call in the same round. */
   readonly round: number;
+  /** The rounds its turn may have, as its driver limited the turn when it made the call: a pass that replays the turn limits it the same, whatever the operator's setting is now. Absent when nothing limited them, and for a call recorded before runx kept them, which replays safely unlimited. */
+  readonly rounds?: number;
   /** What it sent, in bytes, by part. Absent on a call recorded before runx kept it. */
   readonly sent?: ModelCallSentContract;
   /** The model the provider says answered, when it says. */
@@ -3820,8 +3822,8 @@ export type RunCountsContract = {
   readonly since: string;
 };
 
-/** Who works a run's agent turns, fixed when it starts: the host it is attached to, or runx, which drives them (`--drive`). */
-export type RunDriverContract = "attached" | "managed";
+/** Who works a run's agent turns, fixed when it starts: the host it is attached to, runx, which drives them (`--drive`), or nobody. A child of an attached session is runx's only where the person said so, and nobody's otherwise: its turn then ends saying what would let one work it (surface.md section 5). */
+export type RunDriverContract = "attached" | "managed" | "unassigned";
 
 export type RunEventFactContract = {
   /** What the admitted method says it does, when declared. */
@@ -3834,6 +3836,8 @@ export type RunEventFactContract = {
   readonly ran_on: RanOnContract;
   readonly skill: string;
 } | {
+  /** Who works its turns, fixed when it starts. Absent for a child started before runx recorded it, which its root's driver works. */
+  readonly driver?: RunDriverContract;
   /** What started it, decided from the child's own method. */
   readonly implementation: RunImplementationContract;
   readonly kind: "child_started";
@@ -3997,7 +4001,9 @@ export type RunReadContract = {
   readonly more: boolean;
   readonly run: RunReadSummaryContract;
   readonly schema: RunReadSchemaContract;
-  /** Every request the run waits on, in full, so a host can rebuild a person's decision after a crash. */
+  /** Each open turn of a child another driver works than its root's, never its invocation. */
+  readonly turns?: readonly WaitedTurnContract[];
+  /** Every request the run waits on, in full, so a host can rebuild a person's decision after a crash: but for the turns of a child another driver works than its root's, which are in `turns`. */
   readonly waiting: readonly WaitedRequestContract[];
 };
 
@@ -5433,6 +5439,7 @@ export type TurnCallOutcomeContract = {
   readonly status: "declined";
 } | {
   readonly status: "pending";
+  readonly turns?: readonly WaitedTurnContract[];
   readonly waiting: readonly ResolutionRequestContract[];
 } | {
   readonly status: "cancelled";
@@ -5483,6 +5490,7 @@ export type TurnCallViewOutcomeContract = {
   readonly status: "declined";
 } | {
   readonly status: "pending";
+  readonly turns?: readonly WaitedTurnContract[];
   readonly waiting: readonly ResolutionRequestContract[];
 } | {
   readonly status: "cancelled";
@@ -5713,6 +5721,14 @@ export type WaitedRequestContract = {
   readonly address: string;
   readonly request: ResolutionRequestContract;
   readonly request_digest: string;
+};
+
+/** An open turn of a child run another driver works than its caller's: the skill and method it is a turn of, never its invocation, which only its own driver reads (surface.md section 4). runx takes it further itself. */
+export type WaitedTurnContract = {
+  /** The turn's address. */
+  readonly id: string;
+  readonly method: string;
+  readonly skill: string;
 };
 
 export type WaitingProposalContract = {

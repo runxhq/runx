@@ -164,6 +164,7 @@ pub(crate) fn deliver_answers(
             )));
         }
         delivered.check_waiting(run_id, &waiting)?;
+        check_owners(&log, delivered.agent_work())?;
         match crate::execution::run_record::inbox::deliver(log.store(), run_id, answers, standing) {
             Ok(()) => return Ok(RunResult::accepted(run_id)),
             // The run moved, or another delivery reached its inbox first:
@@ -177,6 +178,36 @@ pub(crate) fn deliver_answers(
             }
         }
     }
+}
+
+/// Refuse agent work at `addresses`, turns of the tree `log` is the root
+/// of, where that turn's run is not its host's to work: runx works it, or
+/// nobody does (surface.md section 4). A turn of the root is its driver's,
+/// which the pass judges.
+pub(super) fn check_owners<'a>(
+    log: &crate::execution::run_record::RunLog,
+    addresses: impl Iterator<Item = &'a str>,
+) -> Result<(), SkillRunError> {
+    for address in addresses {
+        let run = crate::execution::run_record::run_of_address(log.run_id(), address);
+        if run == log.run_id() {
+            continue;
+        }
+        match crate::execution::run_record::worked_by(log.store(), &run)? {
+            Some((runx_contracts::RunDriver::Managed, skill, method)) => {
+                return Err(invalid(format!(
+                    "turn {address} of {skill}#{method} is runx's to work, so another host cannot work it"
+                )));
+            }
+            Some((runx_contracts::RunDriver::Unassigned, skill, method)) => {
+                return Err(invalid(format!(
+                    "no driver works turn {address} of {skill}#{method}, so nothing can work it"
+                )));
+            }
+            Some((runx_contracts::RunDriver::Attached, ..)) | None => {}
+        }
+    }
+    Ok(())
 }
 
 /// Refuse the run `log` holds when an earlier runx started it, before anything is
@@ -207,7 +238,9 @@ pub(super) fn waiting_answers(
         let mut delivered =
             resolution_answers::ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
         delivered.retain_waiting(waiting);
-        if delivered.check_waiting(log.run_id(), waiting).is_ok() {
+        if delivered.check_waiting(log.run_id(), waiting).is_ok()
+            && check_owners(log, delivered.agent_work()).is_ok()
+        {
             answers.absorb(delivered);
         }
     }
@@ -311,6 +344,9 @@ pub(crate) struct BoundRun {
     /// How far into the run's inbox this driver has taken what was
     /// delivered.
     inbox: std::sync::Mutex<u64>,
+    /// What works the children of an attached session's run, made once for
+    /// every pass of this driver.
+    children: std::sync::OnceLock<std::sync::Arc<crate::host::SessionChildren>>,
 }
 
 pub(crate) fn execute_skill_run_with_overrides(
@@ -998,6 +1034,7 @@ fn bind_resolved(
         max_receipts,
         log: run_log.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
         inbox: std::sync::Mutex::new(0),
+        children: std::sync::OnceLock::new(),
     })
 }
 

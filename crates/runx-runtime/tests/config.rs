@@ -63,7 +63,7 @@ fn a_secret_is_sealed_in_the_home_and_the_agent_names_it() -> Result<(), Box<dyn
         secret
     );
     assert_eq!(
-        lookup_runx_config_value(&config, ConfigKey::AgentSecret),
+        lookup_runx_config_value(&config, &ConfigKey::AgentSecret),
         Some("agent".to_owned())
     );
     assert_eq!(
@@ -108,7 +108,7 @@ fn config_loads_and_writes_supported_keys_only() -> Result<(), Box<dyn std::erro
 
     assert_eq!(load_runx_config_file(&config_path)?, config);
     assert_eq!(
-        lookup_runx_config_value(&config, ConfigKey::AgentProvider),
+        lookup_runx_config_value(&config, &ConfigKey::AgentProvider),
         Some("openai".to_owned())
     );
     assert!(matches!(
@@ -537,7 +537,7 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
     assert_eq!(
         lookup_runx_config_value(
             &load_runx_config_file(&config_path)?,
-            ConfigKey::AgentAuthMode
+            &ConfigKey::AgentAuthMode
         ),
         Some("typo".to_owned())
     );

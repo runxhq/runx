@@ -7781,6 +7781,11 @@ export const runxSchemaArtifacts = {
             "minimum": 0,
             "type": "integer"
           },
+          "rounds": {
+            "description": "The rounds its turn may have, as its driver limited the turn when it made the call: a pass that replays the turn limits it the same, whatever the operator's setting is now. Absent when nothing limited them, and for a call recorded before runx kept them, which replays safely unlimited.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "sent": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelCallSent",
             "description": "What it sent, in bytes, by part. Absent on a call recorded before runx kept it."
@@ -11761,10 +11766,11 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "RunDriver": {
-        "description": "Who works a run's agent turns, fixed when it starts: the host it is attached to, or runx, which drives them (`--drive`).",
+        "description": "Who works a run's agent turns, fixed when it starts: the host it is attached to, runx, which drives them (`--drive`), or nobody. A child of an attached session is runx's only where the person said so, and nobody's otherwise: its turn then ends saying what would let one work it (surface.md section 5).",
         "enum": [
           "attached",
-          "managed"
+          "managed",
+          "unassigned"
         ],
         "title": "RunDriver",
         "type": "string"
@@ -11813,6 +11819,10 @@ export const runxSchemaArtifacts = {
           {
             "additionalProperties": false,
             "properties": {
+              "driver": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunDriver",
+                "description": "Who works its turns, fixed when it starts. Absent for a child started before runx recorded it, which its root's driver works."
+              },
               "implementation": {
                 "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunImplementation",
                 "description": "What started it, decided from the child's own method."
@@ -15868,11 +15878,18 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "The call has not settled. `waiting` is what it waits on, each request by its address: its own ask or approval, its retry while its effect is unconfirmed, or what the child run it started waits on, including that run's open turns. The call settles when those are answered. A safe read in flight waits on nothing, and reruns by itself if a crash leaves it unsettled (D33).",
+            "description": "The call has not settled. `waiting` is what it waits on, each request by its address: its own ask or approval, its retry while its effect is unconfirmed, or what the child run it started waits on, including that run's open turns. `turns` names those of its turns another driver works than its caller's: a view of the call shows them so, never their invocations. The call settles when those are answered. A safe read in flight waits on nothing, and reruns by itself if a crash leaves it unsettled (D33).",
             "properties": {
               "status": {
                 "const": "pending",
                 "type": "string"
+              },
+              "turns": {
+                "items": {
+                  "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedTurn"
+                },
+                "minItems": 1,
+                "type": "array"
               },
               "waiting": {
                 "items": {
@@ -16030,11 +16047,18 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "The call has not settled; `waiting` is what it waits on.",
+            "description": "The call has not settled; `waiting` is what it waits on, and `turns` the turns of a child another driver works, which only that driver reads in full.",
             "properties": {
               "status": {
                 "const": "pending",
                 "type": "string"
+              },
+              "turns": {
+                "items": {
+                  "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedTurn"
+                },
+                "minItems": 1,
+                "type": "array"
               },
               "waiting": {
                 "items": {
@@ -16588,6 +16612,32 @@ export const runxSchemaArtifacts = {
           "request"
         ],
         "title": "WaitedRequest",
+        "type": "object"
+      },
+      "WaitedTurn": {
+        "additionalProperties": false,
+        "description": "An open turn of a child run another driver works than its caller's: the skill and method it is a turn of, never its invocation, which only its own driver reads (surface.md section 4). runx takes it further itself.",
+        "properties": {
+          "id": {
+            "description": "The turn's address.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "method": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "skill": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "skill",
+          "method"
+        ],
+        "title": "WaitedTurn",
         "type": "object"
       },
       "WaitingProposal": {
@@ -19570,8 +19620,16 @@ export const runxSchemaArtifacts = {
       "schema": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSchema"
       },
+      "turns": {
+        "description": "Each open turn of a child another driver works than its root's, never its invocation.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedTurn"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
       "waiting": {
-        "description": "Every request the run waits on, in full, so a host can rebuild a person's decision after a crash.",
+        "description": "Every request the run waits on, in full, so a host can rebuild a person's decision after a crash: but for the turns of a child another driver works than its root's, which are in `turns`.",
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
         },

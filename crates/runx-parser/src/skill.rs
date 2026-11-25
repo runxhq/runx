@@ -11,7 +11,9 @@ mod types;
 
 pub use connectors::ConnectorRequirement;
 pub(crate) use connectors::{bind_operation_steps, connector_requirements};
-pub use markdown::{agent_task_manual, agent_task_sections, parse_skill_markdown};
+pub use markdown::{
+    AGENT_SKILL, SESSION_TASK, agent_task_manual, agent_task_sections, parse_skill_markdown,
+};
 pub use method_definition::validate_input_examples;
 pub use types::{
     Answers, ArtifactPageFraming, ArtifactPageInput, ArtifactPageSource, InputMode,

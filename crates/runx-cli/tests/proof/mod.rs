@@ -10,6 +10,7 @@
 //! RUNX_PROOF_BIN=<a shipping build of runx> \
 //! RUNX_PROOF_ENTRY=process|local|claude|codex \
 //! RUNX_PROOF_MODEL=qwen3-8b-40k RUNX_PROOF_TRIALS=10 RUNX_PROOF_TASKS=T1,T2 \
+//! RUNX_PROOF_RUNX_MODEL=qwen3-8b-40k \
 //!   cargo test -p runx-cli --test integration -- --ignored --nocapture proof::matrix
 //! ```
 //!
@@ -19,7 +20,9 @@
 //! login with every key cleared and the probe's launch profile
 //! (`plans/evidence/harness-probe-2026-11-07.md`). Each trial's workspace,
 //! home and host log are kept under `RUNX_PROOF_OUT`, with the cell's
-//! `report.json` beside them.
+//! `report.json` beside them. Where a host works the session, the skills it
+//! calls with turns of their own are worked by runx's own driver on
+//! `RUNX_PROOF_RUNX_MODEL`, served on this machine, as the person sets it.
 
 mod hosts;
 mod record;
@@ -62,6 +65,10 @@ pub struct Cell {
     pub bin: PathBuf,
     pub entry: Entry,
     pub model: String,
+    /// The model runx's own driver works a host's skills' turns with, where
+    /// a host works the session: one served on this machine, as the person
+    /// would set it.
+    pub runx_model: String,
     pub endpoint: String,
     pub provider: String,
     pub dialect: String,
@@ -115,6 +122,10 @@ impl Cell {
         Ok(Self {
             bin,
             entry,
+            runx_model: var("RUNX_PROOF_RUNX_MODEL").unwrap_or_else(|| match entry {
+                Entry::Process => model.clone(),
+                _ => "qwen3-8b-40k".to_owned(),
+            }),
             model,
             endpoint: var("RUNX_PROOF_ENDPOINT")
                 .unwrap_or_else(|| "http://127.0.0.1:11434/v1/chat/completions".to_owned()),

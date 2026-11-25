@@ -123,7 +123,7 @@ pub use host_protocol::{
     TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnFile,
     TurnInvocation, TurnLoad, TurnLoadView, TurnLocator, TurnOutput, TurnProfiles, TurnReadPage,
     TurnRequirement, TurnStatus, TurnTool, TurnUsage, TurnUsageCall, TurnView, TurnViewEnvelope,
-    check_answer,
+    WaitedTurn, check_answer,
 };
 pub use json::{JsonNumber, JsonObject, JsonValue, MAX_PORTABLE_INTEGER, json_string_field};
 pub use list::{

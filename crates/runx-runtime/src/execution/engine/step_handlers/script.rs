@@ -582,7 +582,10 @@ where
             reuse(&call.target),
         )? {
             Admission::Settled(result) => {
-                if let TurnCallOutcome::Pending { waiting: requests } = result.outcome {
+                if let TurnCallOutcome::Pending {
+                    waiting: requests, ..
+                } = result.outcome
+                {
                     waiting.push((call.position, requests));
                 }
             }
@@ -599,7 +602,10 @@ where
         .flatten();
     let mut concluded = |ledger: &mut CallLedger<'_, A>, executed| {
         let result = ledger.conclude(executed)?;
-        if let TurnCallOutcome::Pending { waiting: requests } = result.outcome {
+        if let TurnCallOutcome::Pending {
+            waiting: requests, ..
+        } = result.outcome
+        {
             waiting.push((result.index, requests));
         }
         Ok::<(), RuntimeError>(())
@@ -709,7 +715,10 @@ where
             if host.leads_to(&ledger.address_of(index)) {
                 ledger.further(host, index)?;
             }
-            if let TurnCallOutcome::Pending { waiting: requests } = standing.outcome {
+            if let TurnCallOutcome::Pending {
+                waiting: requests, ..
+            } = standing.outcome
+            {
                 waiting.push((index, requests));
             }
             continue;
@@ -724,8 +733,9 @@ where
                 waiting.push((index, vec![resolution_request(&request)?]));
             }
             _ => {
-                if let TurnCallOutcome::Pending { waiting: requests } =
-                    ledger.further(host, index)?.outcome
+                if let TurnCallOutcome::Pending {
+                    waiting: requests, ..
+                } = ledger.further(host, index)?.outcome
                 {
                     waiting.push((index, requests));
                 }

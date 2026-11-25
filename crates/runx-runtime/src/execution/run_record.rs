@@ -63,8 +63,8 @@ pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
-    RunChanges, changes, read_call, read_run, read_run_scope, read_run_standing, read_run_summary,
-    run_has_inputs, stopped,
+    RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_scope,
+    read_run_standing, read_run_summary, run_has_inputs, stopped,
 };
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
@@ -292,6 +292,15 @@ pub(crate) struct Started {
     pub created_at: String,
 }
 
+impl Started {
+    /// Whether it is an attached host's session: a run of runx's own agent's
+    /// session method.
+    pub(crate) fn is_session(&self) -> bool {
+        self.bundled.as_deref() == Some(runx_parser::AGENT_SKILL)
+            && self.method == runx_parser::SESSION_TASK
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChildStarted {
@@ -313,6 +322,10 @@ pub(crate) struct ChildStarted {
     /// Where its tools may go: its parent's reach, narrowed by the step that
     /// started it and then by its method.
     pub reach: runx_contracts::Reach,
+    /// Who works its turns, fixed when it starts. Absent for a child started
+    /// before runx recorded it, which its root's driver works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<RunDriver>,
     pub created_at: String,
 }
 
@@ -1143,6 +1156,12 @@ pub struct ModelHistory<R> {
     pub usage: Option<ModelCallUsage>,
     /// One entry per reply, in the order the driver acted on them.
     pub replies: Vec<R>,
+    /// The rounds the turn may have, as its first call recorded them: none
+    /// when nothing limited them.
+    pub rounds: Option<u32>,
+    /// The model its last reply came from, as its call names it: what a
+    /// turn answered by that reply, replayed, states as its model.
+    pub model: Option<String>,
 }
 
 impl<R> Default for ModelHistory<R> {
@@ -1151,6 +1170,8 @@ impl<R> Default for ModelHistory<R> {
             calls: 0,
             usage: Some(ModelCallUsage::default()),
             replies: Vec::new(),
+            rounds: None,
+            model: None,
         }
     }
 }
@@ -1185,7 +1206,9 @@ impl KeptCalls {
                 RunEvent::ModelCall(called) => {
                     self.model.usage = joined_model_usage(self.model.usage, called.call.usage);
                     self.model.calls += 1;
+                    self.model.rounds = self.model.rounds.or(called.call.rounds);
                     if called.call.outcome == runx_contracts::ModelCallOutcome::Replied {
+                        self.model.model = Some(called.call.model.to_string());
                         self.model
                             .replies
                             .push((called.call.round, called.call.reply.map(|reply| *reply)));
@@ -1770,6 +1793,8 @@ impl RunLog {
             calls,
             usage,
             replies,
+            rounds,
+            model,
         } = self.kept_calls(step_id, attempt, |calls| calls.model.clone())?;
         let replies = replies
             .into_iter()
@@ -1786,6 +1811,8 @@ impl RunLog {
             calls,
             usage,
             replies,
+            rounds,
+            model,
         })
     }
 
@@ -1932,6 +1959,7 @@ impl RunLog {
             implementation,
             must_match,
             reach,
+            driver,
             created_at,
         } = started;
         let inputs = Blob::json(inputs)?;
@@ -1975,6 +2003,7 @@ impl RunLog {
             act: act.cloned(),
             implementation: implementation.clone(),
             reach,
+            driver,
             created_at: created_at.to_owned(),
         };
         self.append_first(RunEvent::ChildStarted(Box::new(event)), vec![inputs])?;
@@ -2880,6 +2909,9 @@ pub(crate) struct ChildStart<'a> {
     pub must_match: bool,
     /// Where its tools may go, which a new child records.
     pub reach: runx_contracts::Reach,
+    /// Who works its turns, which a new child records; an existing child
+    /// keeps the driver it recorded.
+    pub driver: Option<RunDriver>,
     pub created_at: &'a str,
 }
 
@@ -3394,6 +3426,48 @@ pub(crate) fn request_address(run_id: &str, request_id: &str) -> String {
 /// The logical root shared by a run and all its child runs.
 pub(crate) fn root_run_id(run_id: &str) -> &str {
     run_id.split_once('/').map_or(run_id, |(root, _)| root)
+}
+
+/// The run of a tree that raises the request at `address`, an address in
+/// the tree of root `root`.
+pub(crate) fn run_of_address(root: &str, address: &str) -> String {
+    match address.split_once('#') {
+        Some((path, _)) if !path.is_empty() => format!("{root}/{path}"),
+        _ => root.to_owned(),
+    }
+}
+
+/// Who works the turns of run `run_id`, any run of a tree, with the skill
+/// and method it runs: as it recorded when it started, or, for a child
+/// recorded before children kept a driver, as its root does (surface.md
+/// section 4). None for a run with no record.
+pub(crate) fn worked_by(
+    store: &KernelStore,
+    run_id: &str,
+) -> Result<Option<(RunDriver, String, String)>, RunRecordError> {
+    let first = |stream: &str| -> Result<Option<RunEvent>, RunRecordError> {
+        Ok(store.first::<RunEvent>(stream)?.map(|first| first.event))
+    };
+    Ok(match first(run_id)? {
+        Some(RunEvent::Started(started)) => Some((started.driver, started.skill, started.method)),
+        Some(RunEvent::ChildStarted(started)) => {
+            let ChildStarted {
+                skill,
+                method,
+                driver,
+                ..
+            } = *started;
+            let driver = match driver {
+                Some(driver) => Some(driver),
+                None => match first(root_run_id(run_id))? {
+                    Some(RunEvent::Started(root)) => Some(root.driver),
+                    _ => None,
+                },
+            };
+            driver.map(|driver| (driver, skill, method))
+        }
+        _ => None,
+    })
 }
 
 /// The id `address` has in its own run: what follows its `#`, or the whole

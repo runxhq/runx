@@ -17,10 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use runx_contracts::{
-    JsonObject, JsonValue, ResolutionRequest, TurnCallResult, TurnCallViewOutcome, TurnHost,
-    TurnReadPage, TurnTool,
-};
+use runx_contracts::{JsonObject, JsonValue, TurnCallResult, TurnHost, TurnReadPage, TurnTool};
 
 use super::types::{McpContent, McpServerTool, McpServerToolBehavior, McpToolResult};
 use crate::RuntimeError;
@@ -116,13 +113,8 @@ impl McpSession {
     /// Returns why its turn couldn't be read or offered.
     pub fn open(session: TurnSession) -> Result<Self, String> {
         let turn = session
-            .waiting()
+            .own_turn()
             .map_err(|error| error.to_string())?
-            .into_iter()
-            .find_map(|request| match request {
-                ResolutionRequest::Turn { id, .. } => Some(id.as_str().to_owned()),
-                _ => None,
-            })
             .ok_or_else(|| format!("session run {} has no open turn", session.run_id()))?;
         let status = session.status(&turn).map_err(|error| error.to_string())?;
         let envelope = &status.invocation.envelope;
@@ -243,35 +235,9 @@ impl McpSession {
         for thread in threads {
             let _settled = thread.join();
         }
-        let status = self
-            .session
-            .status(&self.turn)
-            .map_err(|error| error.to_string())?;
-        if status
-            .calls
-            .iter()
-            .any(|call| matches!(call.outcome, TurnCallViewOutcome::Pending { .. }))
-        {
-            return Ok(None);
-        }
-        let summary = match status.calls.len() {
-            0 => "Its host attached and made no call.".to_owned(),
-            1 => "Its host made 1 call.".to_owned(),
-            made => format!("Its host made {made} calls."),
-        };
-        let mut answer = JsonValue::Object(JsonObject::from([(
-            "summary".to_owned(),
-            JsonValue::String(summary),
-        )]));
-        if let Some(host) = lock(&self.host).as_ref() {
-            answer = crate::execution::outcome::with_stated_host(answer, host)?;
-        }
-        let JsonValue::Object(answer) = answer else {
-            return Err("a session's answer is an object".to_owned());
-        };
+        let host = lock(&self.host).clone();
         self.session
-            .complete(&self.turn, answer)
-            .map(Some)
+            .close(&self.turn, host.as_ref())
             .map_err(|error| error.to_string())
     }
 

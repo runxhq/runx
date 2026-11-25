@@ -178,7 +178,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
 pub(crate) const CONVERSATION: &str = "runx";
 
 /// The skill whose loop template the conversation is made from.
-pub(crate) const CONVERSATION_SKILL: &str = "runx/agent";
+pub(crate) const CONVERSATION_SKILL: &str = runx_parser::AGENT_SKILL;
 
 pub(crate) fn open(workspace: &WorkspaceEnv) -> Result<Loops, String> {
     let orchestrator =

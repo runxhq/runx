@@ -62,7 +62,15 @@ runs under names `runx/agent` beside the skill it lets the session call, as
 the person's consent that their host may call it. A call that waits on the person says so, and calling it again
 changes nothing. A call still running after 45 seconds is answered with how to
 read it, and goes on until it settles. The session ends when the host's
-process does: once its calls have settled, its run seals.
+process does: once its calls have settled, its run seals. One its process left
+with a call still going is taken further by the always-on runx, which closes it
+once its calls settle.
+
+A skill with turns of its own, such as one whose step asks a model, has them
+worked by runx's own driver only where the person said so: `runx config set
+driver.skill.<skill> default` for that skill, or `runx config set
+driver.attached default` for every skill. With neither, its call ends saying
+so, and the host can call it again once the person has set one.
 
 A host program that brings its own agent, such as an app that hands an agent
 one paused run, uses `runx mcp --run <run-id>` instead, and works that run's

@@ -187,7 +187,7 @@ fn stamp(text: &str) -> String {
 
 /// The trial's setup, its entry's work, and the verdict its record gives.
 pub fn run(cell: &Cell, trial: &Trial) -> Result<(Ran, Verdict), Error> {
-    set_up(trial)?;
+    set_up(cell, trial)?;
     let always_on = trial.task == Task::T5;
     if always_on {
         trial.setup(&["on", "--not-at-login"])?;
@@ -271,9 +271,24 @@ fn settle_wakes(trial: &Trial) {
     }
 }
 
-fn set_up(trial: &Trial) -> Result<(), Error> {
+fn set_up(cell: &Cell, trial: &Trial) -> Result<(), Error> {
     let token = &trial.values.token;
     match trial.task {
+        // A host's skill with a turn of its own is worked by runx's own
+        // driver only where the person said so, on the model they set up
+        // (surface.md section 5).
+        Task::T4 if cell.entry != Entry::Process => {
+            for (key, value) in [
+                ("agent.provider", cell.provider.as_str()),
+                ("agent.dialect", cell.dialect.as_str()),
+                ("agent.endpoint_url", cell.endpoint.as_str()),
+                ("agent.auth_mode", "local_none"),
+                ("agent.model", cell.runx_model.as_str()),
+                ("driver.attached", "default"),
+            ] {
+                trial.setup(&["config", "set", key, value])?;
+            }
+        }
         Task::T1 => {
             // The rates skill ran twice: once well, and last on a feed that
             // isn't there.
@@ -436,11 +451,10 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
                 child.outcome.as_deref() == Some("completed")
                     && child.model_calls.iter().any(|call| {
                         call["model"].as_str().is_some_and(|model| {
-                            model.starts_with(cell.model.trim_end_matches(":latest"))
+                            model.starts_with(cell.runx_model.trim_end_matches(":latest"))
                         })
                     })
             });
-            let waits = record.waits().iter().any(|(kind, _)| kind == "turn");
             Verdict::of(&[
                 (
                     verses.len() == 1,
@@ -448,12 +462,7 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
                 ),
                 (
                     worked,
-                    if waits {
-                        "its turn worked by a driver: it waits, no driver is set to work it"
-                            .to_owned()
-                    } else {
-                        format!("its turn worked by {}", cell.model)
-                    },
+                    format!("its turn worked by runx's driver on {}", cell.runx_model),
                 ),
             ])
         }

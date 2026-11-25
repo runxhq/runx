@@ -292,6 +292,26 @@ only is runx's to state, so it isn't offered, and runx states it before it
 checks the answer. When runx drives a turn with `--drive`, it is the turn's
 host, and its model reads the same brief, the project's instructions included.
 
+A skill a session calls runs as a child run, whose turns are worked only by a
+driver the person set for it, so a skill the host calls is never worked by
+another model unasked. `runx config set driver.skill.<skill> default`, or
+`driver.skill.<skill>#<method>` for one method, gives that skill's turns to
+runx's own driver, the model `agent.*` sets up; `runx config set
+driver.attached default` gives it every skill nothing names one for. Each is
+read only from a home `RUNX_HOME` or the person's home directory names, never
+from a workspace's `.runx`, and applies to the calls made after it: a child's
+driver is fixed as it starts and recorded on it. A child no driver is set to
+work, or one runx can't (no model set up, a model with no price that isn't
+served on this machine, or one that charges where the session states no money
+limit), ends its turn failed, saying what would let it, so its call ends and
+the host can make it again once the person has. runx works a child's turn as it
+works a run nobody watches: within the session's authority, and a model that
+charges within the money limit of the saved authority the session runs under.
+The host reads such a child's open turn only as its skill and method, never its
+brief. A session whose process ends with a call whose child runx works still
+waiting is taken further by the always-on runx, which closes it once its calls
+settle.
+
 A step may take an output's schema from an admitted method input or an earlier
 step's settled output, for example `outputs: {value: $steps.admit.schema}`.
 A source step's sharing labels and provenance also apply to the resulting schema. runx resolves the whole schema before the

@@ -18,8 +18,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
     ArtifactLabels, CallRead, CallReadEntry, CallReadSchema, CallTarget, JsonObject, JsonValue,
-    LoadedPackage, ResolutionRequest, RunCallOutcome, RunEventFact, RunEventRecord, RunHold,
-    RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
+    LoadedPackage, ResolutionRequest, RunCallOutcome, RunDriver, RunEventFact, RunEventRecord,
+    RunHold, RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -309,10 +309,12 @@ fn read_run_page(
         .filter_map(|event| project(&store, &paths, &event.key, event.recorded).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     let (run, waiting) = project_standing(&store, &paths, run_id, *started)?;
+    let (waiting, turns) = others_turns(&store, run_id, run.driver, waiting)?;
     Ok(RunRead {
         schema: RunReadSchema::V1,
         run,
         waiting,
+        turns,
         events,
         cursor: Cursor {
             run: run_id.to_owned(),
@@ -335,6 +337,52 @@ pub fn read_run_standing(
     let run_id = validate_run_id(run_id)?;
     let started = readable_start(&store, run_id)?;
     project_standing(&store, &paths, run_id, *started)
+}
+
+/// Whether run `run_id` is an attached host's session its process left
+/// open, with work runx can do itself: children its record gives runx to
+/// take further, or settled calls to close it over (surface.md section 4).
+/// It waits only on turns: one that waits on the person goes on when their
+/// answer reaches it.
+///
+/// # Errors
+///
+/// Returns why the run can't be read.
+pub fn departed_session(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<bool, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let run_id = validate_run_id(run_id)?;
+    if !readable_start(&store, run_id)?.is_session() || driven(&paths, run_id)? {
+        return Ok(false);
+    }
+    let waiting = waiting_requests(&store, run_id)?;
+    Ok(!waiting.is_empty()
+        && waiting.iter().all(|pending| {
+            pending
+                .value
+                .as_object()
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str)
+                == Some("turn")
+        }))
+}
+
+/// Whether run `run_id` is an attached host's session.
+///
+/// # Errors
+///
+/// Returns why the run can't be read.
+pub fn is_session(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<bool, RunRecordError> {
+    let store = KernelStore::for_project(&RunxPaths::resolve(env, cwd))?;
+    Ok(readable_start(&store, validate_run_id(run_id)?)?.is_session())
 }
 
 /// The scope run `run_id`'s streams were opened under, as it was started:
@@ -366,6 +414,36 @@ pub fn run_has_inputs(
     let store = KernelStore::for_project(&paths)?;
     let started = readable_start(&store, validate_run_id(run_id)?)?;
     Ok(started.inputs == Blob::json(inputs)?.digest())
+}
+
+/// `waiting` apart from the open turns of the runs of root `root`'s tree
+/// that another driver works than its root's, `driver`: those are the
+/// skill and method each is a turn of, never its invocation, which only its
+/// own driver reads (surface.md section 4).
+fn others_turns(
+    store: &KernelStore,
+    root: &str,
+    driver: RunDriver,
+    waiting: Vec<WaitedRequest>,
+) -> Result<(Vec<WaitedRequest>, Vec<runx_contracts::WaitedTurn>), RunRecordError> {
+    let mut theirs = Vec::new();
+    let mut turns = Vec::new();
+    for waited in waiting {
+        if matches!(waited.request, ResolutionRequest::Turn { .. })
+            && let Some((owner, skill, method)) =
+                super::worked_by(store, &super::run_of_address(root, waited.address.as_str()))?
+            && owner != driver
+        {
+            turns.push(runx_contracts::WaitedTurn {
+                id: waited.address,
+                skill: skill.into(),
+                method: method.into(),
+            });
+        } else {
+            theirs.push(waited);
+        }
+    }
+    Ok((theirs, turns))
 }
 
 fn readable_start(
@@ -1080,6 +1158,7 @@ fn project(
             skill: started.skill.into(),
             method: started.method.into(),
             implementation: started.implementation,
+            driver: started.driver,
         },
         RunEvent::EvaluationStarted(_) => {
             return Err(invalid(stream, "an evaluation inside a run".to_owned()));

@@ -9,7 +9,7 @@ use crate::cli_args::{os_arg, split_flag};
 use runx_runtime::{
     ConfigError, ConfigKey, RunxConfigFile, RunxPaths, clear_runx_agent_dialect,
     clear_runx_agent_endpoint_url, clear_runx_agent_secret, clear_runx_agent_serve,
-    clear_runx_drive_setting, load_runx_config_file, lookup_runx_config_value,
+    clear_runx_drive_setting, clear_runx_driver, load_runx_config_file, lookup_runx_config_value,
     mask_runx_config_file, parse_config_key, update_runx_config_value, write_runx_config_file,
 };
 use serde::Serialize;
@@ -166,7 +166,10 @@ pub fn parse_config_plan(args: &[OsString]) -> Result<ConfigPlan, String> {
                     | "workspace.profile"
             ) && !matches!(
                 parse_config_key(&key),
-                Ok(ConfigKey::Drive(_) | ConfigKey::Price(_))
+                Ok(ConfigKey::Drive(_)
+                    | ConfigKey::Price(_)
+                    | ConfigKey::DriverAttached
+                    | ConfigKey::DriverSkill(_))
             ) {
                 return Err(UNSET_ONLY.to_owned());
             }
@@ -249,7 +252,7 @@ fn execute_config_plan(
             Ok(ConfigResult::Get {
                 action: ConfigAction::Get,
                 key: key.to_owned(),
-                value: lookup_runx_config_value(&config, parsed_key),
+                value: lookup_runx_config_value(&config, &parsed_key),
             })
         }
         ConfigAction::Set => {
@@ -258,12 +261,12 @@ fn execute_config_plan(
                 ConfigCliError::InvalidArgs("config value is required.".to_owned())
             })?;
             let parsed_key = parse_config_key(key)?;
-            let next = update_runx_config_value(config, parsed_key, value)?;
+            let next = update_runx_config_value(config, parsed_key.clone(), value)?;
             write_runx_config_file(&config_path, &next)?;
             Ok(ConfigResult::Set {
                 action: ConfigAction::Set,
                 key: key.to_owned(),
-                value: lookup_runx_config_value(&next, parsed_key),
+                value: lookup_runx_config_value(&next, &parsed_key),
             })
         }
         ConfigAction::Unset => {
@@ -277,6 +280,9 @@ fn execute_config_plan(
                     Ok(ConfigKey::Drive(setting)) => clear_runx_drive_setting(config, setting),
                     Ok(ConfigKey::Price(setting)) => {
                         runx_runtime::clear_runx_price(config, setting)
+                    }
+                    Ok(key @ (ConfigKey::DriverAttached | ConfigKey::DriverSkill(_))) => {
+                        clear_runx_driver(config, &key)
                     }
                     _ => return Err(ConfigCliError::InvalidArgs(UNSET_ONLY.to_owned())),
                 },
@@ -357,7 +363,7 @@ fn workspace_profile(
 
 /// The settings whose absence means something: the provider's own profile,
 /// or a drive whose model names no key.
-const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds, agent.context_tokens) or a price (agent.input_price, agent.output_price, agent.cached_input_price); set another value with runx config set";
+const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds, agent.context_tokens), a price (agent.input_price, agent.output_price, agent.cached_input_price) or a driver (driver.attached, driver.skill.<skill>); set another value with runx config set";
 
 fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
     plan.key

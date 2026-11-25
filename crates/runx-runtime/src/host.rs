@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use runx_contracts::{ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse};
+use runx_contracts::{ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse, RunDriver};
 
 use crate::RuntimeError;
 use crate::execution::engine::turn::Turn;
@@ -75,6 +75,192 @@ pub trait Host {
     fn detached(&self) -> Option<DetachedHost> {
         None
     }
+
+    /// Who works the turns of a new child running `skill`'s `method`, for
+    /// it to record as it starts. None for a host that leaves it to the
+    /// child's root.
+    fn child_driver(&self, skill: &str, method: &str) -> Result<Option<RunDriver>, RuntimeError> {
+        let _ = (skill, method);
+        Ok(None)
+    }
+
+    /// Work the child run running `skill`'s `method` as `driver`, its
+    /// recorded driver, says: absent, as its parent is worked. Returns how
+    /// the parent was worked, for [`Host::leave_child`].
+    fn enter_child(
+        &mut self,
+        driver: Option<RunDriver>,
+        skill: &str,
+        method: &str,
+    ) -> Option<Working> {
+        let _ = (driver, skill, method);
+        None
+    }
+
+    /// Work the parent again, as `parent` says, once its child returns.
+    fn leave_child(&mut self, parent: Option<Working>) {
+        let _ = parent;
+    }
+}
+
+/// Who works the run the engine drives now (surface.md section 4): its
+/// driver, and, below the root, the skill and method that run runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Working {
+    pub driver: RunDriver,
+    pub child: Option<(String, String)>,
+}
+
+/// What works an attached session's children (surface.md section 4): the
+/// person's drivers for them, read from a rooted home as each starts, and
+/// runx's own drive for those its record gives runx, which ends a turn it
+/// can't work saying why.
+pub(crate) struct SessionChildren {
+    pub(crate) paths: crate::RunxPaths,
+    #[cfg(feature = "agent")]
+    pub(crate) drive: Arc<crate::adapters::drive::Drive>,
+}
+
+/// What works a tree's turns, which every host of a pass carries: the drive
+/// its root consents to, what works an attached session's children, and
+/// who works the run the engine drives now.
+#[derive(Clone)]
+pub(crate) struct TurnWork {
+    #[cfg(feature = "agent")]
+    pub(crate) root: Option<Arc<crate::adapters::drive::Drive>>,
+    pub(crate) session: Option<Arc<SessionChildren>>,
+    pub(crate) working: Working,
+}
+
+/// What a host does with a turn it hasn't answered.
+pub(crate) enum Worker {
+    /// runx's drive works it.
+    #[cfg(feature = "agent")]
+    Drive(Arc<crate::adapters::drive::Drive>),
+    /// It ends failed, saying why nothing here works it.
+    Ends(String),
+    /// Nothing here works it: its host does, or it waits.
+    None,
+}
+
+impl Worker {
+    /// The answer this gives `turn`, worked through `host`: the drive's,
+    /// once nothing in it waits on a human; a failed one, saying why nothing
+    /// here works it; or none, so it waits.
+    pub(crate) fn answer(
+        self,
+        turn: &mut dyn Turn,
+        host: &mut dyn Host,
+    ) -> Result<Option<JsonValue>, RuntimeError> {
+        #[cfg(not(feature = "agent"))]
+        let _ = (turn, host);
+        match self {
+            #[cfg(feature = "agent")]
+            Self::Drive(drive) => drive.drive(turn, host),
+            Self::Ends(why) => Ok(Some(crate::execution::outcome::failed_answer(why, None))),
+            Self::None => Ok(None),
+        }
+    }
+}
+
+impl TurnWork {
+    /// The turns of a root `driver` works, with no drive yet: a run that
+    /// consents to one has it set as its pass begins.
+    pub(crate) fn of_root(driver: RunDriver) -> Self {
+        Self {
+            #[cfg(feature = "agent")]
+            root: None,
+            session: None,
+            working: Working {
+                driver,
+                child: None,
+            },
+        }
+    }
+
+    /// Whether the root's drive works this pass.
+    pub(crate) fn drives_root(&self) -> bool {
+        #[cfg(feature = "agent")]
+        {
+            self.root.is_some()
+        }
+        #[cfg(not(feature = "agent"))]
+        {
+            false
+        }
+    }
+
+    /// What works the turn of the run the engine drives now.
+    pub(crate) fn worker(&self) -> Worker {
+        match (&self.working.driver, &self.working.child) {
+            #[cfg(feature = "agent")]
+            (RunDriver::Managed, _) => self
+                .root
+                .clone()
+                .or_else(|| {
+                    self.session
+                        .as_ref()
+                        .map(|session| Arc::clone(&session.drive))
+                })
+                .map_or(Worker::None, Worker::Drive),
+            (RunDriver::Unassigned, Some((skill, method))) => Worker::Ends(format!(
+                "no driver here is set to work this turn of {skill}#{method}: `runx config set driver.skill.{skill}#{method} default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it"
+            )),
+            _ => Worker::None,
+        }
+    }
+
+    /// Whether the model that works the turn of the run driven now runs on
+    /// this machine. An attached host's never is known to.
+    pub(crate) fn reads_local_only(&self) -> bool {
+        #[cfg(feature = "agent")]
+        if let Worker::Drive(drive) = self.worker() {
+            return drive.is_local();
+        }
+        false
+    }
+
+    /// Who works a new child running `skill`'s `method`: runx, in a tree
+    /// runx drives; the host an ordinary attached run's children are its
+    /// own; and, below an attached session, the driver the person set for
+    /// that method or skill, else the session's default, else nobody
+    /// (surface.md section 5).
+    pub(crate) fn child_driver(
+        &self,
+        skill: &str,
+        method: &str,
+    ) -> Result<RunDriver, RuntimeError> {
+        Ok(match (&self.session, self.working.driver) {
+            (_, RunDriver::Managed) => RunDriver::Managed,
+            (None, driver) => driver,
+            (Some(session), RunDriver::Attached | RunDriver::Unassigned) => {
+                match crate::config::session_drivers(&session.paths)
+                    .map_err(|error| {
+                        RuntimeError::effect_state("choosing who works a child's turns", error)
+                    })?
+                    .for_child(skill, method)
+                {
+                    Some(crate::config::DriverName::Default) => RunDriver::Managed,
+                    None => RunDriver::Unassigned,
+                }
+            }
+        })
+    }
+
+    /// Work the child running `skill`'s `method` as `driver` says, absent
+    /// as its parent is, returning how the parent was worked.
+    pub(crate) fn enter_child(
+        &mut self,
+        driver: Option<RunDriver>,
+        skill: &str,
+        method: &str,
+    ) -> Working {
+        let child = Working {
+            driver: driver.unwrap_or(self.working.driver),
+            child: Some((skill.to_owned(), method.to_owned())),
+        };
+        std::mem::replace(&mut self.working, child)
+    }
 }
 
 /// What answers a request for a call that runs apart from its driver.
@@ -89,8 +275,8 @@ pub type DetachedAnswers =
 /// the driver's, so turns opened at once are worked at once.
 pub struct DetachedHost {
     answers: Arc<Mutex<DetachedAnswers>>,
-    #[cfg(feature = "agent")]
-    managed: Option<Arc<crate::adapters::drive::Drive>>,
+    /// What works the call's turns, as it works its driver's.
+    work: TurnWork,
     /// The answers the drive gave the call's turns, by address.
     given: BTreeMap<String, JsonValue>,
     reported: Vec<ExecutionEvent>,
@@ -98,23 +284,23 @@ pub struct DetachedHost {
 }
 
 impl DetachedHost {
+    /// A host answering a call apart from its driver from `answers`, which
+    /// works no turn itself.
     #[must_use]
     pub fn new(answers: DetachedAnswers) -> Self {
+        Self::working(answers, TurnWork::of_root(RunDriver::Attached))
+    }
+
+    /// A host answering a call apart from its driver from `answers`, its
+    /// turns worked as `work` says, as its driver's are.
+    pub(crate) fn working(answers: DetachedAnswers, work: TurnWork) -> Self {
         Self {
             answers: Arc::new(Mutex::new(answers)),
-            #[cfg(feature = "agent")]
-            managed: None,
+            work,
             given: BTreeMap::new(),
             reported: Vec::new(),
             logged: Vec::new(),
         }
-    }
-
-    /// This host with the drive its run consents to, which works
-    /// the turns of the call it serves.
-    #[cfg(feature = "agent")]
-    pub(crate) fn worked_by(self, managed: Option<Arc<crate::adapters::drive::Drive>>) -> Self {
-        Self { managed, ..self }
     }
 
     /// Hand what the call reported and logged to the driver's `host`.
@@ -169,38 +355,45 @@ impl Host for DetachedHost {
     fn detached(&self) -> Option<DetachedHost> {
         Some(Self {
             answers: Arc::clone(&self.answers),
-            #[cfg(feature = "agent")]
-            managed: self.managed.clone(),
+            work: self.work.clone(),
             given: BTreeMap::new(),
             reported: Vec::new(),
             logged: Vec::new(),
         })
     }
 
-    /// The drive, when the run consents to one, works a turn once
-    /// nothing in it waits on a human.
+    /// The drive works a turn of a run runx works, once nothing in it waits
+    /// on a human, and a turn nothing here works ends saying why.
     fn drive_turn(&mut self, turn: &mut dyn Turn) -> Result<(), RuntimeError> {
-        #[cfg(feature = "agent")]
-        if let Some(managed) = self.managed.clone()
-            && let Some(output) = managed.drive(turn, self)?
-        {
+        if let Some(output) = self.work.worker().answer(turn, self)? {
             self.given
                 .insert(turn.invocation().id.as_str().to_owned(), output);
         }
-        #[cfg(not(feature = "agent"))]
-        let _ = turn;
         Ok(())
     }
 
-    /// Only a drive at a loopback endpoint is known to run here.
+    /// Only a drive at a loopback endpoint is known to run here, working a
+    /// run runx works.
     fn reads_local_only(&self) -> bool {
-        #[cfg(feature = "agent")]
-        {
-            self.managed.as_ref().is_some_and(|agent| agent.is_local())
-        }
-        #[cfg(not(feature = "agent"))]
-        {
-            false
+        self.work.reads_local_only()
+    }
+
+    fn child_driver(&self, skill: &str, method: &str) -> Result<Option<RunDriver>, RuntimeError> {
+        self.work.child_driver(skill, method).map(Some)
+    }
+
+    fn enter_child(
+        &mut self,
+        driver: Option<RunDriver>,
+        skill: &str,
+        method: &str,
+    ) -> Option<Working> {
+        Some(self.work.enter_child(driver, skill, method))
+    }
+
+    fn leave_child(&mut self, parent: Option<Working>) {
+        if let Some(parent) = parent {
+            self.work.working = parent;
         }
     }
 }

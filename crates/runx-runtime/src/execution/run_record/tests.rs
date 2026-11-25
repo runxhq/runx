@@ -303,6 +303,148 @@ fn a_sealed_run_holds_its_receipt_and_waits_on_nothing() {
     assert!(waiting_ids(&store, "run_triage_3").is_empty());
 }
 
+/// A run's read shows the open turn of a child another driver works than
+/// its root's as that child's skill and method alone, never its brief; the
+/// turn of a child its root's driver works stays among what it waits on
+/// (surface.md section 4, the child-driver review's finding 4).
+#[test]
+fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([(
+        crate::paths::RUNX_PROJECT_DIR_ENV.to_owned(),
+        root.path().display().to_string(),
+    )]);
+    let store = KernelStore::for_project(&crate::RunxPaths::resolve(&env, root.path())).unwrap();
+    let read = |run: &str, driver: RunDriver| {
+        let parent = RunLog::open(Arc::clone(&store), run).unwrap();
+        start(&parent, &JsonObject::new());
+        let child = parent.child("drafts").unwrap();
+        child
+            .start_child(ChildStart {
+                existing: false,
+                parent: run,
+                step_id: "drafts",
+                skill: "verse",
+                method: "write",
+                inputs: &JsonObject::new(),
+                input_paths: &crate::services::InputPaths::default(),
+                act: None,
+                implementation: &implementation(),
+                must_match: true,
+                reach: runx_contracts::Reach::default(),
+                driver: Some(driver),
+                created_at: "2026-10-09T00:00:00.000Z",
+            })
+            .unwrap();
+        child
+            .record_request("write", 1, &turn("drafts#write"))
+            .unwrap();
+        parent
+            .record_child_hold("drafts", 1, child.run_id())
+            .unwrap();
+        super::read_run(&env, root.path(), run, None).unwrap()
+    };
+    let opaque = read("run_opaque_1", RunDriver::Managed);
+    assert!(opaque.waiting.is_empty(), "{:?}", opaque.waiting);
+    assert_eq!(
+        opaque.turns,
+        [runx_contracts::WaitedTurn {
+            id: "drafts#write".into(),
+            skill: "verse".into(),
+            method: "write".into(),
+        }]
+    );
+    let hosts = read("run_opaque_2", RunDriver::Attached);
+    assert!(hosts.turns.is_empty());
+    assert_eq!(
+        hosts
+            .waiting
+            .iter()
+            .map(|waited| waited.address.as_str())
+            .collect::<Vec<_>>(),
+        ["drafts#write"]
+    );
+}
+
+/// A tree holding a child recorded before children kept their driver, and
+/// one recorded after, reads both: the first is worked as its root is, the
+/// second as it recorded. The older reader refuses the new record loudly,
+/// never reading it as something else (surface.md section 4, the child-driver
+/// review's finding 10).
+#[test]
+fn a_mixed_tree_reads_each_childs_driver_and_an_older_reader_refuses_the_new_one() {
+    let (_root, store) = store();
+    let parent = RunLog::open(Arc::clone(&store), "run_mixed_1").unwrap();
+    start(&parent, &JsonObject::new());
+    let child = |step: &str, driver: Option<RunDriver>| {
+        parent
+            .child(step)
+            .unwrap()
+            .start_child(ChildStart {
+                existing: false,
+                parent: "run_mixed_1",
+                step_id: step,
+                skill: step,
+                method: "default",
+                inputs: &JsonObject::new(),
+                input_paths: &crate::services::InputPaths::default(),
+                act: None,
+                implementation: &implementation(),
+                must_match: true,
+                reach: runx_contracts::Reach::default(),
+                driver,
+                created_at: "2026-10-09T00:00:00.000Z",
+            })
+            .unwrap();
+    };
+    child("before", None);
+    child("after", Some(RunDriver::Managed));
+    assert_eq!(
+        super::worked_by(&store, "run_mixed_1/before")
+            .unwrap()
+            .map(|(driver, ..)| driver),
+        Some(RunDriver::Attached),
+        "a child recorded before is worked as its root is"
+    );
+    assert_eq!(
+        super::worked_by(&store, "run_mixed_1/after")
+            .unwrap()
+            .map(|(driver, ..)| driver),
+        Some(RunDriver::Managed)
+    );
+    let first = |stream: &str| match store.first::<RunEvent>(stream).unwrap().unwrap().event {
+        RunEvent::ChildStarted(started) => serde_json::to_value(*started).unwrap(),
+        _ => panic!("{stream} is a child"),
+    };
+    // The record before keeps its shape: no driver is written for it.
+    assert!(first("run_mixed_1/before").get("driver").is_none());
+    assert_eq!(first("run_mixed_1/after")["driver"], "managed");
+
+    /// A child's first record as the runx before this one reads it.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Older {
+        parent: String,
+        step_id: String,
+        skill: String,
+        method: String,
+        inputs: String,
+        #[serde(default)]
+        input_paths: serde_json::Value,
+        #[serde(default)]
+        act: Option<serde_json::Value>,
+        implementation: serde_json::Value,
+        reach: serde_json::Value,
+        created_at: String,
+    }
+    assert!(serde_json::from_value::<Older>(first("run_mixed_1/before")).is_ok());
+    let refused = serde_json::from_value::<Older>(first("run_mixed_1/after"))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("unknown field `driver`"), "{refused}");
+}
+
 #[test]
 fn a_child_run_holds_the_request_its_parent_step_waits_on() {
     let (_root, store) = store();
@@ -324,6 +466,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
                 implementation: &implementation(),
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
+                driver: None,
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap()
@@ -351,6 +494,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
             implementation: &implementation(),
             must_match: true,
             reach: runx_contracts::Reach::default(),
+            driver: None,
             created_at: "2026-10-09T00:00:00.000Z",
         }),
         Err(RunRecordError::IdentityMismatch { .. })
@@ -378,6 +522,7 @@ fn a_child_records_the_reach_it_runs_under() {
             implementation: &implementation(),
             must_match: true,
             reach: runx_contracts::Reach::Workspace,
+            driver: None,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -435,6 +580,7 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
             implementation: &implementation(),
             must_match: true,
             reach: runx_contracts::Reach::default(),
+            driver: None,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -813,6 +959,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
             implementation: &implementation(),
             must_match: true,
             reach: runx_contracts::Reach::default(),
+            driver: None,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -909,6 +1056,7 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
             implementation: &implementation(),
             must_match: true,
             reach: runx_contracts::Reach::default(),
+            driver: None,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -1441,6 +1589,7 @@ fn a_read_after_its_cursor_returns_only_new_events_in_every_stream() {
             implementation: &implementation(),
             must_match: true,
             reach: runx_contracts::Reach::default(),
+            driver: None,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -1564,6 +1713,7 @@ fn a_poll_reads_what_changed_since_its_cursor_not_the_tree() {
                     implementation: &implementation(),
                     must_match: true,
                     reach: runx_contracts::Reach::default(),
+                    driver: None,
                     created_at: "2026-10-09T00:00:00.000Z",
                 })
                 .unwrap();
@@ -1995,6 +2145,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
                 act: None,
                 implementation: &implementation(),
                 must_match: false,
+                driver: None,
                 created_at: "2026-10-09T00:00:00.000Z",
                 reach: runx_contracts::Reach::default(),
             })
@@ -2480,6 +2631,7 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
                 implementation: &implementation(),
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
+                driver: None,
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
