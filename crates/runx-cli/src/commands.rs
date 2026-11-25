@@ -682,7 +682,7 @@ pub(crate) fn execute(
                 Some("pending") => "finish authorizing the connection",
                 Some("ended") => "the Connect session ended without confirming the connection",
                 Some("entry_opened") => {
-                    "enter the credential in the secure prompt on the Runx host"
+                    "enter the credential in the secure prompt on the runx host"
                 }
                 _ => "confirmed the connection",
             };

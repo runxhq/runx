@@ -40,7 +40,7 @@ workflow, not detached publication authority.
 `project_root` is the project's directory, a path from the workspace root
 (normally `.` when the project is the workspace). `profile_path` names its
 JSON profile, also from the workspace root, and each command's `cwd` in the
-profile is read from the project's directory. Runx holds the original request if the profile is missing. Add the profile at the requested path and continue the same run.
+profile is read from the project's directory. runx holds the original request if the profile is missing. Add the profile at the requested path and continue the same run.
 
 ```json
 {

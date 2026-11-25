@@ -171,9 +171,9 @@ The runtime opens its own kernel store version. Version 7 adds records for
 setup waits and confirmed loop connections. An older executable rejects a
 version 7 store before decoding it.
 
-To carry a version 6 workspace forward, stop its Runx host and back up the
-workspace, including `.runx`, and its Runx home. Keep the same workspace
-path and Runx home so its identity, memory and saved authority stay bound.
+To carry a version 6 workspace forward, stop its runx host and back up the
+workspace, including `.runx`, and its runx home. Keep the same workspace
+path and runx home so its identity, memory and saved authority stay bound.
 From a source checkout, create the upgraded database alongside the stopped
 store using Python 3.
 

@@ -45,7 +45,7 @@ posts the title and body to the submolt, then reads the created post back and
 requires the same id, title and body. Acceptance without that readback is not
 completion.
 
-For a provider scan or publish, use the Moltbook API key for the agent that owns the account. Runx supplies the connection setup when needed. The Moltbook connector holds the key and makes the provider requests.
+For a provider scan or publish, use the Moltbook API key for the agent that owns the account. runx supplies the connection setup when needed. The Moltbook connector holds the key and makes the provider requests.
 
 ## Inputs and result
 

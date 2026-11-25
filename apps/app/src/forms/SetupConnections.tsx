@@ -50,7 +50,7 @@ export function useLoopSetup() {
   const served = useTool("setup_inspect");
   return served ? async (at: LoopRef) => {
     const done = await commands.attempt("setup_inspect", at);
-    if (!done.setup_revision) throw new Error("Runx did not identify the loop revision.");
+    if (!done.setup_revision) throw new Error("runx did not identify the loop revision.");
     return { revision: done.setup_revision, requirements: done.setup ?? [] };
   } : undefined;
 }
@@ -165,7 +165,7 @@ export function SetupConnections({ workspace, requirements, subject, verified }:
         <code class="sl2">{requirement.path}</code><p class="sh2">{requirement.guidance}</p>
       </div>;
       if (requirement.kind === "environment") return <div class="sf" key={`${requirement.skill}/${requirement.method}`}>
-        <span class="sl2">Runx host environment</span><p class="sh2">Set {requirement.variables.join(", ")} on the Runx host.</p>
+        <span class="sl2">runx host environment</span><p class="sh2">Set {requirement.variables.join(", ")} on the runx host.</p>
       </div>;
       return null;
     })}
@@ -276,12 +276,12 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
           setWaitingForProvider(false);
           setFailure({ cancelled: "Authorization was cancelled. Connect again when you’re ready.",
             expired: "The authorization link expired. Connect again for a new link.",
-            failed: "Runx couldn’t verify the connection. Review the permissions and connect again." }[done.connection.reason]);
+            failed: "runx couldn’t verify the connection. Review the permissions and connect again." }[done.connection.reason]);
         }
       } else if (done.connection?.status === "entry_opened") {
         if (mounted.current) { setEntryOpened(true); remember({ entryOpened: true }); }
       } else {
-        if (mounted.current) setFailure("Runx did not confirm the connection.");
+        if (mounted.current) setFailure("runx did not confirm the connection.");
       }
     } catch (error) {
       if (mounted.current) setFailure(error instanceof Error ? error.message : String(error));
@@ -337,7 +337,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     {pending ? <div class="setup-authorization">
       <div class="setup-authorization-status" role="status">
         {busy || !providerUrl || waitingForProvider ? <strong>{busy || !providerUrl ? "Checking connection…" : "Waiting for authorization"}</strong> : null}
-        <p>{waitingForProvider ? "Runx checks your connection automatically. You can also check it here." : "Sign in and review the requested access in a new tab."}</p>
+        <p>{waitingForProvider ? "runx checks your connection automatically. You can also check it here." : "Sign in and review the requested access in a new tab."}</p>
       </div>
       <div class="setup-buttons">
         {providerUrl ? <a class="btn ink" href={providerUrl} target="_blank" rel="noreferrer" onClick={() => setWaitingForProvider(true)}>
@@ -361,7 +361,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
         {setup.choices.map((choice) => choice.kind === "restore_hosted_grant" ? <Btn key={choice.grant_id} cls="ink" disabled={!ready || busy} onClick={() => void apply({ kind: "select_hosted_grant", grant_id: choice.grant_id })}>Check connection</Btn> : null)}
       </div>
       {credential && keyEntry ? <div class="setup-key-entry">
-        <p>{useStored ? "Enter the name you saved on your Runx host." : "Give the credential a name, then enter the secret on your Runx host."}</p>
+        <p>{useStored ? "Enter the name you saved on your runx host." : "Give the credential a name, then enter the secret on your runx host."}</p>
         <label>Stored secret name <input autoComplete="off" spellcheck={false} value={secret} onInput={(event) => {
           const name = event.currentTarget.value;
           setSecret(name); remember({ name });
@@ -384,7 +384,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
         {check.setup.target ? <><dt>Resource</dt><dd>{check.setup.target}</dd></> : null}
       </dl>)}
     </details>
-    {!ready ? <p class="setup-note">This action needs a connected Runx host.</p> : null}
+    {!ready ? <p class="setup-note">This action needs a connected runx host.</p> : null}
     {parameters.foot ? <p role="alert" class="setup-error">{parameters.foot}</p> : null}
   </div>;
 }

@@ -309,7 +309,7 @@ do not turn a single vote count or removed comment into a confident rule.
 
 Run `reddit` with its `account_id` and a bounded objective, such as
 "read this thread and draft two useful replies; do not submit". All runnable
-examples live in the manifest and use fictional account names. When Runx requests the named account's configuration, give it that account's voice and an explicit casing preference. Use the browser profile signed into the same account. The browser reference describes how to attach a tab if Runx cannot find it.
+examples live in the manifest and use fictional account names. When runx requests the named account's configuration, give it that account's voice and an explicit casing preference. Use the browser profile signed into the same account. The browser reference describes how to attach a tab if runx cannot find it.
 
 The default output includes compared target candidates, observations, source
 URLs, reviewable drafts, unknowns and the next step. Reuse supplied evidence when its target and age

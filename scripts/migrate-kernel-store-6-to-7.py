@@ -1,4 +1,4 @@
-"""Copy a quiesced Runx v6 SQLite kernel store to the v7 format."""
+"""Copy a quiesced runx v6 SQLite kernel store to the v7 format."""
 
 import argparse
 from contextlib import closing
@@ -23,7 +23,7 @@ def migrate(source: Path, destination: Path) -> None:
                 application_id = upgraded.execute("PRAGMA application_id").fetchone()[0]
                 version = upgraded.execute("PRAGMA user_version").fetchone()[0]
                 if (application_id, version) != (APPLICATION_ID, 6):
-                    raise ValueError("source must be a Runx kernel store at version 6")
+                    raise ValueError("source must be a runx kernel store at version 6")
                 if upgraded.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise ValueError("source failed SQLite integrity verification")
 

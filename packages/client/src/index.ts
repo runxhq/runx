@@ -77,7 +77,7 @@ export function createRunxClient(configuration: RunxClientConfig): RunxClient {
         if (output.status === "ended" && (output.reason === "cancelled" || output.reason === "expired" || output.reason === "failed")) {
           return { status: output.status, reason: output.reason };
         }
-        throw new RunxClientError("contract", "Runx returned an invalid setup action result.");
+        throw new RunxClientError("contract", "runx returned an invalid setup action result.");
       },
       read: async (options) => {
         if (options.after !== undefined && !/^[A-Za-z0-9_-]+$/u.test(options.after)) throw new TypeError("Invalid run read cursor.");

@@ -97,7 +97,7 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   </section>;
 }
 
-/** The public result Runx recorded when it sealed the run. */
+/** The public result runx recorded when it sealed the run. */
 function RunResult({ value }: { readonly value: unknown }) {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   function download() {

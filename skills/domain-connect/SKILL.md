@@ -9,7 +9,7 @@ Use this when a service supplies an exact TXT challenge or CNAME for an owned do
 
 ## Before it runs
 
-When Runx asks for the DNS connection, select the Cloudflare account that owns the zone. Hosted access needs a grant targeted to `cloudflare://zones/<zone-id>`. For a local connection, use a token issued for that zone. Public DNS verification uses the unauthenticated DNS connector.
+When runx asks for the DNS connection, select the Cloudflare account that owns the zone. Hosted access needs a grant targeted to `cloudflare://zones/<zone-id>`. For a local connection, use a token issued for that zone. Public DNS verification uses the unauthenticated DNS connector.
 
 ## The record
 

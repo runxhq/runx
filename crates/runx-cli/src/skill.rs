@@ -869,7 +869,7 @@ pub(crate) fn setup_line(
             format!("Model setup needed. {guidance}\n")
         }
         runx_contracts::SetupRequirement::Environment { variables, .. } => format!(
-            "Set the required variables in the Runx host environment: {}\n",
+            "Set the required variables in the runx host environment: {}\n",
             variables.join(", ")
         ),
     }

@@ -23,7 +23,7 @@ do not themselves establish provider truth or successful payment.
 
 ## Setup requirements
 
-Use the normal operation, input, and environment declarations. Runx
+Use the normal operation, input, and environment declarations. runx
 derives connector setup from the operations it can identify when the
 method starts, including known child calls. It reports the connector
 binding, required scopes and target when the inputs determine one.
@@ -32,7 +32,7 @@ An agent tool allowance alone does not require a connection at launch.
 Use `methods.<name>.prerequisites` for required workspace state that
 cannot be derived from those declarations. A `workspace_file` names a
 required or defaulted string input whose value is a workspace path.
-Runx holds a launch when the file is missing. The method still validates
+runx holds a launch when the file is missing. The method still validates
 the file's contents.
 
 ```yaml
@@ -43,7 +43,7 @@ prerequisites:
 ```
 
 A `skill_record` names an exact key through an input, its stream and the
-event type and an owned packet schema for the record head. Runx checks
+event type and an owned packet schema for the record head. runx checks
 the writing package and validates the recorded event data. Name the separate method that
 configures it and the integer input that takes the observed record
 version. That method's input must also accept the string key.
@@ -62,7 +62,7 @@ prerequisites:
 
 A loop method can require a person-started action to be ready before
 activation. Provide the action's required inputs through the loop or the
-action's defaults. Runx derives its prerequisites from that method.
+action's defaults. runx derives its prerequisites from that method.
 For example, an Outreach loop can require Send to be ready before it starts.
 
 ```yaml

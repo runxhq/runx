@@ -696,7 +696,7 @@ fn open_secure_entry(workspace: &WorkspaceEnv, secret: &SecretName) -> Result<()
     let text = |path: &std::path::Path| {
         path.to_str()
             .map(crate::resume::shell_token)
-            .ok_or("the Runx host path is not UTF-8")
+            .ok_or("the runx host path is not UTF-8")
     };
     let command = format!(
         "cd {} && RUNX_HOME={} {} secret set {}",
@@ -706,7 +706,7 @@ fn open_secure_entry(workspace: &WorkspaceEnv, secret: &SecretName) -> Result<()
         crate::resume::shell_token(secret.as_str()),
     );
     use std::process::{Command, Stdio};
-    let fallback = || format!("Open a terminal on the Runx host and enter: {command}");
+    let fallback = || format!("Open a terminal on the runx host and enter: {command}");
     if cfg!(target_os = "macos") {
         let status = Command::new("/usr/bin/osascript")
             .args([

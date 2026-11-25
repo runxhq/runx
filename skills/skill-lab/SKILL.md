@@ -26,13 +26,13 @@ so the work is bounded and receipted.
 
 ## Setup for a method
 
-Runx derives connection setup from the operations selected by the method's inputs. Keep connector names, operations, and branches in `run.yaml`. A skill manual explains provider or domain choices that affect the outcome. Runx supplies credential binding and continuation steps when it finds a prerequisite.
+runx derives connection setup from the operations selected by the method's inputs. Keep connector names, operations, and branches in `run.yaml`. A skill manual explains provider or domain choices that affect the outcome. runx supplies credential binding and continuation steps when it finds a prerequisite.
 
 Use `prerequisites` on a method when a workspace file must exist before any work starts. Declare `kind: workspace_file`, the `input` containing its workspace-relative path, and `guidance` explaining what the file needs to contain or where the operator gets it. The input must be a required or defaulted string. The method still owns validating the file's contents. Test the method with a missing file and with a valid file, using isolated fixture data.
 
-Use `kind: skill_record` for a method that requires a specific event in its own package's store. Declare the required string `input` that keys the record, the `stream`, the `event_type`, the owned packet `schema` for the event data, and a separate `configure` method with the same key input and the integer `version_input`. Runx offers the observed version and key to that method. The configuration runs through ordinary authority and the store checks the expected version when it writes.
+Use `kind: skill_record` for a method that requires a specific event in its own package's store. Declare the required string `input` that keys the record, the `stream`, the `event_type`, the owned packet `schema` for the event data, and a separate `configure` method with the same key input and the integer `version_input`. runx offers the observed version and key to that method. The configuration runs through ordinary authority and the store checks the expected version when it writes.
 
-Use `kind: loop_action` on a loop method when activation also requires a person-started `method`. Runx checks that method with the loop inputs and its defaults, including the operations it declares.
+Use `kind: loop_action` on a loop method when activation also requires a person-started `method`. runx checks that method with the loop inputs and its defaults, including the operations it declares.
 
 ## Captured source artifacts
 
