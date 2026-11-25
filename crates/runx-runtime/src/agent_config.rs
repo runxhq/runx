@@ -301,10 +301,10 @@ pub fn load_drive_config(
     }))
 }
 
-/// The rounds a driven turn has when its run names none: the operator's
-/// `agent.rounds`, or its default. A setting that doesn't read is refused when
-/// the drive loads its config, in its own words, so here it's the default.
-pub(crate) fn configured_rounds(env: &BTreeMap<String, String>, cwd: &Path) -> u32 {
+/// The rounds a driven turn may have when its run names none: the
+/// operator's `agent.rounds`, when they set one. A setting that doesn't read
+/// is refused when the drive loads its config, in its own words.
+pub(crate) fn configured_rounds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<u32> {
     let paths = RunxPaths::resolve(env, cwd);
     load_runx_config_file(&paths.config_file())
         .ok()
@@ -333,7 +333,7 @@ pub(crate) fn drive_limits(
     let max_output_tokens = setting(DriveSetting::MaxOutputTokens)?
         .unwrap_or(defaults.max_output_tokens.max(output_tokens));
     let request_timeout_seconds = setting(DriveSetting::RequestTimeoutSeconds)?;
-    let rounds = setting(DriveSetting::Rounds)?.unwrap_or(defaults.rounds);
+    let rounds = setting(DriveSetting::Rounds)?.or(defaults.rounds);
     let context_tokens = setting(DriveSetting::ContextTokens)?;
     let refuse = |key, message| Err(ConfigError::InvalidAgentSetting { key, message });
     if retries > 20 {
@@ -354,7 +354,7 @@ pub(crate) fn drive_limits(
             "must be between 10 and 3600",
         );
     }
-    if rounds == 0 {
+    if rounds == Some(0) {
         return refuse("agent.rounds", "must be at least 1");
     }
     if context_tokens.is_some_and(|tokens| tokens < 1024) {

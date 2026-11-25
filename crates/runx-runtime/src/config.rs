@@ -453,14 +453,15 @@ impl DriveThinking {
 /// How a driven turn holds up against its model, as the operator set it
 /// (contracts/driver.md): how many more times a transient failure is asked
 /// again, the first ask's output cap and the most a cut reply is given, one
-/// request's time limit, and how many rounds a turn has.
+/// request's time limit, and how many rounds a turn may have when they set a
+/// limit: by default a turn goes on until it answers, fails or is stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DriveLimits {
     pub retries: u32,
     pub output_tokens: u32,
     pub max_output_tokens: u32,
     pub request_timeout: std::time::Duration,
-    pub rounds: u32,
+    pub rounds: Option<u32>,
     /// The tokens a request may take, as the operator set them for a server
     /// that doesn't say; `None` until then.
     pub context_tokens: Option<u32>,
@@ -473,7 +474,7 @@ impl Default for DriveLimits {
             output_tokens: 8192,
             max_output_tokens: 32_768,
             request_timeout: crate::http::DRIVE_REQUEST_TIMEOUT,
-            rounds: 8,
+            rounds: None,
             context_tokens: None,
         }
     }

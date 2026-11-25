@@ -629,10 +629,11 @@ read from `RUNX_AGENT_<KEY>` over `runx config set`:
   given when it's asked again with twice the room;
 - `agent.request_timeout_seconds` (default 180, 10 to 3,600): one request's
   time limit, which a slow local model may need raised;
-- `agent.rounds` (default 8): the rounds a driven turn has, which
-  `--drive-rounds` sets for one run. The final round is reserved for
-  completion. A turn that offers only `turn_complete` requests its
-  result from the first round;
+- `agent.rounds` (no limit by default): the rounds a driven turn may have,
+  which `--drive-rounds` sets for one run. With none, a turn goes on until it
+  answers, fails or is stopped; with a limit, the final round is reserved for
+  completion. A turn that offers only `turn_complete` requests its result from
+  the first round;
 - `agent.thinking` (`on` or `off`, default `on`): `off` asks a
   chat-completions model whose chat template takes it, such as Qwen and other
   local models, not to reason before it answers

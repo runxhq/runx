@@ -63,18 +63,16 @@ impl BoundRun {
         host.submits = submits;
         #[cfg(feature = "agent")]
         {
-            host.managed = self
-                .request
-                .drive
-                .rounds(&self.request.env, &self.request.cwd)
-                .map(|max_rounds| {
-                    std::sync::Arc::new(crate::adapters::drive::Drive::new(
-                        self.workspace.skill_env_for_skill(&self.skill_dir),
-                        self.skill_dir.clone(),
-                        max_rounds,
-                        self.request.drive.bounded_only(),
-                    ))
-                });
+            host.managed = self.request.drive.is_inline().then(|| {
+                std::sync::Arc::new(crate::adapters::drive::Drive::new(
+                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.skill_dir.clone(),
+                    self.request
+                        .drive
+                        .rounds(&self.request.env, &self.request.cwd),
+                    self.request.drive.bounded_only(),
+                ))
+            });
         }
         self.advance(&mut host)
             .map_err(|source| match &self.request.run_id {

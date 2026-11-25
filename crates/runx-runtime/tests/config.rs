@@ -755,7 +755,7 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
         DriveLimits {
             retries: 6,
             request_timeout: std::time::Duration::from_secs(900),
-            rounds: 40,
+            rounds: Some(40),
             ..DriveLimits::default()
         }
     );

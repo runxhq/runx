@@ -78,8 +78,9 @@ impl DrivePolicy {
         )
     }
 
-    /// The rounds a driven turn has: the run's own, else the operator's
-    /// setting in `env` and the home's config. None when the host drives.
+    /// The rounds a driven turn may have, when they're limited: the run's
+    /// own, else the operator's setting in `env` and the home's config. None
+    /// when nothing limits them, or when the host drives.
     #[must_use]
     pub fn rounds(
         &self,
@@ -89,7 +90,7 @@ impl DrivePolicy {
         match self {
             Self::HostDriven => None,
             Self::Inline { max_rounds, .. } => {
-                Some(max_rounds.unwrap_or_else(|| crate::agent_config::configured_rounds(env, cwd)))
+                max_rounds.or_else(|| crate::agent_config::configured_rounds(env, cwd))
             }
         }
     }

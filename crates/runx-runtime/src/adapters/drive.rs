@@ -51,7 +51,8 @@ const MAX_EMPTY_TURN_RESAMPLES: u32 = 3;
 pub(crate) struct Drive {
     env: BTreeMap<String, String>,
     skill_directory: PathBuf,
-    max_rounds: u32,
+    /// The rounds each turn may have, when the run or the operator limits them.
+    max_rounds: Option<u32>,
     bounded_only: bool,
 }
 
@@ -59,7 +60,7 @@ impl Drive {
     pub(crate) fn new(
         env: BTreeMap<String, String>,
         skill_directory: PathBuf,
-        max_rounds: u32,
+        max_rounds: Option<u32>,
         bounded_only: bool,
     ) -> Self {
         Self {
@@ -166,7 +167,7 @@ impl Drive {
             Some(schema @ JsonValue::Object(_)) => schema.clone(),
             _ => runx_contracts::output_value_schema(envelope.output.as_ref()),
         };
-        let single_round = self.max_rounds == 1;
+        let single_round = self.max_rounds == Some(1);
         let policy_bytes = opening_policy(self.max_rounds).len() as u64 + 2;
         let final_result_output = envelope.output.clone();
         let final_result_schema = envelope.output_schema.clone();
