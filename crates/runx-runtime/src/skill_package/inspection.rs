@@ -395,6 +395,27 @@ pub(crate) fn project_launch_setup(
     let mut needs_model = false;
     let (packages, stream_scope, required_action, declared_calls) = binding;
     let mut projected_calls = BTreeSet::new();
+    // The run's delegations resolve once, where the root starts, as the
+    // run's admission resolves them: a child package's scope holds only its
+    // own connectors, so it never resolves the root's.
+    let resolved = authority
+        .filter(|authority| {
+            authority
+                .delegations
+                .iter()
+                .any(|delegation| delegation.resource_ref.is_none())
+        })
+        .map(|authority| {
+            crate::kernel::admission::resolved_authority(
+                authority.clone(),
+                &loaded.directory,
+                env,
+                cwd,
+            )
+        })
+        .transpose()
+        .map_err(|message| RuntimeError::failed("authority".to_owned(), message))?;
+    let authority = resolved.as_ref().or(authority);
     let identity = |package: &LoadedSkillPackage| {
         if let Some(identity) =
             packages.and_then(|packages| packages.identity(&package.package_root))
@@ -1627,6 +1648,77 @@ operations:
                 .is_some_and(|name| name.as_str() == "acme/notes")),
             "{readiness:?}"
         );
+        Ok(())
+    }
+
+    /// Activation resolves the run's delegations once, where the root
+    /// starts, as the run's admission does: a bundled skill the root's
+    /// script calls holds only its own connectors, so its scope never
+    /// resolves the root's delegation on the workspace's connector.
+    #[test]
+    fn activation_resolves_the_run_s_authority_where_the_root_starts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("root");
+        fs::create_dir_all(root.join("connectors/acme/notes"))?;
+        fs::write(
+            root.join("connectors/acme/notes/connector.yaml"),
+            hosted_connector("acme/notes").replace(
+                "  hosted: {auth: credential, credential: service_token}",
+                "  local: {auth: [credentials]}",
+            ),
+        )?;
+        fs::write(root.join("SKILL.md"), ROOT_MANUAL)?;
+        fs::write(
+            root.join("cycle.mjs"),
+            "export function cycle() { return {}; }\n",
+        )?;
+        fs::write(
+            root.join("run.yaml"),
+            "version: \"0.1.0\"\nminimum_runx: 0.12.0\nmethods:\n  cycle:\n    steps:\n      - id: write\n        operation: acme/notes/notes.write\n        result:\n          required: [note]\n        idempotency_key: $run.id\n        inputs:\n          value: written\n      - id: recall\n        script: {module: cycle.mjs, export: cycle}\n        calls:\n          skills: [runx/memory#search]\n        max_calls: 4\n        inputs: $input\n",
+        )?;
+        let env = std::collections::BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                temp.path().join("home").display().to_string(),
+            ),
+            (
+                "RUNX_PROJECT_DIR".to_owned(),
+                temp.path().join("project").display().to_string(),
+            ),
+            ("ACME_SERVICE_TOKEN".to_owned(), "token".to_owned()),
+        ]);
+        let authority = crate::RunAuthority {
+            delegations: vec![crate::Delegation {
+                connector: runx_contracts::connector::ConnectorName::new("acme/notes")
+                    .ok_or("a connector name")?,
+                resource_ref: None,
+                principal_ref: None,
+                expires_at: None,
+                terms: vec![crate::DelegationTerm {
+                    verbs: vec![runx_contracts::AuthorityVerb::Write],
+                    bounds: runx_contracts::AuthorityBounds {
+                        operations: vec!["acme/notes/notes.write".into()],
+                        scopes: vec!["notes.write".into()],
+                        targets: vec!["*".into()],
+                        ..runx_contracts::AuthorityBounds::default()
+                    },
+                }]
+                .into(),
+            }],
+            ..crate::RunAuthority::default()
+        };
+        let loaded = std::sync::Arc::new(crate::load_validated_skill_package(&root)?);
+        let setup = super::project_launch_setup(
+            &loaded,
+            "cycle",
+            &JsonObject::new(),
+            Some(&authority),
+            &env,
+            temp.path(),
+            (None, None, false, true),
+        )?;
+        assert!(setup.requirements.is_empty(), "{:?}", setup.requirements);
         Ok(())
     }
 
