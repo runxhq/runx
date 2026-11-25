@@ -857,6 +857,7 @@ async function kept(ctx, streams, subject, query) {
 /// counts nothing.
 export async function index(ctx, { levels, max_characters = 4096, focus, standing_only = false, workspace_id }) {
   const streams = streamsOf(levels, workspace_id);
+  const documentStreams = streamsOf(levels.filter(({ level }) => level === "workspace"), workspace_id).observed;
   const valid_at = today(ctx);
   const budget = max_characters;
   const shown = new Lines();
@@ -891,7 +892,7 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
   // the facts: read by its own key, and shown whatever the facts' ranking,
   // so a turn that sees nothing else of memory knows what's there.
   const workspace = { apart: "workspace" };
-  for (const stream of standing_only ? [] : streams.observed) {
+  for (const stream of standing_only ? [] : documentStreams) {
     try {
       const key = Runx.sha256(JSON.stringify(["runx/memory.subject.v1", stream, MAP]));
       const event = (await resultOf(ctx, await ctx.operation("private/key.inspect", { stream, key })))?.last_event;
@@ -929,7 +930,7 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
   const topic = askedWords(about.words).join(" ");
   if (topic && !standing_only && !omitted) {
     const matched = [];
-    for (const [order, stream] of streams.observed.entries()) {
+    for (const [order, stream] of documentStreams.entries()) {
       try {
         const page = await resultOf(ctx, await ctx.operation("private/keys.search", { stream, query: topic, ...documents, limit: FOCUS_DOCUMENTS }));
         for (const match of page?.matches ?? []) matched.push({ stream, order, ...match });
@@ -982,7 +983,7 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
   // every one of them fits in the room the facts left. A part of them would
   // be whichever files changed last, so past that room the map stands for
   // them all, and search and the focus reach each.
-  for (const stream of standing_only || omitted ? [] : streams.observed) {
+  for (const stream of standing_only || omitted ? [] : documentStreams) {
     try {
       const most = pageKeysFor(room());
       const page = await resultOf(ctx, await ctx.operation("private/keys.list", { stream, ...documents, limit: Math.min(MAX_PAGE_KEYS, most + 1) }));
