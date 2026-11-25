@@ -576,6 +576,9 @@ shows every setting with the value a run here reads and where it came from
 refuses a value that isn't its setting's kind before it starts, never partway
 through. `runx config unset <key>` returns a setting to runx's default.
 
+- the drive's settings, `agent.retries`, `agent.output_tokens`,
+  `agent.max_output_tokens`, `agent.request_timeout_seconds`, `agent.rounds`
+  and `agent.context_tokens` (see the drive, below);
 - `max.concurrency` (16): the most calls a run's tree has executing at once,
   where its authority states no fewer;
 - `max.active_runs` (4): the most runs the always-on service has going at once;
@@ -676,9 +679,10 @@ runx offers a driven turn's declared result fields as the arguments to
 submit it by its locator under `from`. runx checks either answer against the
 same output contract.
 
-A driven turn holds up against its model as the operator sets it, each setting
-read from `RUNX_AGENT_<KEY>` over `runx config set`:
-- `agent.retries` (default 4, at most 20): how many more times a request the
+A driven turn holds up against its model as the operator sets it, each one of
+the operator's settings (above), read from `RUNX_AGENT_<KEY>` over
+`runx config set`:
+- `agent.retries` (default 4, any number): how many more times a request the
   provider may answer later (408, 429, 5xx, 529, or no connection) is asked
   again, after its `Retry-After` or a wait doubling from two seconds, at most
   five minutes;

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{
-    ConfigError, DriveAuthMode, DriveConfig, DriveLimits, DriveSetting, DriveThinking,
-    ModelDialect, RunxConfigFile, load_runx_config_file, model_provider, normalize_drive_provider,
+    ConfigError, DriveAuthMode, DriveConfig, DriveLimits, DriveThinking, ModelDialect,
+    RunxConfigFile, load_runx_config_file, model_provider, normalize_drive_provider,
     validate_agent_endpoint_syntax,
 };
 use crate::credentials::SecretString;
@@ -93,6 +93,7 @@ pub fn load_drive_config(
 ) -> Result<Option<DriveConfig>, ConfigError> {
     let paths = RunxPaths::resolve(env, cwd);
     let config = load_runx_config_file(&paths.config_file())?;
+    let settings = with_home_settings(env, &paths, &config);
     let auth_mode = env
         .get("RUNX_AGENT_AUTH_MODE")
         .or_else(|| {
@@ -292,13 +293,29 @@ pub fn load_drive_config(
             .map_or(Ok(DriveThinking::Default), |value| {
                 DriveThinking::parse(value)
             })?,
-        limits: drive_limits(env, &config)?,
+        limits: drive_limits(&settings)?,
         pricing: None,
     })
     .map(|mut drive| {
         drive.pricing = pricing(config.agent.as_ref(), &drive);
         drive
     }))
+}
+
+/// `env` with its home's settings where its variables set none, from a home
+/// of the person's own: as a workspace's environment is filled when it
+/// loads, so a caller that hands the drive an environment of its own reads
+/// the same settings.
+fn with_home_settings(
+    env: &BTreeMap<String, String>,
+    paths: &RunxPaths,
+    config: &RunxConfigFile,
+) -> BTreeMap<String, String> {
+    let mut settings = env.clone();
+    if !paths.home_fell_back() {
+        crate::settings::fill(&mut settings, &config.settings);
+    }
+    settings
 }
 
 /// The rounds a driven turn may have when its run names none: the
@@ -308,64 +325,39 @@ pub(crate) fn configured_rounds(env: &BTreeMap<String, String>, cwd: &Path) -> O
     let paths = RunxPaths::resolve(env, cwd);
     load_runx_config_file(&paths.config_file())
         .ok()
-        .and_then(|config| drive_limits(env, &config).ok())
+        .and_then(|config| drive_limits(&with_home_settings(env, &paths, &config)).ok())
         .unwrap_or_default()
         .rounds
 }
 
 /// How a driven turn holds up, as the operator set it (contracts/driver.md):
-/// each setting from `RUNX_AGENT_<KEY>` over the home's config, refused out of
-/// its bounds in its own words.
-pub(crate) fn drive_limits(
-    env: &BTreeMap<String, String>,
-    config: &RunxConfigFile,
-) -> Result<DriveLimits, ConfigError> {
-    let agent = config.agent.as_ref();
-    let setting = |setting: DriveSetting| -> Result<Option<u32>, ConfigError> {
-        match env.get(setting.variable()) {
-            Some(value) => setting.parse(value).map(Some),
-            None => Ok(agent.and_then(|agent| setting.get(agent))),
-        }
-    };
+/// each of the drive's settings as `env` reads it (`crate::settings`), and
+/// the output caps checked against each other.
+pub(crate) fn drive_limits(env: &BTreeMap<String, String>) -> Result<DriveLimits, ConfigError> {
+    use crate::settings::Number;
     let defaults = DriveLimits::default();
-    let retries = setting(DriveSetting::Retries)?.unwrap_or(defaults.retries);
-    let output_tokens = setting(DriveSetting::OutputTokens)?.unwrap_or(defaults.output_tokens);
-    let max_output_tokens = setting(DriveSetting::MaxOutputTokens)?
+    let retries = Number::Retries.read(env)?.unwrap_or(defaults.retries);
+    let output_tokens = Number::OutputTokens
+        .read(env)?
+        .unwrap_or(defaults.output_tokens);
+    let max_output_tokens = Number::MaxOutputTokens
+        .stated(env)?
         .unwrap_or(defaults.max_output_tokens.max(output_tokens));
-    let request_timeout_seconds = setting(DriveSetting::RequestTimeoutSeconds)?;
-    let rounds = setting(DriveSetting::Rounds)?.or(defaults.rounds);
-    let context_tokens = setting(DriveSetting::ContextTokens)?;
-    let refuse = |key, message| Err(ConfigError::InvalidAgentSetting { key, message });
-    if retries > 20 {
-        return refuse("agent.retries", "must be at most 20");
-    }
-    if output_tokens < 256 {
-        return refuse("agent.output_tokens", "must be at least 256");
-    }
     if max_output_tokens < output_tokens {
-        return refuse(
-            "agent.max_output_tokens",
-            "must be at least agent.output_tokens",
-        );
-    }
-    if request_timeout_seconds == Some(0) {
-        return refuse("agent.request_timeout_seconds", "must be at least 1");
-    }
-    if rounds == Some(0) {
-        return refuse("agent.rounds", "must be at least 1");
-    }
-    if context_tokens.is_some_and(|tokens| tokens < 1024) {
-        return refuse("agent.context_tokens", "must be at least 1024");
+        return Err(ConfigError::InvalidAgentSetting {
+            key: "agent.max_output_tokens",
+            message: "must be at least agent.output_tokens",
+        });
     }
     Ok(DriveLimits {
         retries,
         output_tokens,
         max_output_tokens,
-        request_timeout: request_timeout_seconds
-            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
-            .or(defaults.request_timeout),
-        rounds,
-        context_tokens,
+        request_timeout: Number::RequestTimeoutSeconds
+            .read(env)?
+            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds))),
+        rounds: Number::Rounds.read(env)?,
+        context_tokens: Number::ContextTokens.read(env)?,
     })
 }
 

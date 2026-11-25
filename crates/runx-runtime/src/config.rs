@@ -72,25 +72,6 @@ pub struct RunxAgentConfig {
     /// `off` asks the model not to reason before it answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
-    /// How many more times a transient model failure is asked again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retries: Option<u32>,
-    /// The first ask's output cap, in tokens.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u32>,
-    /// The most a reply cut at its cap is given on asking again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
-    /// One model request's time limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_timeout_seconds: Option<u32>,
-    /// The rounds a driven turn has, unless a run says otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rounds: Option<u32>,
-    /// How many tokens the model's server gives a request, where the server
-    /// doesn't say: a request that wouldn't fit is never sent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u32>,
     /// The command that serves the model at its loopback endpoint, as the
     /// person would type it, which the always-on runx keeps up (the loop
     /// contract §15).
@@ -327,7 +308,6 @@ pub enum ConfigKey {
     AgentAuthMode,
     AgentThinking,
     AgentServe,
-    Drive(DriveSetting),
     Price(PriceSetting),
     /// `driver.attached`: the driver of a session's children.
     DriverAttached,
@@ -340,84 +320,6 @@ pub enum ConfigKey {
 
 /// The prefix of a skill's driver key.
 const DRIVER_SKILL: &str = "driver.skill.";
-
-/// One of the operator's settings for how a driven turn holds up
-/// (contracts/driver.md): its key, its variable and its place in the config.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DriveSetting {
-    Retries,
-    OutputTokens,
-    MaxOutputTokens,
-    RequestTimeoutSeconds,
-    Rounds,
-    ContextTokens,
-}
-
-impl DriveSetting {
-    pub const ALL: [Self; 6] = [
-        Self::Retries,
-        Self::OutputTokens,
-        Self::MaxOutputTokens,
-        Self::RequestTimeoutSeconds,
-        Self::Rounds,
-        Self::ContextTokens,
-    ];
-
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Retries => "agent.retries",
-            Self::OutputTokens => "agent.output_tokens",
-            Self::MaxOutputTokens => "agent.max_output_tokens",
-            Self::RequestTimeoutSeconds => "agent.request_timeout_seconds",
-            Self::Rounds => "agent.rounds",
-            Self::ContextTokens => "agent.context_tokens",
-        }
-    }
-
-    #[must_use]
-    pub const fn variable(self) -> &'static str {
-        match self {
-            Self::Retries => "RUNX_AGENT_RETRIES",
-            Self::OutputTokens => "RUNX_AGENT_OUTPUT_TOKENS",
-            Self::MaxOutputTokens => "RUNX_AGENT_MAX_OUTPUT_TOKENS",
-            Self::RequestTimeoutSeconds => "RUNX_AGENT_REQUEST_TIMEOUT_SECONDS",
-            Self::Rounds => "RUNX_AGENT_ROUNDS",
-            Self::ContextTokens => "RUNX_AGENT_CONTEXT_TOKENS",
-        }
-    }
-
-    fn slot(self, agent: &mut RunxAgentConfig) -> &mut Option<u32> {
-        match self {
-            Self::Retries => &mut agent.retries,
-            Self::OutputTokens => &mut agent.output_tokens,
-            Self::MaxOutputTokens => &mut agent.max_output_tokens,
-            Self::RequestTimeoutSeconds => &mut agent.request_timeout_seconds,
-            Self::Rounds => &mut agent.rounds,
-            Self::ContextTokens => &mut agent.context_tokens,
-        }
-    }
-
-    #[must_use]
-    pub fn get(self, agent: &RunxAgentConfig) -> Option<u32> {
-        *self.slot(&mut agent.clone())
-    }
-
-    fn set(self, agent: &mut RunxAgentConfig, value: Option<u32>) {
-        *self.slot(agent) = value;
-    }
-
-    /// The value a setting reads as: a whole number, or its words why not.
-    pub fn parse(self, value: &str) -> Result<u32, ConfigError> {
-        value
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| ConfigError::InvalidAgentSetting {
-                key: self.key(),
-                message: "expected a whole number",
-            })
-    }
-}
 
 /// A model API's wire format. Dialects are code; providers are data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,11 +463,13 @@ pub struct DriveLimits {
 }
 
 impl Default for DriveLimits {
+    /// The table's defaults (`crate::settings::Number`).
     fn default() -> Self {
+        use crate::settings::Number;
         Self {
-            retries: 4,
-            output_tokens: 8192,
-            max_output_tokens: 32_768,
+            retries: Number::Retries.default_number().unwrap_or(0),
+            output_tokens: Number::OutputTokens.default_number().unwrap_or(0),
+            max_output_tokens: Number::MaxOutputTokens.default_number().unwrap_or(0),
             request_timeout: None,
             rounds: None,
             context_tokens: None,
@@ -675,16 +579,10 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
                 })
             }
         }
-        key => DriveSetting::ALL
+        key => PriceSetting::ALL
             .into_iter()
             .find(|setting| setting.key() == key)
-            .map(ConfigKey::Drive)
-            .or_else(|| {
-                PriceSetting::ALL
-                    .into_iter()
-                    .find(|setting| setting.key() == key)
-                    .map(ConfigKey::Price)
-            })
+            .map(ConfigKey::Price)
             .or_else(|| Setting::named(key).map(ConfigKey::Setting))
             .ok_or_else(|| ConfigError::UnsupportedKey {
                 key: key.to_owned(),
@@ -815,13 +713,6 @@ pub fn update_runx_config_value(
             agent.serve = Some(value.trim().to_owned());
             config.agent = Some(agent);
         }
-        ConfigKey::Drive(setting) => {
-            let mut agent = config.agent.unwrap_or_default();
-            setting.set(&mut agent, Some(setting.parse(value)?));
-            config.agent = Some(agent);
-            // The settings bound one another, so the whole set is checked.
-            crate::agent_config::drive_limits(&std::collections::BTreeMap::new(), &config)?;
-        }
         ConfigKey::Price(setting) => {
             let price = setting.parse(value)?;
             let mut agent = config.agent.unwrap_or_default();
@@ -856,7 +747,16 @@ pub fn update_runx_config_value(
                 .skills
                 .insert(skill, name);
         }
-        ConfigKey::Setting(setting) => config.settings.set(setting, setting.parse(value)?),
+        ConfigKey::Setting(setting) => {
+            config.settings.set(setting, setting.parse(value)?);
+            // The drive's settings bound one another, so the whole set is
+            // checked.
+            if matches!(setting, Setting::Number(_)) {
+                let mut set = BTreeMap::new();
+                crate::settings::fill(&mut set, &config.settings);
+                crate::agent_config::drive_limits(&set)?;
+            }
+        }
     }
     Ok(config)
 }
@@ -908,17 +808,6 @@ pub fn dollars(micro: u64) -> String {
         let fraction = fraction.trim_end_matches('0');
         format!("{whole}.{fraction:0<2}")
     }
-}
-
-/// The drive's setting is the default again.
-pub fn clear_runx_drive_setting(
-    mut config: RunxConfigFile,
-    setting: DriveSetting,
-) -> RunxConfigFile {
-    if let Some(agent) = config.agent.as_mut() {
-        setting.set(agent, None);
-    }
-    config
 }
 
 pub fn clear_runx_agent_endpoint_url(mut config: RunxConfigFile) -> RunxConfigFile {
@@ -977,9 +866,6 @@ pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Opt
         ConfigKey::AgentAuthMode => config.agent.as_ref()?.auth_mode.clone(),
         ConfigKey::AgentThinking => config.agent.as_ref()?.thinking.clone(),
         ConfigKey::AgentServe => config.agent.as_ref()?.serve.clone(),
-        ConfigKey::Drive(setting) => setting
-            .get(config.agent.as_ref()?)
-            .map(|value| value.to_string()),
         ConfigKey::Price(setting) => {
             let agent = config.agent.as_ref()?;
             setting

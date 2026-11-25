@@ -138,6 +138,93 @@ impl Count {
     }
 }
 
+/// How a driven turn holds up against its model (contracts/driver.md): a
+/// whole number from its least, and, where it has no default, no limit
+/// unless the operator sets one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Number {
+    /// `agent.retries`: how many more times a request the provider may
+    /// answer later is asked again.
+    Retries,
+    /// `agent.output_tokens`: the first ask's output cap.
+    OutputTokens,
+    /// `agent.max_output_tokens`: the most a reply cut at its cap is given
+    /// when it's asked again, and never less than `agent.output_tokens`.
+    MaxOutputTokens,
+    /// `agent.request_timeout_seconds`: one model request's deadline, when
+    /// the operator wants one.
+    RequestTimeoutSeconds,
+    /// `agent.rounds`: the rounds a driven turn may have when its run names
+    /// none.
+    Rounds,
+    /// `agent.context_tokens`: the tokens a request may take, where the
+    /// model's server doesn't say.
+    ContextTokens,
+}
+
+impl Number {
+    pub const ALL: [Self; 6] = [
+        Self::Retries,
+        Self::OutputTokens,
+        Self::MaxOutputTokens,
+        Self::RequestTimeoutSeconds,
+        Self::Rounds,
+        Self::ContextTokens,
+    ];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Retries => "agent.retries",
+            Self::OutputTokens => "agent.output_tokens",
+            Self::MaxOutputTokens => "agent.max_output_tokens",
+            Self::RequestTimeoutSeconds => "agent.request_timeout_seconds",
+            Self::Rounds => "agent.rounds",
+            Self::ContextTokens => "agent.context_tokens",
+        }
+    }
+
+    const fn least(self) -> u32 {
+        match self {
+            Self::Retries => 0,
+            Self::OutputTokens | Self::MaxOutputTokens => 256,
+            Self::RequestTimeoutSeconds | Self::Rounds => 1,
+            Self::ContextTokens => 1024,
+        }
+    }
+
+    /// The number runx takes when nothing sets it, if any.
+    #[must_use]
+    pub const fn default_number(self) -> Option<u32> {
+        match self {
+            Self::Retries => Some(4),
+            Self::OutputTokens => Some(8192),
+            Self::MaxOutputTokens => Some(32_768),
+            Self::RequestTimeoutSeconds | Self::Rounds | Self::ContextTokens => None,
+        }
+    }
+
+    /// What its variable sets in `env`, if anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns why its variable doesn't read as its number.
+    pub fn stated(self, env: &BTreeMap<String, String>) -> Result<Option<u32>, SettingError> {
+        Ok(Setting::Number(self)
+            .read(env)?
+            .and_then(|value| u32::try_from(value.number()).ok()))
+    }
+
+    /// Its value: what its variable sets, else its default, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns why its variable doesn't read as its number.
+    pub fn read(self, env: &BTreeMap<String, String>) -> Result<Option<u32>, SettingError> {
+        Ok(self.stated(env)?.or(self.default_number()))
+    }
+}
+
 /// A wait, set in whole seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Wait {
@@ -223,6 +310,7 @@ impl Choice {
 pub enum Setting {
     Size(Size),
     Count(Count),
+    Number(Number),
     Wait(Wait),
     Choice(Choice),
 }
@@ -230,9 +318,10 @@ pub enum Setting {
 impl Setting {
     /// Every setting, in the order `runx config list` shows them.
     pub fn all() -> impl Iterator<Item = Self> {
-        Count::ALL
+        Number::ALL
             .into_iter()
-            .map(Self::Count)
+            .map(Self::Number)
+            .chain(Count::ALL.into_iter().map(Self::Count))
             .chain(Size::ALL.into_iter().map(Self::Size))
             .chain(Wait::ALL.into_iter().map(Self::Wait))
             .chain(Choice::ALL.into_iter().map(Self::Choice))
@@ -249,6 +338,7 @@ impl Setting {
         match self {
             Self::Size(size) => size.key(),
             Self::Count(count) => count.key(),
+            Self::Number(number) => number.key(),
             Self::Wait(wait) => wait.key(),
             Self::Choice(choice) => choice.key(),
         }
@@ -261,14 +351,20 @@ impl Setting {
         format!("RUNX_{}", self.key().to_ascii_uppercase().replace('.', "_"))
     }
 
-    /// The value runx takes when nothing sets it.
+    /// The value runx takes when nothing sets it, if it takes one: a drive
+    /// setting with none has no limit unless the operator sets one.
     #[must_use]
-    pub fn default_value(self) -> SettingValue {
+    pub fn default_value(self) -> Option<SettingValue> {
         match self {
-            Self::Size(size) => SettingValue::Number(size.default_mib()),
-            Self::Count(count) => SettingValue::Number(u64::from(count.default_count().get())),
-            Self::Wait(wait) => SettingValue::Number(wait.default_seconds()),
-            Self::Choice(choice) => SettingValue::Choice(choice.choices()[0].to_owned()),
+            Self::Size(size) => Some(SettingValue::Number(size.default_mib())),
+            Self::Count(count) => {
+                Some(SettingValue::Number(u64::from(count.default_count().get())))
+            }
+            Self::Number(number) => number
+                .default_number()
+                .map(|number| SettingValue::Number(u64::from(number))),
+            Self::Wait(wait) => Some(SettingValue::Number(wait.default_seconds())),
+            Self::Choice(choice) => Some(SettingValue::Choice(choice.choices()[0].to_owned())),
         }
     }
 
@@ -277,6 +373,7 @@ impl Setting {
         match self {
             Self::Size(_) => "a whole number of MiB, at least 1".to_owned(),
             Self::Count(_) => "a whole number of at least 1".to_owned(),
+            Self::Number(number) => format!("a whole number of at least {}", number.least()),
             Self::Wait(_) => "a whole number of seconds".to_owned(),
             Self::Choice(choice) => format!("one of {}", choice.choices().join(" or ")),
         }
@@ -301,6 +398,8 @@ impl Setting {
         let value = match self {
             Self::Size(_) => number().filter(|mib| *mib >= 1 && mib_to_bytes(*mib).is_some()),
             Self::Count(_) => number().filter(|count| (1..=u64::from(u32::MAX)).contains(count)),
+            Self::Number(row) => number()
+                .filter(|value| (u64::from(row.least())..=u64::from(u32::MAX)).contains(value)),
             Self::Wait(_) => number(),
             Self::Choice(choice) => {
                 return choice
@@ -445,7 +544,8 @@ pub enum SettingSource {
 pub struct EffectiveSetting {
     pub key: &'static str,
     pub variable: String,
-    pub value: String,
+    /// None for a drive setting nothing set that has no default: no limit.
+    pub value: Option<String>,
     pub source: SettingSource,
     /// Why a run here refuses the value, when it does.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -462,10 +562,13 @@ pub fn effective(env: &BTreeMap<String, String>) -> Vec<EffectiveSetting> {
             let variable = setting.variable();
             let (value, source) = match env.get(&variable) {
                 Some(value) if filled.contains(&variable.as_str()) => {
-                    (value.clone(), SettingSource::Config)
+                    (Some(value.clone()), SettingSource::Config)
                 }
-                Some(value) => (value.clone(), SettingSource::Environment),
-                None => (setting.default_value().to_string(), SettingSource::Default),
+                Some(value) => (Some(value.clone()), SettingSource::Environment),
+                None => (
+                    setting.default_value().map(|value| value.to_string()),
+                    SettingSource::Default,
+                ),
             };
             EffectiveSetting {
                 key: setting.key(),
@@ -550,11 +653,13 @@ mod tests {
         for setting in Setting::all() {
             assert_eq!(Setting::named(setting.key()), Some(setting));
             assert!(variables.insert(setting.variable()), "{}", setting.key());
-            assert!(
-                setting.parse(&setting.default_value().to_string()).is_ok(),
-                "{}'s default reads as its value",
-                setting.key()
-            );
+            if let Some(default) = setting.default_value() {
+                assert!(
+                    setting.parse(&default.to_string()).is_ok(),
+                    "{}'s default reads as its value",
+                    setting.key()
+                );
+            }
         }
         assert_eq!(
             Setting::Count(Count::Concurrency).variable(),
@@ -646,17 +751,23 @@ mod tests {
             .into_iter()
             .map(|setting| (setting.key, (setting.value, setting.source)))
             .collect::<BTreeMap<_, _>>();
+        let shown = |value: &str, source| Some((Some(value.to_owned()), source));
         assert_eq!(
-            sources.get("max.concurrency"),
-            Some(&("8".to_owned(), SettingSource::Config))
+            sources.get("max.concurrency").cloned(),
+            shown("8", SettingSource::Config)
         );
         assert_eq!(
-            sources.get("max.web_read_mb"),
-            Some(&("16".to_owned(), SettingSource::Environment))
+            sources.get("max.web_read_mb").cloned(),
+            shown("16", SettingSource::Environment)
         );
         assert_eq!(
-            sources.get("max.active_runs"),
-            Some(&("4".to_owned(), SettingSource::Default))
+            sources.get("max.active_runs").cloned(),
+            shown("4", SettingSource::Default)
+        );
+        // A drive setting nothing set that has no default has no limit.
+        assert_eq!(
+            sources.get("agent.rounds").cloned(),
+            Some((None, SettingSource::Default))
         );
         Ok(())
     }

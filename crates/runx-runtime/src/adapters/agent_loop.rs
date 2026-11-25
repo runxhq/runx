@@ -326,7 +326,7 @@ pub(crate) fn provider_refused(status: u16, body: &str, key: Option<&str>) -> Ru
 pub(crate) fn timed_out(error: &crate::http::RuntimeHttpError) -> Option<RuntimeError> {
     matches!(error, crate::http::RuntimeHttpError::TimedOut).then(|| {
         provider_unavailable(
-            "the model took longer to answer than agent.request_timeout_seconds allows; a slow model, such as a local one, needs longer: `runx config set agent.request_timeout_seconds <seconds>`, up to 3600",
+            "the model took longer to answer than agent.request_timeout_seconds allows; a slow model, such as a local one, needs longer: `runx config set agent.request_timeout_seconds <seconds>`, of any length",
         )
     })
 }
