@@ -186,6 +186,7 @@ fn javascript_worker() -> WorkerTool {
         module: "main.mjs".to_owned(),
         export: None,
         cpu_seconds: None,
+        memory_mb: None,
         paged_input: None,
         environment: EnvironmentRequirements::default(),
     }

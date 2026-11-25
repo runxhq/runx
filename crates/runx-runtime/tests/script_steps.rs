@@ -2757,6 +2757,32 @@ fn a_worker_limit_never_reaches_a_scripts_catch() -> TestResult {
     Ok(())
 }
 
+/// A script's heap is 64 MiB unless its step asks for more: one holding
+/// eight million characters, past what that holds, fails on the default and
+/// runs on the heap it declares.
+#[test]
+fn a_step_declares_the_heap_its_work_needs() -> TestResult {
+    let ended = |memory: &str| -> TestResult<Option<String>> {
+        let temp = tempdir()?;
+        let skill_dir = write_one_step(
+            temp.path(),
+            "        calls:\n          tools: [data.digest]\n        max_calls: 1\n        outputs:\n          held: {type: number}\n",
+            "export default async function () {\n  const text = \"x\".repeat(8 * 1024 * 1024);\n  return { held: text.length };\n}\n",
+        )?;
+        let profile = skill_dir.join("run.yaml");
+        let declared = std::fs::read_to_string(&profile)?.replace(
+            "script: {module: prepare.mjs}",
+            &format!("script: {{module: prepare.mjs{memory}}}"),
+        );
+        std::fs::write(&profile, declared)?;
+        let ended = run(temp.path(), skill_dir)?;
+        Ok(text(object(&ended.output)?, "outcome").map(str::to_owned))
+    };
+    assert_eq!(ended("")?.as_deref(), Some("failed"));
+    assert_eq!(ended(", memory_mb: 1024")?.as_deref(), Some("completed"));
+    Ok(())
+}
+
 /// An engine fault never reaches a script's catch: a file of the closure the
 /// run kept changed while its call waited, so the run's resume is refused
 /// before the script is given anything, and the run stays open, unsealed, for

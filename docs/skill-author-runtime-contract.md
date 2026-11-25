@@ -54,6 +54,7 @@ frozen `{ environment }` object containing only names the worker declares:
         required: [REGION]
         optional: [TRACE_LABEL]
       cpu_seconds: 10
+      memory_mb: 512
 ```
 
 Required values fail before the worker starts when unavailable; absent optional
@@ -64,10 +65,12 @@ the worker's CPU time, not wall time, so a loaded machine doesn't cut a module
 short. There is none by default: a module runs until its work ends, fails
 or is stopped, and a tool that wants a bound declares one of any length, 1 or
 more. A worker that exits, or spends no CPU and answers nothing for 60
-seconds, is discarded as unresponsive.
+seconds, is discarded as unresponsive. `memory_mb` is the heap the module may
+hold: 64 MiB by default, and any size from 8 a tool declares for the data its
+work holds.
 
-A script step can declare the same option with
-`script: { module: batch.mjs, export: prepare, cpu_seconds: 10 }`.
+A script step can declare the same options with
+`script: { module: batch.mjs, export: prepare, cpu_seconds: 10, memory_mb: 512 }`.
 The limit applies when the script starts and separately when runx delivers
 each call result, both live and on replay. Waiting for a model, connector,
 or approval does not consume the worker's CPU budget. A waiting script keeps

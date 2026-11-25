@@ -41,7 +41,7 @@ fn a_process_tool_parses_its_command_and_input_mode() -> Result<(), String> {
 #[test]
 fn a_worker_tool_parses_a_portable_module() -> Result<(), String> {
     let method = method(
-        "      - id: run\n        tool: {module: domain/workflow.mjs, export: execute, cpu_seconds: 86400}\n",
+        "      - id: run\n        tool: {module: domain/workflow.mjs, export: execute, cpu_seconds: 86400, memory_mb: 4096}\n",
     )?;
     let StepKind::Tool(ToolTarget::Worker(worker)) = &only_step(&method).kind else {
         return Err("expected a worker tool".to_owned());
@@ -49,6 +49,7 @@ fn a_worker_tool_parses_a_portable_module() -> Result<(), String> {
     assert_eq!(worker.module, "domain/workflow.mjs");
     assert_eq!(worker.export.as_deref(), Some("execute"));
     assert_eq!(worker.cpu_seconds, Some(86400));
+    assert_eq!(worker.memory_mb, Some(4096));
     Ok(())
 }
 
@@ -155,6 +156,8 @@ fn a_worker_rejects_process_fields_escapes_and_bad_bounds() {
         // Any length is a task's to declare, but not more than milliseconds can count.
         "{module: domain.mjs, cpu_seconds: 18446744073709552}",
         "{module: domain.mjs, cpu_seconds: 0}",
+        // A heap smaller than a worker needs to start.
+        "{module: domain.mjs, memory_mb: 4}",
         // A worker's limit is its CPU time; a wall-clock timeout is a process's.
         "{module: domain.mjs, timeout_seconds: 5}",
         "{module: domain.mjs, export: not-valid}",
@@ -602,7 +605,7 @@ fn an_input_cannot_take_the_name_of_the_invokers_act() -> Result<(), String> {
 #[test]
 fn a_script_step_names_its_module_calls_and_hard_stop() -> Result<(), String> {
     let parsed = method(
-        "      - id: prepare\n        script: {module: batch.mjs, export: prepare, cpu_seconds: 30}\n        inputs: {leads: $input.leads}\n        calls:\n          skills: [lead-enrichment#enrich, .#draft]\n          tools: [fs.read]\n          operations: [github/issues.list]\n        max_calls: 120\n        concurrency: 4\n",
+        "      - id: prepare\n        script: {module: batch.mjs, export: prepare, cpu_seconds: 30, memory_mb: 512}\n        inputs: {leads: $input.leads}\n        calls:\n          skills: [lead-enrichment#enrich, .#draft]\n          tools: [fs.read]\n          operations: [github/issues.list]\n        max_calls: 120\n        concurrency: 4\n",
     )?;
     let StepKind::Script(script) = &only_step(&parsed).kind else {
         return Err("expected a script step".to_owned());
@@ -610,6 +613,7 @@ fn a_script_step_names_its_module_calls_and_hard_stop() -> Result<(), String> {
     assert_eq!(script.module, "batch.mjs");
     assert_eq!(script.export.as_deref(), Some("prepare"));
     assert_eq!(script.cpu_seconds, Some(30));
+    assert_eq!(script.memory_mb, Some(512));
     assert_eq!(script.max_calls, 120);
     assert_eq!(script.concurrency, 4);
     assert_eq!(script.allowance.tools.len(), 1);
@@ -622,6 +626,7 @@ fn a_script_step_names_its_module_calls_and_hard_stop() -> Result<(), String> {
     };
     assert_eq!(script.export, None);
     assert_eq!(script.cpu_seconds, None);
+    assert_eq!(script.memory_mb, None);
     assert_eq!(script.concurrency, 1);
     Ok(())
 }
@@ -653,6 +658,10 @@ fn a_script_step_refuses_what_a_script_cannot_do() {
         (
             "script: {module: batch.mjs, timeout_seconds: 3}\n        max_calls: 2\n",
             "timeout_seconds is not a field here",
+        ),
+        (
+            "script: {module: batch.mjs, memory_mb: 4}\n        max_calls: 2\n",
+            "script.memory_mb must be a whole number of MiB, at least 8",
         ),
         (
             "script: {module: batch.mjs, cpu_seconds: 0}\n        max_calls: 2\n",

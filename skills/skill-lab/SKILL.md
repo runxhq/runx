@@ -469,7 +469,8 @@ unless the failure shows that they need to change.
   The worker process itself has an empty ambient environment and no workspace
   path, filesystem, network, clock, randomness, subprocess, credential, or
   provider surface. An invocation runs until its work ends; a worker tool may
-  declare `cpu_seconds`, of any length, to bound its CPU time. The worker is ECMAScript, not a browser: use the frozen
+  declare `cpu_seconds`, of any length, to bound its CPU time, and
+  `memory_mb`, of any size from 8, for a heap past the 64 MiB default. The worker is ECMAScript, not a browser: use the frozen
   `runx.parseUrl(value)` helper for absolute URLs and do not assume Web or Node
   globals exist. Use `runx.parseData(source, format)` for bounded JSON, YAML or
   TOML syntax decoding, with package-specific interpretation kept in the domain

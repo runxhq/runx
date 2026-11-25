@@ -25,8 +25,8 @@ pub enum WorkerServerError {
 
 /// Serve the host's requests until it closes stdin. `allocated` reads how
 /// much of the worker's memory is in use, so a script's heap is collected
-/// when it fills.
-pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
+/// when it fills, and `bound` sets the heap each invocation asked for.
+pub fn serve(allocated: fn() -> usize, bound: fn(usize) -> bool) -> Result<(), WorkerServerError> {
     crate::limits::install().map_err(|error| WorkerServerError::Limits(error.to_string()))?;
     #[cfg(unix)]
     exit_with_the_runtime()?;
@@ -35,7 +35,7 @@ pub fn serve(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
     thread::Builder::new()
         .name("runx-js-worker".to_owned())
         .stack_size(JAVASCRIPT_STACK_BYTES)
-        .spawn(move || serve_requests(allocated))
+        .spawn(move || serve_requests(allocated, bound))
         .map_err(WorkerServerError::Thread)?
         .join()
         .map_err(|_| WorkerServerError::InvocationThreadPanicked)?
@@ -67,7 +67,10 @@ fn exit_with_the_runtime() -> Result<(), WorkerServerError> {
         .map_err(WorkerServerError::Thread)
 }
 
-fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
+fn serve_requests(
+    allocated: fn() -> usize,
+    bound: fn(usize) -> bool,
+) -> Result<(), WorkerServerError> {
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let stdout = std::io::stdout();
@@ -184,6 +187,20 @@ fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
                     )?;
                     break;
                 }
+                // A worker that can't fit the heap asked for is retired, and
+                // the next invocation starts on a fresh one.
+                if let Err(error) =
+                    crate::engine::fit_heap(request.limits.heap_bytes, allocated, bound)
+                {
+                    send_failure(
+                        &mut writer,
+                        Some(request.invocation_id),
+                        error.code,
+                        &error.message,
+                        WorkerFate::Discard,
+                    )?;
+                    break;
+                }
                 let output_bytes = request.limits.output_bytes;
                 let (response, script) = LiveScriptThread::start(*request, allocated)?;
                 live = script;
@@ -219,6 +236,16 @@ fn serve_requests(allocated: fn() -> usize) -> Result<(), WorkerServerError> {
                 Some(invocation_id),
                 WorkerFailureCode::InvalidProtocol,
                 "worker invocation protocol mismatch",
+                WorkerFate::Discard,
+            )?;
+            break;
+        }
+        if let Err(error) = crate::engine::fit_heap(limits.heap_bytes, allocated, bound) {
+            send_failure(
+                &mut writer,
+                Some(invocation_id),
+                error.code,
+                &error.message,
                 WorkerFate::Discard,
             )?;
             break;

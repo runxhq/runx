@@ -246,8 +246,9 @@ Large workflows retain bounded immutable parts and a compact cursor, rather
 than pass a growing completed-history array to the next run. The host owns
 continuation and scheduling.
 
-Runtime-owned ceilings are 4 MiB source, 4 MiB input, 4 MiB output, 64 MiB
-JavaScript heap, 4 MiB JavaScript stack, and 4,096 queued jobs. CPU time has no
+Runtime-owned ceilings are 4 MiB source, 4 MiB input, 4 MiB output, 4 MiB
+JavaScript stack, and 4,096 queued jobs. The JavaScript heap is 64 MiB unless a
+module tool or script step declares `memory_mb`, of any size from 8. CPU time has no
 limit unless a module tool or script step declares `cpu_seconds`, of any
 length, 1 or more: work runs until it ends, fails or is stopped. For a script,
 a declared budget applies to the initial exchange and each call result's

@@ -8,9 +8,10 @@ use thiserror::Error;
 /// and the helpers a module may call. A script step names no `requires`, so
 /// a worker without a helper the runtime's modules call is refused here, at
 /// its handshake, before any step runs. 5 added `Runx.sha256`, 6 gives a
-/// replay its recorded clock reads as ranges, and 7 sets a CPU limit only
-/// where a tool or step asked for one.
-pub const PROTOCOL_VERSION: u16 = 7;
+/// replay its recorded clock reads as ranges, 7 sets a CPU limit only where
+/// a tool or step asked for one, and 8 gives each invocation the heap its
+/// tool or step asked for.
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -60,12 +61,19 @@ pub const MAX_QUEUED_JOBS: u32 = 4_096;
 /// Maximum number of isolated JavaScript worker processes retained by one
 /// runtime. Each process executes exactly one invocation at a time.
 pub const MAX_WORKER_POOL_SIZE: usize = 4;
-pub const JAVASCRIPT_HEAP_BYTES: u64 = 64 * 1024 * 1024;
+/// The heap a worker invocation may hold unless its tool or step declares
+/// another, of any size from [`MIN_HEAP_BYTES`].
+pub const DEFAULT_HEAP_BYTES: u64 = 64 * 1024 * 1024;
+/// The least heap an invocation may ask for: what a worker holds to start.
+pub const MIN_HEAP_BYTES: u64 = 8 * 1024 * 1024;
 pub const JAVASCRIPT_STACK_BYTES: usize = 4 * 1024 * 1024;
 // glibc can reserve 64-128 MiB of non-committed address space for allocator
 // arenas and loader mappings. The AS guard leaves conservative cross-libc
-// headroom; the working-set limit below is the committed-memory boundary.
-pub const WORKER_VIRTUAL_ADDRESS_SPACE_BYTES: u64 = 1024 * 1024 * 1024;
+// headroom beyond the invocation's heap: 1 GiB in all for the default heap,
+// and as much more as a larger heap asks for.
+pub const WORKER_ADDRESS_SPACE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024 - DEFAULT_HEAP_BYTES;
+/// The most a worker kept for the next invocation may hold: one past it is
+/// reaped once its invocation ends, and the next one starts a fresh worker.
 pub const WORKER_WORKING_SET_BYTES: u64 = 160 * 1024 * 1024;
 /// Explicit host working-set budget implied by the bounded worker pool.
 pub const AGGREGATE_WORKER_WORKING_SET_BYTES: u64 =
@@ -77,6 +85,8 @@ pub struct InvocationLimits {
     pub source_bytes: usize,
     pub input_bytes: usize,
     pub output_bytes: usize,
+    /// The heap the invocation may hold: its tool's or step's `memory_mb`,
+    /// else [`DEFAULT_HEAP_BYTES`].
     pub heap_bytes: u64,
     pub stack_bytes: usize,
     /// The CPU time the invocation may spend, read from the worker process's
@@ -93,7 +103,7 @@ impl Default for InvocationLimits {
             source_bytes: MAX_SOURCE_BYTES,
             input_bytes: MAX_INPUT_BYTES,
             output_bytes: MAX_OUTPUT_BYTES,
-            heap_bytes: JAVASCRIPT_HEAP_BYTES,
+            heap_bytes: DEFAULT_HEAP_BYTES,
             stack_bytes: JAVASCRIPT_STACK_BYTES,
             cpu_milliseconds: None,
             queued_jobs: MAX_QUEUED_JOBS,
@@ -110,7 +120,7 @@ impl InvocationLimits {
             || self.input_bytes > maximum.input_bytes
             || self.output_bytes == 0
             || self.output_bytes > maximum.output_bytes
-            || self.heap_bytes != maximum.heap_bytes
+            || self.heap_bytes < MIN_HEAP_BYTES
             || self.stack_bytes == 0
             || self.stack_bytes > maximum.stack_bytes
             || self.cpu_milliseconds == Some(0)

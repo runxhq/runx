@@ -21,6 +21,7 @@ const WORKER_FIELDS: &[&str] = &[
     "requires",
     "export",
     "cpu_seconds",
+    "memory_mb",
     "paged_input",
     "environment",
 ];
@@ -76,6 +77,7 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
     reject_unknown(tool, field, WORKER_FIELDS)?;
     let cpu_seconds =
         validate_cpu_seconds(tool.get("cpu_seconds"), &format!("{field}.cpu_seconds"))?;
+    let memory_mb = validate_memory_mb(tool.get("memory_mb"), &format!("{field}.memory_mb"))?;
     let requires = optional_string_array(tool.get("requires"), &format!("{field}.requires"))?
         .unwrap_or_default()
         .into_iter()
@@ -92,12 +94,31 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
         module: validate_module(tool.get("module"), &format!("{field}.module"))?,
         export: validate_export(tool.get("export"), &format!("{field}.export"))?,
         cpu_seconds,
+        memory_mb,
         paged_input: validate_paged_input(
             tool.get("paged_input"),
             &format!("{field}.paged_input"),
         )?,
         environment: validate_environment_requirements(tool.get("environment"))?,
     })
+}
+
+/// The heap a worker may hold, in MiB: any size from what a worker needs to
+/// start, and as large as bytes can count.
+pub(super) fn validate_memory_mb(
+    value: Option<&JsonValue>,
+    field: &str,
+) -> Result<Option<u64>, ValidationError> {
+    let megabytes = optional_u64(value, field)?;
+    let least = runx_contracts::javascript_worker::MIN_HEAP_BYTES / (1024 * 1024);
+    if megabytes
+        .is_some_and(|megabytes| megabytes < least || megabytes.checked_mul(1024 * 1024).is_none())
+    {
+        return Err(validation_error(format!(
+            "{field} must be a whole number of MiB, at least {least}."
+        )));
+    }
+    Ok(megabytes)
 }
 
 pub(super) fn validate_cpu_seconds(

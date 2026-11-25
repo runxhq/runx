@@ -17,7 +17,7 @@ pub(super) fn validated_module(
         &worker.module,
     );
     let modules = reachable_modules(&loaded.package, &entry_module)?;
-    let limits = invocation_limits(worker.cpu_seconds)?;
+    let limits = invocation_limits(worker.cpu_seconds, worker.memory_mb)?;
     Ok(PreparedJavaScriptInvocation {
         entry_module,
         export_name: worker
@@ -55,13 +55,26 @@ pub(super) fn validated_script(
             .unwrap_or_else(|| "default".to_owned()),
         modules,
         worker_path,
-        limits: invocation_limits(script.cpu_seconds)?,
+        limits: invocation_limits(script.cpu_seconds, script.memory_mb)?,
         max_calls: script.max_calls,
     })
 }
 
-fn invocation_limits(cpu_seconds: Option<u64>) -> Result<InvocationLimits, RuntimeError> {
+/// The limits a tool or step declared over the defaults: its CPU time, of
+/// any length, and its heap, of any size.
+fn invocation_limits(
+    cpu_seconds: Option<u64>,
+    memory_mb: Option<u64>,
+) -> Result<InvocationLimits, RuntimeError> {
     let mut limits = InvocationLimits::default();
+    if let Some(memory_mb) = memory_mb {
+        limits.heap_bytes =
+            memory_mb
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| RuntimeError::JavaScriptWorker {
+                    message: "JavaScript heap overflowed bytes".to_owned(),
+                })?;
+    }
     if let Some(cpu_seconds) = cpu_seconds {
         limits.cpu_milliseconds =
             Some(

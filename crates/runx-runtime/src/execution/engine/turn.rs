@@ -3146,6 +3146,7 @@ where
                     module: SCRIPT_MODULE.to_owned(),
                     export: None,
                     cpu_seconds: None,
+                    memory_mb: None,
                     allowance: self.scope.allowance.clone(),
                     connectors: self.scope.connectors.clone(),
                     max_calls: runx_contracts::javascript_worker::MAX_SCRIPT_CALLS,
