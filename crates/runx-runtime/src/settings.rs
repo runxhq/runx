@@ -303,15 +303,31 @@ pub enum Choice {
     /// `profile.sharing`: who a project file may be sent to, the configured
     /// model (`configured_model`) or no one past this machine (`local_only`).
     ProfileSharing,
+    /// `driver.attached`: who works the turns of an attached session's
+    /// child where the person named no driver for its skill (surface.md
+    /// section 5): nobody (`none`), so its call ends saying so, or runx's
+    /// own driver (`default`), on the model `agent.*` sets up.
+    DriverAttached,
+    /// `driver.spend`: how runx's driver spends working an attached
+    /// session's children on a model that charges: within a money limit the
+    /// session states (`bounded`), or with none where it states none
+    /// (`unbounded`), as the person may say (D33).
+    DriverSpend,
 }
 
 impl Choice {
-    pub const ALL: [Self; 1] = [Self::ProfileSharing];
+    pub const ALL: [Self; 3] = [
+        Self::ProfileSharing,
+        Self::DriverAttached,
+        Self::DriverSpend,
+    ];
 
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::ProfileSharing => "profile.sharing",
+            Self::DriverAttached => "driver.attached",
+            Self::DriverSpend => "driver.spend",
         }
     }
 
@@ -319,6 +335,8 @@ impl Choice {
     const fn choices(self) -> &'static [&'static str] {
         match self {
             Self::ProfileSharing => &["configured_model", "local_only"],
+            Self::DriverAttached => &["none", "default"],
+            Self::DriverSpend => &["bounded", "unbounded"],
         }
     }
 
@@ -403,6 +421,8 @@ impl Setting {
             Self::Number(Number::Receipts) => "RUNX_MAX_RECEIPTS",
             Self::Wait(Wait::Purchase) => "RUNX_PURCHASE_WAIT_SECONDS",
             Self::Choice(Choice::ProfileSharing) => "RUNX_PROFILE_SHARING",
+            Self::Choice(Choice::DriverAttached) => "RUNX_DRIVER_ATTACHED",
+            Self::Choice(Choice::DriverSpend) => "RUNX_DRIVER_SPEND",
         }
     }
 
@@ -657,6 +677,22 @@ fn filled_names(env: &BTreeMap<String, String>) -> Vec<&str> {
 /// Whether `env` already holds its home's settings.
 pub(crate) fn filled(env: &BTreeMap<String, String>) -> bool {
     env.contains_key(RUNX_CONFIG_FILLED_ENV)
+}
+
+/// `env` with its home's settings as `settings` holds them now: what the
+/// process set stays, and what the home set when `env` was filled gives way
+/// to what it sets now, or to runx's default where it sets nothing now.
+pub(crate) fn refilled(
+    env: &BTreeMap<String, String>,
+    settings: &Settings,
+) -> BTreeMap<String, String> {
+    let mut fresh = env.clone();
+    for name in filled_names(env) {
+        fresh.remove(name);
+    }
+    fresh.remove(RUNX_CONFIG_FILLED_ENV);
+    fill(&mut fresh, settings);
+    fresh
 }
 
 /// Fill `env` with each setting `settings` sets that `env`'s variables

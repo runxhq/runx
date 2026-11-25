@@ -572,11 +572,13 @@ impl BoundRun {
         std::sync::Arc::clone(self.children.get_or_init(|| {
             std::sync::Arc::new(crate::host::SessionChildren {
                 paths: self.workspace.paths().clone(),
+                env: self.workspace.env().clone(),
                 #[cfg(feature = "agent")]
                 drive: std::sync::Arc::new(crate::adapters::drive::Drive::for_session_children(
                     self.workspace.skill_env_for_skill(&self.skill_dir),
                     self.skill_dir.clone(),
                     crate::agent_config::configured_rounds(&self.request.env, &self.request.cwd),
+                    self.workspace.paths().clone(),
                 )),
             })
         }))

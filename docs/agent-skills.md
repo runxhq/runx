@@ -72,7 +72,10 @@ A skill with turns of its own, such as one whose step asks a model, has them
 worked by runx's own driver only where the person said so: `runx config set
 driver.skill.<skill> default` for that skill, or `runx config set
 driver.attached default` for every skill. With neither, its call ends saying
-so, and the host can call it again once the person has set one.
+so, and the host can call it again once the person has set one. A model that
+charges works them within the money limit of the authority the session runs
+under, or, where the person set `runx config set driver.spend unbounded`,
+with none.
 
 A host program that brings its own agent, such as an app that hands an agent
 one paused run, uses `runx mcp --run <run-id>` instead, and works that run's

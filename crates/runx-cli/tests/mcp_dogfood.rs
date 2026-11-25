@@ -1113,7 +1113,8 @@ fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error
 /// ends saying what would let runx's model work it, for the calls made
 /// after; with theirs for that skill's method, or the session's default,
 /// runx's model works it. A model that charges works a child only within a
-/// money limit the session states. Each child records whose its turns are.
+/// money limit the session states, or where the person lets it spend
+/// unbounded. Each child records whose its turns are.
 #[test]
 fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1154,9 +1155,11 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
         );
         Ok(())
     };
-    // One session, calling each skill in turn, and what each call came to.
+    // One session, calling each skill in turn, and what each call came to;
+    // before the call each of `between` names, the person runs its command.
     let session = |args: &[&str],
-                   skills: &[&str]|
+                   skills: &[&str],
+                   between: &[(usize, &[&str])]|
      -> Result<Vec<Value>, Box<dyn std::error::Error>> {
         let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
         command
@@ -1173,6 +1176,9 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
         write_frame(server.stdin_mut()?, &initialized_notification())?;
         let mut called = Vec::new();
         for (index, skill) in skills.iter().enumerate() {
+            for (_, command) in between.iter().filter(|(before, _)| *before == index) {
+                runx(command)?;
+            }
             write_frame(
                 server.stdin_mut()?,
                 &request(
@@ -1212,7 +1218,7 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
     };
 
     // Nothing set: no model works a skill the host calls unasked.
-    let called = session(&[], &["verse"])?;
+    let called = session(&[], &["verse"], &[])?;
     failed(
         &called[0],
         "no driver here is set to work this turn of verse#write: `runx config set driver.skill.verse#write default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it",
@@ -1220,25 +1226,23 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
 
     // The person's driver for verse's method works it, and nothing else.
     runx(&["config", "set", "driver.skill.verse#write", "default"])?;
-    let called = session(&[], &["verse", "ode"])?;
+    let called = session(&[], &["verse", "ode"], &[])?;
     completed(&called[0]);
     failed(&called[1], "this turn of ode#write");
 
-    // The session's default works every skill nothing names one for.
-    runx(&["config", "set", "driver.attached", "default"])?;
-    let called = session(&[], &["ode"])?;
-    completed(&called[0]);
+    // The session's default works every skill nothing names one for, from
+    // the call made after the person sets it, in the session that lives.
+    let attached: &[&str] = &["config", "set", "driver.attached", "default"];
+    let called = session(&[], &["ode", "ode"], &[(1, attached)])?;
+    failed(&called[0], "this turn of ode#write");
+    completed(&called[1]);
 
     // A model that charges works a child only within a money limit the
-    // session states.
+    // session states, or with none from the call made after the person lets
+    // it spend unbounded (D33).
     runx(&["config", "set", "agent.model", "fixture"])?;
     runx(&["config", "set", "agent.input_price", "1"])?;
     runx(&["config", "set", "agent.output_price", "1"])?;
-    let called = session(&[], &["verse"])?;
-    failed(
-        &called[0],
-        "fixture on scripted charges, and this session states no money limit to bound it",
-    );
     let capped = root.join("capped.json");
     fs::write(&capped, r#"{"max_spend_micro_usd": 1000000}"#)?;
     runx(&[
@@ -1247,8 +1251,19 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
         "capped",
         capped.to_str().ok_or("a path")?,
     ])?;
-    let called = session(&["--authority", "capped"], &["verse"])?;
+    let called = session(&["--authority", "capped"], &["verse"], &[])?;
     completed(&called[0]);
+    let unbounded: &[&str] = &["config", "set", "driver.spend", "unbounded"];
+    let called = session(&[], &["verse", "verse"], &[(1, unbounded)])?;
+    failed(
+        &called[0],
+        "fixture on scripted charges, and this session states no money limit to bound it",
+    );
+    failed(
+        &called[0],
+        "`runx config set driver.spend unbounded` lets runx's model work a session's children with no limit",
+    );
+    completed(&called[1]);
 
     // Each child records whose its turns are, fixed as it started.
     let env = std::collections::BTreeMap::from([
@@ -1288,7 +1303,9 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
             "verse unassigned",
             "verse managed",
             "ode unassigned",
+            "ode unassigned",
             "ode managed",
+            "verse managed",
             "verse managed",
             "verse managed",
         ],

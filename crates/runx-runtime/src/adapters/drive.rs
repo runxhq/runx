@@ -56,6 +56,10 @@ pub(crate) struct Drive {
     max_rounds: Option<u32>,
     bounded_only: bool,
     ends_unworkable: bool,
+    /// The home of an attached session whose children this drive works,
+    /// whose `driver.spend` says, as each turn is worked, whether they spend
+    /// only within a stated money limit.
+    session: Option<crate::RunxPaths>,
 }
 
 impl Drive {
@@ -71,23 +75,43 @@ impl Drive {
             max_rounds,
             bounded_only,
             ends_unworkable: false,
+            session: None,
         }
     }
 
-    /// The drive of an attached session's children: bounded, as a run
-    /// nobody watches is, and ending a turn it can't work failed, saying
-    /// what would let it, where an unattended run's waits. The session's
-    /// call is the host's now, and its child's driver is fixed, so nothing
-    /// would take a waiting turn further (surface.md section 5).
+    /// The drive of the children of an attached session whose home is
+    /// `session`: bounded, as a run nobody watches is, unless the person's
+    /// `driver.spend` lets it spend with no limit stated (D33), and ending a
+    /// turn it can't work failed, saying what would let it, where an
+    /// unattended run's waits. The session's call is the host's now, and its
+    /// child's driver is fixed, so nothing would take a waiting turn further
+    /// (surface.md section 5).
     pub(crate) fn for_session_children(
         env: BTreeMap<String, String>,
         skill_directory: PathBuf,
         max_rounds: Option<u32>,
+        session: crate::RunxPaths,
     ) -> Self {
         Self {
             ends_unworkable: true,
+            session: Some(session),
             ..Self::new(env, skill_directory, max_rounds, true)
         }
+    }
+
+    /// Whether this turn is driven only on a model whose spend runx can
+    /// bound: a session's child is unless its person's `driver.spend`, read
+    /// now, says otherwise.
+    fn bounded(&self) -> Result<bool, String> {
+        let Some(session) = &self.session else {
+            return Ok(self.bounded_only);
+        };
+        let drivers = crate::config::SessionDrivers::read(session, &self.env)
+            .map_err(|error| error.to_string())?;
+        Ok(self.bounded_only
+            && !drivers
+                .spends_unbounded()
+                .map_err(|error| error.to_string())?)
     }
 
     /// The answer of a turn this drive can't work, for `why`: failed, for a
@@ -141,12 +165,23 @@ impl Drive {
         // A run nobody watches calls only a model whose spend runx can bound,
         // read now, at this turn, and one that charges only within a money
         // limit the run states: on any other the turn is the host's.
-        if self.bounded_only {
+        let bounded = self.bounded().map_err(|error| {
+            fail(DriveError::sanitized(format!(
+                "the person's driver.spend can't be read: {error}"
+            )))
+        })?;
+        if bounded {
+            // A session's child is the person's to let spend unbounded.
+            let unbounded = if self.ends_unworkable {
+                ", or `runx config set driver.spend unbounded` lets runx's model work a session's children with no limit"
+            } else {
+                ""
+            };
             match config.pricing {
                 None => {
                     return Ok(self.unworkable(|| {
                         format!(
-                            "runx works a turn nobody watches only on a model whose spend it can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or serve a model on this machine, and the calls made after it are worked",
+                            "runx works a turn nobody watches only on a model whose spend it can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or serve a model on this machine{unbounded}, and the calls made after it are worked",
                             config.model,
                             config.provider.as_str()
                         )
@@ -158,7 +193,7 @@ impl Drive {
                 {
                     return Ok(self.unworkable(|| {
                         format!(
-                            "{} on {} charges, and this session states no money limit to bound it: save an authority with max_spend_micro_usd (`runx authority save <name> <file>`), then start the session with `runx mcp --authority <name>`",
+                            "{} on {} charges, and this session states no money limit to bound it: save an authority with max_spend_micro_usd (`runx authority save <name> <file>`), then start the session with `runx mcp --authority <name>`{unbounded}",
                             config.model,
                             config.provider.as_str()
                         )

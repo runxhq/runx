@@ -307,6 +307,9 @@ limit), ends its turn failed, saying what would let it, so its call ends and
 the host can make it again once the person has. runx works a child's turn as it
 works a run nobody watches: within the session's authority, and a model that
 charges within the money limit of the saved authority the session runs under.
+`runx config set driver.spend unbounded` is the person's word that it may
+spend with no limit where the session states none; a limit the session does
+state still bounds it.
 The host reads such a child's open turn only as its skill and method, never its
 brief. A session whose process ends with a call whose child runx works still
 waiting is taken further by the always-on runx, which closes it once its calls
@@ -605,7 +608,20 @@ through. `runx config unset <key>` returns a setting to runx's default.
 - `purchase.wait_seconds` (600): how long a call waits on a seller's run
   before it holds as pending, which a resume reads again;
 - `profile.sharing` (`configured_model` or `local_only`, default
-  `configured_model`): who a project file may be sent to.
+  `configured_model`): who a project file may be sent to;
+- `driver.attached` (`none` or `default`, default `none`): who works the
+  turns of an attached session's child where no `driver.skill.<skill>` names
+  one: nobody, so its call ends saying so, or runx's own driver (see an
+  attached session, below);
+- `driver.spend` (`bounded` or `unbounded`, default `bounded`): how runx's
+  driver spends working an attached session's children on a model that
+  charges: within a money limit the session states, or, `unbounded`, with
+  none where it states none.
+
+`driver.skill.<skill>` and `driver.skill.<skill>#<method>`, set to
+`default`, name runx's own driver for one skill's children, or one method's,
+before `driver.attached`. They're kept in the home's config alone, as the
+settings are, and `runx config list` shows each one set.
 
 A size the work states is its own, of any size: `fs.read` and
 `fs.read_bundle`'s `max_bytes`, a worker's `memory_mb`, a process tool's

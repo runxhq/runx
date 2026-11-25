@@ -176,10 +176,7 @@ pub fn parse_config_plan(args: &[OsString]) -> Result<ConfigPlan, String> {
                     | "workspace.profile"
             ) && !matches!(
                 parse_config_key(&key),
-                Ok(ConfigKey::Price(_)
-                    | ConfigKey::DriverAttached
-                    | ConfigKey::DriverSkill(_)
-                    | ConfigKey::Setting(_))
+                Ok(ConfigKey::Price(_) | ConfigKey::DriverSkill(_) | ConfigKey::Setting(_))
             ) {
                 return Err(UNSET_ONLY.to_owned());
             }
@@ -302,9 +299,7 @@ fn execute_config_plan(
                     Ok(ConfigKey::Price(setting)) => {
                         runx_runtime::clear_runx_price(config, setting)
                     }
-                    Ok(key @ (ConfigKey::DriverAttached | ConfigKey::DriverSkill(_))) => {
-                        clear_runx_driver(config, &key)
-                    }
+                    Ok(ConfigKey::DriverSkill(skill)) => clear_runx_driver(config, &skill),
                     Ok(ConfigKey::Setting(setting)) => clear_runx_setting(config, setting),
                     _ => return Err(ConfigCliError::InvalidArgs(UNSET_ONLY.to_owned())),
                 },

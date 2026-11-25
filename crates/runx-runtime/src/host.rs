@@ -117,6 +117,9 @@ pub struct Working {
 /// can't work saying why.
 pub(crate) struct SessionChildren {
     pub(crate) paths: crate::RunxPaths,
+    /// The session's environment, which the person's settings, read again,
+    /// fill as each child starts.
+    pub(crate) env: BTreeMap<String, String>,
     #[cfg(feature = "agent")]
     pub(crate) drive: Arc<crate::adapters::drive::Drive>,
 }
@@ -234,11 +237,13 @@ impl TurnWork {
             (_, RunDriver::Managed) => RunDriver::Managed,
             (None, driver) => driver,
             (Some(session), RunDriver::Attached | RunDriver::Unassigned) => {
-                match crate::config::session_drivers(&session.paths)
-                    .map_err(|error| {
-                        RuntimeError::effect_state("choosing who works a child's turns", error)
-                    })?
+                let choosing = |error: String| {
+                    RuntimeError::effect_state("choosing who works a child's turns", error)
+                };
+                match crate::config::SessionDrivers::read(&session.paths, &session.env)
+                    .map_err(|error| choosing(error.to_string()))?
                     .for_child(skill, method)
+                    .map_err(|error| choosing(error.to_string()))?
                 {
                     Some(crate::config::DriverName::Default) => RunDriver::Managed,
                     None => RunDriver::Unassigned,

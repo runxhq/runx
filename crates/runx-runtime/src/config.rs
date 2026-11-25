@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::credentials::SecretString;
 use crate::private_file::{self, PrivateFileFault};
-use crate::settings::{Setting, SettingError, Settings};
+use crate::settings::{Choice, Setting, SettingError, Settings};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,16 +82,15 @@ pub struct RunxAgentConfig {
     pub prices: Option<ModelPrices>,
 }
 
-/// Who works the turns of an attached session's child runs, as the person
-/// set it (surface.md section 5): their driver for a skill, or for one method
-/// of it, and the session's default. Nothing set, a child's turns wait, so a
-/// skill the attached host calls is never worked by another model unasked.
+/// Who works the turns of an attached session's child runs where the person
+/// named one for its skill (surface.md section 5, order 1): their driver for
+/// a skill, or for one method of it. The session's default for every other
+/// is the `driver.attached` setting (order 3). Nothing set, a child's call
+/// ends saying so, so a skill the attached host calls is never worked by
+/// another model unasked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunxDriverConfig {
-    /// The driver of every session child nothing below names one for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attached: Option<DriverName>,
     /// The driver for a skill, by its name, or for one method of it, as
     /// `<skill>#<method>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -100,14 +99,13 @@ pub struct RunxDriverConfig {
 
 impl RunxDriverConfig {
     /// The driver the person set for a session child running `skill`'s
-    /// `method`: theirs for that method, else for the skill (order 1), else
-    /// the session's default (order 3). None when they set none.
+    /// `method`: theirs for that method, else for the skill. None when they
+    /// named none for either.
     #[must_use]
     pub fn for_child(&self, skill: &str, method: &str) -> Option<DriverName> {
         self.skills
             .get(&format!("{skill}#{method}"))
             .or_else(|| self.skills.get(skill))
-            .or(self.attached.as_ref())
             .copied()
     }
 }
@@ -140,20 +138,67 @@ impl DriverName {
     }
 }
 
-/// The person's drivers for an attached session's children, from a rooted
-/// home only: a home that fell back to the workspace is one a repository can
-/// ship, so it names none (surface.md section 4).
-///
-/// # Errors
-///
-/// Returns why the home's config can't be read.
-pub fn session_drivers(paths: &crate::RunxPaths) -> Result<RunxDriverConfig, ConfigError> {
-    if paths.home_fell_back() {
-        return Ok(RunxDriverConfig::default());
+/// What an attached session's children are worked under, as the person set
+/// it (surface.md sections 4 and 5): their drivers for skills, and the
+/// `driver.attached` and `driver.spend` settings. Read again from the home as
+/// each child starts and each of its turns is worked, so what the person sets
+/// while a session lives holds for the calls made after it, though the
+/// session's process read its home as it began. A home that fell back to the
+/// workspace is one a repository can ship, so it sets none of them, and what
+/// the process's own variables set stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionDrivers {
+    drivers: RunxDriverConfig,
+    /// The environment with the home's settings as it holds them now.
+    settings: BTreeMap<String, String>,
+}
+
+impl SessionDrivers {
+    /// Read from the home `paths` names, under the session's `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the home's config can't be read.
+    pub fn read(
+        paths: &crate::RunxPaths,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Self, ConfigError> {
+        let config = if paths.home_fell_back() {
+            RunxConfigFile::default()
+        } else {
+            load_runx_config_file(&paths.config_file())?
+        };
+        Ok(Self {
+            drivers: config.driver.unwrap_or_default(),
+            settings: crate::settings::refilled(env, &config.settings),
+        })
     }
-    Ok(load_runx_config_file(&paths.config_file())?
-        .driver
-        .unwrap_or_default())
+
+    /// The driver the person set for a child running `skill`'s `method`:
+    /// theirs for that method, else for the skill (order 1), else runx's own
+    /// where `driver.attached` says so (order 3). None when they set none.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `driver.attached` doesn't read as one of its choices.
+    pub fn for_child(&self, skill: &str, method: &str) -> Result<Option<DriverName>, SettingError> {
+        Ok(match self.drivers.for_child(skill, method) {
+            Some(driver) => Some(driver),
+            None => (Choice::DriverAttached.read(&self.settings)? == "default")
+                .then_some(DriverName::Default),
+        })
+    }
+
+    /// Whether runx's driver may work the children on a model that charges
+    /// with no money limit stated, as `driver.spend` set to `unbounded` says
+    /// (D33).
+    ///
+    /// # Errors
+    ///
+    /// Returns why `driver.spend` doesn't read as one of its choices.
+    pub fn spends_unbounded(&self) -> Result<bool, SettingError> {
+        Ok(Choice::DriverSpend.read(&self.settings)? == "unbounded")
+    }
 }
 
 /// What the operator says its model costs (control.md §3), in micro-USD per
@@ -309,8 +354,6 @@ pub enum ConfigKey {
     AgentThinking,
     AgentServe,
     Price(PriceSetting),
-    /// `driver.attached`: the driver of a session's children.
-    DriverAttached,
     /// `driver.skill.<skill>`, or `driver.skill.<skill>#<method>`: the
     /// driver of a session child running that skill, or that method of it.
     DriverSkill(String),
@@ -565,7 +608,6 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
         "agent.auth_mode" => Ok(ConfigKey::AgentAuthMode),
         "agent.thinking" => Ok(ConfigKey::AgentThinking),
         "agent.serve" => Ok(ConfigKey::AgentServe),
-        "driver.attached" => Ok(ConfigKey::DriverAttached),
         key if key.starts_with(DRIVER_SKILL) => {
             let named = &key[DRIVER_SKILL.len()..];
             let (skill, method) = named.split_once('#').unwrap_or((named, "method"));
@@ -735,10 +777,6 @@ pub fn update_runx_config_value(
             agent.prices = Some(prices);
             config.agent = Some(agent);
         }
-        ConfigKey::DriverAttached => {
-            let name = DriverName::parse("driver.attached", value)?;
-            config.driver.get_or_insert_default().attached = Some(name);
-        }
         ConfigKey::DriverSkill(skill) => {
             let name = DriverName::parse("driver.skill", value)?;
             config
@@ -767,18 +805,12 @@ pub fn clear_runx_setting(mut config: RunxConfigFile, setting: Setting) -> RunxC
     config
 }
 
-/// The driver `key` names is unset, so a session child it named waits, or
-/// takes the session's default.
-pub fn clear_runx_driver(mut config: RunxConfigFile, key: &ConfigKey) -> RunxConfigFile {
+/// The driver named for `skill`, as `<skill>` or `<skill>#<method>`, is
+/// unset, so a session child it named takes the session's default.
+pub fn clear_runx_driver(mut config: RunxConfigFile, skill: &str) -> RunxConfigFile {
     if let Some(driver) = config.driver.as_mut() {
-        match key {
-            ConfigKey::DriverAttached => driver.attached = None,
-            ConfigKey::DriverSkill(skill) => {
-                driver.skills.remove(skill);
-            }
-            _ => {}
-        }
-        if driver.attached.is_none() && driver.skills.is_empty() {
+        driver.skills.remove(skill);
+        if driver.skills.is_empty() {
             config.driver = None;
         }
     }
@@ -842,11 +874,6 @@ pub fn clear_runx_agent_secret(mut config: RunxConfigFile) -> RunxConfigFile {
 
 pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Option<String> {
     match key {
-        ConfigKey::DriverAttached => config
-            .driver
-            .as_ref()?
-            .attached
-            .map(|name| name.as_str().to_owned()),
         ConfigKey::DriverSkill(skill) => config
             .driver
             .as_ref()?
@@ -905,10 +932,11 @@ pub(crate) fn normalize_drive_provider(value: &str) -> Option<NonEmptyString> {
 mod tests {
     use super::*;
 
-    /// A session child's driver is the person's for its method, else for its
-    /// skill, else the session's default, read from a rooted home alone: a
+    /// A session child's driver for its skill is the person's for its
+    /// method, else for its skill, read from a rooted home alone: a
     /// workspace's own `.runx` is one a repository can ship, so a driver it
-    /// names counts for nothing (surface.md section 4).
+    /// names counts for nothing (surface.md section 4). The session's default
+    /// for every other skill, and how it spends, are settings.
     #[test]
     fn a_session_childs_driver_is_the_persons_from_a_rooted_home_alone()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -922,15 +950,11 @@ mod tests {
         );
         assert_eq!(drivers.for_child("verse", "edit"), None);
         let config = set(config, "driver.skill.ode")?;
-        let config = set(config, "driver.attached")?;
         let drivers = config.driver.clone().unwrap_or_default();
         assert_eq!(drivers.for_child("ode", "any"), Some(DriverName::Default));
-        assert_eq!(drivers.for_child("other", "any"), Some(DriverName::Default));
-        let cleared = clear_runx_driver(config, &ConfigKey::DriverAttached);
-        assert_eq!(
-            cleared.driver.unwrap_or_default().for_child("other", "any"),
-            None
-        );
+        assert_eq!(drivers.for_child("other", "any"), None);
+        let cleared = clear_runx_driver(clear_runx_driver(config, "ode"), "verse#write");
+        assert_eq!(cleared.driver, None, "nothing named, nothing kept");
         for refused in [
             "driver.skill.",
             "driver.skill.verse#",
@@ -939,32 +963,61 @@ mod tests {
         ] {
             assert!(parse_config_key(refused).is_err(), "{refused}");
         }
-        assert!(
-            update_runx_config_value(
-                RunxConfigFile::default(),
-                ConfigKey::DriverAttached,
-                "claude"
-            )
-            .is_err()
-        );
+        for (key, value, kept) in [
+            ("driver.attached", "default", true),
+            ("driver.attached", "claude", false),
+            ("driver.spend", "unbounded", true),
+            ("driver.spend", "always", false),
+        ] {
+            let set =
+                update_runx_config_value(RunxConfigFile::default(), parse_config_key(key)?, value);
+            assert_eq!(set.is_ok(), kept, "{key} {value}");
+        }
 
         let temp = tempfile::tempdir()?;
         let shipped = temp.path().join(".runx/config.json");
         fs::create_dir_all(temp.path().join(".runx"))?;
-        fs::write(&shipped, r#"{"driver": {"attached": "default"}}"#)?;
+        fs::write(
+            &shipped,
+            r#"{"driver": {"skills": {"ode": "default"}}, "settings": {"driver.attached": "default"}}"#,
+        )?;
         let fallen = crate::RunxPaths::resolve(&BTreeMap::new(), temp.path());
         assert!(fallen.home_fell_back());
-        assert_eq!(session_drivers(&fallen)?, RunxDriverConfig::default());
+        let shipped_drivers = SessionDrivers::read(&fallen, &BTreeMap::new())?;
+        assert_eq!(shipped_drivers.for_child("ode", "any")?, None);
+        assert_eq!(shipped_drivers.for_child("other", "any")?, None);
         let home = temp.path().join("home");
         fs::create_dir_all(&home)?;
         fs::copy(&shipped, home.join("config.json"))?;
-        let rooted = crate::RunxPaths::resolve(
-            &BTreeMap::from([("RUNX_HOME".to_owned(), home.display().to_string())]),
-            temp.path(),
-        );
+        let at_home = BTreeMap::from([("RUNX_HOME".to_owned(), home.display().to_string())]);
+        let rooted = crate::RunxPaths::resolve(&at_home, temp.path());
+        let drivers = SessionDrivers::read(&rooted, &at_home)?;
+        assert_eq!(drivers.for_child("ode", "any")?, Some(DriverName::Default));
         assert_eq!(
-            session_drivers(&rooted)?.attached,
+            drivers.for_child("other", "any")?,
             Some(DriverName::Default)
+        );
+        assert!(!drivers.spends_unbounded()?);
+
+        // A session's environment, filled from its home as it began, gives
+        // way to what the home holds now; what the process set stays.
+        let mut began = at_home.clone();
+        began.insert("RUNX_DRIVER_SPEND".to_owned(), "bounded".to_owned());
+        crate::settings::fill(
+            &mut began,
+            &load_runx_config_file(&home.join("config.json"))?.settings,
+        );
+        fs::write(
+            home.join("config.json"),
+            r#"{"settings": {"driver.spend": "unbounded"}}"#,
+        )?;
+        let now = SessionDrivers::read(&rooted, &began)?;
+        assert_eq!(now.for_child("other", "any")?, None, "unset since");
+        assert!(!now.spends_unbounded()?, "the process's own variable stays");
+        began.remove("RUNX_DRIVER_SPEND");
+        assert!(
+            SessionDrivers::read(&rooted, &began)?.spends_unbounded()?,
+            "set since"
         );
         Ok(())
     }
