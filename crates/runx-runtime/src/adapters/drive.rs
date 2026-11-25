@@ -692,7 +692,7 @@ fn kept_local(config: &DriveConfig, envelope: &AgentContextEnvelope) -> Option<D
         .find(|profile| local_only(&profile.sharing))
         .map(|profile| {
             DriveError::sanitized(elsewhere(profile.path.to_string())).next(
-                "use a model served on this machine, or unset RUNX_PROFILE_SHARING so the project's files reach the configured model",
+                "use a model served on this machine, or set profile.sharing to configured_model so the project's files reach the configured model",
             )
         })
 }
@@ -1569,7 +1569,7 @@ mod tests {
             refused,
             Some((
                 "../AGENTS.md is kept on this machine, and the configured model is served from elsewhere".to_owned(),
-                Some("use a model served on this machine, or unset RUNX_PROFILE_SHARING so the project's files reach the configured model".to_owned()),
+                Some("use a model served on this machine, or set profile.sharing to configured_model so the project's files reach the configured model".to_owned()),
             ))
         );
         assert!(kept_local(&config("http://127.0.0.1:8080/v1/messages"), &envelope).is_none());

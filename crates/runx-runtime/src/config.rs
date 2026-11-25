@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use crate::credentials::SecretString;
 use crate::private_file::{self, PrivateFileFault};
+use crate::settings::{Setting, SettingError, Settings};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +32,9 @@ pub struct RunxConfigFile {
     /// The secrets the operator keeps in runx, by name (`runx secret`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<SecretName, RunxSecretRecord>,
+    /// The operator's settings for this machine, by key (`crate::settings`).
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
 }
 
 /// Where a secret's one value is.
@@ -330,6 +334,8 @@ pub enum ConfigKey {
     /// `driver.skill.<skill>`, or `driver.skill.<skill>#<method>`: the
     /// driver of a session child running that skill, or that method of it.
     DriverSkill(String),
+    /// One of the operator's settings for this machine.
+    Setting(Setting),
 }
 
 /// The prefix of a skill's driver key.
@@ -621,6 +627,8 @@ pub enum ConfigError {
         key: &'static str,
         message: &'static str,
     },
+    #[error(transparent)]
+    Setting(#[from] SettingError),
     #[error("no secret is named {name}; set it with `runx secret set {name}`")]
     UnknownSecret { name: String },
     #[error("the model key is set {sources} with different values; keep one")]
@@ -677,6 +685,7 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
                     .find(|setting| setting.key() == key)
                     .map(ConfigKey::Price)
             })
+            .or_else(|| Setting::named(key).map(ConfigKey::Setting))
             .ok_or_else(|| ConfigError::UnsupportedKey {
                 key: key.to_owned(),
             }),
@@ -847,8 +856,15 @@ pub fn update_runx_config_value(
                 .skills
                 .insert(skill, name);
         }
+        ConfigKey::Setting(setting) => config.settings.set(setting, setting.parse(value)?),
     }
     Ok(config)
+}
+
+/// The setting is runx's default again, unless its variable sets it.
+pub fn clear_runx_setting(mut config: RunxConfigFile, setting: Setting) -> RunxConfigFile {
+    config.settings.remove(setting);
+    config
 }
 
 /// The driver `key` names is unset, so a session child it named waits, or
@@ -970,6 +986,7 @@ pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Opt
                 .get(agent.prices.as_ref()?, agent.model.as_deref()?)
                 .map(dollars)
         }
+        ConfigKey::Setting(setting) => config.settings.get(*setting).map(ToString::to_string),
     }
 }
 

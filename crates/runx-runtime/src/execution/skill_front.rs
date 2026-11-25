@@ -995,10 +995,8 @@ fn bind_resolved(
     }
     // The host's resource policy: a ceiling that is no positive integer
     // refuses the run before it starts.
-    let max_concurrency =
-        crate::execution::engine::host_max_concurrency(workspace.env()).map_err(invalid)?;
-    let max_receipts =
-        crate::execution::engine::host_max_receipts(workspace.env()).map_err(invalid)?;
+    let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(workspace.env())
+        .map_err(|error| invalid(error.to_string()))?;
     let skill_env = workspace.skill_env_for_skill(skill_dir);
     if !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(

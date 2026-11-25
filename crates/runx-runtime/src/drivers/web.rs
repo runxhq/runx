@@ -7,8 +7,8 @@
 //! non-2xx answer or a page past the operator's ceiling is a rejection: no
 //! result stands for a page that was not read in full.
 //!
-//! The URL is the caller's choice, so this is the one read with a byte
-//! ceiling: [`MAX_BYTES_ENV`], set by the operator, never by a skill.
+//! The URL is the caller's choice, so its ceiling on one page is the
+//! operator's: `max.web_read_mb` (`crate::settings`), never a skill's.
 
 use std::collections::BTreeMap;
 
@@ -29,9 +29,6 @@ mod policy;
 use policy::{host_allowed, normalize_allowlist, normalized_host, parse_web_url};
 
 const MAX_REDIRECTS: usize = 10;
-/// The operator setting that raises or lowers the ceiling on one page.
-pub(crate) const MAX_BYTES_ENV: &str = "RUNX_WEB_READ_MAX_BYTES";
-const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,19 +68,9 @@ fn any_public_host() -> Vec<String> {
 }
 
 fn max_bytes(env: &BTreeMap<String, String>) -> Result<usize, Unperformed> {
-    let Some(value) = env.get(MAX_BYTES_ENV) else {
-        return Ok(DEFAULT_MAX_BYTES);
-    };
-    value
-        .parse::<usize>()
-        .ok()
-        .filter(|bytes| *bytes > 0)
-        .ok_or_else(|| {
-            not_sent(
-                "invalid_configuration",
-                format!("{MAX_BYTES_ENV} must be a positive byte count, got {value:?}"),
-            )
-        })
+    crate::settings::Size::WebRead
+        .bytes(env)
+        .map_err(|error| not_sent("invalid_configuration", error.to_string()))
 }
 
 pub(crate) struct Web<'a> {
@@ -222,7 +209,7 @@ fn follow(
                 }
                 RuntimeHttpError::ResponseBodyTooLarge { limit } => Unperformed::Refused {
                     code: "response_too_large",
-                    reason: format!("{current} is larger than the {limit}-byte web read ceiling; {MAX_BYTES_ENV} raises it"),
+                    reason: format!("{current} is larger than the {limit}-byte web read ceiling; max.web_read_mb raises it"),
                     answer: None,
                 },
                 other => Unperformed::MaybeSent {
@@ -332,11 +319,20 @@ mod tests {
         allowlist: Option<&[&str]>,
         env: &BTreeMap<String, String>,
     ) -> Result<Observed, Unperformed> {
+        read_page(url, "0123456789", allowlist, env)
+    }
+
+    fn read_page(
+        url: &str,
+        page: &str,
+        allowlist: Option<&[&str]>,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Observed, Unperformed> {
         let exchanges = TestExchanges::new(vec![RuntimeTestHttpExchange {
             method: crate::http::HttpMethod::Get,
             url: url.to_owned(),
             body: RuntimeTestHttpRequestBody::None,
-            response: RuntimeHttpResponse::new(200, "0123456789"),
+            response: RuntimeHttpResponse::new(200, page),
         }]);
         let mut input = JsonObject::from([("url".to_owned(), JsonValue::String(url.to_owned()))]);
         if let Some(allowlist) = allowlist {
@@ -433,9 +429,12 @@ mod tests {
             .cloned();
         assert_eq!(bytes, Some(JsonValue::Number(JsonNumber::from(10_u64))));
 
-        let ceiling = |value: &str| BTreeMap::from([(MAX_BYTES_ENV.to_owned(), value.to_owned())]);
-        assert!(read(&ceiling("10")).is_ok());
-        assert_eq!(code(read(&ceiling("9"))), Some("response_too_large"));
+        let ceiling =
+            |value: &str| BTreeMap::from([("RUNX_MAX_WEB_READ_MB".to_owned(), value.to_owned())]);
+        let mib = "x".repeat(1024 * 1024);
+        assert!(read_page(URL, &mib, None, &ceiling("1")).is_ok());
+        let past = read_page(URL, &format!("{mib}x"), None, &ceiling("1"));
+        assert_eq!(code(past), Some("response_too_large"));
         assert_eq!(code(read(&ceiling("0"))), Some("invalid_configuration"));
         assert_eq!(code(read(&ceiling("lots"))), Some("invalid_configuration"));
     }

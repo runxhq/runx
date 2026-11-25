@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::paths::{RUNX_CWD_ENV, RUNX_PROJECT_DIR_ENV, RUNX_RECEIPT_DIR_ENV, RunxPaths};
 use crate::receipts::paths::{ReceiptPathInputs, ResolvedReceiptPath, resolve_receipt_path};
 use crate::services::tool_roots::inferred_tool_roots;
+use crate::settings::RUNX_CONFIG_FILLED_ENV;
 use thiserror::Error;
 
 const WORKSPACE_ENV_FILE: &str = ".env";
@@ -127,6 +128,7 @@ impl WorkspaceEnv {
         let mut env = ambient_env;
         let env_file = merge_env_file(&mut env, &env_path)?;
         // Recomputed for this workspace; never inherited from a parent.
+        env.remove(RUNX_CONFIG_FILLED_ENV);
         for (marker, names) in [
             (RUNX_ENV_FILE_DIFFERS_ENV, &env_file.differs),
             (RUNX_ENV_FILE_FILLED_ENV, &env_file.filled),
@@ -141,6 +143,7 @@ impl WorkspaceEnv {
         // cannot redirect runx to a different workspace after the file was read.
         env.insert(RUNX_CWD_ENV.to_owned(), cwd.to_string_lossy().into_owned());
         let paths = RunxPaths::resolve(&env, &invoked);
+        fill_settings(&mut env, &paths)?;
 
         Ok(Self {
             env,
@@ -162,6 +165,7 @@ impl WorkspaceEnv {
         require_absolute_cwd(&cwd)?;
         env.insert(RUNX_CWD_ENV.to_owned(), cwd.to_string_lossy().into_owned());
         let paths = RunxPaths::resolve(&env, &invoked);
+        fill_settings(&mut env, &paths)?;
         Ok(Self {
             env,
             cwd,
@@ -313,6 +317,25 @@ pub enum WorkspaceEnvError {
         "workspace environment file {path} sets {name}; runx's own variables, and the HOME and USERPROFILE that locate its home, come only from the process environment or `runx config`"
     )]
     ReservedName { path: PathBuf, name: String },
+    /// The home's config, whose settings every run here reads, doesn't read.
+    #[error(transparent)]
+    Config(Box<crate::config::ConfigError>),
+}
+
+/// Fill `env` with the settings its home's config sets that its variables
+/// don't: from a home of the person's own only, since one that fell back to
+/// the workspace is one a repository can ship.
+fn fill_settings(
+    env: &mut BTreeMap<String, String>,
+    paths: &RunxPaths,
+) -> Result<(), WorkspaceEnvError> {
+    if paths.home_fell_back() {
+        return Ok(());
+    }
+    let config = crate::config::load_runx_config_file(&paths.config_file())
+        .map_err(|error| WorkspaceEnvError::Config(Box::new(error)))?;
+    crate::settings::fill(env, &config.settings);
+    Ok(())
 }
 
 fn require_absolute_cwd(cwd: &Path) -> Result<(), WorkspaceEnvError> {
@@ -659,6 +682,59 @@ mod tests {
                 "{refused}"
             );
         }
+        Ok(())
+    }
+
+    /// A workspace's environment holds its home's settings where the process
+    /// sets none, from a home of the person's own alone: one that fell back
+    /// to the workspace is one a repository ships. A home whose config
+    /// doesn't read refuses the workspace, naming the file.
+    #[test]
+    fn a_workspace_reads_its_own_homes_settings_under_the_process_environment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::settings::{Count, Size};
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home)?;
+        let settings = r#"{"settings": {"max.concurrency": 8, "max.web_read_mb": 2}}"#;
+        fs::write(home.join("config.json"), settings)?;
+        let process = BTreeMap::from([
+            ("RUNX_HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ("RUNX_MAX_WEB_READ_MB".to_owned(), "16".to_owned()),
+        ]);
+        for workspace in [
+            WorkspaceEnv::load(process.clone(), temp.path().to_path_buf())?,
+            WorkspaceEnv::new(process.clone(), temp.path().to_path_buf())?,
+        ] {
+            assert_eq!(
+                Count::Concurrency
+                    .read(workspace.env())
+                    .map(|count| count.get()),
+                Ok(8)
+            );
+            assert_eq!(Size::WebRead.bytes(workspace.env()), Ok(16 * 1024 * 1024));
+        }
+
+        // A home that fell back to the workspace sets nothing.
+        fs::create_dir_all(temp.path().join(".runx"))?;
+        fs::write(temp.path().join(".runx/config.json"), settings)?;
+        let fallen = WorkspaceEnv::load(BTreeMap::new(), temp.path().to_path_buf())?;
+        assert!(fallen.paths().home_fell_back());
+        assert_eq!(
+            Count::Concurrency
+                .read(fallen.env())
+                .map(|count| count.get()),
+            Ok(16)
+        );
+
+        fs::write(
+            home.join("config.json"),
+            r#"{"settings": {"max.concurrency": 0}}"#,
+        )?;
+        let refused = WorkspaceEnv::load(process, temp.path().to_path_buf())
+            .err()
+            .ok_or("a config that doesn't read loaded")?;
+        assert!(refused.to_string().contains("config.json"), "{refused}");
         Ok(())
     }
 

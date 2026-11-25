@@ -39,7 +39,6 @@ use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
 const MOST_WAIT: StdDuration = StdDuration::from_secs(60);
-const DEFAULT_MAX_ACTIVE_RUNS: usize = 4;
 
 /// The file it notes it's running in, at most once in each `MOST_WAIT`.
 const ALIVE: &str = "alive";
@@ -842,15 +841,10 @@ fn log(line: &str) {
 
 /// Be the always-on runx, in this process, until asked to stop.
 fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
-    let max_active = workspace.env().get("RUNX_MAX_ACTIVE_RUNS").map_or(
-        Ok(DEFAULT_MAX_ACTIVE_RUNS),
-        |value| {
-            value
-                .parse::<std::num::NonZeroUsize>()
-                .map(std::num::NonZeroUsize::get)
-                .map_err(|_| "RUNX_MAX_ACTIVE_RUNS must be a positive integer".to_owned())
-        },
-    )?;
+    let max_active = runx_runtime::settings::Count::ActiveRuns
+        .read(workspace.env())
+        .map(|count| usize::try_from(count.get()).unwrap_or(usize::MAX))
+        .map_err(|error| error.to_string())?;
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let lock = std::fs::OpenOptions::new()

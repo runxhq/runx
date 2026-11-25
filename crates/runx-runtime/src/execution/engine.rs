@@ -370,67 +370,24 @@ pub struct RuntimeOptions {
     pub(crate) pool: std::sync::Arc<call_pool::CallPool>,
 }
 
-/// Where the CLI host reads its concurrency ceiling, a positive integer.
-pub const RUNX_MAX_CONCURRENCY_ENV: &str = "RUNX_MAX_CONCURRENCY";
-
-/// The CLI's conservative default for its concurrency ceiling when
-/// `RUNX_MAX_CONCURRENCY` names none. It's a default, not a measured limit.
-pub const DEFAULT_MAX_CONCURRENCY: crate::MaxConcurrency = match std::num::NonZeroU32::new(16) {
-    Some(ceiling) => ceiling,
-    None => std::num::NonZeroU32::MIN,
-};
-
-/// The concurrency ceiling a host whose environment is `env` sets: its
-/// `RUNX_MAX_CONCURRENCY`, else [`DEFAULT_MAX_CONCURRENCY`].
+/// The resource policy of a host whose environment is `env`, as its operator
+/// set it: `max.concurrency`, and `max.receipts` narrowed to the bound every
+/// verifier holds a tree to.
 ///
 /// # Errors
 ///
-/// Returns why `RUNX_MAX_CONCURRENCY` is no positive integer, so the host
-/// refuses to start a run under it.
-pub fn host_max_concurrency(
+/// Returns why any setting's variable doesn't read, so the host refuses to
+/// start a run under it, never partway through.
+pub(crate) fn host_policy(
     env: &BTreeMap<String, String>,
-) -> Result<crate::MaxConcurrency, String> {
-    let Some(value) = env.get(RUNX_MAX_CONCURRENCY_ENV) else {
-        return Ok(DEFAULT_MAX_CONCURRENCY);
-    };
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| value.parse::<crate::MaxConcurrency>().ok())
-        .flatten()
-        .ok_or_else(|| {
-            format!(
-                "{RUNX_MAX_CONCURRENCY_ENV} is the most calls a run may have executing at once, a positive integer, not {value:?}"
-            )
-        })
-}
-
-/// Where the CLI host reads its receipt budget, a positive integer.
-pub const RUNX_MAX_RECEIPTS_ENV: &str = "RUNX_MAX_RECEIPTS";
-
-/// The receipt budget a host whose environment is `env` sets: its
-/// `RUNX_MAX_RECEIPTS`, narrowed to the bound every verifier holds a tree
-/// to, else that bound.
-///
-/// # Errors
-///
-/// Returns why `RUNX_MAX_RECEIPTS` is no positive integer, so the host
-/// refuses to start a run under it.
-pub fn host_max_receipts(env: &BTreeMap<String, String>) -> Result<usize, String> {
-    let Some(value) = env.get(RUNX_MAX_RECEIPTS_ENV) else {
-        return Ok(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS);
-    };
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| value.parse::<std::num::NonZeroUsize>().ok())
-        .flatten()
-        .map(|budget| budget.get().min(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS))
-        .ok_or_else(|| {
-            format!(
-                "{RUNX_MAX_RECEIPTS_ENV} is the most receipts a run's tree may hold, a positive integer, not {value:?}"
-            )
-        })
+) -> Result<(crate::MaxConcurrency, usize), crate::settings::SettingError> {
+    use crate::settings::Count;
+    crate::settings::check(env)?;
+    let receipts = usize::try_from(Count::Receipts.read(env)?.get()).unwrap_or(usize::MAX);
+    Ok((
+        Count::Concurrency.read(env)?,
+        receipts.min(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS),
+    ))
 }
 
 /// What a run reads once and holds for the rest of it: each package a runtime
@@ -617,7 +574,7 @@ impl RuntimeOptions {
             chain: Vec::new(),
             reads: RunReads::default(),
             workspace: None,
-            max_concurrency: DEFAULT_MAX_CONCURRENCY,
+            max_concurrency: crate::settings::Count::Concurrency.default_count(),
             max_receipts: runx_contracts::MAX_RECEIPT_TREE_RECEIPTS,
             receipts: std::sync::Arc::default(),
             pool: std::sync::Arc::default(),

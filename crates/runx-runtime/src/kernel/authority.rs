@@ -398,10 +398,9 @@ mod tests {
     fn max_concurrency_is_narrowed_to_the_hosts_ceiling_and_a_step_only_narrows_it()
     -> Result<(), serde_json::Error> {
         use super::{run_concurrency, step_concurrency};
-        use crate::execution::engine::DEFAULT_MAX_CONCURRENCY;
+        let default = crate::settings::Count::Concurrency.default_count();
         let read = |value: serde_json::Value| serde_json::from_value::<RunAuthority>(value);
-        let host =
-            |ceiling: u32| std::num::NonZeroU32::new(ceiling).unwrap_or(DEFAULT_MAX_CONCURRENCY);
+        let host = |ceiling: u32| std::num::NonZeroU32::new(ceiling).unwrap_or(default);
         let sixty_four = read(serde_json::json!({"max_concurrency": 64}))?;
         assert!(
             read(serde_json::json!({"max_concurrency": 0})).is_err(),
@@ -412,12 +411,9 @@ mod tests {
         assert_eq!(run_concurrency(Some(&sixty_four), host(32)), 32);
         assert_eq!(step_concurrency(Some(&sixty_four), host(32), 100), 32);
         // With no policy, the CLI's conservative default.
-        assert_eq!(DEFAULT_MAX_CONCURRENCY.get(), 16);
-        assert_eq!(
-            run_concurrency(Some(&sixty_four), DEFAULT_MAX_CONCURRENCY),
-            16
-        );
-        assert_eq!(run_concurrency(None, DEFAULT_MAX_CONCURRENCY), 16);
+        assert_eq!(default.get(), 16);
+        assert_eq!(run_concurrency(Some(&sixty_four), default), 16);
+        assert_eq!(run_concurrency(None, default), 16);
         // A narrower authority, or step, narrows further.
         let two = read(serde_json::json!({"max_concurrency": 2}))?;
         assert_eq!(step_concurrency(Some(&two), host(32), 4), 2);
@@ -430,36 +426,6 @@ mod tests {
             serde_json::json!({"max_concurrency": 2})
         );
         Ok(())
-    }
-
-    /// The CLI host reads its ceiling from `RUNX_MAX_CONCURRENCY`, a positive
-    /// integer, and refuses anything else; absent, the conservative default.
-    #[test]
-    fn the_host_reads_its_ceiling_from_its_environment() {
-        use crate::execution::engine::{DEFAULT_MAX_CONCURRENCY, host_max_concurrency};
-        let env = |value: Option<&str>| {
-            value
-                .map(|value| ("RUNX_MAX_CONCURRENCY".to_owned(), value.to_owned()))
-                .into_iter()
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
-        assert_eq!(
-            host_max_concurrency(&env(None)),
-            Ok(DEFAULT_MAX_CONCURRENCY)
-        );
-        assert_eq!(
-            host_max_concurrency(&env(Some("32"))).map(std::num::NonZeroU32::get),
-            Ok(32)
-        );
-        for refused in ["0", "x", "-1", "", "1.5", " 4"] {
-            let refusal = host_max_concurrency(&env(Some(refused)))
-                .err()
-                .unwrap_or_default();
-            assert!(
-                refusal.contains("RUNX_MAX_CONCURRENCY"),
-                "{refused:?}: {refusal}"
-            );
-        }
     }
 
     #[test]

@@ -39,10 +39,6 @@ use crate::RuntimeError;
 use crate::host::Host;
 use crate::http::HttpMethod;
 
-/// How long a call waits for the seller's run before it holds as pending; a
-/// resume reads the purchase again.
-const WAIT_ENV: &str = "RUNX_PURCHASE_WAIT_SECONDS";
-const DEFAULT_WAIT: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_secs(2);
 /// The term every purchase attempt is recorded under: a purchase is
 /// authorized by the person's decision, not by a connector's capability.
@@ -912,7 +908,7 @@ fn settle_or_follow(
     sent: &Sent,
 ) -> Result<Bought, RuntimeError> {
     let started = Instant::now();
-    let wait = wait(call.env);
+    let wait = wait(call.env)?;
     loop {
         match reading.purchase.outcome_gate {
             PurchaseOutcomeGate::FulfilmentWon if reading.receipt.is_some() => {
@@ -1466,10 +1462,14 @@ fn append(store: &KernelStore, key: &str, event: &PurchaseEvent) -> Result<Appen
     .map_err(state)
 }
 
-fn wait(env: &BTreeMap<String, String>) -> Duration {
-    env.get(WAIT_ENV)
-        .and_then(|value| value.parse::<u64>().ok())
-        .map_or(DEFAULT_WAIT, Duration::from_secs)
+/// How long a call waits for the seller's run before it holds as pending
+/// (`purchase.wait_seconds`); a resume reads the purchase again.
+fn wait(env: &BTreeMap<String, String>) -> Result<Duration, RuntimeError> {
+    crate::settings::Wait::Purchase
+        .duration(env)
+        .map_err(|error| {
+            RuntimeError::effect_state("reading purchase.wait_seconds", error.to_string())
+        })
 }
 
 /// A purchase id as one path segment: only unreserved characters pass.

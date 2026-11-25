@@ -324,8 +324,8 @@ Each project file is named from the workspace root, as its tools name files
 (`../AGENTS.md` for a directory above it), and a file two names reach, such
 as a `CLAUDE.md` linked to its `AGENTS.md`, is read once. The project's files
 instruct whatever agent works in it, so they reach the configured model, as
-`CLAUDE.md` reaches Claude Code's; `RUNX_PROFILE_SHARING=local_only` keeps
-them on this machine, and a model served elsewhere is then refused by the
+`CLAUDE.md` reaches Claude Code's; `profile.sharing` set to `local_only`
+keeps them on this machine, and a model served elsewhere is then refused by the
 file's name. `turn_read {turn, locator, offset?, limit?}`
 reads an entry by its locator (`current:<n>`, `historical:<n>`), an input of
 the act as `input:<name>`, or a call of the turn as `call:<index>`: a string
@@ -546,15 +546,14 @@ says how to give one. A runx home that fell back to the workspace keeps none.
 A run's authority may set `max_concurrency`, the most calls the run, its steps
 and child runs included, may have executing at once: any positive integer. The
 ceiling it's narrowed to is the host's resource policy, which applies when the
-authority states none. The CLI reads it from `RUNX_MAX_CONCURRENCY`, a positive
-integer, and refuses to start a run under anything else; with none set it uses
-16, a conservative default, not a measured limit. A step that runs calls at
+authority states none: the operator's `max.concurrency` (below), 16 unless
+they set another, a conservative default, not a measured limit. A step that runs calls at
 once only narrows it: what runs at once is the least of the step's
 `concurrency`, the authority's limit and the host's ceiling, so nesting can't
 multiply it.
 
-The always-on service (`runx on`) also reads `RUNX_MAX_ACTIVE_RUNS` from its
-process environment. It takes a positive integer and defaults to 4. Across
+The always-on service (`runx on`) has at most `max.active_runs` going at
+once, 4 unless the operator sets another. Across
 all workspaces served by one runx home, a running loop pass or standalone
 drive takes one slot. Child calls share the run's existing concurrency
 budget. When all slots are busy, accepted submissions, answers, and due
@@ -563,9 +562,31 @@ opens or the service restarts. Independently launched commands and MCP
 servers have their own execution lifetimes.
 
 A host may also hold a run to fewer receipts than the bound every verifier
-holds a tree to (see Receipts): the CLI reads the budget from
-`RUNX_MAX_RECEIPTS`, a positive integer narrowed to that bound, and refuses to
-start a run under anything else.
+holds a tree to (see Receipts): the operator's `max.receipts`, narrowed to
+that bound.
+
+The operator's settings for this machine are each a key `runx config set`
+writes to the home's config, and a variable that overrides it, named for the
+key: `max.concurrency` is `RUNX_MAX_CONCURRENCY`. A run reads the variable
+from the process environment, else the key from the home's config, else
+runx's default. A workspace's `.env` never sets one, and a home that fell back
+to the workspace, which a repository can ship, sets none. `runx config list`
+shows every setting with the value a run here reads and where it came from
+(`default`, `config`, or the variable), and says when a run refuses it; a run
+refuses a value that isn't its setting's kind before it starts, never partway
+through. `runx config unset <key>` returns a setting to runx's default.
+
+- `max.concurrency` (16): the most calls a run's tree has executing at once,
+  where its authority states no fewer;
+- `max.active_runs` (4): the most runs the always-on service has going at once;
+- `max.receipts` (the verifier's bound): the most receipts one run's tree may
+  seal;
+- `max.web_read_mb` (64): the most of one page the web driver reads, in MiB; a
+  longer page is refused, never clipped;
+- `purchase.wait_seconds` (600): how long a call waits on a seller's run
+  before it holds as pending, which a resume reads again;
+- `profile.sharing` (`configured_model` or `local_only`, default
+  `configured_model`): who a project file may be sent to.
 
 A run's authority may also set `max_spend_micro_usd`, the most the run may spend in
 integer micro-USD (1 = $0.000001); `runx skill --max-spend <usd>` sets it for a

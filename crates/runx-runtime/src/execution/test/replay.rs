@@ -76,10 +76,8 @@ impl TestOptions {
     ) -> Result<RuntimeOptions, RuntimeError> {
         let policy =
             |error| RuntimeError::effect_state("reading the host's resource policy", error);
-        let max_concurrency =
-            crate::execution::engine::host_max_concurrency(&self.env).map_err(policy)?;
-        let max_receipts =
-            crate::execution::engine::host_max_receipts(&self.env).map_err(policy)?;
+        let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(&self.env)
+            .map_err(|error| policy(error.to_string()))?;
         let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(&self.env, target))
             .map_err(|error| {
                 RuntimeError::effect_state("opening a test case kernel", error.to_string())
