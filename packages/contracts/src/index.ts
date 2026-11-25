@@ -188,6 +188,7 @@ export {
 } from "./schemas/turn-invocation.js";
 
 export { skillInspectionSchema, validateSkillInspectionContract } from "./schemas/skill-inspection.js";
+export { skillHitMethodSchema, validateSkillHitMethods } from "./schemas/skill-search.js";
 
 export {
   turnCallSchema,
