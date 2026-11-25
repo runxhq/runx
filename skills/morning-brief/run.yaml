@@ -1,0 +1,142 @@
+version: "0.1.0"
+minimum_runx: 0.12.0
+visibility: public
+category: ops
+methods:
+  brief:
+    description: "What arrived and changed since the last brief, and the rest of the day, written for the person: mail through message, GitHub through github's activity and the calendar through google-calendar, chosen by attention-review and written by ghostwrite. It sends nothing. It says what it read from each source and what it couldn't, and moves its places only once the brief is written, so a brief that fails reads the same again next time. A first brief covers the day before it."
+    inputs:
+      reader:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$"
+        maxLength: 128
+        description: Whose places these are, such as the loop's name, so two briefs never take each other's mail or changes.
+      mail:
+        type: object
+        description: The mailbox, by the mail connector it's reached through, as message takes it.
+        additionalProperties: false
+        required: [connector]
+        properties:
+          connector: {type: string, minLength: 1, maxLength: 64}
+        optional: true
+      repositories:
+        type: array
+        description: The GitHub repositories whose changes it reads.
+        minItems: 1
+        maxItems: 100
+        uniqueItems: true
+        items: {type: string, pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 140}
+        optional: true
+      calendar_id:
+        type: string
+        description: "The Google calendar whose day ahead it reads, such as primary: the rest of the loop's day when a loop runs it, else the next twenty-four hours."
+        minLength: 1
+        maxLength: 255
+        optional: true
+      as_of:
+        type: string
+        format: date-time
+        description: The time the brief is for, when no loop runs it. A loop's brief is for the time the loop woke, and covers the rest of the loop's day.
+        optional: true
+      priorities:
+        type: string
+        description: What matters to the person, in their words, for choosing what needs them.
+        minLength: 1
+        maxLength: 400
+        optional: true
+    examples:
+      - reader: morning
+        mail: {connector: google/gmail}
+        repositories: [runxhq/runx]
+        calendar_id: primary
+    result_from: [keep]
+    steps:
+      - id: read
+        script: {module: morning-brief.mjs, export: read}
+        inputs:
+          reader: $input.reader
+          as_of: $input.as_of
+          mail: $input.mail
+          repositories: $input.repositories
+          calendar_id: $input.calendar_id
+        calls:
+          skills: [../message#receive, ../github#activity, ../google-calendar#events]
+          operations: [store/key.inspect]
+          tools: [data.digest]
+        # Mail is read on until the inbox says there's no more; each page of
+        # receive is a call and the reads of its fields.
+        max_calls: 2000
+        effects: allow
+        outputs:
+          as_of: {type: string, format: date-time}
+          since: {type: string, format: date-time}
+          observations:
+            type: array
+            description: What arrived and changed, one per mail thread and one per GitHub change, as attention-review takes them, with the source each came from.
+            items: {type: object}
+          agenda: {type: array, items: {type: object}}
+          until: {type: string, format: date-time, description: Where the day ahead ends.}
+          coverage:
+            type: array
+            description: "Each source as read: { source, complete, read, error? }, with its mail connector, repository or calendar. A source that couldn't be read is here with its error, never left out."
+            items: {type: object}
+          place: {type: object, description: "{ key, version, next }: the places as held, and where they move once the brief is written."}
+      - id: choose
+        script: {module: morning-brief.mjs, export: choose}
+        inputs:
+          as_of: $steps.read.as_of
+          priorities: $input.priorities
+          observations: $steps.read.observations
+        calls:
+          skills: [../attention-review#review]
+        max_calls: 400
+        outputs:
+          chosen: {type: array, items: {type: object}}
+          unreviewed: {type: integer, minimum: 0, description: Observations attention-review held, left out of the brief and counted in it.}
+      - id: facts
+        tool: {module: morning-brief.mjs, export: facts}
+        inputs:
+          as_of: $steps.read.as_of
+          since: $steps.read.since
+          until: $steps.read.until
+          observations: $steps.read.observations
+          agenda: $steps.read.agenda
+          coverage: $steps.read.coverage
+          chosen: $steps.choose.chosen
+          unreviewed: $steps.choose.unreviewed
+        outputs:
+          facts: {type: array, items: {type: string}}
+      - id: write
+        skill: ../ghostwrite#draft
+        inputs:
+          objective: "This morning's brief: first what needs the person, then the day ahead, then what else arrived and anything that couldn't be read. Short plain lines, only what the facts state, each mail or change named by who it's from."
+          audience: The person whose mailbox, repositories and calendar these are.
+          channel: brief
+          facts: $steps.facts.facts
+        outputs:
+          # ghostwrite checks its own runx/ghostwrite.draft.v1 packet.
+          content_draft_packet: {type: object, optional: true}
+      - id: keep
+        script: {module: morning-brief.mjs, export: keep}
+        inputs:
+          place: $steps.read.place
+          draft: $steps.write.content_draft_packet
+          as_of: $steps.read.as_of
+          since: $steps.read.since
+          coverage: $steps.read.coverage
+          agenda: $steps.read.agenda
+          chosen: $steps.choose.chosen
+        calls:
+          operations: [store/events.append]
+        max_calls: 2
+        outputs:
+          brief:
+            type: [object, "null"]
+            description: "{ title, body }, the brief as written, or null when ghostwrite held it."
+          written: {type: boolean}
+          since: {type: string, format: date-time}
+          as_of: {type: string, format: date-time}
+          coverage: {type: array, items: {type: object}}
+          chosen: {type: array, items: {type: object}}
+          agenda: {type: array, items: {type: object}}
+          moved: {type: boolean, description: The places moved past what this brief read.}

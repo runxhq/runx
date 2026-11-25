@@ -1,4 +1,4 @@
-import { validateConnectorBinding, type ConnectorBinding } from "@runxhq/contracts";
+import { validateConnectorBinding, type ConnectorBindingContract } from "@runxhq/contracts";
 import type { ExecutionBinding, SkillInspection } from "./types.js";
 import { record as isRecord } from "./decode.js";
 function textOrUndefined(value: unknown): string | undefined { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
@@ -53,7 +53,7 @@ export interface ClosureInspection {
   readonly closureDigest: string;
   readonly packageBindings: readonly ExecutionPackageBinding[];
   /** The exact connector revisions the closure runs, its packages' dependencies included. */
-  readonly connectorBindings: readonly ConnectorBinding[];
+  readonly connectorBindings: readonly ConnectorBindingContract[];
 }
 
 export function closureFromInspection(

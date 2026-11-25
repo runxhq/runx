@@ -37,7 +37,7 @@ export function finalizePostmortem({incident_id, incident_fragments, postmortem_
     timeline:failed ? [] : draft.timeline,
     root_cause:failed ? null : {status:root.status,statement:root.status === "unknown" ? null : root.statement,fragment_id:root.status === "unknown" ? null : root.fragment_id},
     unknowns:draft.unknowns,action_items:failed ? [] : draft.action_items,
-    publish_proposal:publishable ? {gate:"human-approver",delivery_skill:"message-send",sent:false} : null,
+    publish_proposal:publishable ? {gate:"human-approver",delivery_skill:"message",sent:false} : null,
     publish_performed:false,fragments_digest,validation:{status:failed ? "fail" : "pass",findings},
   };
   const cited = failed ? [] : [...draft.timeline,...(impact.status === "known" ? [impact] : []),...(root.status === "unknown" ? [] : [root])];

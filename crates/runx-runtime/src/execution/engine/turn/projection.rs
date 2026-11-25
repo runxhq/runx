@@ -432,12 +432,21 @@ pub(crate) fn presented(
 /// it again changes nothing, and what to do meanwhile (surface.md, M8). None
 /// for a call that doesn't wait.
 pub(crate) fn waited(result: &TurnCallResult) -> Option<Read> {
-    let TurnCallOutcome::Pending { waiting } = &result.outcome else {
+    let TurnCallOutcome::Pending { waiting, turns } = &result.outcome else {
         return None;
     };
     let mut on = BTreeSet::new();
     let mut theirs = false;
+    // A turn another driver works is runx's own to take further.
+    if !turns.is_empty() {
+        on.insert("runx's model working a turn of its own");
+    }
     for request in waiting {
+        if let ResolutionRequest::Turn { id, .. } = request
+            && turns.iter().any(|turn| turn.id == *id)
+        {
+            continue;
+        }
         on.insert(match request {
             ResolutionRequest::Setup { .. } => {
                 theirs = true;
@@ -464,12 +473,8 @@ pub(crate) fn waited(result: &TurnCallResult) -> Option<Read> {
             }
             ResolutionRequest::Retry { .. } => "a retry runx makes itself",
             ResolutionRequest::Wait { .. } => "a time it waits until",
-            // A turn of a call's own child, which only a driver the person
-            // chose works.
-            ResolutionRequest::Turn { .. } => {
-                theirs = true;
-                "a model to work a turn of its own, which no driver here is set to work"
-            }
+            // A turn of a call's own child its caller's driver works.
+            ResolutionRequest::Turn { .. } => "a turn of its own, which its driver works",
         });
     }
     let on = on.into_iter().collect::<Vec<_>>().join(" and ");
@@ -627,9 +632,10 @@ pub(crate) fn call_line(call: &TurnCallView) -> Result<String, RuntimeError> {
         TurnCallViewOutcome::Failed { reason, .. } => ("failed", reason.as_str().to_owned()),
         TurnCallViewOutcome::Refused { reason } => ("refused", reason.as_str().to_owned()),
         TurnCallViewOutcome::Declined { reason } => ("declined", reason.as_str().to_owned()),
-        TurnCallViewOutcome::Pending { waiting } => {
-            ("pending", format!("waits on {} request(s)", waiting.len()))
-        }
+        TurnCallViewOutcome::Pending { waiting, turns } => (
+            "pending",
+            format!("waits on {} request(s)", waiting.len() + turns.len()),
+        ),
         TurnCallViewOutcome::Cancelled => ("cancelled", "its host cancelled it".to_owned()),
     };
     let total = result.chars().count();

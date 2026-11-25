@@ -273,6 +273,7 @@ impl HostedClient {
             return Ok(Arc::clone(transport));
         }
         crate::hosted_provider_api_transport(hosted_private_network_allowed(false, env))
+            .and_then(|transport| transport.with_operator_response_limit(env))
             .map(|transport| Arc::new(transport) as Transport)
             .map_err(|error| error.to_string())
     }

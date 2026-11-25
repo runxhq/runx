@@ -120,6 +120,7 @@ frozen `{ environment }` object containing only names the worker declares:
         required: [REGION]
         optional: [TRACE_LABEL]
       cpu_seconds: 10
+      memory_mb: 512
 ```
 
 Required values fail before the worker starts when unavailable; absent optional
@@ -127,21 +128,28 @@ values are omitted. The worker OS environment remains empty. Use this channel
 only for non-secret runtime configuration; credentials remain unavailable and
 must flow through native credential or provider capabilities. `cpu_seconds` is
 the worker's CPU time, not wall time, so a loaded machine doesn't cut a module
-short. It defaults to two seconds and may be declared from 1 through 30. A
-worker that spends no CPU and answers nothing for 60 seconds is discarded as
-unresponsive.
+short. There is none by default: a module runs until its work ends, fails
+or is stopped, and a tool that wants a bound declares one of any length, 1 or
+more. A worker that exits, or spends no CPU and answers nothing for 60
+seconds, is discarded as unresponsive. `memory_mb` is the heap the module may
+hold: the operator's `max.js_heap_mb`, 64 MiB unless they set another, and any
+size from 8 a tool declares for the data its work holds. `stack_mb` is the
+stack it runs on, which sets how deep its calls may go: the operator's
+`max.js_stack_mb`, 4 MiB and 1,024 calls deep unless they set another, and
+any size from 1 a tool declares for a recursion that goes deeper. Its source,
+input and output are held to the operator's `max.js_input_mb`, 4 MiB unless
+they set another.
 
-A script step can declare the same option with
-`script: { module: batch.mjs, export: prepare, cpu_seconds: 10 }`.
+A script step can declare the same options with
+`script: { module: batch.mjs, export: prepare, cpu_seconds: 10, memory_mb: 512, stack_mb: 16 }`.
 The limit applies when the script starts and separately when runx delivers
 each call result, both live and on replay. Waiting for a model, connector,
 or approval does not consume the worker's CPU budget. A waiting script keeps
 its worker until another JavaScript invocation needs the slot, and then
 continues from its recorded calls.
 
-A script step can read `ctx.now()` up to 10,000 times, apart from its
-`max_calls`. The read past that throws, and the step fails even if the script
-catches it. A replay returns each recorded read's original time.
+A script step can read `ctx.now()` as often as it needs, apart from its
+`max_calls`. A replay returns each recorded read's original time.
 
 ## Volume and artifact pages
 
@@ -217,8 +225,8 @@ produce the same semantic plan even though their `ref` values differ.
 
 Artifact admission is capped at 512 MiB. Pages default to 1 MiB and may be
 configured up to 4 MiB; continuation state is capped at 2 MiB and one execution
-at 4,096 pages. The normal 4 MiB deterministic-worker input/output ceilings
-still apply to each call, so the runtime may frame fewer source bytes when JSON
+at 4,096 pages. The operator's `max.js_input_mb`, 4 MiB by default, still
+applies to each call, so the runtime may frame fewer source bytes when JSON
 encoding and page metadata would otherwise exceed the worker input boundary. A
 single record that cannot fit safely is rejected. These are runtime ceilings,
 not manifest profiles. Package code must keep continuation proportional to the
@@ -290,7 +298,9 @@ are resolved before spawn, in one pass: `{{name}}` is the input `name` and
 read again, and a placeholder that names neither refuses the call before spawn.
 The skill process runs with piped stdin, stdout, and
 stderr. Stdout and stderr are drained completely while the process runs; each
-stream retains a bounded 8 MiB prefix without emitting broken UTF-8. The process
+stream retains a prefix without emitting broken UTF-8: the `output_mb` the
+process tool declares for what it writes, else the operator's
+`max.process_output_mb`, 8 MiB unless they set another. The process
 supervisor also counts and hashes the complete stream, so a digest-mode native
 command can preserve evidence without retaining an unbounded body. Text and JSON
 contracts fail closed when their retained body is truncated.
@@ -362,23 +372,10 @@ Job Object and terminates that job on timeout or cancellation.
 
 ## Resource limits
 
-On Unix every process tool runs under these limits, each clamped to what the
-host already allows:
-
-- 256 open files;
-- 512 MiB for any one file the process writes;
-- 60 seconds of CPU time;
-- on Linux, 16 GiB of data for each process (`ulimit -d`): its heap and the
-  private memory it maps for writing, counted when mapped. Address space a
-  program only reserves, as V8 does for every WebAssembly memory, does not
-  count against it.
-
-Past a limit the operating system refuses the open, write or allocation, or
-stops the process when its CPU time runs out; a tool that then exits non-zero
-fails its step. Each limit applies to each process on its own. Memory shared
-between mappings or spread across child processes is not bounded by them, so a
-host that must cap a tool's whole footprint sets that limit itself, with a
-container or cgroup.
+A process tool is a trusted host process, and runx sets no CPU, file,
+descriptor or memory limit of its own on it: it has what runx has, so a long
+build or a large output runs to its end. A host that must cap a tool's
+footprint sets that limit itself, with a container or cgroup.
 
 ## Output
 

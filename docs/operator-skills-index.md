@@ -14,7 +14,7 @@ These three skills are the canonical examples referenced in the operator-skill p
 |---|---|
 | `release/` | Prepare, gate, publish, and verify a versioned release of a runx project through governed phases. |
 | `receipt-query/` | Answer a cross-run audit question against the receipt ledger and produce a sealed finding. |
-| `message-send/` | Post one approved message or reply in one conversation on behalf of a principal, with readback. |
+| `message/` | Send one exact email from a mailbox and read what comes back to it, through the mail connector the run chooses, approved and read back. |
 | `webhook-handoff/` | Validate a runx execution context and hand off a governed payload to an n8n workflow or a Zapier hook. |
 
 ## Agency & Operations

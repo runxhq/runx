@@ -1,7 +1,6 @@
 //! Tool step targets: a tool by name, a deterministic worker module, or a
 //! trusted host process.
 
-use runx_contracts::javascript_worker::{MAX_CPU_MILLISECONDS, MAX_INPUT_BYTES};
 use runx_contracts::{JsonObject, JsonValue};
 use runx_core::policy::admit_agent_tool;
 
@@ -21,6 +20,8 @@ const WORKER_FIELDS: &[&str] = &[
     "requires",
     "export",
     "cpu_seconds",
+    "memory_mb",
+    "stack_mb",
     "paged_input",
     "environment",
 ];
@@ -29,6 +30,7 @@ const PROCESS_FIELDS: &[&str] = &[
     "args",
     "cwd",
     "timeout_seconds",
+    "output_mb",
     "inputs_via",
     "environment",
 ];
@@ -76,6 +78,8 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
     reject_unknown(tool, field, WORKER_FIELDS)?;
     let cpu_seconds =
         validate_cpu_seconds(tool.get("cpu_seconds"), &format!("{field}.cpu_seconds"))?;
+    let memory_mb = validate_memory_mb(tool.get("memory_mb"), &format!("{field}.memory_mb"))?;
+    let stack_mb = validate_stack_mb(tool.get("stack_mb"), &format!("{field}.stack_mb"))?;
     let requires = optional_string_array(tool.get("requires"), &format!("{field}.requires"))?
         .unwrap_or_default()
         .into_iter()
@@ -92,6 +96,8 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
         module: validate_module(tool.get("module"), &format!("{field}.module"))?,
         export: validate_export(tool.get("export"), &format!("{field}.export"))?,
         cpu_seconds,
+        memory_mb,
+        stack_mb,
         paged_input: validate_paged_input(
             tool.get("paged_input"),
             &format!("{field}.paged_input"),
@@ -100,15 +106,52 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
     })
 }
 
+/// The heap a worker may hold, in MiB: any size from what a worker needs to
+/// start, and as large as bytes can count.
+pub(super) fn validate_memory_mb(
+    value: Option<&JsonValue>,
+    field: &str,
+) -> Result<Option<u64>, ValidationError> {
+    let least = runx_contracts::javascript_worker::MIN_HEAP_BYTES / (1024 * 1024);
+    validate_mib(value, field, least)
+}
+
+/// The stack a worker invocation runs on, in MiB: any size from the least an
+/// invocation needs.
+pub(super) fn validate_stack_mb(
+    value: Option<&JsonValue>,
+    field: &str,
+) -> Result<Option<u64>, ValidationError> {
+    let least = runx_contracts::javascript_worker::MIN_STACK_BYTES as u64 / (1024 * 1024);
+    validate_mib(value, field, least)
+}
+
+/// A size in MiB, any from `least` and as large as bytes can count.
+fn validate_mib(
+    value: Option<&JsonValue>,
+    field: &str,
+    least: u64,
+) -> Result<Option<u64>, ValidationError> {
+    let megabytes = optional_u64(value, field)?;
+    if megabytes
+        .is_some_and(|megabytes| megabytes < least || megabytes.checked_mul(1024 * 1024).is_none())
+    {
+        return Err(validation_error(format!(
+            "{field} must be a whole number of MiB, at least {least}."
+        )));
+    }
+    Ok(megabytes)
+}
+
 pub(super) fn validate_cpu_seconds(
     value: Option<&JsonValue>,
     field: &str,
 ) -> Result<Option<u64>, ValidationError> {
+    // Any length a task needs: only none at all, or more than milliseconds can count, is refused.
     let seconds = optional_u64(value, field)?;
-    let maximum = MAX_CPU_MILLISECONDS / 1_000;
-    if seconds.is_some_and(|seconds| !(1..=maximum).contains(&seconds)) {
+    if seconds.is_some_and(|seconds| seconds == 0 || seconds.checked_mul(1_000).is_none()) {
         return Err(validation_error(format!(
-            "{field} must be between 1 and {maximum}."
+            "{field} must be a whole number of seconds, at least 1."
         )));
     }
     Ok(seconds)
@@ -131,6 +174,7 @@ fn validate_process(tool: &JsonObject, field: &str) -> Result<ProcessTool, Valid
             tool.get("timeout_seconds"),
             &format!("{field}.timeout_seconds"),
         )?,
+        output_mb: validate_mib(tool.get("output_mb"), &format!("{field}.output_mb"), 1)?,
         inputs_via: validate_inputs_via(tool.get("inputs_via"), &format!("{field}.inputs_via"))?,
         environment: validate_environment_requirements(tool.get("environment"))?,
     })
@@ -264,12 +308,13 @@ fn validate_paged_input(
             )));
         }
     };
+    // Any size: the runtime holds each page to the operator's
+    // max.js_input_mb as it frames it.
     let page_bytes = optional_u64(pages.get("page_bytes"), &format!("{field}.page_bytes"))?
         .unwrap_or(1024 * 1024);
-    let maximum_page_bytes = u64::try_from(MAX_INPUT_BYTES).unwrap_or(u64::MAX);
-    if page_bytes == 0 || page_bytes > maximum_page_bytes {
+    if page_bytes == 0 {
         return Err(validation_error(format!(
-            "{field}.page_bytes must be between 1 and {maximum_page_bytes}."
+            "{field}.page_bytes must be at least 1."
         )));
     }
     Ok(Some(ArtifactPageSource {

@@ -38,8 +38,6 @@ pub const KERNEL_STORE_FILE: &str = "kernel-v2.sqlite";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_KEY_BYTES: usize = 512;
-const MAX_EVENT_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_BLOB_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BATCH: usize = 1024;
 
 /// A typed event in one stream kind. The event's tag is stored beside its
@@ -70,7 +68,9 @@ impl Expected {
     }
 }
 
-/// Content-addressed bytes an event refers to by digest.
+/// Content-addressed bytes an event refers to by digest: as many as the work
+/// that made them, since the store holds runx's own record of that work, and
+/// what work brings in is bounded where it enters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blob {
     digest: String,
@@ -78,18 +78,18 @@ pub struct Blob {
 }
 
 impl Blob {
-    pub fn new(data: Vec<u8>) -> Result<Self, KernelStoreError> {
-        if data.len() > MAX_BLOB_BYTES {
-            return Err(KernelStoreError::BlobTooLarge { bytes: data.len() });
-        }
-        Ok(Self {
+    #[must_use]
+    pub fn new(data: Vec<u8>) -> Self {
+        Self {
             digest: runx_contracts::sha256_prefixed(&data),
             data,
-        })
+        }
     }
 
     pub fn json<T: Serialize + ?Sized>(value: &T) -> Result<Self, KernelStoreError> {
-        Self::new(serde_json::to_vec(value).map_err(KernelStoreError::encode)?)
+        Ok(Self::new(
+            serde_json::to_vec(value).map_err(KernelStoreError::encode)?,
+        ))
     }
 
     #[must_use]
@@ -150,9 +150,6 @@ impl Append {
             return Err(KernelStoreError::InvalidKey { kind, key });
         }
         let data = serde_json::to_vec(data).map_err(KernelStoreError::encode)?;
-        if data.len() > MAX_EVENT_BYTES {
-            return Err(KernelStoreError::EventTooLarge { kind, key });
-        }
         Ok(Self {
             kind,
             key,
@@ -183,9 +180,6 @@ impl Append {
             return Err(KernelStoreError::InvalidKey { kind, key });
         }
         let data = serde_json::to_vec(event).map_err(KernelStoreError::encode)?;
-        if data.len() > MAX_EVENT_BYTES {
-            return Err(KernelStoreError::EventTooLarge { kind, key });
-        }
         Ok(Self {
             kind,
             key,
@@ -248,10 +242,6 @@ pub enum KernelStoreError {
     Moved { kind: String, root: String },
     #[error("kernel store key {kind}/{key:?} is invalid")]
     InvalidKey { kind: String, key: String },
-    #[error("kernel store event for {kind}/{key} exceeds the size limit")]
-    EventTooLarge { kind: String, key: String },
-    #[error("kernel store blob of {bytes} bytes exceeds the size limit")]
-    BlobTooLarge { bytes: usize },
     #[error("kernel store blob {digest} is missing or does not match its digest")]
     BlobIntegrity { digest: String },
     #[error("kernel store batch must hold one to {MAX_BATCH} appends to distinct streams")]

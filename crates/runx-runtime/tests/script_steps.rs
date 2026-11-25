@@ -589,7 +589,7 @@ methods:
     options.env.extend(env(temp.path()));
     // The root, its script step, and two skill calls.
     let budget = 2 + 2 * runx_contracts::RECEIPTS_PER_SKILL_CALL;
-    options.max_receipts = budget;
+    options.max_receipts = Some(budget);
     let runtime = runx_runtime::Runtime::new(
         runx_runtime::adapters::javascript::JavaScriptAdapter::default(),
         options,
@@ -2712,14 +2712,14 @@ fn a_fixed_step_a_person_declines_seals_its_run_declined() -> TestResult {
 }
 
 /// A worker limit ends the script's step where it stands: a loop past the
-/// engine's bound, a stack past its depth and memory past the worker's heap
-/// never reach the script's catch, and the step fails. (A single buffer the
+/// CPU time its step declared, a stack past its depth and memory past the
+/// worker's heap never reach the script's catch, and the step fails. (A single buffer the
 /// heap can't hold is the language's own RangeError, which a script may
 /// catch: the heap's bound holds, and nothing past it was allocated.)
 #[test]
 fn a_worker_limit_never_reaches_a_scripts_catch() -> TestResult {
     for (limit, body) in [
-        ("loop", "while (true) {}"),
+        ("cpu", "while (true) {}"),
         ("stack", "const recurse = () => recurse(); recurse();"),
         (
             "memory",
@@ -2734,6 +2734,13 @@ fn a_worker_limit_never_reaches_a_scripts_catch() -> TestResult {
                 "export default async function (ctx) {{\n  try {{\n    {body}\n  }} catch (caught) {{\n    return {{ done: `caught ${{caught}}` }};\n  }}\n  return {{ done: \"past it\" }};\n}}\n"
             ),
         )?;
+        // A loop runs until the work ends unless its step limits it.
+        let profile = skill_dir.join("run.yaml");
+        let limited = std::fs::read_to_string(&profile)?.replace(
+            "script: {module: prepare.mjs}",
+            "script: {module: prepare.mjs, cpu_seconds: 1}",
+        );
+        std::fs::write(&profile, limited)?;
         let ended = run(temp.path(), skill_dir)?;
         let output = object(&ended.output)?;
         assert_eq!(
@@ -2747,6 +2754,57 @@ fn a_worker_limit_never_reaches_a_scripts_catch() -> TestResult {
             "{limit}: the catch ran: {output:?}"
         );
     }
+    Ok(())
+}
+
+/// A script's heap is 64 MiB unless its step asks for more: one holding
+/// eight million characters, past what that holds, fails on the default and
+/// runs on the heap it declares.
+#[test]
+fn a_step_declares_the_heap_its_work_needs() -> TestResult {
+    let ended = |memory: &str| -> TestResult<Option<String>> {
+        let temp = tempdir()?;
+        let skill_dir = write_one_step(
+            temp.path(),
+            "        calls:\n          tools: [data.digest]\n        max_calls: 1\n        outputs:\n          held: {type: number}\n",
+            "export default async function () {\n  const text = \"x\".repeat(8 * 1024 * 1024);\n  return { held: text.length };\n}\n",
+        )?;
+        let profile = skill_dir.join("run.yaml");
+        let declared = std::fs::read_to_string(&profile)?.replace(
+            "script: {module: prepare.mjs}",
+            &format!("script: {{module: prepare.mjs{memory}}}"),
+        );
+        std::fs::write(&profile, declared)?;
+        let ended = run(temp.path(), skill_dir)?;
+        Ok(text(object(&ended.output)?, "outcome").map(str::to_owned))
+    };
+    assert_eq!(ended("")?.as_deref(), Some("failed"));
+    assert_eq!(ended(", memory_mb: 1024")?.as_deref(), Some("completed"));
+    Ok(())
+}
+
+/// A script step declares the stack its work needs: a recursion past the
+/// default stack's depth fails, and completes on the stack the step asks for.
+#[test]
+fn a_step_declares_the_stack_its_work_needs() -> TestResult {
+    let ended = |stack: &str| -> TestResult<Option<String>> {
+        let temp = tempdir()?;
+        let skill_dir = write_one_step(
+            temp.path(),
+            "        calls:\n          tools: [data.digest]\n        max_calls: 1\n        outputs:\n          depth: {type: number}\n",
+            "const down = (n) => (n === 0 ? 0 : 1 + down(n - 1));\nexport default async function () {\n  return { depth: down(3000) };\n}\n",
+        )?;
+        let profile = skill_dir.join("run.yaml");
+        let declared = std::fs::read_to_string(&profile)?.replace(
+            "script: {module: prepare.mjs}",
+            &format!("script: {{module: prepare.mjs{stack}}}"),
+        );
+        std::fs::write(&profile, declared)?;
+        let ended = run(temp.path(), skill_dir)?;
+        Ok(text(object(&ended.output)?, "outcome").map(str::to_owned))
+    };
+    assert_eq!(ended("")?.as_deref(), Some("failed"));
+    assert_eq!(ended(", stack_mb: 16")?.as_deref(), Some("completed"));
     Ok(())
 }
 

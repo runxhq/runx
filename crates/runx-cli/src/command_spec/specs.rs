@@ -42,12 +42,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "runx history <run-id> [--after cursor] [--json]",
         ],
         notes: &[
-            "Lists the workspace's runs, most recent first: running, paused (with the request each waits on and its resume command) or sealed (with its receipt).",
+            "Lists the workspace's runs, most recent first: running, stopped (nothing drives it, with how it goes on), paused (with the request each waits on and its resume command) or sealed (with its receipt).",
             "A run id of this workspace reads that run: its state, every request it waits on, whether a process drives it, and its events after --after, the cursor a previous read returned.",
         ],
         options: &[
             "--skill s",
-            "--state s          running, paused, sealed, or a sealed outcome",
+            "--state s          running, stopped, paused, sealed, or a sealed outcome",
             "--since iso        Runs started at or after this instant",
             "--until iso        Runs started at or before this instant",
             "--limit n",
@@ -90,7 +90,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         options: &[
             "--receipt-dir dir",
             "--drive  Explicitly allow an in-process model loop for this continuation",
-            "--drive-rounds n  Bound each driven turn to n rounds (default agent.rounds, else 8)",
+            "--drive-rounds n  Bound each driven turn to n rounds (default agent.rounds, else no limit)",
             "--package-digest sha256   Reassert the checkpointed package binding",
             "--closure-digest sha256",
             "                          Reassert the checkpointed closure",
@@ -389,7 +389,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "--context json           The caller's context for the run: {current_context, historical_context} entries; it informs the run, never grants authority",
             "--run-id id              The run's submission identity: submitting it again continues that run, and a sealed run returns what it sealed",
             "--drive          Explicitly allow an in-process model loop for this run",
-            "--drive-rounds n Bound each driven turn to n rounds (default agent.rounds, else 8)",
+            "--drive-rounds n Bound each driven turn to n rounds (default agent.rounds, else no limit)",
             "--receipt-dir dir    Write receipts under dir",
             "-j, --json               Print machine-readable output",
             "--diagnostics            Show everything: the complete prepared context before the run, and its trace and intermediate context inline",

@@ -326,7 +326,7 @@ pub(crate) fn provider_refused(status: u16, body: &str, key: Option<&str>) -> Ru
 pub(crate) fn timed_out(error: &crate::http::RuntimeHttpError) -> Option<RuntimeError> {
     matches!(error, crate::http::RuntimeHttpError::TimedOut).then(|| {
         provider_unavailable(
-            "the model took longer to answer than agent.request_timeout_seconds allows; a slow model, such as a local one, needs longer: `runx config set agent.request_timeout_seconds <seconds>`, up to 3600",
+            "the model took longer to answer than agent.request_timeout_seconds allows; a slow model, such as a local one, needs longer: `runx config set agent.request_timeout_seconds <seconds>`, of any length",
         )
     })
 }
@@ -457,6 +457,8 @@ pub enum ModelMeterError {
 struct Meter<'a> {
     model: &'a str,
     round: u32,
+    /// The rounds the turn may have, when they're limited.
+    rounds: Option<u32>,
     pricing: Option<Pricing>,
     /// The sizes of the parts the prompt's opening turns were built from.
     parts: PromptParts,
@@ -585,6 +587,7 @@ impl Meter<'_> {
         };
         runx_contracts::ModelCall {
             round: self.round,
+            rounds: self.rounds,
             model: self.model.into(),
             served_by: reply
                 .and_then(|reply| reply.served_by.clone())
@@ -653,7 +656,9 @@ pub struct AgentLoopConfig {
     pub model: String,
     /// What its calls cost, when that's known.
     pub pricing: Option<Pricing>,
-    pub max_rounds: u32,
+    /// The rounds a turn may have, when the run or the operator limits them;
+    /// with none, it goes on until it answers, fails or is stopped.
+    pub max_rounds: Option<u32>,
     /// How the loop holds up against its model (contracts/driver.md).
     pub limits: DriveLimits,
     /// How it waits before asking again.
@@ -998,10 +1003,15 @@ fn telemetry(
     }
 }
 
-pub(super) fn opening_policy(rounds: u32) -> String {
-    format!(
-        "{CONTEXT_POLICY}\n\nYou have at most {rounds} rounds. Submit the answer in the form offered. Make any calls needed for it before the final round."
-    )
+pub(super) fn opening_policy(rounds: Option<u32>) -> String {
+    match rounds {
+        Some(rounds) => format!(
+            "{CONTEXT_POLICY}\n\nYou have at most {rounds} rounds. Submit the answer in the form offered. Make any calls needed for it before the final round."
+        ),
+        None => format!(
+            "{CONTEXT_POLICY}\n\nSubmit the answer in the form offered, once the calls it needs have returned."
+        ),
+    }
 }
 
 /// Run the bounded tool-use loop. Earlier rounds can call tools or finish.
@@ -1042,9 +1052,12 @@ where
     // The server's count of the last request it answered, and its bytes.
     let mut counted: Option<(u64, u64)> = None;
 
-    for round in 1..=config.max_rounds {
+    let mut round = 0_u32;
+    while config.max_rounds.is_none_or(|most| round < most) {
+        round += 1;
+        let last = config.max_rounds == Some(round);
         let current_tools = executor.tools().clone();
-        let offered = if round == config.max_rounds {
+        let offered = if last {
             let final_tools = current_tools.filtered(|name| is_completion(config, executor, name));
             if round > 1 {
                 transcript.push(AgentTurn::User(
@@ -1055,7 +1068,7 @@ where
         } else {
             current_tools
         };
-        let completion_required = round == config.max_rounds
+        let completion_required = last
             || matches!(offered.definitions(), [tool] if tool.name == config.final_result_tool);
         let ask = ModelAsk {
             output_tokens: config.limits.output_tokens,
@@ -1065,6 +1078,7 @@ where
         let meter = Meter {
             model: &config.model,
             round,
+            rounds: config.max_rounds,
             pricing: config.pricing,
             parts,
         };
@@ -1405,9 +1419,11 @@ where
         }
     }
 
+    // Only a turn its run or operator limited reaches here: one that isn't
+    // goes on until it answers, fails or is stopped.
     let mut reason = format!(
-        "it used {} rounds without submitting a result through {}",
-        config.max_rounds, config.final_result_tool
+        "it used its {round} rounds without submitting a result through {}",
+        config.final_result_tool
     );
     // A rejected answer is not an absent answer. Keep its existing safe
     // schema rule in the failure that the run and reflection will read.
@@ -1418,15 +1434,14 @@ where
         .and_then(|call| call.rule.as_deref())
     {
         reason = format!(
-            "it made {} rounds of calls without a valid answer; its last answer failed the output contract at {rule}",
-            config.max_rounds
+            "it made {round} rounds of calls without a valid answer; its last answer failed the output contract at {rule}"
         );
     }
     Err(AgentLoopFailure::new(
         AgentLoopFailureReason::RoundBudgetExhausted,
         reason,
         telemetry(
-            config.max_rounds,
+            round,
             model_calls,
             usage,
             tool_calls,
@@ -1576,7 +1591,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 1,
+            max_rounds: Some(1),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -1645,6 +1660,7 @@ mod tests {
         let meter = Meter {
             model: "fixture-model",
             round: 1,
+            rounds: Some(1),
             pricing: Some(Pricing {
                 input: 1_000_000,
                 output: 2_000_000,
@@ -1749,7 +1765,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -1875,7 +1891,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -1968,7 +1984,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -2080,7 +2096,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -2106,6 +2122,70 @@ mod tests {
                     && end.telemetry.model_calls == Some(2)
             ),
             "loop should execute the tool then finalize; got: {result:?}"
+        );
+    }
+
+    /// A turn nothing limits goes on until it answers: here twelve rounds of
+    /// calls, past the eight runx once cut a turn off at, then its answer.
+    #[test]
+    fn a_turn_nothing_limits_goes_on_until_it_answers() {
+        struct Reads(u32);
+        impl ModelCaller for Reads {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                let results = transcript
+                    .iter()
+                    .filter(|turn| matches!(turn, AgentTurn::ToolResults(_)))
+                    .count();
+                let (id, name, input) = if results < self.0 as usize {
+                    (
+                        format!("t{results}"),
+                        "pay".to_owned(),
+                        JsonValue::Object(Default::default()),
+                    )
+                } else {
+                    ("f".to_owned(), FINAL.to_owned(), done_payload())
+                };
+                Ok(unmetered(vec![AgentToolUse {
+                    id,
+                    name,
+                    input,
+                    sent: None,
+                }]))
+            }
+        }
+        let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
+            pricing: None,
+            max_rounds: None,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 3,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: None,
+            final_result_schema: None,
+            window: None,
+        };
+        let result = run_agent_loop(
+            &config,
+            &Reads(12),
+            &mut OkExecutor,
+            vec![AgentTurn::User("buy a quota".to_owned())],
+        );
+        assert!(
+            matches!(
+                &result,
+                Ok(end)
+                    if end.answer == Some(done_payload())
+                    && end.telemetry.tool_calls == Some(12)
+                    && end.telemetry.rounds == Some(13)
+            ),
+            "the turn should go on until it answers; got: {result:?}"
         );
     }
 
@@ -2146,7 +2226,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -2220,7 +2300,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -2346,7 +2426,7 @@ mod tests {
             let config = AgentLoopConfig {
                 model: "fixture-model".to_owned(),
                 pricing: None,
-                max_rounds: 2,
+                max_rounds: Some(2),
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
                 max_empty_turn_resamples: 0,
@@ -2385,7 +2465,7 @@ mod tests {
                 &AgentLoopConfig {
                     model: "fixture-model".to_owned(),
                     pricing: None,
-                    max_rounds: 1,
+                    max_rounds: Some(1),
                     ..config
                 },
                 &Repair(std::cell::Cell::new(0)),
@@ -2447,7 +2527,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -2600,7 +2680,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 2,
@@ -2645,7 +2725,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -2707,7 +2787,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -2814,7 +2894,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 2,
@@ -2878,7 +2958,7 @@ mod tests {
         let config = |tokens: u64| AgentLoopConfig {
             model: "qwen3:8b".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 0,
@@ -2980,7 +3060,7 @@ mod tests {
             let config = AgentLoopConfig {
                 model: "scripted".to_owned(),
                 pricing: None,
-                max_rounds: 2,
+                max_rounds: Some(2),
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
                 max_empty_turn_resamples: 1,
@@ -3055,7 +3135,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3147,7 +3227,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3210,7 +3290,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3292,7 +3372,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3348,7 +3428,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3402,7 +3482,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 3,
+            max_rounds: Some(3),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3501,7 +3581,7 @@ mod tests {
             &AgentLoopConfig {
                 model: "fixture-model".to_owned(),
                 pricing: None,
-                max_rounds: 2,
+                max_rounds: Some(2),
                 limits: DriveLimits::default(),
                 wait: Waiter::sleeping(),
                 max_empty_turn_resamples: 0,
@@ -3570,7 +3650,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3651,7 +3731,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 8,
+            max_rounds: Some(8),
             limits: DriveLimits::default(),
             wait: Waiter::sleeping(),
             max_empty_turn_resamples: 3,
@@ -3747,7 +3827,7 @@ mod tests {
         let config = AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits,
             wait: Waiter::new(move |duration| {
                 if let Ok(mut waits) = recorded.lock() {
@@ -3846,6 +3926,7 @@ mod tests {
         let response = |status| crate::http::RuntimeHttpResponse {
             status,
             body: String::new(),
+            binary: None,
             headers: vec![crate::http::RuntimeHttpHeader::new("Retry-After", "7")],
             body_digest: String::new(),
             body_bytes: 0,

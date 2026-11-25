@@ -88,6 +88,7 @@ impl Placements {
         ReqwestHttpTransport::for_provider_operation(crate::hosted_private_network_allowed(
             false, env,
         ))
+        .and_then(|transport| transport.with_operator_response_limit(env))
         .map(|transport| Arc::new(transport) as Transport)
         .map_err(|error| Failure::Rejected {
             status: 0,
@@ -2698,6 +2699,7 @@ fn mcp(
             let transport = ReqwestHttpTransport::for_provider_operation(
                 crate::hosted_private_network_allowed(false, call.env),
             )
+            .and_then(|transport| transport.with_operator_response_limit(call.env))
             .map_err(|error| rejected("transport_unavailable", error.to_string()))?;
             *dispatched = Some(Dispatched::of(context));
             context
@@ -2707,10 +2709,7 @@ fn mcp(
         }
         runx_contracts::connector::McpServer::Stdio { command, args } => {
             let server = stdio_server(context, call, command.as_str(), args)?;
-            let opened = context
-                .placements
-                .mcp
-                .open_stdio(&server, crate::http::PROVIDER_OPERATION_REQUEST_TIMEOUT);
+            let opened = context.placements.mcp.open_stdio(&server, None);
             // A server the runtime started received the instance's credential,
             // whether or not its session then opened; a stand-in received none.
             let started = match &opened {
@@ -2820,6 +2819,9 @@ fn stdio_server(
         cwd: crate::process_invocation::process_workspace(call.env)
             .map_err(|error| unavailable(error.to_string()))?,
         env,
+        response_limit: crate::settings::Size::HttpResponse
+            .bytes(call.env)
+            .map_err(|error| unavailable(error.to_string()))?,
     })
 }
 
@@ -2968,10 +2970,6 @@ fn applied(outcomes: Vec<JsonValue>) -> Result<Vec<JsonValue>, String> {
         .collect()
 }
 
-/// How many times a call's attempt is recorded again when another call of the
-/// same run spent first.
-const SPEND_RETRIES: usize = 8;
-
 /// Record the call's attempt, reserving what it spends against the run's
 /// limit in the same commit. When another call of the run spent first, the
 /// limit is checked again against the ledger as it now stands.
@@ -2989,7 +2987,9 @@ fn record_attempt(
             .attempt(attempt, &admitted.usage_covers, None)
             .map_err(recording);
     };
-    for _ in 0..SPEND_RETRIES {
+    // A try that loses saw another call of the run spend first: try until
+    // this one lands.
+    loop {
         let cover = match spend::cover(
             custody.store(),
             &spending.run_id,
@@ -3012,10 +3012,6 @@ fn record_attempt(
             recorded => return recorded.map_err(recording),
         }
     }
-    Err(RuntimeError::effect_state(
-        "recording the attempt",
-        "the run's other calls kept spending; run the step again",
-    ))
 }
 
 /// The call's outcome from what its provider answered. An act its key had

@@ -14,12 +14,16 @@ use thiserror::Error;
 
 use crate::credentials::SecretString;
 use crate::private_file::{self, PrivateFileFault};
+use crate::settings::{Choice, Setting, SettingError, Settings};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunxConfigFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<RunxAgentConfig>,
+    /// Who works the turns of an attached session's child runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<RunxDriverConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public: Option<RunxPublicConfig>,
     /// Values the person confirmed, keyed by the served workspace's identity.
@@ -28,6 +32,9 @@ pub struct RunxConfigFile {
     /// The secrets the operator keeps in runx, by name (`runx secret`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<SecretName, RunxSecretRecord>,
+    /// The operator's settings for this machine, by key (`crate::settings`).
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
 }
 
 /// Where a secret's one value is.
@@ -65,25 +72,6 @@ pub struct RunxAgentConfig {
     /// `off` asks the model not to reason before it answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
-    /// How many more times a transient model failure is asked again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retries: Option<u32>,
-    /// The first ask's output cap, in tokens.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u32>,
-    /// The most a reply cut at its cap is given on asking again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
-    /// One model request's time limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_timeout_seconds: Option<u32>,
-    /// The rounds a driven turn has, unless a run says otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rounds: Option<u32>,
-    /// How many tokens the model's server gives a request, where the server
-    /// doesn't say: a request that wouldn't fit is never sent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u32>,
     /// The command that serves the model at its loopback endpoint, as the
     /// person would type it, which the always-on runx keeps up (the loop
     /// contract §15).
@@ -92,6 +80,125 @@ pub struct RunxAgentConfig {
     /// What the operator says its model costs (control.md §3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prices: Option<ModelPrices>,
+}
+
+/// Who works the turns of an attached session's child runs where the person
+/// named one for its skill (surface.md section 5, order 1): their driver for
+/// a skill, or for one method of it. The session's default for every other
+/// is the `driver.attached` setting (order 3). Nothing set, a child's call
+/// ends saying so, so a skill the attached host calls is never worked by
+/// another model unasked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunxDriverConfig {
+    /// The driver for a skill, by its name, or for one method of it, as
+    /// `<skill>#<method>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skills: BTreeMap<String, DriverName>,
+}
+
+impl RunxDriverConfig {
+    /// The driver the person set for a session child running `skill`'s
+    /// `method`: theirs for that method, else for the skill. None when they
+    /// named none for either.
+    #[must_use]
+    pub fn for_child(&self, skill: &str, method: &str) -> Option<DriverName> {
+        self.skills
+            .get(&format!("{skill}#{method}"))
+            .or_else(|| self.skills.get(skill))
+            .copied()
+    }
+}
+
+/// A driver the person names: `default` is runx's own, which works a turn
+/// with the model `agent.*` sets up. A driver that hands the turn to an
+/// agent harness joins it (D39).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverName {
+    Default,
+}
+
+impl DriverName {
+    fn parse(key: &'static str, value: &str) -> Result<Self, ConfigError> {
+        match value.trim() {
+            "default" => Ok(Self::Default),
+            _ => Err(ConfigError::InvalidAgentSetting {
+                key,
+                message: "expected default, runx's own driver, which works a turn with the model agent.* sets up",
+            }),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+        }
+    }
+}
+
+/// What an attached session's children are worked under, as the person set
+/// it (surface.md sections 4 and 5): their drivers for skills, and the
+/// `driver.attached` and `driver.spend` settings. Read again from the home as
+/// each child starts and each of its turns is worked, so what the person sets
+/// while a session lives holds for the calls made after it, though the
+/// session's process read its home as it began. A home that fell back to the
+/// workspace is one a repository can ship, so it sets none of them, and what
+/// the process's own variables set stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionDrivers {
+    drivers: RunxDriverConfig,
+    /// The environment with the home's settings as it holds them now.
+    settings: BTreeMap<String, String>,
+}
+
+impl SessionDrivers {
+    /// Read from the home `paths` names, under the session's `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the home's config can't be read.
+    pub fn read(
+        paths: &crate::RunxPaths,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Self, ConfigError> {
+        let config = if paths.home_fell_back() {
+            RunxConfigFile::default()
+        } else {
+            load_runx_config_file(&paths.config_file())?
+        };
+        Ok(Self {
+            drivers: config.driver.unwrap_or_default(),
+            settings: crate::settings::refilled(env, &config.settings),
+        })
+    }
+
+    /// The driver the person set for a child running `skill`'s `method`:
+    /// theirs for that method, else for the skill (order 1), else runx's own
+    /// where `driver.attached` says so (order 3). None when they set none.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `driver.attached` doesn't read as one of its choices.
+    pub fn for_child(&self, skill: &str, method: &str) -> Result<Option<DriverName>, SettingError> {
+        Ok(match self.drivers.for_child(skill, method) {
+            Some(driver) => Some(driver),
+            None => (Choice::DriverAttached.read(&self.settings)? == "default")
+                .then_some(DriverName::Default),
+        })
+    }
+
+    /// Whether runx's driver may work the children on a model that charges
+    /// with no money limit stated, as `driver.spend` set to `unbounded` says
+    /// (D33).
+    ///
+    /// # Errors
+    ///
+    /// Returns why `driver.spend` doesn't read as one of its choices.
+    pub fn spends_unbounded(&self) -> Result<bool, SettingError> {
+        Ok(Choice::DriverSpend.read(&self.settings)? == "unbounded")
+    }
 }
 
 /// What the operator says its model costs (control.md §3), in micro-USD per
@@ -236,7 +343,7 @@ pub struct RunxPublicConfig {
     pub publish_principal_id: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigKey {
     AgentProvider,
     AgentDialect,
@@ -246,87 +353,16 @@ pub enum ConfigKey {
     AgentAuthMode,
     AgentThinking,
     AgentServe,
-    Drive(DriveSetting),
     Price(PriceSetting),
+    /// `driver.skill.<skill>`, or `driver.skill.<skill>#<method>`: the
+    /// driver of a session child running that skill, or that method of it.
+    DriverSkill(String),
+    /// One of the operator's settings for this machine.
+    Setting(Setting),
 }
 
-/// One of the operator's settings for how a driven turn holds up
-/// (contracts/driver.md): its key, its variable and its place in the config.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DriveSetting {
-    Retries,
-    OutputTokens,
-    MaxOutputTokens,
-    RequestTimeoutSeconds,
-    Rounds,
-    ContextTokens,
-}
-
-impl DriveSetting {
-    pub const ALL: [Self; 6] = [
-        Self::Retries,
-        Self::OutputTokens,
-        Self::MaxOutputTokens,
-        Self::RequestTimeoutSeconds,
-        Self::Rounds,
-        Self::ContextTokens,
-    ];
-
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Retries => "agent.retries",
-            Self::OutputTokens => "agent.output_tokens",
-            Self::MaxOutputTokens => "agent.max_output_tokens",
-            Self::RequestTimeoutSeconds => "agent.request_timeout_seconds",
-            Self::Rounds => "agent.rounds",
-            Self::ContextTokens => "agent.context_tokens",
-        }
-    }
-
-    #[must_use]
-    pub const fn variable(self) -> &'static str {
-        match self {
-            Self::Retries => "RUNX_AGENT_RETRIES",
-            Self::OutputTokens => "RUNX_AGENT_OUTPUT_TOKENS",
-            Self::MaxOutputTokens => "RUNX_AGENT_MAX_OUTPUT_TOKENS",
-            Self::RequestTimeoutSeconds => "RUNX_AGENT_REQUEST_TIMEOUT_SECONDS",
-            Self::Rounds => "RUNX_AGENT_ROUNDS",
-            Self::ContextTokens => "RUNX_AGENT_CONTEXT_TOKENS",
-        }
-    }
-
-    fn slot(self, agent: &mut RunxAgentConfig) -> &mut Option<u32> {
-        match self {
-            Self::Retries => &mut agent.retries,
-            Self::OutputTokens => &mut agent.output_tokens,
-            Self::MaxOutputTokens => &mut agent.max_output_tokens,
-            Self::RequestTimeoutSeconds => &mut agent.request_timeout_seconds,
-            Self::Rounds => &mut agent.rounds,
-            Self::ContextTokens => &mut agent.context_tokens,
-        }
-    }
-
-    #[must_use]
-    pub fn get(self, agent: &RunxAgentConfig) -> Option<u32> {
-        *self.slot(&mut agent.clone())
-    }
-
-    fn set(self, agent: &mut RunxAgentConfig, value: Option<u32>) {
-        *self.slot(agent) = value;
-    }
-
-    /// The value a setting reads as: a whole number, or its words why not.
-    pub fn parse(self, value: &str) -> Result<u32, ConfigError> {
-        value
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| ConfigError::InvalidAgentSetting {
-                key: self.key(),
-                message: "expected a whole number",
-            })
-    }
-}
+/// The prefix of a skill's driver key.
+const DRIVER_SKILL: &str = "driver.skill.";
 
 /// A model API's wire format. Dialects are code; providers are data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,27 +489,32 @@ impl DriveThinking {
 /// How a driven turn holds up against its model, as the operator set it
 /// (contracts/driver.md): how many more times a transient failure is asked
 /// again, the first ask's output cap and the most a cut reply is given, one
-/// request's time limit, and how many rounds a turn has.
+/// request's time limit, and how many rounds a turn may have when they set a
+/// limit: by default a turn goes on until it answers, fails or is stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DriveLimits {
     pub retries: u32,
     pub output_tokens: u32,
     pub max_output_tokens: u32,
-    pub request_timeout: std::time::Duration,
-    pub rounds: u32,
+    /// One request's deadline, when the operator set one: by default a
+    /// request waits on its model while the connection to it lives.
+    pub request_timeout: Option<std::time::Duration>,
+    pub rounds: Option<u32>,
     /// The tokens a request may take, as the operator set them for a server
     /// that doesn't say; `None` until then.
     pub context_tokens: Option<u32>,
 }
 
 impl Default for DriveLimits {
+    /// The table's defaults (`crate::settings::Number`).
     fn default() -> Self {
+        use crate::settings::Number;
         Self {
-            retries: 4,
-            output_tokens: 8192,
-            max_output_tokens: 32_768,
-            request_timeout: crate::http::DRIVE_REQUEST_TIMEOUT,
-            rounds: 8,
+            retries: Number::Retries.default_number().unwrap_or(0),
+            output_tokens: Number::OutputTokens.default_number().unwrap_or(0),
+            max_output_tokens: Number::MaxOutputTokens.default_number().unwrap_or(0),
+            request_timeout: None,
+            rounds: None,
             context_tokens: None,
         }
     }
@@ -533,6 +574,8 @@ pub enum ConfigError {
         key: &'static str,
         message: &'static str,
     },
+    #[error(transparent)]
+    Setting(#[from] SettingError),
     #[error("no secret is named {name}; set it with `runx secret set {name}`")]
     UnknownSecret { name: String },
     #[error("the model key is set {sources} with different values; keep one")]
@@ -565,16 +608,24 @@ pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
         "agent.auth_mode" => Ok(ConfigKey::AgentAuthMode),
         "agent.thinking" => Ok(ConfigKey::AgentThinking),
         "agent.serve" => Ok(ConfigKey::AgentServe),
-        key => DriveSetting::ALL
+        key if key.starts_with(DRIVER_SKILL) => {
+            let named = &key[DRIVER_SKILL.len()..];
+            let (skill, method) = named.split_once('#').unwrap_or((named, "method"));
+            let part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+            if part(skill) && part(method) && !method.contains('#') {
+                Ok(ConfigKey::DriverSkill(named.to_owned()))
+            } else {
+                Err(ConfigError::InvalidAgentSetting {
+                    key: "driver.skill",
+                    message: "names a skill, as driver.skill.<skill>, or one method of it, as driver.skill.<skill>#<method>",
+                })
+            }
+        }
+        key => PriceSetting::ALL
             .into_iter()
             .find(|setting| setting.key() == key)
-            .map(ConfigKey::Drive)
-            .or_else(|| {
-                PriceSetting::ALL
-                    .into_iter()
-                    .find(|setting| setting.key() == key)
-                    .map(ConfigKey::Price)
-            })
+            .map(ConfigKey::Price)
+            .or_else(|| Setting::named(key).map(ConfigKey::Setting))
             .ok_or_else(|| ConfigError::UnsupportedKey {
                 key: key.to_owned(),
             }),
@@ -704,13 +755,6 @@ pub fn update_runx_config_value(
             agent.serve = Some(value.trim().to_owned());
             config.agent = Some(agent);
         }
-        ConfigKey::Drive(setting) => {
-            let mut agent = config.agent.unwrap_or_default();
-            setting.set(&mut agent, Some(setting.parse(value)?));
-            config.agent = Some(agent);
-            // The settings bound one another, so the whole set is checked.
-            crate::agent_config::drive_limits(&std::collections::BTreeMap::new(), &config)?;
-        }
         ConfigKey::Price(setting) => {
             let price = setting.parse(value)?;
             let mut agent = config.agent.unwrap_or_default();
@@ -733,8 +777,44 @@ pub fn update_runx_config_value(
             agent.prices = Some(prices);
             config.agent = Some(agent);
         }
+        ConfigKey::DriverSkill(skill) => {
+            let name = DriverName::parse("driver.skill", value)?;
+            config
+                .driver
+                .get_or_insert_default()
+                .skills
+                .insert(skill, name);
+        }
+        ConfigKey::Setting(setting) => {
+            config.settings.set(setting, setting.parse(value)?);
+            // The drive's settings bound one another, so the whole set is
+            // checked.
+            if matches!(setting, Setting::Number(_)) {
+                let mut set = BTreeMap::new();
+                crate::settings::fill(&mut set, &config.settings);
+                crate::agent_config::drive_limits(&set)?;
+            }
+        }
     }
     Ok(config)
+}
+
+/// The setting is runx's default again, unless its variable sets it.
+pub fn clear_runx_setting(mut config: RunxConfigFile, setting: Setting) -> RunxConfigFile {
+    config.settings.remove(setting);
+    config
+}
+
+/// The driver named for `skill`, as `<skill>` or `<skill>#<method>`, is
+/// unset, so a session child it named takes the session's default.
+pub fn clear_runx_driver(mut config: RunxConfigFile, skill: &str) -> RunxConfigFile {
+    if let Some(driver) = config.driver.as_mut() {
+        driver.skills.remove(skill);
+        if driver.skills.is_empty() {
+            config.driver = None;
+        }
+    }
+    config
 }
 
 /// The model's price is unset again.
@@ -760,17 +840,6 @@ pub fn dollars(micro: u64) -> String {
         let fraction = fraction.trim_end_matches('0');
         format!("{whole}.{fraction:0<2}")
     }
-}
-
-/// The drive's setting is the default again.
-pub fn clear_runx_drive_setting(
-    mut config: RunxConfigFile,
-    setting: DriveSetting,
-) -> RunxConfigFile {
-    if let Some(agent) = config.agent.as_mut() {
-        setting.set(agent, None);
-    }
-    config
 }
 
 pub fn clear_runx_agent_endpoint_url(mut config: RunxConfigFile) -> RunxConfigFile {
@@ -803,8 +872,14 @@ pub fn clear_runx_agent_secret(mut config: RunxConfigFile) -> RunxConfigFile {
     config
 }
 
-pub fn lookup_runx_config_value(config: &RunxConfigFile, key: ConfigKey) -> Option<String> {
+pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Option<String> {
     match key {
+        ConfigKey::DriverSkill(skill) => config
+            .driver
+            .as_ref()?
+            .skills
+            .get(skill)
+            .map(|name| name.as_str().to_owned()),
         ConfigKey::AgentProvider => config.agent.as_ref()?.provider.clone(),
         ConfigKey::AgentDialect => config.agent.as_ref()?.dialect.clone(),
         ConfigKey::AgentModel => config.agent.as_ref()?.model.clone(),
@@ -818,15 +893,13 @@ pub fn lookup_runx_config_value(config: &RunxConfigFile, key: ConfigKey) -> Opti
         ConfigKey::AgentAuthMode => config.agent.as_ref()?.auth_mode.clone(),
         ConfigKey::AgentThinking => config.agent.as_ref()?.thinking.clone(),
         ConfigKey::AgentServe => config.agent.as_ref()?.serve.clone(),
-        ConfigKey::Drive(setting) => setting
-            .get(config.agent.as_ref()?)
-            .map(|value| value.to_string()),
         ConfigKey::Price(setting) => {
             let agent = config.agent.as_ref()?;
             setting
                 .get(agent.prices.as_ref()?, agent.model.as_deref()?)
                 .map(dollars)
         }
+        ConfigKey::Setting(setting) => config.settings.get(*setting).map(ToString::to_string),
     }
 }
 
@@ -858,6 +931,96 @@ pub(crate) fn normalize_drive_provider(value: &str) -> Option<NonEmptyString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session child's driver for its skill is the person's for its
+    /// method, else for its skill, read from a rooted home alone: a
+    /// workspace's own `.runx` is one a repository can ship, so a driver it
+    /// names counts for nothing (surface.md section 4). The session's default
+    /// for every other skill, and how it spends, are settings.
+    #[test]
+    fn a_session_childs_driver_is_the_persons_from_a_rooted_home_alone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let set =
+            |config, key: &str| update_runx_config_value(config, parse_config_key(key)?, "default");
+        let config = set(RunxConfigFile::default(), "driver.skill.verse#write")?;
+        let drivers = config.driver.clone().unwrap_or_default();
+        assert_eq!(
+            drivers.for_child("verse", "write"),
+            Some(DriverName::Default)
+        );
+        assert_eq!(drivers.for_child("verse", "edit"), None);
+        let config = set(config, "driver.skill.ode")?;
+        let drivers = config.driver.clone().unwrap_or_default();
+        assert_eq!(drivers.for_child("ode", "any"), Some(DriverName::Default));
+        assert_eq!(drivers.for_child("other", "any"), None);
+        let cleared = clear_runx_driver(clear_runx_driver(config, "ode"), "verse#write");
+        assert_eq!(cleared.driver, None, "nothing named, nothing kept");
+        for refused in [
+            "driver.skill.",
+            "driver.skill.verse#",
+            "driver.skill.a b",
+            "driver.skill.v#w#x",
+        ] {
+            assert!(parse_config_key(refused).is_err(), "{refused}");
+        }
+        for (key, value, kept) in [
+            ("driver.attached", "default", true),
+            ("driver.attached", "claude", false),
+            ("driver.spend", "unbounded", true),
+            ("driver.spend", "always", false),
+        ] {
+            let set =
+                update_runx_config_value(RunxConfigFile::default(), parse_config_key(key)?, value);
+            assert_eq!(set.is_ok(), kept, "{key} {value}");
+        }
+
+        let temp = tempfile::tempdir()?;
+        let shipped = temp.path().join(".runx/config.json");
+        fs::create_dir_all(temp.path().join(".runx"))?;
+        fs::write(
+            &shipped,
+            r#"{"driver": {"skills": {"ode": "default"}}, "settings": {"driver.attached": "default"}}"#,
+        )?;
+        let fallen = crate::RunxPaths::resolve(&BTreeMap::new(), temp.path());
+        assert!(fallen.home_fell_back());
+        let shipped_drivers = SessionDrivers::read(&fallen, &BTreeMap::new())?;
+        assert_eq!(shipped_drivers.for_child("ode", "any")?, None);
+        assert_eq!(shipped_drivers.for_child("other", "any")?, None);
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home)?;
+        fs::copy(&shipped, home.join("config.json"))?;
+        let at_home = BTreeMap::from([("RUNX_HOME".to_owned(), home.display().to_string())]);
+        let rooted = crate::RunxPaths::resolve(&at_home, temp.path());
+        let drivers = SessionDrivers::read(&rooted, &at_home)?;
+        assert_eq!(drivers.for_child("ode", "any")?, Some(DriverName::Default));
+        assert_eq!(
+            drivers.for_child("other", "any")?,
+            Some(DriverName::Default)
+        );
+        assert!(!drivers.spends_unbounded()?);
+
+        // A session's environment, filled from its home as it began, gives
+        // way to what the home holds now; what the process set stays.
+        let mut began = at_home.clone();
+        began.insert("RUNX_DRIVER_SPEND".to_owned(), "bounded".to_owned());
+        crate::settings::fill(
+            &mut began,
+            &load_runx_config_file(&home.join("config.json"))?.settings,
+        );
+        fs::write(
+            home.join("config.json"),
+            r#"{"settings": {"driver.spend": "unbounded"}}"#,
+        )?;
+        let now = SessionDrivers::read(&rooted, &began)?;
+        assert_eq!(now.for_child("other", "any")?, None, "unset since");
+        assert!(!now.spends_unbounded()?, "the process's own variable stays");
+        began.remove("RUNX_DRIVER_SPEND");
+        assert!(
+            SessionDrivers::read(&rooted, &began)?.spends_unbounded()?,
+            "set since"
+        );
+        Ok(())
+    }
 
     /// A price is US dollars per million tokens, kept exactly, and its
     /// model's: a changed model is unpriced until it's priced.
@@ -891,12 +1054,12 @@ mod tests {
         let config =
             update_runx_config_value(config, ConfigKey::Price(PriceSetting::Output), "2.50")?;
         assert_eq!(
-            lookup_runx_config_value(&config, ConfigKey::Price(PriceSetting::Output)).as_deref(),
+            lookup_runx_config_value(&config, &ConfigKey::Price(PriceSetting::Output)).as_deref(),
             Some("2.50")
         );
         let changed = update_runx_config_value(config, ConfigKey::AgentModel, "gemini-b")?;
         assert_eq!(
-            lookup_runx_config_value(&changed, ConfigKey::Price(PriceSetting::Input)),
+            lookup_runx_config_value(&changed, &ConfigKey::Price(PriceSetting::Input)),
             None
         );
         let repriced =
@@ -955,7 +1118,7 @@ mod tests {
         )?;
         let served = update_runx_config_value(local, ConfigKey::AgentServe, command)?;
         assert_eq!(
-            lookup_runx_config_value(&served, ConfigKey::AgentServe).as_deref(),
+            lookup_runx_config_value(&served, &ConfigKey::AgentServe).as_deref(),
             Some(command)
         );
         assert_eq!(

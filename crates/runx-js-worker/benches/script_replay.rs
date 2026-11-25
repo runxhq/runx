@@ -9,7 +9,7 @@
 //!   it stands, which is how a step runs now.
 //! - **Recovered:** one pass replaying the whole record, which is what a
 //!   crash costs and what bounds a step's `max_calls`. It is measured at a
-//!   thousand calls and at the kernel's ceiling, `MAX_SCRIPT_CALLS`.
+//!   thousand calls and at ten thousand, the default `max.script_calls`.
 //!
 //! Each is reported per call. The kernel's own cost per call (admission,
 //! custody, the record) is the same whichever way the script is driven, so it
@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use runx_contracts::javascript_worker::{
-    InvocationLimits, MAX_FRAME_BYTES, PROTOCOL_VERSION, ScriptCallOutcome, ScriptEnding,
+    DEFAULT_IO_BYTES, InvocationLimits, PROTOCOL_VERSION, ScriptCallOutcome, ScriptEnding,
     ScriptPassRequest, ScriptSettleRequest, ScriptSettlement, WorkerRequest, WorkerResponse,
-    read_frame, write_frame,
+    frame_bytes, read_frame, write_frame,
 };
 
 /// A batch's size, as the script step's contract measures it.
@@ -56,6 +56,7 @@ impl Worker {
         };
         match worker.exchange(&WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: frame_bytes(DEFAULT_IO_BYTES),
         })? {
             WorkerResponse::Ready { .. } => Ok(worker),
             other => Err(format!("the worker didn't greet: {other:?}").into()),
@@ -63,9 +64,9 @@ impl Worker {
     }
 
     fn exchange(&mut self, request: &WorkerRequest) -> Result<WorkerResponse> {
-        write_frame(&mut self.input, request, MAX_FRAME_BYTES)?;
+        write_frame(&mut self.input, request, frame_bytes(DEFAULT_IO_BYTES))?;
         self.input.flush()?;
-        read_frame(&mut self.output, MAX_FRAME_BYTES)?
+        read_frame(&mut self.output, frame_bytes(DEFAULT_IO_BYTES))?
             .ok_or_else(|| "the worker closed its output".into())
     }
 
@@ -79,7 +80,7 @@ impl Worker {
             inputs: serde_json::json!({}),
             references: Vec::new(),
             limits: InvocationLimits {
-                cpu_milliseconds: runx_contracts::javascript_worker::MAX_CPU_MILLISECONDS,
+                cpu_milliseconds: None,
                 ..InvocationLimits::default()
             },
             max_calls: calls,
@@ -188,7 +189,7 @@ fn unmeasured(error: &dyn std::error::Error) -> Duration {
 fn script_replay(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("script_replay");
     group.sample_size(10);
-    let ceiling = runx_contracts::javascript_worker::MAX_SCRIPT_CALLS;
+    let ceiling = 10_000_u32;
     let drives: [(&str, Drive, u32); 4] = [
         ("replayed", replayed, BATCH),
         ("live", live, BATCH),

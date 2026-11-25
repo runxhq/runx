@@ -7,9 +7,12 @@ use thiserror::Error;
 /// What a runtime and its worker agree on when the worker starts: the wire,
 /// and the helpers a module may call. A script step names no `requires`, so
 /// a worker without a helper the runtime's modules call is refused here, at
-/// its handshake, before any step runs. 5 added `Runx.sha256`, and 6 gives
-/// a replay its recorded clock reads as ranges.
-pub const PROTOCOL_VERSION: u16 = 6;
+/// its handshake, before any step runs. 5 added `Runx.sha256`, 6 gives a
+/// replay its recorded clock reads as ranges, 7 sets a CPU limit only where
+/// a tool or step asked for one, 8 gives each invocation the heap its tool
+/// or step asked for, and 9 gives the worker its frames' size at its
+/// handshake and each invocation the stack it asked for.
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -35,44 +38,54 @@ impl WorkerApi {
     }
 }
 
-/// The most calls one script step may make: the kernel's ceiling over every
-/// `max_calls`. Set from what recovery costs, since recovery replays a
-/// step's whole record in one pass of the worker (the worker's
-/// `script_replay` bench, 9 November 2026): replay is linear, about 3 to
-/// 4 µs a recorded call, so a record at this ceiling replays in about 30 ms,
-/// under 2% of the 2 s a pass may take by default. The pass's frame binds first:
-/// at this ceiling a call's result averages at most about 1 KiB inline in the
-/// worker's 10 MiB frame.
-pub const MAX_SCRIPT_CALLS: u32 = 10_000;
-/// The most `ctx.now()` reads one script step may make, apart from its
-/// calls. The record keeps each read as its own event (10,000 recorded in
-/// about 0.7 s on a debug build), and a replay is given them as ranges.
-pub const MAX_SCRIPT_CLOCK_READS: u32 = 10_000;
-
-pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
-/// The most of an invocation's output its answer carries, in bytes of its
-/// JSON. A tool's past it is refused; a script's past it comes in parts.
-pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// The source, input and output an invocation holds unless the operator sets
+/// another (`max.js_input_mb`): its modules' source, its inputs' JSON, and
+/// the most of its output its answer carries. A tool's output past it is
+/// refused; a script's comes in parts.
+pub const DEFAULT_IO_BYTES: usize = 4 * 1024 * 1024;
 /// The most of a script's output one part carries, in bytes of its JSON: a
 /// part ends on a character, so it may carry a few bytes less.
 pub const MAX_OUTPUT_PART_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_FRAME_BYTES: usize = 10 * 1024 * 1024;
+/// The most the handshake's frames hold: a version, a frame size and a
+/// digest.
+pub const HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
+
+/// The most one frame holds between a runtime and its worker, for
+/// invocations of `io_bytes` source, input and output: a request holds its
+/// source and its inputs, an answer its output and its calls, and either
+/// its framing beside them.
+#[must_use]
+pub const fn frame_bytes(io_bytes: usize) -> usize {
+    io_bytes
+        .saturating_mul(2)
+        .saturating_add(MAX_OUTPUT_PART_BYTES)
+}
 pub const MAX_STDERR_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUED_JOBS: u32 = 4_096;
-/// The CPU time one invocation may spend by default, and at most: the
-/// supervisor reads it from the worker process's CPU clock.
-pub const DEFAULT_CPU_MILLISECONDS: u64 = 2_000;
-pub const MAX_CPU_MILLISECONDS: u64 = 30_000;
 /// Maximum number of isolated JavaScript worker processes retained by one
 /// runtime. Each process executes exactly one invocation at a time.
 pub const MAX_WORKER_POOL_SIZE: usize = 4;
-pub const JAVASCRIPT_HEAP_BYTES: u64 = 64 * 1024 * 1024;
-pub const JAVASCRIPT_STACK_BYTES: usize = 4 * 1024 * 1024;
+/// The heap a worker invocation may hold unless its tool or step declares
+/// another, of any size from [`MIN_HEAP_BYTES`].
+pub const DEFAULT_HEAP_BYTES: u64 = 64 * 1024 * 1024;
+/// The least heap an invocation may ask for: what a worker holds to start.
+pub const MIN_HEAP_BYTES: u64 = 8 * 1024 * 1024;
+/// The stack an invocation runs on unless its tool or step, or the operator
+/// (`max.js_stack_mb`), says another: the worker's own thread's, so only an
+/// invocation that asks for more is given a thread of its own.
+pub const DEFAULT_STACK_BYTES: usize = 4 * 1024 * 1024;
+/// The least stack an invocation may ask for.
+pub const MIN_STACK_BYTES: usize = 1024 * 1024;
+/// How much of its stack one call of a script takes, which sets how deep its
+/// calls may go: 1,024 on the default stack.
+pub const STACK_BYTES_PER_CALL: usize = 4 * 1024;
 // glibc can reserve 64-128 MiB of non-committed address space for allocator
 // arenas and loader mappings. The AS guard leaves conservative cross-libc
-// headroom; the working-set limit below is the committed-memory boundary.
-pub const WORKER_VIRTUAL_ADDRESS_SPACE_BYTES: u64 = 1024 * 1024 * 1024;
+// headroom beyond the invocation's heap: 1 GiB in all for the default heap,
+// and as much more as a larger heap asks for.
+pub const WORKER_ADDRESS_SPACE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024 - DEFAULT_HEAP_BYTES;
+/// The most a worker kept for the next invocation may hold: one past it is
+/// reaped once its invocation ends, and the next one starts a fresh worker.
 pub const WORKER_WORKING_SET_BYTES: u64 = 160 * 1024 * 1024;
 /// Explicit host working-set budget implied by the bounded worker pool.
 pub const AGGREGATE_WORKER_WORKING_SET_BYTES: u64 =
@@ -84,47 +97,65 @@ pub struct InvocationLimits {
     pub source_bytes: usize,
     pub input_bytes: usize,
     pub output_bytes: usize,
+    /// The heap the invocation may hold: its tool's or step's `memory_mb`,
+    /// else [`DEFAULT_HEAP_BYTES`].
     pub heap_bytes: u64,
     pub stack_bytes: usize,
-    /// The CPU time the invocation may spend, which the supervisor enforces.
-    pub cpu_milliseconds: u64,
+    /// The CPU time the invocation may spend, read from the worker process's
+    /// CPU clock, when its tool or step set one. By default there is none:
+    /// the work runs until it ends, fails or is stopped, and a worker that
+    /// dies or stops answering is discarded whatever it was allowed.
+    pub cpu_milliseconds: Option<u64>,
     pub queued_jobs: u32,
 }
 
 impl Default for InvocationLimits {
     fn default() -> Self {
         Self {
-            source_bytes: MAX_SOURCE_BYTES,
-            input_bytes: MAX_INPUT_BYTES,
-            output_bytes: MAX_OUTPUT_BYTES,
-            heap_bytes: JAVASCRIPT_HEAP_BYTES,
-            stack_bytes: JAVASCRIPT_STACK_BYTES,
-            cpu_milliseconds: DEFAULT_CPU_MILLISECONDS,
+            source_bytes: DEFAULT_IO_BYTES,
+            input_bytes: DEFAULT_IO_BYTES,
+            output_bytes: DEFAULT_IO_BYTES,
+            heap_bytes: DEFAULT_HEAP_BYTES,
+            stack_bytes: DEFAULT_STACK_BYTES,
+            cpu_milliseconds: None,
             queued_jobs: MAX_QUEUED_JOBS,
         }
     }
 }
 
 impl InvocationLimits {
+    /// Limits of any size, each at least what an invocation needs: a byte of
+    /// source, input and output, the heap and stack a worker starts with, and
+    /// a millisecond of CPU when it has a limit.
     pub fn validate(self) -> Result<Self, ProtocolError> {
-        let maximum = Self::default();
         if self.source_bytes == 0
-            || self.source_bytes > maximum.source_bytes
             || self.input_bytes == 0
-            || self.input_bytes > maximum.input_bytes
             || self.output_bytes == 0
-            || self.output_bytes > maximum.output_bytes
-            || self.heap_bytes != maximum.heap_bytes
-            || self.stack_bytes == 0
-            || self.stack_bytes > maximum.stack_bytes
-            || self.cpu_milliseconds == 0
-            || self.cpu_milliseconds > MAX_CPU_MILLISECONDS
+            || self.heap_bytes < MIN_HEAP_BYTES
+            || self.stack_bytes < MIN_STACK_BYTES
+            || self.cpu_milliseconds == Some(0)
             || self.queued_jobs == 0
-            || self.queued_jobs > maximum.queued_jobs
+            || self.queued_jobs > MAX_QUEUED_JOBS
         {
             return Err(ProtocolError::InvalidLimits);
         }
         Ok(self)
+    }
+
+    /// The most one frame of an invocation under these limits holds.
+    #[must_use]
+    pub const fn frame_bytes(self) -> usize {
+        let io = if self.source_bytes > self.input_bytes {
+            self.source_bytes
+        } else {
+            self.input_bytes
+        };
+        let io = if self.output_bytes > io {
+            self.output_bytes
+        } else {
+            io
+        };
+        frame_bytes(io)
     }
 }
 
@@ -390,8 +421,11 @@ pub enum ScriptEnding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerRequest {
+    /// The handshake, read under [`HANDSHAKE_FRAME_BYTES`]: every frame after
+    /// it holds at most `frame_bytes`.
     Hello {
         protocol_version: u16,
+        frame_bytes: usize,
     },
     Invoke(Box<WorkerInvocationRequest>),
     /// A script run from the beginning against its record. One still waiting
@@ -467,7 +501,7 @@ pub enum ProtocolError {
     FrameTooLarge { actual: usize, maximum: usize },
     #[error("worker frame JSON is invalid: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("worker invocation limits are invalid or wider than runtime maxima")]
+    #[error("worker invocation limits are under what an invocation needs")]
     InvalidLimits,
 }
 
@@ -549,10 +583,11 @@ mod tests {
     fn frame_round_trip_is_length_delimited() -> Result<(), ProtocolError> {
         let request = WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: frame_bytes(DEFAULT_IO_BYTES),
         };
         let mut bytes = Vec::new();
-        write_frame(&mut bytes, &request, MAX_FRAME_BYTES)?;
-        let decoded = read_frame::<WorkerRequest>(&mut bytes.as_slice(), MAX_FRAME_BYTES)?;
+        write_frame(&mut bytes, &request, HANDSHAKE_FRAME_BYTES)?;
+        let decoded = read_frame::<WorkerRequest>(&mut bytes.as_slice(), HANDSHAKE_FRAME_BYTES)?;
         assert_eq!(decoded, Some(request));
         Ok(())
     }
@@ -566,15 +601,32 @@ mod tests {
         assert!(error.is_some_and(|message| message.contains("exceeds limit")));
     }
 
+    /// Limits are of any size, from what an invocation needs, and its frames
+    /// hold what they carry.
     #[test]
-    fn invocation_limits_only_attenuate_worker_maxima() {
-        let limits = InvocationLimits {
-            output_bytes: MAX_OUTPUT_BYTES + 1,
+    fn invocation_limits_are_of_any_size_from_what_an_invocation_needs() {
+        let wide = InvocationLimits {
+            input_bytes: 64 * DEFAULT_IO_BYTES,
+            stack_bytes: 16 * DEFAULT_STACK_BYTES,
             ..InvocationLimits::default()
         };
-        assert!(matches!(
-            limits.validate(),
-            Err(ProtocolError::InvalidLimits)
-        ));
+        assert!(wide.validate().is_ok());
+        assert!(wide.frame_bytes() > wide.input_bytes);
+        for narrow in [
+            InvocationLimits {
+                output_bytes: 0,
+                ..InvocationLimits::default()
+            },
+            InvocationLimits {
+                stack_bytes: MIN_STACK_BYTES - 1,
+                ..InvocationLimits::default()
+            },
+        ] {
+            assert!(matches!(
+                narrow.validate(),
+                Err(ProtocolError::InvalidLimits)
+            ));
+        }
+        assert_eq!(InvocationLimits::default().frame_bytes(), 10 * 1024 * 1024);
     }
 }

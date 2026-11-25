@@ -1108,10 +1108,484 @@ fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-/// A call that completed, sent again before any other call is made, is that
-/// call, since a host sends one again when it lost the reply (surface.md,
-/// T10). A read sent again is read again, and a call made between makes the
-/// next one new.
+/// A skill a session calls runs as a child whose turns only the driver the
+/// person set for it works (surface.md section 5). With none set, its turn
+/// ends saying what would let runx's model work it, for the calls made
+/// after; with theirs for that skill's method, or the session's default,
+/// runx's model works it. A model that charges works a child only within a
+/// money limit the session states, or where the person lets it spend
+/// unbounded. Each child records whose its turns are.
+#[test]
+fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env};
+    let root = crate::support::temp_root("runx-mcp-session-child-driver");
+    let workspace = root.join("workspace");
+    for name in ["verse", "ode"] {
+        let dir = workspace.join("skills").join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: Writes one line about a topic.\n---\n\nWrites one line.\n\n## Agent task: {name}\n\nWrite one line about the topic you are given. Return it as `line`.\n"
+            ),
+        )?;
+        fs::write(
+            dir.join("run.yaml"),
+            format!(
+                "minimum_runx: 0.12.0\nmethods:\n  write:\n    description: Write one line about a topic.\n    inputs:\n      topic: {{type: string}}\n    steps:\n      - id: write\n        agent: {name}\n        inputs: {{topic: $input.topic}}\n        outputs:\n          line: {{type: string, description: The line.}}\n"
+            ),
+        )?;
+    }
+    let model = ScriptedModel::serve(|_| complete("done", &json!({"line": "the sea is wide"})))?;
+    let runx = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+        let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+        let ran = command
+            .current_dir(&workspace)
+            .env("RUNX_CWD", &workspace)
+            .env("RUNX_HOME", root.join("home"))
+            .env("RUNX_PROJECT_DIR", root.join("project"))
+            .args(args)
+            .output()?;
+        assert!(
+            ran.status.success(),
+            "runx {args:?}: {}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        Ok(())
+    };
+    // One session, calling each skill in turn, and what each call came to;
+    // before the call each of `between` names, the person runs its command.
+    let session = |args: &[&str],
+                   skills: &[&str],
+                   between: &[(usize, &[&str])]|
+     -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+        command
+            .current_dir(&workspace)
+            .env("RUNX_CWD", &workspace)
+            .env("RUNX_HOME", root.join("home"))
+            .env("RUNX_PROJECT_DIR", root.join("project"))
+            .envs(drive_env(model.endpoint(), "fixture"))
+            .arg("mcp")
+            .args(args);
+        let mut server = spawn_stdio(command)?;
+        write_frame(server.stdin_mut()?, &initialize_request(1))?;
+        server.read_response("initialize")?;
+        write_frame(server.stdin_mut()?, &initialized_notification())?;
+        let mut called = Vec::new();
+        for (index, skill) in skills.iter().enumerate() {
+            for (_, command) in between.iter().filter(|(before, _)| *before == index) {
+                runx(command)?;
+            }
+            write_frame(
+                server.stdin_mut()?,
+                &request(
+                    i64::try_from(index)? + 2,
+                    "tools/call",
+                    json!({"name": "skill_call", "arguments": {
+                        "skill": format!("skills/{skill}"),
+                        "inputs": {"topic": "the sea"},
+                    }}),
+                ),
+            )?;
+            let answer = server.read_response("skill_call")?;
+            // The call as it ended, before any words beside it.
+            let text = path_text(&answer, &["result", "content", "0", "text"])?;
+            let ended = text.lines().next().unwrap_or_default();
+            called.push(serde_json::from_str(ended).map_err(|error| format!("{error}: {text}"))?);
+        }
+        server.close_stdin();
+        assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);
+        Ok(called)
+    };
+    let failed = |called: &Value, says: &str| {
+        assert_eq!(called["outcome"]["status"], "failed", "{called}");
+        assert!(
+            called["outcome"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(says)),
+            "{says} in {called}"
+        );
+    };
+    let completed = |called: &Value| {
+        assert_eq!(called["outcome"]["status"], "completed", "{called}");
+        assert_eq!(
+            called["outcome"]["output"]["line"], "the sea is wide",
+            "{called}"
+        );
+    };
+
+    // Nothing set: no model works a skill the host calls unasked.
+    let called = session(&[], &["verse"], &[])?;
+    failed(
+        &called[0],
+        "no driver here is set to work this turn of verse#write: `runx config set driver.skill.verse#write default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it",
+    );
+
+    // The person's driver for verse's method works it, and nothing else.
+    runx(&["config", "set", "driver.skill.verse#write", "default"])?;
+    let called = session(&[], &["verse", "ode"], &[])?;
+    completed(&called[0]);
+    failed(&called[1], "this turn of ode#write");
+
+    // The session's default works every skill nothing names one for, from
+    // the call made after the person sets it, in the session that lives.
+    let attached: &[&str] = &["config", "set", "driver.attached", "default"];
+    let called = session(&[], &["ode", "ode"], &[(1, attached)])?;
+    failed(&called[0], "this turn of ode#write");
+    completed(&called[1]);
+
+    // A model that charges works a child only within a money limit the
+    // session states, or with none from the call made after the person lets
+    // it spend unbounded (D33).
+    runx(&["config", "set", "agent.model", "fixture"])?;
+    runx(&["config", "set", "agent.input_price", "1"])?;
+    runx(&["config", "set", "agent.output_price", "1"])?;
+    let capped = root.join("capped.json");
+    fs::write(&capped, r#"{"max_spend_micro_usd": 1000000}"#)?;
+    runx(&[
+        "authority",
+        "save",
+        "capped",
+        capped.to_str().ok_or("a path")?,
+    ])?;
+    let called = session(&["--authority", "capped"], &["verse"], &[])?;
+    completed(&called[0]);
+    let unbounded: &[&str] = &["config", "set", "driver.spend", "unbounded"];
+    let called = session(&[], &["verse", "verse"], &[(1, unbounded)])?;
+    failed(
+        &called[0],
+        "fixture on scripted charges, and this session states no money limit to bound it",
+    );
+    failed(
+        &called[0],
+        "`runx config set driver.spend unbounded` lets runx's model work a session's children with no limit",
+    );
+    completed(&called[1]);
+
+    // Each child records whose its turns are, fixed as it started.
+    let env = std::collections::BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            root.join("home").display().to_string(),
+        ),
+        (
+            "RUNX_PROJECT_DIR".to_owned(),
+            root.join("project").display().to_string(),
+        ),
+    ]);
+    let listing = runx_runtime::run_record::list_runs(
+        &env,
+        &workspace,
+        &runx_runtime::run_record::RunFilter::default(),
+    )?;
+    let mut drivers = Vec::new();
+    for entry in listing.runs.iter().rev() {
+        let read = runx_runtime::run_record::read_run(&env, &workspace, &entry.run_id, None)?;
+        for event in serde_json::to_value(&read)?["events"]
+            .as_array()
+            .ok_or("events")?
+        {
+            if event["event"]["kind"] == "child_started" {
+                drivers.push(format!(
+                    "{} {}",
+                    event["event"]["skill"].as_str().unwrap_or_default(),
+                    event["event"]["driver"].as_str().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        drivers,
+        [
+            "verse unassigned",
+            "verse managed",
+            "ode unassigned",
+            "ode unassigned",
+            "ode managed",
+            "verse managed",
+            "verse managed",
+            "verse managed",
+        ],
+        "{drivers:?}"
+    );
+    model.finish()?;
+    Ok(())
+}
+
+/// A session whose process dies leaves its run open, and the always-on
+/// takes it further: it works the children its record gives runx from where
+/// they stand, under the root's lock, and closes the session once its calls
+/// settle (surface.md section 4). Killed after its child's model replied,
+/// the reply is taken again and the model isn't asked twice, and the answer
+/// is the model's that gave it; killed after its child sealed, its call
+/// concludes over that child; killed while its child waits on the person,
+/// their approval takes it further; killed before its host made a call, it
+/// closes with nothing made. Each call has one child, and each session's
+/// receipt verifies.
+#[test]
+fn a_departed_sessions_children_are_taken_further_and_it_closes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use runx_runtime::scripted_model::{ScriptedModel, complete};
+    let root = crate::support::temp_root("runx-mcp-session-departs");
+    let workspace = root.join("workspace");
+    for (name, gate) in [("verse", false), ("gated", true)] {
+        let dir = workspace.join("skills").join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: Writes one line about a topic.\n---\n\nWrites one line.\n\n## Agent task: {name}\n\nWrite one line about the topic you are given. Return it as `line`.\n"
+            ),
+        )?;
+        let asks = if gate {
+            "      - id: approve\n        ask: {gate: write.gate, reason: write a line}\n"
+        } else {
+            ""
+        };
+        fs::write(
+            dir.join("run.yaml"),
+            format!(
+                "minimum_runx: 0.12.0\nmethods:\n  write:\n    description: Write one line about a topic.\n    inputs:\n      topic: {{type: string}}\n    steps:\n{asks}      - id: write\n        agent: {name}\n        inputs: {{topic: $input.topic}}\n        outputs:\n          line: {{type: string, description: The line.}}\n"
+            ),
+        )?;
+    }
+    let model = ScriptedModel::serve(|_| complete("done", &json!({"line": "the sea is wide"})))?;
+    let env = std::collections::BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            root.join("home").display().to_string(),
+        ),
+        (
+            "RUNX_PROJECT_DIR".to_owned(),
+            root.join("project").display().to_string(),
+        ),
+    ]);
+    let runx = |args: &[&str]| -> Result<Value, Box<dyn std::error::Error>> {
+        let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+        let ran = command
+            .current_dir(&workspace)
+            .env("RUNX_CWD", &workspace)
+            .envs(&env)
+            .args(args)
+            .output()?;
+        assert!(
+            ran.status.success(),
+            "runx {args:?}: {}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        Ok(serde_json::from_slice(&ran.stdout).unwrap_or(Value::Null))
+    };
+    for (key, value) in [
+        ("driver.attached", "default"),
+        ("agent.provider", "scripted"),
+        ("agent.dialect", "chat_completions"),
+        ("agent.model", "fixture"),
+        ("agent.auth_mode", "local_none"),
+        ("agent.endpoint_url", model.endpoint()),
+    ] {
+        runx(&["config", "set", key, value])?;
+    }
+    // A session that calls `skill`, dying where `crash` names, or killed
+    // once its call answers; with no skill, killed before it calls one.
+    let session =
+        |skill: Option<&str>, crash: Option<&str>| -> Result<(), Box<dyn std::error::Error>> {
+            let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+            command
+                .current_dir(&workspace)
+                .env("RUNX_CWD", &workspace)
+                .envs(&env)
+                .arg("mcp");
+            if let Some(crash) = crash {
+                command.env("RUNX_CRASH_AT", crash);
+            }
+            let mut server = spawn_stdio(command)?;
+            write_frame(server.stdin_mut()?, &initialize_request(1))?;
+            server.read_response("initialize")?;
+            write_frame(server.stdin_mut()?, &initialized_notification())?;
+            let Some(skill) = skill else {
+                server.child.kill()?;
+                assert!(
+                    !server.wait_exit()?.success(),
+                    "the session ended unfinished"
+                );
+                return Ok(());
+            };
+            write_frame(
+                server.stdin_mut()?,
+                &request(
+                    2,
+                    "tools/call",
+                    json!({"name": "skill_call", "arguments": {
+                        "skill": format!("skills/{skill}"),
+                        "inputs": {"topic": "the sea"},
+                    }}),
+                ),
+            )?;
+            let answered = server.read_response("skill_call");
+            if crash.is_some() {
+                assert!(answered.is_err(), "the session died: {answered:?}");
+            } else {
+                let answered = answered?;
+                let text = path_text(&answered, &["result", "content", "0", "text"])?;
+                assert!(text.contains("waits on the person's approval"), "{text}");
+                server.child.kill()?;
+            }
+            assert!(
+                !server.wait_exit()?.success(),
+                "the session ended unfinished"
+            );
+            Ok(())
+        };
+    session(Some("verse"), Some("after_model_reply@session/1#write"))?;
+    session(Some("verse"), Some("after_execution@session/1"))?;
+    session(Some("gated"), None)?;
+    session(None, None)?;
+    let sessions = || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let listing = runx_runtime::run_record::list_runs(
+            &env,
+            &workspace,
+            &runx_runtime::run_record::RunFilter::default(),
+        )?;
+        let mut runs = Vec::new();
+        for entry in listing.runs.iter().rev() {
+            runs.push(serde_json::to_value(runx_runtime::run_record::read_run(
+                &env,
+                &workspace,
+                &entry.run_id,
+                None,
+            )?)?);
+        }
+        Ok(runs)
+    };
+    let left = sessions()?;
+    assert_eq!(left.len(), 4, "four sessions left open");
+    for read in &left {
+        assert_eq!(read["run"]["state"], "paused", "{read}");
+        // The session's host is never shown a child's turn runx works: only
+        // runx's own driver reads its brief.
+        assert!(
+            read["waiting"]
+                .as_array()
+                .ok_or("its waits")?
+                .iter()
+                .all(|waited| waited["request"]["kind"] != "turn"
+                    || !waited["address"].as_str().unwrap_or_default().contains('#')),
+            "{read}"
+        );
+    }
+
+    // The session killed before its host made a call holds no child.
+    let started_child = |read: &Value| {
+        read["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event["event"]["kind"] == "child_started")
+        })
+    };
+    let bare = left
+        .iter()
+        .filter(|read| !started_child(read))
+        .map(|read| read["run"]["run_id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(bare.len(), 1, "one session made no call: {left:?}");
+
+    // The person approves the waiting child's step, which a continuation
+    // of the session's tree takes further, runx's model working its turn.
+    let gated = left[2]["run"]["run_id"]
+        .as_str()
+        .ok_or("a run id")?
+        .to_owned();
+    let approval = left[2]["waiting"]
+        .as_array()
+        .ok_or("its waits")?
+        .iter()
+        .find(|waited| waited["request"]["kind"] == "approval")
+        .ok_or("the child waits on the person's approval")?["address"]
+        .as_str()
+        .ok_or("an address")?
+        .to_owned();
+    fs::write(
+        root.join("approve.json"),
+        crate::support::bind_resume(&left[2], json!({"approvals": {approval: true}}))?.to_string(),
+    )?;
+    let approve = root.join("approve.json");
+    let resumed = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key")
+        .current_dir(&workspace)
+        .env("RUNX_CWD", &workspace)
+        .envs(&env)
+        .args([
+            "resume",
+            &gated,
+            approve.to_str().ok_or("a path")?,
+            "--json",
+        ])
+        .output()?;
+    let resumed: Value = serde_json::from_slice(&resumed.stdout)?;
+    // The child went on to its end, and its session waits only on its own
+    // turn, which nobody answers until runx closes it.
+    assert_eq!(resumed["outcome"], "deferred", "{resumed}");
+    let waits = resumed["requests"].as_array().ok_or("its waits")?;
+    assert!(waits.len() == 1 && waits[0]["id"] == "session", "{resumed}");
+
+    // runx on finds each session its process left, and closes it.
+    let _on = crate::support::AlwaysOn::of(&root);
+    runx(&["on", "--not-at-login"])?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let closed = loop {
+        let runs = sessions()?;
+        if runs.iter().all(|read| read["run"]["state"] == "sealed") {
+            break runs;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sessions are closed: {runs:?}"
+        );
+        thread::sleep(std::time::Duration::from_millis(200));
+    };
+    for read in &closed {
+        assert_eq!(read["run"]["outcome"], "completed", "{read}");
+        let events = read["events"].as_array().ok_or("events")?;
+        let children = events
+            .iter()
+            .filter(|event| event["event"]["kind"] == "child_started")
+            .collect::<Vec<_>>();
+        if read["run"]["run_id"] == bare[0] {
+            assert!(children.is_empty(), "nothing made: {read}");
+            assert!(
+                events.iter().any(|event| event["event"]["kind"] == "step"
+                    && event["event"]["output"]["summary"]
+                        .as_str()
+                        .is_some_and(|summary| summary.contains("made no call"))),
+                "its answer says it made none: {read}"
+            );
+        } else {
+            assert_eq!(children.len(), 1, "one child: {read}");
+            assert_eq!(children[0]["event"]["driver"], "managed", "{read}");
+            // Its turn's answer is the model's that gave it.
+            assert!(
+                events.iter().any(|event| event["event"]["kind"] == "step"
+                    && event["event"]["model"] == "fixture"),
+                "{read}"
+            );
+        }
+        let receipt = read["run"]["receipt_id"].as_str().ok_or("a receipt")?;
+        runx(&["verify", receipt, "--json"])?;
+    }
+    // One reply each: the one a killed session's child kept was taken
+    // again, never asked for twice.
+    assert_eq!(model.finish()?.len(), 3);
+    Ok(())
+}
+
+/// A call that completed, sent again before another call that may change
+/// something is made, is that call, since a host sends one again when it
+/// lost the reply, sometimes after reading where things stand (surface.md,
+/// T10). A read sent again is read again, and a call that may change
+/// something made between makes the next one new.
 #[test]
 fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std::error::Error>> {
     let root = crate::support::temp_root("runx-mcp-session-resent");
@@ -1157,9 +1631,19 @@ fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std
     );
     let read = index(4, "run_list", json!({}))?;
     assert_ne!(index(5, "run_list", json!({}))?, read, "read again");
+    assert_eq!(
+        index(6, "skill_call", digest.clone())?,
+        first,
+        "the call it was, with only reads since"
+    );
+    let other = index(
+        7,
+        "skill_call",
+        json!({"skill": "skills/tally", "inputs": {"value": "other"}}),
+    )?;
     assert!(
-        index(6, "skill_call", digest)? > read,
-        "a new call after another"
+        index(8, "skill_call", digest)? > other,
+        "a new call after another that may change something"
     );
     server.close_stdin();
     assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);

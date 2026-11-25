@@ -1,6 +1,5 @@
 use runx_contracts::connector::Digest;
-use runx_contracts::javascript_worker::MAX_SCRIPT_CALLS;
-use runx_contracts::{MAX_RECEIPT_TREE_RECEIPTS, RECEIPTS_PER_SKILL_CALL, Reference};
+use runx_contracts::{RECEIPTS_PER_SKILL_CALL, Reference};
 
 use super::ReceiptTreeConfig;
 use crate::ReceiptFindingCode;
@@ -133,7 +132,7 @@ fn a_tree_holds_at_most_its_receipt_count() -> Result<(), serde_json::Error> {
             children: &[first, second],
         },
         ReceiptTreeConfig {
-            max_receipts: 2,
+            max_receipts: Some(2),
             ..ReceiptTreeConfig::default()
         },
     );
@@ -175,14 +174,15 @@ fn positive_fanout_tree_verifies() -> Result<(), serde_json::Error> {
     Ok(())
 }
 
-/// A tree at the bound is the one a run seals when its one step is a script
-/// making the kernel's ceiling of skill calls: the root, its script step,
-/// and each call's receipt over its child run's workflow and that run's one
-/// step. It verifies through a resolver that reads each receipt only when a
-/// ref names it, and the walk never has more of them than the tree is deep.
+/// A large tree is the one a run seals when its one step is a script making
+/// ten thousand skill calls: the root, its script step, and each call's
+/// receipt over its child run's workflow and that run's one step. It
+/// verifies through a resolver that reads each receipt only when a ref names
+/// it, and the walk never has more of them than the tree is deep, so a tree
+/// of any size verifies.
 #[test]
-fn a_tree_at_the_bound_verifies_keeping_only_the_path_it_walks()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_large_tree_verifies_keeping_only_the_path_it_walks() -> Result<(), Box<dyn std::error::Error>>
+{
     // Every receipt is the fixture with its own outcome and children, so
     // each is a content address of its own; the fixture's acts and decisions
     // say nothing the walk reads.
@@ -197,7 +197,8 @@ fn a_tree_at_the_bound_verifies_keeping_only_the_path_it_walks()
     };
     let mut stored = Vec::new();
     let mut calls = Vec::new();
-    for call in 0..MAX_SCRIPT_CALLS {
+    const CALLS: usize = 10_000;
+    for call in 0..CALLS {
         let step = addressed(format!("child step {call}"), Vec::new())?;
         let workflow = addressed(format!("child run {call}"), vec![child_link(&step)])?;
         let receipt = addressed(format!("call {call}"), vec![child_link(&workflow)])?;
@@ -209,13 +210,14 @@ fn a_tree_at_the_bound_verifies_keeping_only_the_path_it_walks()
     let script = addressed("script step".to_owned(), calls)?;
     let root = addressed("root".to_owned(), vec![child_link(&script)])?;
     stored.push(script);
-    assert_eq!(stored.len() + 1, MAX_RECEIPT_TREE_RECEIPTS);
+    let receipts = RECEIPTS_PER_SKILL_CALL * CALLS + 2;
+    assert_eq!(stored.len() + 1, receipts);
     let resolver = ReadingResolver::storing(stored);
 
     let verification = verify_tree_trusting_signatures(&root, &resolver);
 
     assert!(verification.valid, "{:?}", verification.findings.first());
-    assert_eq!(resolver.reads.get(), MAX_RECEIPT_TREE_RECEIPTS - 1);
+    assert_eq!(resolver.reads.get(), receipts - 1);
     // The script step, a call, its child run, and that run's step.
     assert_eq!(resolver.most_out.get(), 4);
     assert_eq!(resolver.out(), 0);

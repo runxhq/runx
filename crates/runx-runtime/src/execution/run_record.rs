@@ -63,8 +63,8 @@ pub(crate) use claim::retained_claim;
 pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
-    RunChanges, changes, read_call, read_run, read_run_scope, read_run_standing, read_run_summary,
-    run_has_inputs, setup_choices, stopped,
+    RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_scope,
+    read_run_standing, read_run_summary, run_has_inputs, setup_choices, stopped,
 };
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
@@ -329,6 +329,15 @@ pub(crate) struct Started {
     connections: runx_contracts::admission::ConnectionSelections,
 }
 
+impl Started {
+    /// Whether it is an attached host's session: a run of runx's own agent's
+    /// session method.
+    pub(crate) fn is_session(&self) -> bool {
+        self.bundled.as_deref() == Some(runx_parser::AGENT_SKILL)
+            && self.method == runx_parser::SESSION_TASK
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChildStarted {
@@ -350,6 +359,10 @@ pub(crate) struct ChildStarted {
     /// Where its tools may go: its parent's reach, narrowed by the step that
     /// started it and then by its method.
     pub reach: runx_contracts::Reach,
+    /// Who works its turns, fixed when it starts. Absent for a child started
+    /// before runx recorded it, which its root's driver works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<RunDriver>,
     pub created_at: String,
 }
 
@@ -1184,6 +1197,12 @@ pub struct ModelHistory<R> {
     pub usage: Option<ModelCallUsage>,
     /// One entry per reply, in the order the driver acted on them.
     pub replies: Vec<R>,
+    /// The rounds the turn may have, as its first call recorded them: none
+    /// when nothing limited them.
+    pub rounds: Option<u32>,
+    /// The model its last reply came from, as its call names it: what a
+    /// turn answered by that reply, replayed, states as its model.
+    pub model: Option<String>,
 }
 
 impl<R> Default for ModelHistory<R> {
@@ -1192,6 +1211,8 @@ impl<R> Default for ModelHistory<R> {
             calls: 0,
             usage: Some(ModelCallUsage::default()),
             replies: Vec::new(),
+            rounds: None,
+            model: None,
         }
     }
 }
@@ -1226,7 +1247,9 @@ impl KeptCalls {
                 RunEvent::ModelCall(called) => {
                     self.model.usage = joined_model_usage(self.model.usage, called.call.usage);
                     self.model.calls += 1;
+                    self.model.rounds = self.model.rounds.or(called.call.rounds);
                     if called.call.outcome == runx_contracts::ModelCallOutcome::Replied {
+                        self.model.model = Some(called.call.model.to_string());
                         self.model
                             .replies
                             .push((called.call.round, called.call.reply.map(|reply| *reply)));
@@ -1825,6 +1848,8 @@ impl RunLog {
             calls,
             usage,
             replies,
+            rounds,
+            model,
         } = self.kept_calls(step_id, attempt, |calls| calls.model.clone())?;
         let replies = replies
             .into_iter()
@@ -1841,6 +1866,8 @@ impl RunLog {
             calls,
             usage,
             replies,
+            rounds,
+            model,
         })
     }
 
@@ -2110,6 +2137,7 @@ impl RunLog {
             implementation,
             must_match,
             reach,
+            driver,
             created_at,
         } = started;
         let inputs = Blob::json(inputs)?;
@@ -2153,6 +2181,7 @@ impl RunLog {
             act: act.cloned(),
             implementation: implementation.clone(),
             reach,
+            driver,
             created_at: created_at.to_owned(),
         };
         self.append_first(RunEvent::ChildStarted(Box::new(event)), vec![inputs])?;
@@ -3058,6 +3087,9 @@ pub(crate) struct ChildStart<'a> {
     pub must_match: bool,
     /// Where its tools may go, which a new child records.
     pub reach: runx_contracts::Reach,
+    /// Who works its turns, which a new child records; an existing child
+    /// keeps the driver it recorded.
+    pub driver: Option<RunDriver>,
     pub created_at: &'a str,
 }
 
@@ -3137,7 +3169,8 @@ pub(crate) fn call_input_digest(
 }
 
 /// Where a run stands from its latest event: its state, and a sealed run's
-/// outcome and receipt id.
+/// outcome and receipt id. A run mid-step reads running here; whether a
+/// process still drives it is [`truthful`]'s to say.
 fn standing(latest: &RunEvent) -> (RunState, Option<RunOutcome>, Option<String>) {
     match latest {
         RunEvent::Sealed(sealed) => (
@@ -3155,6 +3188,23 @@ fn standing(latest: &RunEvent) -> (RunState, Option<RunOutcome>, Option<String>)
         // is its step still running.
         _ => (RunState::Running, None, None),
     }
+}
+
+/// A run's state as a reader should see it: mid-run with nothing driving it
+/// is stopped, whatever its latest event says, since the OS releases a
+/// driver's lock however its process ends.
+pub(crate) const fn truthful(state: RunState, driven: bool) -> RunState {
+    match state {
+        RunState::Running if !driven => RunState::Stopped,
+        state => state,
+    }
+}
+
+/// Why a stopped run isn't moving, and how it goes on.
+pub(crate) fn stopped_why(run_id: &str) -> String {
+    format!(
+        "nothing is driving it: the command that started it, run again with --run-id {run_id}, goes on from its record"
+    )
 }
 
 /// The latest event that says where a stream stands: its last, stepping
@@ -3208,7 +3258,7 @@ fn request_blob(request: &ResolutionRequest) -> Result<(String, Blob, String), R
         | ResolutionRequest::Setup { id, .. }
         | ResolutionRequest::Wait { id, .. } => id.to_string(),
     };
-    Ok((id, Blob::new(bytes)?, digest))
+    Ok((id, Blob::new(bytes), digest))
 }
 
 // Function rationale: replay folds one stream in order; its invariants (one
@@ -3605,6 +3655,48 @@ pub(crate) fn root_run_id(run_id: &str) -> &str {
     run_id.split_once('/').map_or(run_id, |(root, _)| root)
 }
 
+/// The run of a tree that raises the request at `address`, an address in
+/// the tree of root `root`.
+pub(crate) fn run_of_address(root: &str, address: &str) -> String {
+    match address.split_once('#') {
+        Some((path, _)) if !path.is_empty() => format!("{root}/{path}"),
+        _ => root.to_owned(),
+    }
+}
+
+/// Who works the turns of run `run_id`, any run of a tree, with the skill
+/// and method it runs: as it recorded when it started, or, for a child
+/// recorded before children kept a driver, as its root does (surface.md
+/// section 4). None for a run with no record.
+pub(crate) fn worked_by(
+    store: &KernelStore,
+    run_id: &str,
+) -> Result<Option<(RunDriver, String, String)>, RunRecordError> {
+    let first = |stream: &str| -> Result<Option<RunEvent>, RunRecordError> {
+        Ok(store.first::<RunEvent>(stream)?.map(|first| first.event))
+    };
+    Ok(match first(run_id)? {
+        Some(RunEvent::Started(started)) => Some((started.driver, started.skill, started.method)),
+        Some(RunEvent::ChildStarted(started)) => {
+            let ChildStarted {
+                skill,
+                method,
+                driver,
+                ..
+            } = *started;
+            let driver = match driver {
+                Some(driver) => Some(driver),
+                None => match first(root_run_id(run_id))? {
+                    Some(RunEvent::Started(root)) => Some(root.driver),
+                    _ => None,
+                },
+            };
+            driver.map(|driver| (driver, skill, method))
+        }
+        _ => None,
+    })
+}
+
 /// The id `address` has in its own run: what follows its `#`, or the whole
 /// address at the root.
 pub(crate) fn local_request_id(address: &str) -> &str {
@@ -3978,7 +4070,8 @@ pub fn list_runs(
     cwd: &std::path::Path,
     filter: &RunFilter,
 ) -> Result<RunListing, RunRecordError> {
-    let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(env, cwd))?;
+    let paths = crate::paths::RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
     let lower = |value: &Option<String>| {
         value
             .as_ref()
@@ -4034,7 +4127,7 @@ pub fn list_runs(
             if head.key.contains('/') {
                 continue;
             }
-            let summary = match summarize(&store, &head) {
+            let summary = match summarize(&store, &paths, &head) {
                 Ok(Some(summary)) => summary,
                 Ok(None) => continue,
                 Err(error) if unreadable_record(&error) => {
@@ -4167,7 +4260,11 @@ pub fn paused_run(
 // events, so a page costs the same however long its runs are; a failed run
 // that sealed with no failure of its own also reads back to its last step,
 // as `run.read` does, so its row says why.
-fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, RunRecordError> {
+fn summarize(
+    store: &KernelStore,
+    paths: &crate::paths::RunxPaths,
+    head: &Head,
+) -> Result<Option<RunListEntry>, RunRecordError> {
     let Some(first) = store.first::<RunEvent>(&head.key)? else {
         return Ok(None);
     };
@@ -4178,7 +4275,9 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
         return Ok(None);
     };
     let (state, outcome, receipt_id) = standing(&latest.event);
-    let why = read::stop(store, &head.key, &latest.event)?;
+    let state = truthful(state, driven(paths, &head.key)?);
+    let why = read::stop(store, &head.key, &latest.event)?.map(|stop| stop.to_string());
+    let why = why.or_else(|| (state == RunState::Stopped).then(|| stopped_why(&head.key)));
     let pending_request_id = match latest.event {
         RunEvent::Suspended(_) | RunEvent::SetupChanged(_) | RunEvent::Started(_)
             if state == RunState::Paused =>
@@ -4193,7 +4292,7 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
         method: started.method.into(),
         state,
         outcome,
-        why: why.map(|stop| read::reason(stop.to_string())),
+        why: why.map(read::reason),
         pending_request_id: pending_request_id.map(Into::into),
         receipt_id: receipt_id.map(Into::into),
         created_at: started.created_at.into(),

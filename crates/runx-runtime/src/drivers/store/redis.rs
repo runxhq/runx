@@ -14,8 +14,6 @@ use super::model::{self, Appended, EventRecord, KeyState, Listed};
 use super::request::{Append, Key, ListKeys, ReadEvents};
 use super::{Backend, StoreError};
 
-/// Attempts at an append while other appends keep moving its key.
-const APPEND_ATTEMPTS: usize = 8;
 const KEY_PAGE: isize = 100;
 /// Where the store keeps its schema version.
 const SCHEMA_KEY: &str = "runx:store:schema";
@@ -239,7 +237,8 @@ impl Backend for Redis {
         let at = request.at;
         let keys = Keys::of(at.stream, at.key)?;
         let script = redis::Script::new(APPEND);
-        for _ in 0..APPEND_ATTEMPTS {
+        // A try that loses saw another append move the key: try until this lands.
+        loop {
             let current = state_from(self.get_json(&keys.state)?)?;
             let next_version = current.version.checked_add(1).ok_or_else(|| {
                 StoreError::invalid("the key's version exceeds the supported range")
@@ -293,9 +292,6 @@ impl Backend for Redis {
                 ))),
             };
         }
-        Err(StoreError::unavailable(
-            "the key kept moving; nothing was appended",
-        ))
     }
 
     fn state(&mut self, at: Key<'_>) -> Result<KeyState, StoreError> {

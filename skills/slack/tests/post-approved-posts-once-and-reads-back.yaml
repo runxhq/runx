@@ -1,0 +1,40 @@
+name: slack-post-approved-posts-once-and-reads-back
+method: post
+inputs:
+  channel_locator: slack://T123/C456
+  text: Release 0.8.2 is live.
+  idempotency_key: release-0-8-2-live
+host:
+  approvals:
+    post: true
+providers:
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: slack-post-fixture
+      provider: slack
+      scopes: [channel.post, channel.post.read]
+    operations:
+      - operation: channel.post
+        target: slack://T123/C456
+        access: mutate
+        input:
+          subset: {channel_locator: slack://T123/C456, text: Release 0.8.2 is live.}
+        result:
+          message_locator: slack://T123/C456/1750000000.000001
+          conversation_locator: slack://T123/C456
+          content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
+          occurred_at: "2026-11-25T05:00:00Z"
+      - operation: channel.post.read
+        target: slack://T123/C456
+        access: read
+        input:
+          subset: {conversation_locator: slack://T123/C456, message_locator: slack://T123/C456/1750000000.000001, expected_text: Release 0.8.2 is live.}
+        result:
+          message_locator: slack://T123/C456/1750000000.000001
+          conversation_locator: slack://T123/C456
+          content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
+          occurred_at: "2026-11-25T05:00:00Z"
+expect:
+  status: sealed
+  steps: [digest, post, readback]

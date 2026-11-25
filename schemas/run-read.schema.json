@@ -25,8 +25,16 @@
     "schema": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSchema"
     },
+    "turns": {
+      "description": "Each open turn of a child another driver works than its root's, never its invocation.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedTurn"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "waiting": {
-      "description": "Every request the run waits on, in full, so a host can rebuild a person's decision after a crash.",
+      "description": "Every request the run waits on, in full, so a host can rebuild a person's decision after a crash: but for the turns of a child another driver works than its root's, which are in `turns`.",
       "items": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WaitedRequest"
       },

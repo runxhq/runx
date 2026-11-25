@@ -53,7 +53,7 @@ expect:
           deviations: []
           send_proposal:
             gate: human-approver
-            delivery_skill: message-send
+            delivery_skill: message
             sent: false
           delivery_performed: false
           validation:

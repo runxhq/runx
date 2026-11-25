@@ -300,7 +300,7 @@ fn statuses(status: &TurnStatus) -> Vec<&'static str> {
 
 /// The addresses a pending call waits on.
 fn waiting_on(call: &TurnCallResult) -> TestResult<Vec<String>> {
-    let TurnCallOutcome::Pending { waiting } = &call.outcome else {
+    let TurnCallOutcome::Pending { waiting, .. } = &call.outcome else {
         return Err(format!("the call is not pending: {call:?}").into());
     };
     Ok(waiting
@@ -2403,7 +2403,8 @@ fn floor_gate(
     call: &impl crate::support::Viewed,
     address: &str,
 ) -> TestResult<runx_contracts::ApprovalGate> {
-    let runx_contracts::TurnCallViewOutcome::Pending { waiting } = &call.viewed().outcome else {
+    let runx_contracts::TurnCallViewOutcome::Pending { waiting, .. } = &call.viewed().outcome
+    else {
         return Err(format!("the call waits on the person: {call:?}").into());
     };
     match waiting.as_slice() {
@@ -2730,7 +2731,7 @@ fn an_agent_asks_the_person_questions_and_reads_their_answers() -> TestResult {
             {"id": "note", "prompt": "Anything else?", "required": false}
         ]}))?,
     )?;
-    let TurnCallOutcome::Pending { waiting } = &asked.outcome else {
+    let TurnCallOutcome::Pending { waiting, .. } = &asked.outcome else {
         return Err(format!("the ask waits on the person: {asked:?}").into());
     };
     let [ResolutionRequest::Input { id, questions }] = waiting.as_slice() else {

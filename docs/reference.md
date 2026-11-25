@@ -236,12 +236,12 @@ can also go straight into a call's input, where the callee is given its
 content, with no read. A script's output may hold
 references at any depth, each given back as the content it names; one that
 names no artifact a call of the step returned, or no input of the step, fails
-the step, naming where the output holds it. An output past the 4 MiB one answer
-of the worker carries comes to runx in parts of at most 2 MiB, each ending on a
+the step, naming where the output holds it. An output past what one answer of
+the worker carries, the operator's `max.js_input_mb` (4 MiB by default), comes to runx in parts of at most 2 MiB, each ending on a
 character, and the step keeps it as it keeps any output: the run's record holds
 it by the digest of the step's record, and the receipt by its outcome's
 digest. So a script's output has no size of its own to fit, only the worker's
-64 MiB of memory, which holds the value, its JSON and what built them. A replay starts the script with its
+heap, which holds the value, its JSON and what built them. A replay starts the script with its
 inputs and the clock its record read, and gives it the rest of its record in
 the frames that follow, at most 2 MiB a frame and a larger read alone, so a
 record of any length replays.
@@ -292,6 +292,29 @@ only is runx's to state, so it isn't offered, and runx states it before it
 checks the answer. When runx drives a turn with `--drive`, it is the turn's
 host, and its model reads the same brief, the project's instructions included.
 
+A skill a session calls runs as a child run, whose turns are worked only by a
+driver the person set for it, so a skill the host calls is never worked by
+another model unasked. `runx config set driver.skill.<skill> default`, or
+`driver.skill.<skill>#<method>` for one method, gives that skill's turns to
+runx's own driver, the model `agent.*` sets up; `runx config set
+driver.attached default` gives it every skill nothing names one for. Each is
+read only from a home `RUNX_HOME` or the person's home directory names, never
+from a workspace's `.runx`, and applies to the calls made after it: a child's
+driver is fixed as it starts and recorded on it. A child no driver is set to
+work, or one runx can't (no model set up, a model with no price that isn't
+served on this machine, or one that charges where the session states no money
+limit), ends its turn failed, saying what would let it, so its call ends and
+the host can make it again once the person has. runx works a child's turn as it
+works a run nobody watches: within the session's authority, and a model that
+charges within the money limit of the saved authority the session runs under.
+`runx config set driver.spend unbounded` is the person's word that it may
+spend with no limit where the session states none; a limit the session does
+state still bounds it.
+The host reads such a child's open turn only as its skill and method, never its
+brief. A session whose process ends with a call whose child runx works still
+waiting is taken further by the always-on runx, which closes it once its calls
+settle.
+
 A step may take an output's schema from an admitted method input or an earlier
 step's settled output, for example `outputs: {value: $steps.admit.schema}`.
 A source step's sharing labels and provenance also apply to the resulting schema. runx resolves the whole schema before the
@@ -304,8 +327,8 @@ Each project file is named from the workspace root, as its tools name files
 (`../AGENTS.md` for a directory above it), and a file two names reach, such
 as a `CLAUDE.md` linked to its `AGENTS.md`, is read once. The project's files
 instruct whatever agent works in it, so they reach the configured model, as
-`CLAUDE.md` reaches Claude Code's; `RUNX_PROFILE_SHARING=local_only` keeps
-them on this machine, and a model served elsewhere is then refused by the
+`CLAUDE.md` reaches Claude Code's; `profile.sharing` set to `local_only`
+keeps them on this machine, and a model served elsewhere is then refused by the
 file's name. `turn_read {turn, locator, offset?, limit?}`
 reads an entry by its locator (`current:<n>`, `historical:<n>`), an input of
 the act as `input:<name>`, or a call of the turn as `call:<index>`: a string
@@ -526,15 +549,14 @@ says how to give one. A runx home that fell back to the workspace keeps none.
 A run's authority may set `max_concurrency`, the most calls the run, its steps
 and child runs included, may have executing at once: any positive integer. The
 ceiling it's narrowed to is the host's resource policy, which applies when the
-authority states none. The CLI reads it from `RUNX_MAX_CONCURRENCY`, a positive
-integer, and refuses to start a run under anything else; with none set it uses
-16, a conservative default, not a measured limit. A step that runs calls at
+authority states none: the operator's `max.concurrency` (below), 16 unless
+they set another, a conservative default, not a measured limit. A step that runs calls at
 once only narrows it: what runs at once is the least of the step's
 `concurrency`, the authority's limit and the host's ceiling, so nesting can't
 multiply it.
 
-The always-on service (`runx on`) also reads `RUNX_MAX_ACTIVE_RUNS` from its
-process environment. It takes a positive integer and defaults to 4. Across
+The always-on service (`runx on`) has at most `max.active_runs` going at
+once, 4 unless the operator sets another. Across
 all workspaces served by one runx home, a running loop pass or standalone
 drive takes one slot. Child calls share the run's existing concurrency
 budget. When all slots are busy, accepted submissions, answers, and due
@@ -542,10 +564,73 @@ loop work stay in their existing stores and are picked up when a slot
 opens or the service restarts. Independently launched commands and MCP
 servers have their own execution lifetimes.
 
-A host may also hold a run to fewer receipts than the bound every verifier
-holds a tree to (see Receipts): the CLI reads the budget from
-`RUNX_MAX_RECEIPTS`, a positive integer narrowed to that bound, and refuses to
-start a run under anything else.
+A host may also hold a run to some number of receipts (see Receipts): the
+operator's `max.receipts`, with no limit unless they set one.
+
+The operator's settings for this machine are each a key `runx config set`
+writes to the home's config, and a variable that overrides it, named for the
+key: `max.concurrency` is `RUNX_MAX_CONCURRENCY`. A run reads the variable
+from the process environment, else the key from the home's config, else
+runx's default. A workspace's `.env` never sets one, and a home that fell back
+to the workspace, which a repository can ship, sets none. `runx config list`
+shows every setting with the value a run here reads and where it came from
+(`default`, `config`, or the variable), and says when a run refuses it; a run
+refuses a value that isn't its setting's kind before it starts, never partway
+through. `runx config unset <key>` returns a setting to runx's default.
+
+- the drive's settings, `agent.retries`, `agent.output_tokens`,
+  `agent.max_output_tokens`, `agent.request_timeout_seconds`, `agent.rounds`
+  and `agent.context_tokens` (see the drive, below);
+- `max.concurrency` (16): the most calls a run's tree has executing at once,
+  where its authority states no fewer;
+- `max.active_runs` (4): the most runs the always-on service has going at once;
+- `max.receipts` (no limit by default): the most receipts one run's tree may
+  seal, when the operator holds runs to some;
+- `max.script_calls` (10,000): the calls a script a turn runs may make, since
+  no step states its `max_calls`; a script step's own `max_calls` is any
+  count;
+- `max.web_read_mb` (64): the most of one page the web driver reads, in MiB; a
+  longer page is refused, never clipped;
+- `max.http_response_mb` (32): the most of one response body runx reads whole
+  from a connector's provider, a registry or an MCP server, and of one paged
+  read across its pages; a longer body is refused, never clipped;
+- `max.process_output_mb` (8): the most of each output stream runx keeps of a
+  process whose tool declares no `output_mb`, and of a native command's; the
+  whole stream is still read and digested;
+- `max.edit_mb` (8): the most of one file `fs.edit` holds, since an edit
+  rewrites its file whole;
+- `max.js_heap_mb` (64) and `max.js_stack_mb` (4): the heap and stack a
+  JavaScript worker invocation runs with where its module tool or script step
+  declares no `memory_mb` or `stack_mb`; its calls go as deep as its stack
+  holds them, 1,024 on the default;
+- `max.js_input_mb` (4): the most of its source, its inputs and its output one
+  invocation holds, and of a value `ctx.read` reads;
+- `purchase.wait_seconds` (600): how long a call waits on a seller's run
+  before it holds as pending, which a resume reads again;
+- `profile.sharing` (`configured_model` or `local_only`, default
+  `configured_model`): who a project file may be sent to;
+- `driver.attached` (`none` or `default`, default `none`): who works the
+  turns of an attached session's child where no `driver.skill.<skill>` names
+  one: nobody, so its call ends saying so, or runx's own driver (see an
+  attached session, below);
+- `driver.spend` (`bounded` or `unbounded`, default `bounded`): how runx's
+  driver spends working an attached session's children on a model that
+  charges: within a money limit the session states, or, `unbounded`, with
+  none where it states none.
+
+`driver.skill.<skill>` and `driver.skill.<skill>#<method>`, set to
+`default`, name runx's own driver for one skill's children, or one method's,
+before `driver.attached`. They're kept in the home's config alone, as the
+settings are, and `runx config list` shows each one set.
+
+A size the work states is its own, of any size: `fs.read` and
+`fs.read_bundle`'s `max_bytes`, a worker's `memory_mb`, a process tool's
+`output_mb`. A setting bounds only what runx holds whole when nothing states
+its size. A skill package, and runx's own record of a run, hold as much as
+they hold: a package bounded by one machine's setting would not verify or
+install on another, and what a run records is bounded where the work entered.
+A package fetched from a registry is bounded by its download, as any response
+is.
 
 A run's authority may also set `max_spend_micro_usd`, the most the run may spend in
 integer micro-USD (1 = $0.000001); `runx skill --max-spend <usd>` sets it for a
@@ -618,21 +703,26 @@ runx offers a driven turn's declared result fields as the arguments to
 submit it by its locator under `from`. runx checks either answer against the
 same output contract.
 
-A driven turn holds up against its model as the operator sets it, each setting
-read from `RUNX_AGENT_<KEY>` over `runx config set`:
-- `agent.retries` (default 4, at most 20): how many more times a request the
+A driven turn holds up against its model as the operator sets it, each one of
+the operator's settings (above), read from `RUNX_AGENT_<KEY>` over
+`runx config set`:
+- `agent.retries` (default 4, any number): how many more times a request the
   provider may answer later (408, 429, 5xx, 529, or no connection) is asked
   again, after its `Retry-After` or a wait doubling from two seconds, at most
   five minutes;
 - `agent.output_tokens` (default 8,192) and `agent.max_output_tokens` (default
   32,768): the first ask's output cap, and the most a reply cut at its cap is
   given when it's asked again with twice the room;
-- `agent.request_timeout_seconds` (default 180, 10 to 3,600): one request's
-  time limit, which a slow local model may need raised;
-- `agent.rounds` (default 8): the rounds a driven turn has, which
-  `--drive-rounds` sets for one run. The final round is reserved for
-  completion. A turn that offers only `turn_complete` requests its
-  result from the first round;
+- `agent.request_timeout_seconds` (no limit by default): one request's time
+  limit, when the operator wants one. Without it a request waits on its model
+  while the connection to it lives: a model sends nothing until it has its
+  answer, so its silence is its work, and a server that dies or a network that
+  drops is found by the connection's keepalive;
+- `agent.rounds` (no limit by default): the rounds a driven turn may have,
+  which `--drive-rounds` sets for one run. With none, a turn goes on until it
+  answers, fails or is stopped; with a limit, the final round is reserved for
+  completion. A turn that offers only `turn_complete` requests its result from
+  the first round;
 - `agent.thinking` (`on` or `off`, default `on`): `off` asks a
   chat-completions model whose chat template takes it, such as Qwen and other
   local models, not to reason before it answers
@@ -992,13 +1082,14 @@ that as `payload_artifact`, a project artifact holding its canonical JSON. A hos
 recomputes the digest before it offers Approve.
 
 **Processes that outlive a call.** `process.start {command, args, cwd, env,
-tty?: {rows, cols}, max_seconds}` starts a dev server, a watcher or an
+tty?: {rows, cols}, max_seconds?}` starts a dev server, a watcher or an
 interactive program and returns its `process_id` (`runx.process.v1`); the floor
 holds it on its argv like a command. Each runs under a supervisor of its own,
 the runx binary run again in its own session, which owns the child (in a
 pseudo-terminal when `tty` is given, on Unix hosts), writes its output to a
-bounded log in the project's runx state, stops it at `max_seconds` (3600 by
-default, at most 86400), and records how it exited. It outlives the run that
+bounded log in the project's runx state, stops it at `max_seconds` only when
+its start asked for a bound (otherwise it runs until it exits or is stopped),
+and records how it exited. It outlives the run that
 started it and belongs to that run's actor: any later run of the same actor in
 the project reaches it. `process.read {process_id, after?, max_bytes?}` returns
 the output after a cursor (`runx.process.output.v1`: stdout and stderr tagged,
@@ -1408,7 +1499,7 @@ The runx-maintained skills are explicit about why each package is public:
 
 - canonical governed skills: `charge`, `dispute-respond`,
   `skill-lab`, `skill-review`, `least-privilege`, `skill-adopt`,
-  `policy-draft`, `receipt-audit`, `refund`, `operations-review`, `message-send`, `pay`,
+  `policy-draft`, `receipt-audit`, `refund`, `operations-review`, `message`, `pay`,
   `invoice-pay`, `nws-weather`, `open-meteo-weather`
 - context skills: `brand-voice`, `taste-profile`
 
@@ -1523,18 +1614,18 @@ Workflow receipt lineage is an immutable one-way tree. The parent commits each
 child receipt ID and exact signed-body digest; a child never names its parent,
 so receipt identity stays content-addressed. Every verifier applies one rule to
 a tree: each receipt is committed once by its parent, and a tree holds at most
-30,002 receipts and 64 levels below its root. The bound follows the kernel's
-ceiling of 10,000 calls a script step may make: three receipts for each such
-skill call (its own, its child run's and that run's step), plus the root and
-its script step. A verifier reads a tree's receipts as it walks it, keeping
-only the path it is on. A receipt two parents commit is refused, and two
-different signed bodies under the same receipt ID are ambiguous and fail
-verification.
+64 levels below its root. A verifier reads a tree's receipts as it walks it,
+keeping only the path it is on, so a tree of any size verifies anywhere: a
+script step's `max_calls` is the script's to set, and each skill call it makes
+adds three receipts (its own, its child run's and that run's step). A receipt
+two parents commit is refused, and two different signed bodies under the same
+receipt ID are ambiguous and fail verification.
 
-A run holds its tree to that bound as a budget, as a script holds its calls to
+An operator who holds runs to some number of receipts sets `max.receipts`, and
+a run holds its tree to it as a budget, as a script holds its calls to
 `max_calls`: each step and call counts its receipt as it is admitted, at every
-depth, and one that would take the tree past the bound is refused before it
-runs (`receipt_budget_exceeded`), so a run that did its work always seals.
+depth, and one that would take the tree past it is refused before it runs
+(`receipt_budget_exceeded`), so a run that did its work always seals.
 
 Native `receipt.prove` and `receipt.query` expose redacted metadata and tree
 verification. `receipt.read` additionally requires `receipt.claim.read` and

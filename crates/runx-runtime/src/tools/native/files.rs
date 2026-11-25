@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 
 use runx_contracts::schema::{BoundedU64, BoundedVec, NonEmptyString};
 use runx_contracts::{
-    Digest, FS_BUNDLE_MAX_BYTES, FS_BUNDLE_MAX_FILES, FileAppliedWrite, FileApplyBundle, FileEdit,
-    FileRead, FileReadBundle, FileWrite, JsonNumber, JsonValue, MissingFile,
+    Digest, FS_BUNDLE_MAX_FILES, FileAppliedWrite, FileApplyBundle, FileEdit, FileRead,
+    FileReadBundle, FileWrite, JsonNumber, JsonValue, MissingFile,
 };
 
 use super::capability::decode_typed_output;
@@ -42,9 +42,7 @@ const READ_BUNDLE_TOOL: &str = "fs.read_bundle";
 const WRITE_TOOL: &str = "fs.write";
 const EDIT_TOOL: &str = "fs.edit";
 const APPLY_BUNDLE_TOOL: &str = "fs.apply_bundle";
-const MAX_FILE_READ_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BUNDLE_FILES: usize = FS_BUNDLE_MAX_FILES;
-const MAX_FILE_BUNDLE_BYTES: u64 = FS_BUNDLE_MAX_BYTES;
 
 fn read(invocation: &NativeInvocation<'_, FileReadInput>) -> Result<FileRead, RuntimeError> {
     let inputs = invocation.inputs;
@@ -89,37 +87,6 @@ impl LineRange {
     };
 }
 
-/// The lines of `text` a read returns within `max_bytes`, whether the file
-/// goes on past them, and how many lines it has. A read stops at the last
-/// whole line within its bound; a first line longer than the bound comes
-/// back cut at a character boundary, never as nothing.
-fn select_lines(text: &str, range: LineRange, max_bytes: usize) -> (String, bool, u64) {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let total = lines.len() as u64;
-    let first = usize::try_from(range.start_line.saturating_sub(1)).unwrap_or(usize::MAX);
-    let mut contents = String::new();
-    let mut taken = 0_u64;
-    for line in lines.iter().skip(first) {
-        if taken == range.line_count {
-            break;
-        }
-        if contents.len() + line.len() > max_bytes {
-            if taken == 0 {
-                let mut end = max_bytes;
-                while !line.is_char_boundary(end) {
-                    end -= 1;
-                }
-                contents.push_str(&line[..end]);
-            }
-            return (contents, true, total);
-        }
-        contents.push_str(line);
-        taken += 1;
-    }
-    let next = (first as u64).saturating_add(taken);
-    (contents, next < total, total)
-}
-
 fn read_bundle(
     invocation: &NativeInvocation<'_, FileReadBundleInput>,
 ) -> Result<FileReadBundle, RuntimeError> {
@@ -131,7 +98,7 @@ fn read_bundle(
     let over = || invalid_input(READ_BUNDLE_TOOL, "bundle exceeded its bounds");
     Ok(FileReadBundle {
         file_count: BoundedU64::new(files.len() as u64).ok_or_else(over)?,
-        total_bytes: BoundedU64::new(total_bytes).ok_or_else(over)?,
+        total_bytes,
         files: BoundedVec::new(files).ok_or_else(over)?,
         missing: BoundedVec::new(missing).ok_or_else(over)?,
     })
@@ -207,23 +174,15 @@ fn read_bundle_files(
             Err(error) => return Err(error),
         };
         let bytes = file.bytes;
-        total_bytes = total_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| invalid_input(READ_BUNDLE_TOOL, "bundle byte count overflow"))?;
-        if total_bytes > MAX_FILE_BUNDLE_BYTES {
-            return Err(invalid_input(
-                READ_BUNDLE_TOOL,
-                format!("bundle exceeds {MAX_FILE_BUNDLE_BYTES} bytes"),
-            ));
-        }
+        total_bytes = total_bytes.saturating_add(bytes);
         files.push(file);
     }
     Ok((files, missing, total_bytes))
 }
 
-/// Read `range` of one file within `max_bytes`. The file is read whole,
-/// within the native bound, so its digest binds a later write and its line
-/// count is known; a larger file is refused, never returned empty.
+/// One file's lines, from `range`, as far as `max_bytes` holds them, with
+/// the whole file's digest, which binds a later write, and its line count:
+/// read in one pass, so a large file's window is read without holding it.
 fn read_one(
     tool: &str,
     root: &Path,
@@ -236,29 +195,17 @@ fn read_one(
     let file = crate::services::WorkspaceFile::resolve(root, Path::new(requested), reach)
         .map_err(|error| invalid_input(tool, error.to_string()))?;
     let file = file
-        .read_text(MAX_FILE_READ_BYTES as u64)
+        .read_lines(range.start_line, range.line_count, max_bytes)
         .map_err(|error| invalid_input(tool, error.to_string()))?;
-    if file.truncated {
-        return Err(invalid_input(
-            tool,
-            format!(
-                "{} is {} bytes, more than a read takes ({MAX_FILE_READ_BYTES}); search it with fs.search",
-                file.relative_path, file.bytes
-            ),
-        ));
-    }
-    let (contents, truncated, total_lines) = select_lines(&file.contents, range, max_bytes);
     Ok(FileRead {
         path: non_empty(tool, "path", named.path(&file.relative_path))?,
-        contents,
+        contents: file.contents,
         bytes: file.bytes,
-        truncated,
-        content_digest: file
-            .digest
-            .ok_or_else(|| invalid_input(tool, "a whole read returned no digest"))?,
+        truncated: file.truncated,
+        content_digest: file.digest,
         start_line: NonZeroU64::new(range.start_line)
             .ok_or_else(|| invalid_input(tool, "start_line counts from 1"))?,
-        total_lines,
+        total_lines: file.total_lines,
     })
 }
 
@@ -440,15 +387,30 @@ fn edited(invocation: &NativeInvocation<'_, FileEditInput>) -> Result<Edited, Ru
     file_secrets(EDIT_TOOL, invocation)?
         .admit(&root.join(&path))
         .map_err(|error| invalid_input(EDIT_TOOL, error.to_string()))?;
+    // An edit rewrites its file whole, so it holds the file in memory: as
+    // much of one as the operator's `max.edit_mb` allows.
+    let holds = crate::settings::Size::Edit
+        .bytes(invocation.env)
+        .map_err(|error| invalid_input(EDIT_TOOL, error.to_string()))?;
     let file = read_one(
         EDIT_TOOL,
         &root,
         &Named { prefix: None },
         &path,
         LineRange::WHOLE,
-        MAX_FILE_READ_BYTES,
+        holds,
         invocation.reach,
     )?;
+    if file.truncated {
+        return Err(invalid_input(
+            EDIT_TOOL,
+            format!(
+                "{} is {} bytes, more than an edit holds ({holds}, max.edit_mb); write it whole with fs.write",
+                file.path.as_str(),
+                file.bytes
+            ),
+        ));
+    }
     let names_lines = inputs.edits.iter().any(|edit| match edit {
         runx_contracts::TextEdit::Lines { .. } => true,
         runx_contracts::TextEdit::Replace(replacement) => replacement.line.is_some(),
@@ -643,14 +605,12 @@ pub(super) fn read_root<I: ?Sized>(
     .map_err(|error| invalid_input(tool, error.to_string()))
 }
 
+/// The bytes a read's caller asked for, of any size.
 fn max_bytes(tool: &str, value: u64) -> Result<usize, RuntimeError> {
     let value =
         usize::try_from(value).map_err(|_| invalid_input(tool, "max_bytes is too large"))?;
-    if value == 0 || value > MAX_FILE_READ_BYTES {
-        return Err(invalid_input(
-            tool,
-            format!("max_bytes must be 1-{MAX_FILE_READ_BYTES}"),
-        ));
+    if value == 0 {
+        return Err(invalid_input(tool, "max_bytes must be at least 1"));
     }
     Ok(value)
 }

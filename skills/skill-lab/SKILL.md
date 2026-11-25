@@ -258,7 +258,7 @@ unless the failure shows that they need to change.
   only when the objective genuinely requires provider-specific behavior; otherwise
   return a stable handoff that an operator can route to the selected connector.
   For example, a meeting skill may produce grounded task proposals and a
-  follow-up message; communication then goes through `message-send`, while task
+  follow-up message; communication then goes through `message` or `slack`, while task
   creation goes through the operator's selected task adapter. n8n, Zapier, or
   any other automation provider is optional unless the requested capability is
   explicitly about that provider.
@@ -478,9 +478,11 @@ unless the failure shows that they need to change.
   configuration; credentials stay on the native credential/provider boundary.
   The worker process itself has an empty ambient environment and no workspace
   path, filesystem, network, clock, randomness, subprocess, credential, or
-  provider surface. An invocation may spend two seconds of CPU time by default;
-  a worker tool may declare `cpu_seconds` from 1 through 30 when irreducible
-  computation genuinely needs it. The worker is ECMAScript, not a browser: use the frozen
+  provider surface. An invocation runs until its work ends; a worker tool may
+  declare `cpu_seconds`, of any length, to bound its CPU time, and
+  `memory_mb`, of any size from 8, for a heap past the 64 MiB default, and
+  `stack_mb`, of any size from 1, for a recursion deeper than the 4 MiB
+  default's 1,024 calls. The worker is ECMAScript, not a browser: use the frozen
   `runx.parseUrl(value)` helper for absolute URLs and do not assume Web or Node
   globals exist. Use `runx.parseData(source, format)` for bounded JSON, YAML or
   TOML syntax decoding, with package-specific interpretation kept in the domain

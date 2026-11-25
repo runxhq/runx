@@ -7,7 +7,6 @@ use runx_contracts::{
     SkillPackageMetrics,
 };
 
-use super::MAX_PACKAGE_FILES;
 use super::path::{
     canonical_directory, display_relative, display_repo_path, ignored_package_entry,
     invalid_skill_change, normalize_child_path,
@@ -100,7 +99,7 @@ fn inspect_target(
         let target = target_root.ok_or_else(|| {
             invalid_skill_change("existing skill target has no resolved workspace path")
         })?;
-        bounded_file_inventory(workspace, target)?
+        file_inventory(workspace, target)?
     } else {
         Vec::new()
     };
@@ -137,17 +136,9 @@ fn core_tool_inventory(
 
 /// The package at `target`'s files, named from `workspace` as the read
 /// tools and a change name them.
-fn bounded_file_inventory(
-    workspace: &Path,
-    target: &Path,
-) -> Result<Vec<SkillPackageFile>, RuntimeError> {
+fn file_inventory(workspace: &Path, target: &Path) -> Result<Vec<SkillPackageFile>, RuntimeError> {
     let mut output = Vec::new();
     inventory_directory(workspace, target, &mut output)?;
-    if output.len() > MAX_PACKAGE_FILES {
-        return Err(invalid_skill_change(format!(
-            "skill package inventory exceeds {MAX_PACKAGE_FILES} files"
-        )));
-    }
     Ok(output)
 }
 
@@ -170,9 +161,6 @@ fn inventory_directory(
                 path: display_repo_path(root, &entry.path).into(),
                 bytes: metadata.len(),
             });
-            if output.len() > MAX_PACKAGE_FILES {
-                break;
-            }
         }
     }
     Ok(())

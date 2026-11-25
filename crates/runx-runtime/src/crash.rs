@@ -5,7 +5,9 @@
 //!
 //! `RUNX_CRASH_AT=<boundary>@<call>` chooses the one point that aborts, where
 //! `<call>` is a call's address in its run, such as `prepare/1`, or a fixed
-//! step's, such as `read`. The points inside an act, `after_attempt`,
+//! step's, such as `read`. `after_model_reply` names a driven turn, such as
+//! `session/1#write`, once a reply its model gave it is recorded and before
+//! the driver acts on it. The points inside an act, `after_attempt`,
 //! `before_acknowledgement`, `after_acknowledgement`, `after_readback` and
 //! `after_rejection`,
 //! name the operation step as it runs, such as `post` or a write's own claim,

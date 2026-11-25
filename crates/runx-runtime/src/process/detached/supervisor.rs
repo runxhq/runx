@@ -3,7 +3,8 @@
 //! its own, holding the process's lock for its life. It runs the child its
 //! record names with the environment it was itself given, writes the child's
 //! output to its log as it arrives, applies what its mailbox brings, stops
-//! the child at `max_seconds`, and records how it exited.
+//! the child at `max_seconds` when its start asked for a bound, and records
+//! how it exited.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -161,14 +162,15 @@ impl Supervised {
         Err(std::io::Error::other("a terminal needs a Unix host"))
     }
 
-    /// Run until the child exits, applying what the mailbox brings and
-    /// stopping it at `max_seconds`.
+    /// Run until the child exits, applying what the mailbox brings, and
+    /// stopping it at `max_seconds` when its start asked for a bound.
     fn run(
         &mut self,
         mailbox: &mut Mailbox,
-        max_seconds: u64,
+        max_seconds: Option<u64>,
     ) -> (std::io::Result<ExitStatus>, ProcessExitReason) {
-        let deadline = Instant::now() + Duration::from_secs(max_seconds);
+        let deadline = max_seconds
+            .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)));
         let mut stopping: Option<(Instant, ProcessExitReason)> = None;
         let mut written = BTreeSet::new();
         loop {
@@ -199,7 +201,7 @@ impl Supervised {
                 }
             }
             let now = Instant::now();
-            if stopping.is_none() && now >= deadline {
+            if stopping.is_none() && deadline.is_some_and(|deadline| now >= deadline) {
                 self.signal(ProcessSignal::Terminate);
                 stopping = Some((now + STOP_GRACE, ProcessExitReason::TimedOut));
             }

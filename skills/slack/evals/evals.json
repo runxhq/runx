@@ -56,6 +56,20 @@
         "Do not post or reply from a search."
       ],
       "method": "search"
+    },
+    {
+      "id": 8,
+      "prompt": "Post 'Release 0.8.2 is live.' to slack://T123/C456 once I approve it.",
+      "expected_output": "Ask approval for the exact text, post it once under its key, and read it back from the returned message locator before calling it posted.",
+      "files": [],
+      "method": "post"
+    },
+    {
+      "id": 9,
+      "prompt": "Reply in slack://T123/C123/1750000000.000001 that it's fixed in 1.4.1.",
+      "expected_output": "Ask approval for the exact reply, send it once in that thread, and read it back; a Slack record whose text differs fails the step.",
+      "files": [],
+      "method": "reply"
     }
   ]
 }

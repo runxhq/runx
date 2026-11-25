@@ -12,7 +12,7 @@ mod test_support;
 
 use std::collections::BTreeSet;
 
-use runx_contracts::{MAX_RECEIPT_TREE_DEPTH, MAX_RECEIPT_TREE_RECEIPTS, Receipt, Reference};
+use runx_contracts::{MAX_RECEIPT_TREE_DEPTH, Receipt, Reference};
 
 use crate::{ReceiptProofContext, ReceiptVerification, verify_receipt_proof};
 use findings::{duplicate_child_findings, orphan_child_findings};
@@ -23,19 +23,21 @@ pub use groups::{ReceiptLinks, ReceiptTreeGroup, group_receipt_trees};
 
 /// The one rule every verifier of a runx receipt tree applies: a root and
 /// its descendants, each committed once by its parent's signed lineage, at
-/// most [`MAX_RECEIPT_TREE_RECEIPTS`] receipts and [`MAX_RECEIPT_TREE_DEPTH`]
-/// levels below the root.
+/// most [`MAX_RECEIPT_TREE_DEPTH`] levels below the root, and as many as the
+/// run sealed. The walk holds the path it's on, never the tree, so a tree of
+/// any size verifies anywhere; a verifier that takes trees from strangers
+/// may hold them to `max_receipts` of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReceiptTreeConfig {
     pub max_depth: usize,
-    pub max_receipts: usize,
+    pub max_receipts: Option<usize>,
 }
 
 impl Default for ReceiptTreeConfig {
     fn default() -> Self {
         Self {
             max_depth: MAX_RECEIPT_TREE_DEPTH,
-            max_receipts: MAX_RECEIPT_TREE_RECEIPTS,
+            max_receipts: None,
         }
     }
 }

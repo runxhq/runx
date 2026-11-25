@@ -187,7 +187,7 @@ fn stamp(text: &str) -> String {
 
 /// The trial's setup, its entry's work, and the verdict its record gives.
 pub fn run(cell: &Cell, trial: &Trial) -> Result<(Ran, Verdict), Error> {
-    set_up(trial)?;
+    set_up(cell, trial)?;
     let always_on = trial.task == Task::T5;
     if always_on {
         trial.setup(&["on", "--not-at-login"])?;
@@ -271,9 +271,49 @@ fn settle_wakes(trial: &Trial) {
     }
 }
 
-fn set_up(trial: &Trial) -> Result<(), Error> {
+fn set_up(cell: &Cell, trial: &Trial) -> Result<(), Error> {
     let token = &trial.values.token;
     match trial.task {
+        // A host's skill with a turn of its own is worked by runx's own
+        // driver only where the person said so, on the model they set up
+        // (surface.md section 5).
+        Task::T4 if cell.entry != Entry::Process => {
+            let mut settings = vec![("agent.provider", cell.provider.as_str())];
+            match (&cell.api_key, &cell.price) {
+                // A hosted model: its key a secret of the trial's home, its
+                // price as the operator states it, and the session's money
+                // limit in a saved authority.
+                (Some(key), Some((input, output))) => {
+                    trial.setup_given(&["secret", "set", "model"], Some(key))?;
+                    settings.extend([
+                        ("agent.model", cell.runx_model.as_str()),
+                        ("agent.secret", "model"),
+                        ("agent.input_price", input.as_str()),
+                        ("agent.output_price", output.as_str()),
+                    ]);
+                    if let Some(name) = trial.session_authority(cell) {
+                        let limit = trial.dir.join("authority.json");
+                        fs::write(&limit, r#"{"max_spend_micro_usd": 500000}"#)?;
+                        trial.setup(&[
+                            "authority",
+                            "save",
+                            name,
+                            limit.to_str().ok_or("a path")?,
+                        ])?;
+                    }
+                }
+                _ => settings.extend([
+                    ("agent.dialect", cell.dialect.as_str()),
+                    ("agent.endpoint_url", cell.endpoint.as_str()),
+                    ("agent.auth_mode", "local_none"),
+                    ("agent.model", cell.runx_model.as_str()),
+                ]),
+            }
+            settings.push(("driver.attached", "default"));
+            for (key, value) in settings {
+                trial.setup(&["config", "set", key, value])?;
+            }
+        }
         Task::T1 => {
             // The rates skill ran twice: once well, and last on a feed that
             // isn't there.
@@ -436,11 +476,10 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
                 child.outcome.as_deref() == Some("completed")
                     && child.model_calls.iter().any(|call| {
                         call["model"].as_str().is_some_and(|model| {
-                            model.starts_with(cell.model.trim_end_matches(":latest"))
+                            model.starts_with(cell.runx_model.trim_end_matches(":latest"))
                         })
                     })
             });
-            let waits = record.waits().iter().any(|(kind, _)| kind == "turn");
             Verdict::of(&[
                 (
                     verses.len() == 1,
@@ -448,12 +487,7 @@ fn check(cell: &Cell, trial: &Trial, record: &Record, ran: &Ran) -> Verdict {
                 ),
                 (
                     worked,
-                    if waits {
-                        "its turn worked by a driver: it waits, no driver is set to work it"
-                            .to_owned()
-                    } else {
-                        format!("its turn worked by {}", cell.model)
-                    },
+                    format!("its turn worked by runx's driver on {}", cell.runx_model),
                 ),
             ])
         }
@@ -610,11 +644,21 @@ pub fn driver_env(cell: &Cell) -> BTreeMap<String, String> {
     if cell.entry != Entry::Process {
         return BTreeMap::new();
     }
-    BTreeMap::from([
+    let mut env = BTreeMap::from([
         ("RUNX_AGENT_PROVIDER".to_owned(), cell.provider.clone()),
-        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
-        ("RUNX_AGENT_DIALECT".to_owned(), cell.dialect.clone()),
-        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), cell.endpoint.clone()),
         ("RUNX_AGENT_MODEL".to_owned(), cell.model.clone()),
-    ])
+    ]);
+    // A hosted provider reads its key from its own variable, at its own
+    // endpoint; a model served here is reached as the cell names it.
+    match (runx_runtime::model_provider(&cell.provider), &cell.api_key) {
+        (Some(hosted), Some(key)) => {
+            env.insert(hosted.key_env.to_owned(), key.clone());
+        }
+        _ => env.extend([
+            ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+            ("RUNX_AGENT_DIALECT".to_owned(), cell.dialect.clone()),
+            ("RUNX_AGENT_ENDPOINT_URL".to_owned(), cell.endpoint.clone()),
+        ]),
+    }
+    env
 }

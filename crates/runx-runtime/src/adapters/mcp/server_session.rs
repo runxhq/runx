@@ -17,10 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use runx_contracts::{
-    JsonObject, JsonValue, ResolutionRequest, TurnCallResult, TurnCallViewOutcome, TurnHost,
-    TurnReadPage, TurnTool,
-};
+use runx_contracts::{JsonObject, JsonValue, TurnCallResult, TurnHost, TurnReadPage, TurnTool};
 
 use super::types::{McpContent, McpServerTool, McpServerToolBehavior, McpToolResult};
 use crate::RuntimeError;
@@ -41,6 +38,8 @@ pub struct McpSession {
     given: Mutex<BTreeSet<String>>,
     /// The calls made, for each its own id.
     made: AtomicU64,
+    /// The calls made that may change something.
+    changing: AtomicU64,
     /// Each call still running, by its tool and input.
     running: Mutex<BTreeMap<String, Arc<Answer>>>,
     /// Each call that last came back waiting, by its tool and input, as it
@@ -48,10 +47,11 @@ pub struct McpSession {
     /// second one.
     waiting: Mutex<BTreeMap<String, Made>>,
     /// The last call that completed and may have changed something, by its
-    /// tool and input, as it was made. Sent again before any other call is
-    /// made, it is that call, never a second one: a host sends a call again
-    /// when it lost the reply (surface.md, T10). A repeat it means is a call
-    /// with other inputs.
+    /// tool and input, as it was made. Sent again before another call that
+    /// may change something is made, it is that call, never a second one: a
+    /// host sends a call again when it lost the reply, sometimes after
+    /// reading where things stand, which changes nothing (surface.md, T10). A
+    /// repeat it means is a call with other inputs.
     completed: Mutex<Option<(String, Made)>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The host, as its initialize named it, which the session's answer
@@ -69,12 +69,13 @@ impl std::fmt::Debug for McpSession {
     }
 }
 
-/// A call as it was made: the id it was made under, and which of the
-/// session's calls it was.
+/// A call as it was made: the id it was made under, and how many of the
+/// session's calls that may change something had been made by then, its own
+/// among them.
 #[derive(Clone)]
 struct Made {
     id: String,
-    number: u64,
+    changing: u64,
 }
 
 /// A call's answer, once it settles, for every request that waits on it.
@@ -116,13 +117,8 @@ impl McpSession {
     /// Returns why its turn couldn't be read or offered.
     pub fn open(session: TurnSession) -> Result<Self, String> {
         let turn = session
-            .waiting()
+            .own_turn()
             .map_err(|error| error.to_string())?
-            .into_iter()
-            .find_map(|request| match request {
-                ResolutionRequest::Turn { id, .. } => Some(id.as_str().to_owned()),
-                _ => None,
-            })
             .ok_or_else(|| format!("session run {} has no open turn", session.run_id()))?;
         let status = session.status(&turn).map_err(|error| error.to_string())?;
         let envelope = &status.invocation.envelope;
@@ -141,6 +137,7 @@ impl McpSession {
             orientation,
             given: Mutex::new(BTreeSet::new()),
             made: AtomicU64::new(0),
+            changing: AtomicU64::new(0),
             running: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
             completed: Mutex::new(None),
@@ -209,7 +206,7 @@ impl McpSession {
                 None => {
                     let answer = Arc::new(Answer::default());
                     running.insert(key.clone(), Arc::clone(&answer));
-                    (answer, Some(self.made_as(&key)))
+                    (answer, Some(self.made_as(&key, name)))
                 }
             }
         };
@@ -243,62 +240,41 @@ impl McpSession {
         for thread in threads {
             let _settled = thread.join();
         }
-        let status = self
-            .session
-            .status(&self.turn)
-            .map_err(|error| error.to_string())?;
-        if status
-            .calls
-            .iter()
-            .any(|call| matches!(call.outcome, TurnCallViewOutcome::Pending { .. }))
-        {
-            return Ok(None);
-        }
-        let summary = match status.calls.len() {
-            0 => "Its host attached and made no call.".to_owned(),
-            1 => "Its host made 1 call.".to_owned(),
-            made => format!("Its host made {made} calls."),
-        };
-        let mut answer = JsonValue::Object(JsonObject::from([(
-            "summary".to_owned(),
-            JsonValue::String(summary),
-        )]));
-        if let Some(host) = lock(&self.host).as_ref() {
-            answer = crate::execution::outcome::with_stated_host(answer, host)?;
-        }
-        let JsonValue::Object(answer) = answer else {
-            return Err("a session's answer is an object".to_owned());
-        };
+        let host = lock(&self.host).clone();
         self.session
-            .complete(&self.turn, answer)
-            .map(Some)
+            .close(&self.turn, host.as_ref())
             .map_err(|error| error.to_string())
     }
 
-    /// The call `key` names as it arrives: one that waits, or one that just
-    /// completed with no call made since, is that call again; any other is a
-    /// new call.
-    fn made_as(&self, key: &str) -> Made {
+    /// The call `key`, of tool `name`, names as it arrives: one that waits,
+    /// or the last that completed with nothing that may change something made
+    /// since, is that call again; any other is a new call. Decided under the
+    /// running calls' lock, so no two calls are counted at once.
+    fn made_as(&self, key: &str, name: &str) -> Made {
         if let Some(waits) = lock(&self.waiting).get(key) {
             return waits.clone();
         }
-        let made = self.made.load(Ordering::SeqCst);
+        let changing = self.changing.load(Ordering::SeqCst);
         if let Some((_, completed)) = lock(&self.completed)
             .as_ref()
-            .filter(|(completed, last)| completed == key && last.number == made)
+            .filter(|(completed, last)| completed == key && last.changing == changing)
         {
             return completed.clone();
         }
         let number = self.made.fetch_add(1, Ordering::SeqCst) + 1;
         Made {
             id: format!("session-{number}"),
-            number,
+            changing: if self.changes(name) {
+                self.changing.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                changing
+            },
         }
     }
 
-    /// Whether a call of `name` may change something, so that sent again as
-    /// the very next call it is the one it was: a skill's, or a tool's that
-    /// doesn't only read.
+    /// Whether a call of `name` may change something, so that a later call
+    /// is new after it, and it is the one it was when sent again with only
+    /// reads between: a skill's, or a tool's that doesn't only read.
     fn changes(&self, name: &str) -> bool {
         match self.offered.map().real_name(name) {
             Some(SKILL_CALL_TOOL) => true,

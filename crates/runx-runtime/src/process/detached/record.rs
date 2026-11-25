@@ -46,7 +46,8 @@ pub(super) struct Started {
     pub(super) cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tty: Option<TerminalSize>,
-    pub(super) max_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) max_seconds: Option<u64>,
     pub(super) created_at: String,
 }
 

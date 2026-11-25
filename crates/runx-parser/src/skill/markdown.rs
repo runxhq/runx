@@ -43,6 +43,9 @@ pub fn parse_skill_markdown(markdown: &str) -> Result<RawSkillIr, ParseError> {
 
 const AGENT_TASK_HEADING: &str = "## Agent task: ";
 
+/// runx's own agent, whose `session` method an attached host's session runs.
+pub const AGENT_SKILL: &str = "runx/agent";
+
 /// The task a host's session works. Its section is the orientation a host is
 /// given when it attaches, and the whole of what a turn of it is given,
 /// whoever works it: a host brings its own procedure, and every entry reads

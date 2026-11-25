@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use runx_contracts::{JsonNumber, JsonObject, JsonValue};
 
 use super::{
-    CommandOutputMode, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, PreparedCommand, TOOL,
-    capability::CommandInput, invalid_input,
+    CommandOutputMode, MIN_TIMEOUT_MS, PreparedCommand, TOOL, capability::CommandInput,
+    invalid_input,
 };
 use crate::RuntimeError;
 use crate::tools::native::NativeInvocation;
@@ -65,7 +65,7 @@ fn command_identity(
     args: &[String],
     cwd_relative: &str,
     explicit_env: &BTreeMap<String, String>,
-    timeout_ms: u64,
+    timeout_ms: Option<u64>,
     output_mode: CommandOutputMode,
 ) -> JsonValue {
     JsonValue::Object(JsonObject::from([
@@ -86,7 +86,9 @@ fn command_identity(
         ),
         (
             "timeout_ms".to_owned(),
-            JsonValue::Number(JsonNumber::U64(timeout_ms)),
+            timeout_ms.map_or(JsonValue::Null, |timeout_ms| {
+                JsonValue::Number(JsonNumber::U64(timeout_ms))
+            }),
         ),
         (
             "output_mode".to_owned(),
@@ -110,11 +112,15 @@ fn validate_expected_digest(
     Ok(())
 }
 
-fn timeout_ms(value: u64) -> Result<u64, RuntimeError> {
-    if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&value) {
+/// A command's own bound on its wall-clock time, if it asked for one: at
+/// least a second, and as long as it likes.
+fn timeout_ms(value: Option<u64>) -> Result<Option<u64>, RuntimeError> {
+    if value.is_some_and(|value| value < MIN_TIMEOUT_MS) {
         return Err(invalid_input(
             TOOL,
-            format!("timeout_ms must be {MIN_TIMEOUT_MS}-{MAX_TIMEOUT_MS}"),
+            format!(
+                "timeout_ms must be at least {MIN_TIMEOUT_MS}, or left out to run until the command ends"
+            ),
         ));
     }
     Ok(value)

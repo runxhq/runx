@@ -1,0 +1,28 @@
+# A feed with no gap keeps its own cursor, so nothing is read from the inbox:
+# the test declares no inbox read, and one would fail it.
+name: message-receive-takes-a-feed-alone
+method: receive
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  mail: {connector: mailsim, arrives: {feed: mail.events}}
+  batch:
+    - kind: feed
+      connector: mailsim
+      feed: mail.events
+      data:
+        id: evt_c
+        type: email.complained
+        timestamp: "2026-11-25T05:00:00Z"
+        data: {to: [ana@lumen.example], thread_id: thr_3}
+expect:
+  status: sealed
+  steps: [receive]
+  output:
+    exact:
+      messages:
+        - {id: evt_c, kind: complaint, thread_id: thr_3, rfc_message_id: null, from: ana@lumen.example, subject: null, body: null, received_at: "2026-11-25T05:00:00.000Z"}
+      unreadable: 0
+      gap: false
+      cursor: null
+      more: false

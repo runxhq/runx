@@ -46,12 +46,6 @@ fn store(invocation: &NativeInvocation<'_, StoreInput>) -> Result<Artifact, Runt
         .ok_or_else(|| invalid_input(TOOL, "storage requires the native call identity"))?;
     let bytes = runx_contracts::to_canonical_bytes(&invocation.inputs.value)
         .map_err(|_| invalid_input(TOOL, "value cannot be encoded as canonical JSON"))?;
-    if bytes.len() > crate::kernel::store::MAX_BLOB_BYTES {
-        return Err(invalid_input(
-            TOOL,
-            "value exceeds the native artifact value byte ceiling; persist bounded parts",
-        ));
-    }
     // What it stores is labelled by everything the step was given. A
     // `local_only` label is the person's to set: a step may narrow it, and
     // is refused widening it.

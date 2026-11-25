@@ -1,7 +1,7 @@
 use runx_contracts::{JsonNumber, JsonObject, JsonValue};
 
 use super::capability::CommandExecutionOutput;
-use super::{CommandOutputMode, OUTPUT_LIMIT_BYTES, PreparedCommand, error, exit_code};
+use super::{CommandOutputMode, PreparedCommand, error, exit_code};
 use crate::RuntimeError;
 use crate::tools::native::capability::decode_typed_output;
 pub(super) struct CommandObservation {
@@ -22,10 +22,12 @@ pub(super) struct CommandObservation {
     errors: Vec<JsonValue>,
 }
 
+/// What a command did, its streams kept as far as `keeps` bytes each.
 pub(super) fn observe_command(
     output_mode: CommandOutputMode,
     outcome: crate::process::ProcessOutcome,
     credentials: &crate::credentials::CredentialDelivery,
+    keeps: usize,
 ) -> CommandObservation {
     let stdout_truncated = outcome.stdout.truncated;
     let stderr_truncated = outcome.stderr.truncated;
@@ -33,8 +35,8 @@ pub(super) fn observe_command(
     let stderr_digest = outcome.stderr.digest.clone();
     let stdout_bytes = outcome.stdout.total_bytes;
     let stderr_bytes = outcome.stderr.total_bytes;
-    let stdout = credentials.redact_bytes_to_string(outcome.stdout.bytes, OUTPUT_LIMIT_BYTES);
-    let stderr = credentials.redact_bytes_to_string(outcome.stderr.bytes, OUTPUT_LIMIT_BYTES);
+    let stdout = credentials.redact_bytes_to_string(outcome.stdout.bytes, keeps);
+    let stderr = credentials.redact_bytes_to_string(outcome.stderr.bytes, keeps);
     let mut errors = Vec::new();
     let parsed_json = parse_command_json(output_mode, &stdout, stdout_truncated, &mut errors);
     if outcome.timed_out {
@@ -234,6 +236,7 @@ mod tests {
             CommandOutputMode::Digest,
             cut_at_capture()?,
             &crate::credentials::CredentialDelivery::none(),
+            1024,
         );
 
         assert!(observation.errors.is_empty());
@@ -253,6 +256,7 @@ mod tests {
             CommandOutputMode::Text,
             cut_at_capture()?,
             &crate::credentials::CredentialDelivery::none(),
+            1024,
         );
 
         assert!(observation.errors.is_empty());
@@ -280,6 +284,7 @@ mod tests {
                 duration_ms: 1,
             },
             &crate::credentials::CredentialDelivery::none(),
+            1024,
         );
         assert!(observation.stopped);
         assert!(observation.errors.iter().any(|error| {

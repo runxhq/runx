@@ -59,7 +59,12 @@ fn concurrently_started_workers_close_while_their_siblings_stay_alive()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::session::{WorkerLaunchPlan, WorkerSession};
 
-    let plan = WorkerLaunchPlan::prepare(None)?;
+    let plan = WorkerLaunchPlan::prepare(
+        None,
+        runx_contracts::javascript_worker::frame_bytes(
+            runx_contracts::javascript_worker::DEFAULT_IO_BYTES,
+        ),
+    )?;
     for _ in 0..32 {
         let barrier = Barrier::new(4);
         let mut sessions = thread::scope(|scope| {
@@ -186,7 +191,7 @@ fn a_reply_before_the_first_sample_still_spends_the_workers_cpu_budget()
     let started = std::time::Instant::now();
     let completed = supervisor.invoke(invocation(
         "export default () => { let sum = 0; for (let i = 0; i < 900000; ++i) sum += i; return { sum }; };",
-        1,
+        Some(1),
     ))?;
     assert!(matches!(
         completed.result,
@@ -224,7 +229,7 @@ fn a_worker_past_its_cpu_time_does_not_fail_a_healthy_sibling()
         &barrier,
         invocation(
             "export default () => { let value = 0; for (let index = 0; index < 9000000; index += 1) value = (value + index) % 1000003; return { value }; };",
-            1,
+            Some(1),
         ),
     );
     let healthy = invoke_at(
@@ -314,7 +319,7 @@ fn invoke_at(
     })
 }
 
-fn invocation(source: &str, cpu_milliseconds: u64) -> WorkerInvocation {
+fn invocation(source: &str, cpu_milliseconds: Option<u64>) -> WorkerInvocation {
     WorkerInvocation {
         entry_module: "main.mjs".to_owned(),
         export_name: "default".to_owned(),
@@ -353,8 +358,14 @@ fn the_watch_stops_an_invocation_past_its_cpu_time_or_idle_past_the_unresponsive
 
     let start = Instant::now();
     let second = Duration::from_secs(1);
+    // With no budget, a worker that keeps spending is working however much it spends.
+    let mut unlimited = Watch::start(None, 5 * second, start);
+    assert_eq!(
+        unlimited.observe(Some(5 * second + 3_600 * second), start, false),
+        Verdict::Working
+    );
     // Spending within its budget, a worker is working however long it takes.
-    let mut spinning = Watch::start(2 * second, 5 * second, start);
+    let mut spinning = Watch::start(Some(2 * second), 5 * second, start);
     assert_eq!(
         spinning.observe(Some(6 * second), start + 10 * UNRESPONSIVE_AFTER, false),
         Verdict::Working
@@ -364,7 +375,7 @@ fn the_watch_stops_an_invocation_past_its_cpu_time_or_idle_past_the_unresponsive
         spinning.observe(Some(7 * second + Duration::from_millis(1)), start, false),
         Verdict::OverBudget
     );
-    let mut replied = Watch::start(2 * second, 5 * second, start);
+    let mut replied = Watch::start(Some(2 * second), 5 * second, start);
     assert_eq!(
         replied.observe(Some(6 * second), start, false),
         Verdict::Working
@@ -380,7 +391,7 @@ fn the_watch_stops_an_invocation_past_its_cpu_time_or_idle_past_the_unresponsive
     );
     // A worker that spends nothing is unresponsive only once the window has
     // passed since it last spent any.
-    let mut blocked = Watch::start(2 * second, second, start);
+    let mut blocked = Watch::start(Some(2 * second), second, start);
     assert_eq!(
         blocked.observe(Some(second), start + UNRESPONSIVE_AFTER - second, false),
         Verdict::Working
@@ -390,7 +401,7 @@ fn the_watch_stops_an_invocation_past_its_cpu_time_or_idle_past_the_unresponsive
         Verdict::Unresponsive
     );
     // Spending any CPU time restarts the window.
-    let mut waking = Watch::start(2 * second, second, start);
+    let mut waking = Watch::start(Some(2 * second), second, start);
     let later = start + UNRESPONSIVE_AFTER - second;
     assert_eq!(
         waking.observe(Some(second + Duration::from_millis(5)), later, false),
@@ -455,7 +466,7 @@ fn a_refused_worker_does_not_pin_its_path_to_the_wrong_digest()
     write_worker_greeting(&worker, &format!("sha256:{}", "a".repeat(64)))?;
 
     let supervisor = JavaScriptWorkerSupervisor::new(1);
-    let mut request = invocation("export default () => ({ ready: true });", 1_000);
+    let mut request = invocation("export default () => ({ ready: true });", Some(1_000));
     request.worker_path = Some(worker.to_string_lossy().into_owned());
     let error = supervisor
         .invoke(request)
@@ -464,7 +475,7 @@ fn a_refused_worker_does_not_pin_its_path_to_the_wrong_digest()
     assert!(error.to_string().contains("this runx expects"), "{error}");
 
     fs::copy(super::process::resolve_worker_path(None)?, &worker)?;
-    let mut corrected = invocation("export default () => ({ ready: true });", 1_000);
+    let mut corrected = invocation("export default () => ({ ready: true });", Some(1_000));
     corrected.worker_path = Some(worker.to_string_lossy().into_owned());
     let outcome = supervisor.invoke(corrected)?;
     assert!(matches!(outcome.result, WorkerInvocationResult::Success(_)));

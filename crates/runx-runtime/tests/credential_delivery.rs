@@ -130,8 +130,45 @@ fn process_tool_omits_truncated_output_before_redaction() -> Result<(), Box<dyn 
     assert_eq!(output.value, runx_contracts::JsonValue::Null);
     let diagnostic = output.failure_message().unwrap_or_default();
     assert!(diagnostic.contains("stdout/stderr omitted"));
+    assert!(diagnostic.contains("output_mb"), "{diagnostic}");
     assert!(!output.rendered_value().contains("ghs_secret_token"));
     assert!(!diagnostic.contains("ghs_secret_token"));
+    Ok(())
+}
+
+/// A process that says how much it writes has it kept, past the default.
+#[test]
+fn a_process_that_declares_its_output_has_it_kept() -> Result<(), Box<dyn std::error::Error>> {
+    let output = ProcessToolAdapter.invoke(SkillInvocation {
+        reach: runx_contracts::Reach::Inputs,
+        historical_context: Vec::new(),
+        skill_name: "credential.large-output".to_owned(),
+        step_id: None,
+        artifacts: None,
+        executable: Executable::Process(ProcessTool {
+            args: vec![
+                "-e".to_owned(),
+                "process.stdout.write(JSON.stringify('x'.repeat(8 * 1024 * 1024 + 1)));".to_owned(),
+            ],
+            output_mb: Some(9),
+            ..large_output_process_tool()
+        }),
+        outputs: None,
+        inputs: Default::default(),
+        resolved_inputs: Default::default(),
+        current_context: Vec::new(),
+        provenance: Vec::new(),
+        skill_directory: std::env::current_dir()?,
+        env: process_env(),
+        environment: Default::default(),
+        credential_delivery: CredentialDelivery::none(),
+    })?;
+    assert_eq!(
+        output.status,
+        InvocationStatus::Success,
+        "{:?}",
+        output.failure_message()
+    );
     Ok(())
 }
 
@@ -214,6 +251,7 @@ fn process_tool() -> ProcessTool {
         ],
         cwd: None,
         timeout_seconds: None,
+        output_mb: None,
         inputs_via: None,
         environment: Default::default(),
     }

@@ -170,20 +170,17 @@ fn named(request: &SkillInvocation, path: &Path) -> String {
 
 /// Who a project file may be sent to. The project's files instruct whatever
 /// agent works in it, so they reach the configured model, as `CLAUDE.md`
-/// reaches Claude Code's; `RUNX_PROFILE_SHARING=local_only` keeps them on this
-/// machine.
+/// reaches Claude Code's; `profile.sharing` set to `local_only` keeps them on
+/// this machine.
 fn profile_sharing(
     request: &SkillInvocation,
 ) -> Result<runx_contracts::ContextSharing, RuntimeError> {
-    match request.env.get("RUNX_PROFILE_SHARING").map(String::as_str) {
-        None | Some("configured_model") => Ok(runx_contracts::ContextSharing::ConfiguredModel),
-        Some("local_only") => Ok(runx_contracts::ContextSharing::LocalOnly),
-        Some(other) => Err(RuntimeError::Failed(Box::new(
-            crate::Failure::new(
-                "the context profile",
-                format!("RUNX_PROFILE_SHARING is {other}, which names no sharing"),
-            )
-            .next("set it to configured_model or local_only, or leave it unset"),
+    match crate::settings::Choice::ProfileSharing.read(&request.env) {
+        Ok("local_only") => Ok(runx_contracts::ContextSharing::LocalOnly),
+        Ok(_) => Ok(runx_contracts::ContextSharing::ConfiguredModel),
+        Err(error) => Err(RuntimeError::Failed(Box::new(
+            crate::Failure::new("the context profile", error.to_string())
+                .next("set it to configured_model or local_only, or leave it unset"),
         ))),
     }
 }

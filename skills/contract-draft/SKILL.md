@@ -32,7 +32,7 @@ drafted, which terms were bound, and which deviations were declared.
    placeholder values stop before drafting and cannot be excused as deviations.
    Clause text is compared exactly, including meaningful whitespace.
 5. A drafted verdict carries the document and a send proposal gated on a human
-   approver through `message-send`. `delivery_performed` is always false.
+   approver through `message`. `delivery_performed` is always false.
 
 ## Output
 

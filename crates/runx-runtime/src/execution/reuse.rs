@@ -929,7 +929,7 @@ pub(crate) fn eligible(
     run_id: &str,
     workflow: &runx_parser::Workflow,
 ) -> Result<bool, super::run_record::RunRecordError> {
-    use super::run_record::{Origin, Replayed, RunLog};
+    use super::run_record::{Replayed, RunLog};
     let log = RunLog::open(std::sync::Arc::clone(store), run_id)?;
     let Some(record) = log.load()? else {
         return Ok(false);
@@ -941,20 +941,10 @@ pub(crate) fn eligible(
     {
         return Ok(false);
     }
-    let root = match &record.origin {
-        Origin::Run(started) => Some(started.driver),
-        _ => match RunLog::open(
-            std::sync::Arc::clone(store),
-            super::run_record::root_run_id(run_id),
-        )?
-        .load()?
-        .map(|root| root.origin)
-        {
-            Some(Origin::Run(started)) => Some(started.driver),
-            _ => None,
-        },
-    };
-    if root != Some(runx_contracts::RunDriver::Managed)
+    // Only runx's own answers are reused: the run's driver, as it recorded,
+    // or its root's for a child recorded before children kept one.
+    let driver = super::run_record::worked_by(store, run_id)?.map(|(driver, ..)| driver);
+    if driver != Some(runx_contracts::RunDriver::Managed)
         || !workflow.steps.iter().all(step_is_seen)
         || !record.answers.iter().all(answer_allowed)
     {

@@ -375,7 +375,7 @@ fn a_refused_batch_stores_no_blob() {
             Append::kernel("a", Expected::Absent, &Ledger::Moved { amount: 1 }).unwrap(),
         ])
         .unwrap();
-    let blob = Blob::new(b"orphan".to_vec()).unwrap();
+    let blob = Blob::new(b"orphan".to_vec());
     let digest = blob.digest().to_owned();
     assert!(matches!(
         store.append(vec![
@@ -394,7 +394,7 @@ fn a_refused_batch_stores_no_blob() {
 #[test]
 fn a_tampered_blob_fails_its_digest() {
     let (_root, store) = store();
-    let blob = Blob::new(b"original".to_vec()).unwrap();
+    let blob = Blob::new(b"original".to_vec());
     let digest = blob.digest().to_owned();
     store
         .append(vec![

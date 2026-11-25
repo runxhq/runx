@@ -164,6 +164,7 @@ pub(crate) fn deliver_answers(
             )));
         }
         delivered.check_waiting(run_id, &waiting)?;
+        check_owners(&log, delivered.agent_work())?;
         match crate::execution::run_record::inbox::deliver(log.store(), run_id, answers, standing) {
             Ok(()) => return Ok(RunResult::accepted(run_id)),
             // The run moved, or another delivery reached its inbox first:
@@ -177,6 +178,36 @@ pub(crate) fn deliver_answers(
             }
         }
     }
+}
+
+/// Refuse agent work at `addresses`, turns of the tree `log` is the root
+/// of, where that turn's run is not its host's to work: runx works it, or
+/// nobody does (surface.md section 4). A turn of the root is its driver's,
+/// which the pass judges.
+pub(super) fn check_owners<'a>(
+    log: &crate::execution::run_record::RunLog,
+    addresses: impl Iterator<Item = &'a str>,
+) -> Result<(), SkillRunError> {
+    for address in addresses {
+        let run = crate::execution::run_record::run_of_address(log.run_id(), address);
+        if run == log.run_id() {
+            continue;
+        }
+        match crate::execution::run_record::worked_by(log.store(), &run)? {
+            Some((runx_contracts::RunDriver::Managed, skill, method)) => {
+                return Err(invalid(format!(
+                    "turn {address} of {skill}#{method} is runx's to work, so another host cannot work it"
+                )));
+            }
+            Some((runx_contracts::RunDriver::Unassigned, skill, method)) => {
+                return Err(invalid(format!(
+                    "no driver works turn {address} of {skill}#{method}, so nothing can work it"
+                )));
+            }
+            Some((runx_contracts::RunDriver::Attached, ..)) | None => {}
+        }
+    }
+    Ok(())
 }
 
 /// Refuse the run `log` holds when an earlier runx started it, before anything is
@@ -207,7 +238,9 @@ pub(super) fn waiting_answers(
         let mut delivered =
             resolution_answers::ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
         delivered.retain_waiting(waiting);
-        if delivered.check_waiting(log.run_id(), waiting).is_ok() {
+        if delivered.check_waiting(log.run_id(), waiting).is_ok()
+            && check_owners(log, delivered.agent_work()).is_ok()
+        {
             answers.absorb(delivered);
         }
     }
@@ -306,13 +339,16 @@ pub(crate) struct BoundRun {
     /// The host's ceiling on the calls the run may have executing at once.
     max_concurrency: crate::MaxConcurrency,
     /// The host's budget of receipts the run's tree may hold.
-    max_receipts: usize,
+    max_receipts: Option<usize>,
     /// The run's log, which every pass of this driver reads and writes
     /// through, so a pass reads only what the run committed since the last.
     log: std::sync::OnceLock<crate::execution::run_record::RunLog>,
     /// How far into the run's inbox this driver has taken what was
     /// delivered.
     inbox: std::sync::Mutex<u64>,
+    /// What works the children of an attached session's run, made once for
+    /// every pass of this driver.
+    children: std::sync::OnceLock<std::sync::Arc<crate::host::SessionChildren>>,
 }
 
 pub(crate) fn execute_skill_run_with_overrides(
@@ -1013,10 +1049,8 @@ fn bind_resolved(
     }
     // The host's resource policy: a ceiling that is no positive integer
     // refuses the run before it starts.
-    let max_concurrency =
-        crate::execution::engine::host_max_concurrency(workspace.env()).map_err(invalid)?;
-    let max_receipts =
-        crate::execution::engine::host_max_receipts(workspace.env()).map_err(invalid)?;
+    let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(workspace.env())
+        .map_err(|error| invalid(error.to_string()))?;
     let skill_env = workspace.skill_env_for_skill(skill_dir);
     if !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(
@@ -1056,6 +1090,7 @@ fn bind_resolved(
         max_receipts,
         log: run_log.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
         inbox: std::sync::Mutex::new(0),
+        children: std::sync::OnceLock::new(),
     })
 }
 

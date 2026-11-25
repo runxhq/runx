@@ -5,16 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::schema::{BoundedU64, BoundedVec, NonEmptyString, RunxSchema};
-use crate::{Digest, JsonValue};
+use crate::{Digest, JsonValue, MAX_PORTABLE_INTEGER};
 
-/// The shortest timeout a command may ask for.
+/// The shortest timeout a command may ask for. A command that asks for none
+/// runs until it exits, fails or is stopped.
 pub const COMMAND_MIN_TIMEOUT_MS: u64 = 1_000;
-/// The longest timeout a command may ask for.
-pub const COMMAND_MAX_TIMEOUT_MS: u64 = 3_600_000;
 /// The most environment variables a command may set.
 pub const COMMAND_MAX_ENV: usize = 64;
-/// The most bytes of each output stream a command's execution keeps.
-pub const COMMAND_OUTPUT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// The most errors one execution reports.
 pub const COMMAND_MAX_ERRORS: usize = 4;
 /// What a process environment variable's name may be.
@@ -91,7 +88,9 @@ pub struct CommandPlan {
     pub command_digest: Digest,
     /// The directory it runs in, relative to the workspace.
     pub cwd: NonEmptyString,
-    pub timeout_ms: BoundedU64<COMMAND_MIN_TIMEOUT_MS, COMMAND_MAX_TIMEOUT_MS>,
+    /// The wall-clock time it may run, when it asked for a bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<BoundedU64<COMMAND_MIN_TIMEOUT_MS, MAX_PORTABLE_INTEGER>>,
     pub output_mode: CommandOutputMode,
     /// The names of the variables it sets, never their values.
     pub env_names: BoundedVec<ProcessEnvName, 0, COMMAND_MAX_ENV>,
@@ -130,8 +129,9 @@ pub struct CommandExecution {
     pub stderr: String,
     pub stdout_digest: Digest,
     pub stderr_digest: Digest,
-    pub stdout_bytes: BoundedU64<0, COMMAND_OUTPUT_MAX_BYTES>,
-    pub stderr_bytes: BoundedU64<0, COMMAND_OUTPUT_MAX_BYTES>,
+    /// Each stream's whole size, past what its text keeps when it's cut.
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     /// The parsed output in `json` mode; null otherwise.

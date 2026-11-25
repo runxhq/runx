@@ -97,8 +97,12 @@ impl JavaScriptWorkerSupervisor {
 
     /// The digest the pool's worker for `worker_path` reports: the last one
     /// started, or one it starts now and keeps.
-    pub(super) fn worker_digest(&self, worker_path: Option<&str>) -> Result<String, RuntimeError> {
-        self.pool.digest(worker_path)
+    pub(super) fn worker_digest(
+        &self,
+        worker_path: Option<&str>,
+        frame_bytes: usize,
+    ) -> Result<String, RuntimeError> {
+        self.pool.digest(worker_path, frame_bytes)
     }
 
     /// Run one pass of a script step from the beginning against its
@@ -109,7 +113,7 @@ impl JavaScriptWorkerSupervisor {
         pass: ScriptPassInvocation,
     ) -> Result<(LiveScript<'_>, WorkerInvocationResult), RuntimeError> {
         let invocation_id = self.invocation_id();
-        let cpu_budget = Duration::from_millis(pass.limits.cpu_milliseconds);
+        let cpu_budget = pass.limits.cpu_milliseconds.map(Duration::from_millis);
         let request = WorkerRequest::Pass(Box::new(ScriptPassRequest {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: invocation_id.clone(),
@@ -125,7 +129,9 @@ impl JavaScriptWorkerSupervisor {
             context: pass.context,
         }));
         let mut script = LiveScript {
-            lease: self.pool.acquire(pass.worker_path.as_deref())?,
+            lease: self
+                .pool
+                .acquire(pass.worker_path.as_deref(), pass.limits.frame_bytes())?,
             invocation_id,
             cpu_budget,
             clock: self.clock.as_ref(),
@@ -149,8 +155,12 @@ impl JavaScriptWorkerSupervisor {
         after_acquire: impl FnOnce(),
     ) -> Result<WorkerInvocationOutcome, RuntimeError> {
         let invocation_id = self.invocation_id();
-        let cpu_budget = Duration::from_millis(invocation.limits.cpu_milliseconds);
+        let cpu_budget = invocation
+            .limits
+            .cpu_milliseconds
+            .map(Duration::from_millis);
         let worker_path = invocation.worker_path;
+        let frame_bytes = invocation.limits.frame_bytes();
         let request = WorkerRequest::Invoke(Box::new(WorkerInvocationRequest {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: invocation_id.clone(),
@@ -165,23 +175,23 @@ impl JavaScriptWorkerSupervisor {
             &invocation_id,
             request,
             cpu_budget,
-            worker_path.as_deref(),
+            (worker_path.as_deref(), frame_bytes),
             after_acquire,
         )
     }
 
-    /// Send `request` on a leased worker and read its answer within
-    /// `cpu_budget` of the worker's CPU time; a worker that failed in a way
-    /// that leaves it unusable is discarded.
+    /// Send `request` on a leased worker and read its answer, within
+    /// `cpu_budget` of the worker's CPU time when it has one; a worker that
+    /// failed in a way that leaves it unusable is discarded.
     fn exchange(
         &self,
         invocation_id: &str,
         request: WorkerRequest,
-        cpu_budget: Duration,
-        worker_path: Option<&str>,
+        cpu_budget: Option<Duration>,
+        (worker_path, frame_bytes): (Option<&str>, usize),
         after_acquire: impl FnOnce(),
     ) -> Result<WorkerInvocationOutcome, RuntimeError> {
-        let mut lease = self.pool.acquire(worker_path)?;
+        let mut lease = self.pool.acquire(worker_path, frame_bytes)?;
         after_acquire();
         let (execution_boundary, result) = {
             let session = lease.session_mut()?;
@@ -236,8 +246,8 @@ impl JavaScriptWorkerSupervisor {
 pub(super) struct LiveScript<'a> {
     lease: pool::WorkerLease<'a>,
     invocation_id: String,
-    /// The CPU time each exchange with the script may spend.
-    cpu_budget: Duration,
+    /// The CPU time each exchange with the script may spend, if limited.
+    cpu_budget: Option<Duration>,
     clock: &'a dyn Clock,
     ended: bool,
     /// Its worker failed, and is ended with the script.

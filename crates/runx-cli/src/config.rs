@@ -6,10 +6,11 @@ use std::fmt;
 use std::path::Path;
 
 use crate::cli_args::{os_arg, split_flag};
+use runx_runtime::settings::{EffectiveSetting, SettingSource};
 use runx_runtime::{
     ConfigError, ConfigKey, RunxConfigFile, RunxPaths, clear_runx_agent_dialect,
     clear_runx_agent_endpoint_url, clear_runx_agent_secret, clear_runx_agent_serve,
-    clear_runx_drive_setting, load_runx_config_file, lookup_runx_config_value,
+    clear_runx_driver, clear_runx_setting, load_runx_config_file, lookup_runx_config_value,
     mask_runx_config_file, parse_config_key, update_runx_config_value, write_runx_config_file,
 };
 use serde::Serialize;
@@ -46,9 +47,18 @@ pub enum ConfigResult {
         key: String,
         value: Option<String>,
     },
+    /// A setting, as a run here reads it.
+    Setting {
+        action: ConfigAction,
+        #[serde(flatten)]
+        setting: EffectiveSetting,
+    },
     List {
         action: ConfigAction,
         values: Box<RunxConfigFile>,
+        /// Every setting as a run here reads it, and where its value came
+        /// from.
+        settings: Vec<EffectiveSetting>,
     },
     Unset {
         action: ConfigAction,
@@ -166,7 +176,7 @@ pub fn parse_config_plan(args: &[OsString]) -> Result<ConfigPlan, String> {
                     | "workspace.profile"
             ) && !matches!(
                 parse_config_key(&key),
-                Ok(ConfigKey::Drive(_) | ConfigKey::Price(_))
+                Ok(ConfigKey::Price(_) | ConfigKey::DriverSkill(_) | ConfigKey::Setting(_))
             ) {
                 return Err(UNSET_ONLY.to_owned());
             }
@@ -242,14 +252,26 @@ fn execute_config_plan(
         ConfigAction::List => Ok(ConfigResult::List {
             action: ConfigAction::List,
             values: Box::new(mask_runx_config_file(&config)),
+            settings: runx_runtime::settings::effective(env),
         }),
         ConfigAction::Get => {
             let key = required_key(plan)?;
             let parsed_key = parse_config_key(key)?;
+            // A setting reads as a run here reads it, wherever it was set.
+            if let ConfigKey::Setting(setting) = parsed_key
+                && let Some(effective) = runx_runtime::settings::effective(env)
+                    .into_iter()
+                    .find(|effective| effective.key == setting.key())
+            {
+                return Ok(ConfigResult::Setting {
+                    action: ConfigAction::Get,
+                    setting: effective,
+                });
+            }
             Ok(ConfigResult::Get {
                 action: ConfigAction::Get,
                 key: key.to_owned(),
-                value: lookup_runx_config_value(&config, parsed_key),
+                value: lookup_runx_config_value(&config, &parsed_key),
             })
         }
         ConfigAction::Set => {
@@ -258,12 +280,12 @@ fn execute_config_plan(
                 ConfigCliError::InvalidArgs("config value is required.".to_owned())
             })?;
             let parsed_key = parse_config_key(key)?;
-            let next = update_runx_config_value(config, parsed_key, value)?;
+            let next = update_runx_config_value(config, parsed_key.clone(), value)?;
             write_runx_config_file(&config_path, &next)?;
             Ok(ConfigResult::Set {
                 action: ConfigAction::Set,
                 key: key.to_owned(),
-                value: lookup_runx_config_value(&next, parsed_key),
+                value: lookup_runx_config_value(&next, &parsed_key),
             })
         }
         ConfigAction::Unset => {
@@ -274,10 +296,11 @@ fn execute_config_plan(
                 "agent.secret" => clear_runx_agent_secret(config),
                 "agent.serve" => clear_runx_agent_serve(config),
                 key => match parse_config_key(key) {
-                    Ok(ConfigKey::Drive(setting)) => clear_runx_drive_setting(config, setting),
                     Ok(ConfigKey::Price(setting)) => {
                         runx_runtime::clear_runx_price(config, setting)
                     }
+                    Ok(ConfigKey::DriverSkill(skill)) => clear_runx_driver(config, &skill),
+                    Ok(ConfigKey::Setting(setting)) => clear_runx_setting(config, setting),
                     _ => return Err(ConfigCliError::InvalidArgs(UNSET_ONLY.to_owned())),
                 },
             };
@@ -357,7 +380,7 @@ fn workspace_profile(
 
 /// The settings whose absence means something: the provider's own profile,
 /// or a drive whose model names no key.
-const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a drive setting (agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds, agent.context_tokens) or a price (agent.input_price, agent.output_price, agent.cached_input_price); set another value with runx config set";
+const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a price (agent.input_price, agent.output_price, agent.cached_input_price), a driver (driver.attached, driver.skill.<skill>) or one of the settings runx config list names; set another value with runx config set";
 
 fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
     plan.key
@@ -367,17 +390,28 @@ fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
 
 fn render_config_result(result: &ConfigResult) -> String {
     match result {
-        ConfigResult::List { values, .. } => {
-            let entries = flatten_config(values);
-            if entries.is_empty() {
-                return "\n  No config values set.\n\n".to_owned();
-            }
+        ConfigResult::List {
+            values, settings, ..
+        } => {
+            let entries = flatten_config(values)
+                .into_iter()
+                .chain(
+                    settings
+                        .iter()
+                        .map(|setting| (setting.key, sourced(setting))),
+                )
+                .collect::<Vec<_>>();
             let rows = entries
                 .iter()
                 .map(|(key, value)| (*key, Some(value.as_str())))
                 .collect::<Vec<_>>();
             render_key_value("config", "success", &rows)
         }
+        ConfigResult::Setting { setting, .. } => render_key_value(
+            "config",
+            "success",
+            &[(setting.key, Some(sourced(setting).as_str()))],
+        ),
         ConfigResult::Get { key, value, .. }
         | ConfigResult::Set { key, value, .. }
         | ConfigResult::Unset { key, value, .. } => {
@@ -386,16 +420,27 @@ fn render_config_result(result: &ConfigResult) -> String {
     }
 }
 
+/// A setting's value, where it came from (runx's default, the config, or
+/// the variable that set it), and why a run here refuses it, when it does.
+fn sourced(setting: &EffectiveSetting) -> String {
+    // A drive setting nothing set that has no default has no limit.
+    let value = setting.value.as_deref().unwrap_or("none");
+    let shown = match setting.source {
+        SettingSource::Default => format!("{value}  default"),
+        SettingSource::Config => format!("{value}  config"),
+        SettingSource::Environment => format!("{value}  {}", setting.variable),
+    };
+    match &setting.refused {
+        Some(refused) => format!("{shown}, refused: {refused}"),
+        None => shown,
+    }
+}
+
 /// The settings as rows. The secrets are `runx secret list`'s to show.
 fn flatten_config(config: &RunxConfigFile) -> Vec<(&'static str, String)> {
     let mut rows: Vec<(&'static str, &str)> = Vec::new();
     let mut drive = Vec::new();
     if let Some(agent) = config.agent.as_ref() {
-        for setting in runx_runtime::DriveSetting::ALL {
-            if let Some(value) = setting.get(agent) {
-                drive.push((setting.key(), value.to_string()));
-            }
-        }
         // A price shows only while it's its model's: a changed model is
         // unpriced until it's priced.
         if let (Some(prices), Some(model)) = (agent.prices.as_ref(), agent.model.as_deref()) {

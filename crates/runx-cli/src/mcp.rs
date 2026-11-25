@@ -181,10 +181,6 @@ pub fn run_native_mcp_with_workspace(mut plan: McpPlan, workspace: &WorkspaceEnv
     }
 }
 
-/// runx's own agent, and the method of it an attached host's session runs.
-const AGENT: &str = "runx/agent";
-const SESSION: &str = "session";
-
 /// Start an attached host's session: one run of `runx/agent#session` in
 /// `workspace`, under the authority the server names, else the workspace's
 /// standing one, else none, held at its one turn.
@@ -197,7 +193,7 @@ fn session(
         None => crate::authority::standing_authority(workspace)?,
     };
     let skill_path = crate::skill::resolve_skill_package(
-        std::path::Path::new(AGENT),
+        std::path::Path::new(runx_parser::AGENT_SKILL),
         workspace.env(),
         workspace.cwd(),
     )?;
@@ -219,7 +215,7 @@ fn session(
                 cwd: workspace.cwd().to_path_buf(),
                 drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
             },
-            Some(SESSION),
+            Some(runx_parser::SESSION_TASK),
             None,
             None,
         )

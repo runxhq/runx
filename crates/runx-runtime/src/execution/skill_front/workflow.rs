@@ -63,18 +63,16 @@ impl BoundRun {
         host.submits = submits;
         #[cfg(feature = "agent")]
         {
-            host.managed = self
-                .request
-                .drive
-                .rounds(&self.request.env, &self.request.cwd)
-                .map(|max_rounds| {
-                    std::sync::Arc::new(crate::adapters::drive::Drive::new(
-                        self.workspace.skill_env_for_skill(&self.skill_dir),
-                        self.skill_dir.clone(),
-                        max_rounds,
-                        self.request.drive.bounded_only(),
-                    ))
-                });
+            host.work.root = self.request.drive.is_inline().then(|| {
+                std::sync::Arc::new(crate::adapters::drive::Drive::new(
+                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.skill_dir.clone(),
+                    self.request
+                        .drive
+                        .rounds(&self.request.env, &self.request.cwd),
+                    self.request.drive.bounded_only(),
+                ))
+            });
         }
         self.advance(&mut host)
             .map_err(|source| match &self.request.run_id {
@@ -124,6 +122,7 @@ impl BoundRun {
             .and_then(|record| record.setup.as_ref());
         let waiting = log.waiting()?;
         host.check_turn(log.run_id(), &waiting)?;
+        host.check_owners(&log)?;
         // What the run's inbox delivered while it was driven reaches it here,
         // under the driver, before the host's own answers.
         if !host.executes() {
@@ -153,6 +152,10 @@ impl BoundRun {
                         closure_digest,
                     )?;
                     host.check_driver(log.run_id(), started.driver)?;
+                    host.work.working.driver = started.driver;
+                    if started.is_session() {
+                        host.work.session = Some(self.session_children());
+                    }
                     (
                         record.inputs.clone(),
                         record.act.clone(),
@@ -169,6 +172,13 @@ impl BoundRun {
                     )));
                 }
                 None => {
+                    // A new run is worked as it records it: runx's where it
+                    // drives the run, else its host's.
+                    host.work.working.driver = if request.drive.is_inline() {
+                        RunDriver::Managed
+                    } else {
+                        RunDriver::Attached
+                    };
                     let inputs = request
                         .inputs
                         .iter()
@@ -359,11 +369,7 @@ impl BoundRun {
                     context: &request_context,
                     run_authority: request.run_authority.as_ref(),
                     act: request.act.as_ref(),
-                    driver: if request.drive.is_inline() {
-                        RunDriver::Managed
-                    } else {
-                        RunDriver::Attached
-                    },
+                    driver: host.work.working.driver,
                     prepared: prepared.as_ref(),
                     purchase: self.purchase(),
                     implementation: &start.implementation,
@@ -634,6 +640,28 @@ impl BoundRun {
         let (read_to, answers) = super::waiting_answers(log, *through, waiting)?;
         *through = read_to;
         Ok(answers)
+    }
+
+    /// What works an attached session's children: the drivers the person
+    /// set, read from the home as each child starts, and runx's own drive,
+    /// bounded as a run nobody watches is, for those its record gives runx.
+    /// Every continuation of the session's tree carries it, so a child runx
+    /// works is taken further whoever continues the session (surface.md
+    /// section 4).
+    fn session_children(&self) -> std::sync::Arc<crate::host::SessionChildren> {
+        std::sync::Arc::clone(self.children.get_or_init(|| {
+            std::sync::Arc::new(crate::host::SessionChildren {
+                paths: self.workspace.paths().clone(),
+                env: self.workspace.env().clone(),
+                #[cfg(feature = "agent")]
+                drive: std::sync::Arc::new(crate::adapters::drive::Drive::for_session_children(
+                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.skill_dir.clone(),
+                    crate::agent_config::configured_rounds(&self.request.env, &self.request.cwd),
+                    self.workspace.paths().clone(),
+                )),
+            })
+        }))
     }
 
     /// The run this binding drives.
@@ -939,8 +967,10 @@ pub(super) struct RunHost {
     /// What its session's run has executing at once, within its
     /// `max_concurrency`, in every pass of the session.
     pool: Option<std::sync::Arc<crate::execution::engine::CallPool>>,
-    #[cfg(feature = "agent")]
-    managed: Option<std::sync::Arc<crate::adapters::drive::Drive>>,
+    /// What works the run's turns: the drive the run consents to, what
+    /// works an attached session's children, and who works the run driven
+    /// now.
+    work: crate::host::TurnWork,
 }
 
 impl RunHost {
@@ -956,8 +986,7 @@ impl RunHost {
             stops: None,
             receipts: None,
             pool: None,
-            #[cfg(feature = "agent")]
-            managed: None,
+            work: crate::host::TurnWork::of_root(RunDriver::Attached),
         }
     }
 
@@ -1027,19 +1056,32 @@ impl RunHost {
         self.in_flight.is_empty() && !self.executes()
     }
 
-    #[cfg(feature = "agent")]
+    /// Whether the drive the run consents to works this pass.
     fn manages(&self) -> bool {
-        self.managed.is_some()
+        self.work.drives_root()
     }
 
-    #[cfg(not(feature = "agent"))]
-    fn manages(&self) -> bool {
-        false
+    /// Whether this pass continues an attached session's tree with nothing
+    /// of the session's own: one that takes further the children its record
+    /// gives runx, which its session left when it departed (surface.md
+    /// section 4). A pass of the session itself reaches only what it brings
+    /// something for.
+    fn drives_children(&self) -> bool {
+        self.work.session.is_some() && self.act.is_none()
     }
 
     /// Whether the host brings nothing a paused run could continue with.
     fn is_idle(&self) -> bool {
-        !self.manages() && self.answers.is_empty() && self.act.is_none()
+        !self.manages() && !self.drives_children() && self.answers.is_empty() && self.act.is_none()
+    }
+
+    /// An act or an agent's answer reaches a child's turn only where its
+    /// host works that child: never one runx works, or one nobody does
+    /// (surface.md section 4). A turn of the root is the root driver's,
+    /// which [`Self::check_driver`] judges.
+    fn check_owners(&self, log: &RunLog) -> Result<(), SkillRunError> {
+        let acted = self.act.as_ref().map(|act| act.turn.as_str());
+        super::check_owners(log, acted.into_iter().chain(self.answers.agent_work()))
     }
 
     /// An action on a turn needs that turn open, but for concluding its
@@ -1066,7 +1108,7 @@ impl RunHost {
 
     /// One driver works a run's turns: the one it started with. A run runx
     /// drives takes a person's approvals from any host, never
-    /// another host's agent work.
+    /// another host's agent work, and a run nobody works takes neither.
     fn check_driver(&self, run_id: &str, driver: RunDriver) -> Result<(), SkillRunError> {
         match driver {
             RunDriver::Attached if self.manages() => Err(invalid(format!(
@@ -1079,7 +1121,14 @@ impl RunHost {
                     "runx drives run {run_id}'s turns, so another host cannot work them"
                 )))
             }
-            RunDriver::Attached | RunDriver::Managed => Ok(()),
+            RunDriver::Unassigned
+                if self.manages() || self.act.is_some() || self.answers.answers_agents() =>
+            {
+                Err(invalid(format!(
+                    "no driver works run {run_id}'s turns, so nothing can work them"
+                )))
+            }
+            RunDriver::Attached | RunDriver::Managed | RunDriver::Unassigned => Ok(()),
         }
     }
 
@@ -1127,10 +1176,11 @@ impl RunHost {
     /// any host. An attached host's call made again takes its own claimed
     /// call further.
     fn reaches(&self, waiting: &[ResolutionRequest]) -> Result<bool, RuntimeError> {
+        let drives = self.manages() || self.drives_children();
         if waiting.is_empty()
             || waiting
                 .iter()
-                .any(|request| wait_is_due(request) || (self.manages() && claims_retry(request)))
+                .any(|request| wait_is_due(request) || (drives && claims_retry(request)))
         {
             return Ok(true);
         }
@@ -1140,7 +1190,7 @@ impl RunHost {
             let turn = matches!(request, ResolutionRequest::Turn { .. });
             if self.answers.get(id, &digest).is_some()
                 || self.act.as_ref().is_some_and(|act| act.turn == id)
-                || (self.manages() && turn)
+                || (drives && turn)
             {
                 return Ok(true);
             }
@@ -1225,17 +1275,12 @@ impl Host for RunHost {
         self.act.is_some()
     }
 
-    /// Only a drive at a loopback endpoint is known to run here; a
-    /// host that works the run's turns from outside may run its model anywhere.
+    /// Only a drive at a loopback endpoint working a run runx works is
+    /// known to run here; a host that works the run's turns from outside
+    /// may run its model anywhere, and a child runx works never makes its
+    /// attached parent local.
     fn reads_local_only(&self) -> bool {
-        #[cfg(feature = "agent")]
-        {
-            self.managed.as_ref().is_some_and(|agent| agent.is_local())
-        }
-        #[cfg(not(feature = "agent"))]
-        {
-            false
-        }
+        self.work.reads_local_only()
     }
 
     fn report(&mut self, _event: runx_contracts::ExecutionEvent) -> Result<(), RuntimeError> {
@@ -1255,12 +1300,29 @@ impl Host for RunHost {
     fn detached(&self) -> Option<crate::host::DetachedHost> {
         let mut given = self.given.clone();
         let answers = self.answers.clone();
-        let detached = crate::host::DetachedHost::new(Box::new(move |request| {
-            answer_from(&mut given, &answers, &request)
-        }));
-        #[cfg(feature = "agent")]
-        let detached = detached.worked_by(self.managed.clone());
-        Some(detached)
+        Some(crate::host::DetachedHost::working(
+            Box::new(move |request| answer_from(&mut given, &answers, &request)),
+            self.work.clone(),
+        ))
+    }
+
+    fn child_driver(&self, skill: &str, method: &str) -> Result<Option<RunDriver>, RuntimeError> {
+        self.work.child_driver(skill, method).map(Some)
+    }
+
+    fn enter_child(
+        &mut self,
+        driver: Option<RunDriver>,
+        skill: &str,
+        method: &str,
+    ) -> Option<crate::host::Working> {
+        Some(self.work.enter_child(driver, skill, method))
+    }
+
+    fn leave_child(&mut self, parent: Option<crate::host::Working>) {
+        if let Some(parent) = parent {
+            self.work.working = parent;
+        }
     }
 
     fn log(&mut self, _message: String) -> Result<(), RuntimeError> {
@@ -1323,10 +1385,7 @@ impl Host for RunHost {
             });
             return Ok(());
         }
-        #[cfg(feature = "agent")]
-        if let Some(managed) = self.managed.clone()
-            && let Some(output) = managed.drive(turn, self)?
-        {
+        if let Some(output) = self.work.worker().answer(turn, self)? {
             self.given
                 .insert(address, (runx_contracts::Actor::Runx, output));
         }
@@ -1775,6 +1834,7 @@ methods:
                 ],
                 cwd: None,
                 timeout_seconds: None,
+                output_mb: None,
                 inputs_via: None,
                 environment: Default::default(),
             }),

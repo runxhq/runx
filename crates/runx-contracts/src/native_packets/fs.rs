@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::Digest;
 use crate::schema::{self, BoundedU64, BoundedVec, NonEmptyString, NonEmptyVec, RunxSchema};
 
-/// The most files one `fs.read_bundle` call reads.
-pub const FS_BUNDLE_MAX_FILES: usize = 16;
-/// The most bytes one `fs.read_bundle` call reads across its files.
-pub const FS_BUNDLE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// The most files one `fs.read_bundle` call reads: as many as one `fs.list`
+/// returns, so the files any listing names can be read together. Its bytes
+/// are what the call asks for: each file's `max_bytes`, for the files it
+/// names.
+pub const FS_BUNDLE_MAX_FILES: usize = FS_LIST_MAX_ENTRIES;
 /// The most entries one `fs.list` call returns.
 pub const FS_LIST_MAX_ENTRIES: usize = 5_000;
 /// The most matches one `fs.search` call returns.
@@ -76,7 +77,7 @@ pub struct FileRead {
 #[runx_schema(id = "runx.fs.file_read_bundle.v1")]
 pub struct FileReadBundle {
     pub file_count: BoundedU64<0, { FS_BUNDLE_MAX_FILES as u64 }>,
-    pub total_bytes: BoundedU64<0, FS_BUNDLE_MAX_BYTES>,
+    pub total_bytes: u64,
     pub files: BoundedVec<FileRead, 0, FS_BUNDLE_MAX_FILES>,
     pub missing: BoundedVec<MissingFile, 0, FS_BUNDLE_MAX_FILES>,
 }

@@ -546,7 +546,7 @@ impl Kind {
                 "Continue the recorded run after verifying its current prerequisites."
             }
             Self::SkillInstall => {
-                "Install a registry skill in a workspace, verified as it's written."
+                "Install a registry skill in a workspace to keep it there, verified as it's written. Running one needs no install."
             }
             Self::SkillRemove => {
                 "Remove a registry skill from a workspace; refused while a loop calls it."

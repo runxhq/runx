@@ -1,15 +1,15 @@
 ---
 name: slack
-description: Read bounded Slack search, thread, link and file evidence through any compatible Slack binding, ready for an operator's triage and for message-send to reply.
+description: Read bounded Slack search, thread, link and file evidence, and post or reply with one exact message under approval, read back, through any compatible Slack binding.
 ---
 
 # Slack
 
 Use Slack as a governed provider boundary without turning Slack—or runx
 Cloud—into the owner of the operator's workflow. This skill owns the reusable
-Slack reading mechanics that an agent should not have to reconstruct: bounded
-message search, bounded thread hydration, permalink resolution and image reads.
-Delivering a post or a reply is `message-send`'s job.
+Slack mechanics that an agent should not have to reconstruct: bounded message
+search, bounded thread hydration, permalink resolution, image reads, and one
+exact post or thread reply, approved, sent once and read back.
 
 The operator-selected provider binding has one narrow role in this flow: retain
 credential custody and execute a fixed Slack operation. It may be local,
@@ -80,24 +80,27 @@ caps decoded bytes at 5 MiB. The result contains the MIME type, content digest,
 and base64 bytes so the caller can inspect the image without receiving the
 Slack credential or private URL.
 
-Replies go through `message-send`: `plan_reply` binds a proposed reply to the
-exact canonical thread and its digest, and `deliver_reply` posts it once after
-approval and reads it back; `reply` delivers a reply bound to a source packet.
-Use `message-send` `send` for a proactive top-level channel post. A
-product-owned skill may add team-specific triage and compose these skills, but
-must not copy their provider transport, approval, idempotency, readback, or
-queue logic.
+`post` posts one exact message to a channel, and `reply` one exact reply in a
+thread from its canonical `slack://` locator. The person approves the exact
+text at the gate, runx sends it once under its `idempotency_key`, Slack's
+record of it must carry the text's digest, and it's read back from the
+returned message locator before the effect seals. A message the person doesn't
+approve is never sent. A product-owned skill may add team-specific triage and
+compose these methods, but must not copy their provider transport, approval,
+idempotency or readback.
 
 ## Authority and privacy
 
 Reads resolve a compatible Slack binding for `messages.search`, `thread.read`,
-or `file.read` and do not ask for human approval. runx supplies the idempotency key once, and
-the selected transport verifies the registered operation and its read/mutate
-class against the bound provider authority.
+or `file.read` and do not ask for human approval. A post or a reply,
+`channel.post` or `thread.reply`, asks the person to approve its exact text.
+runx supplies the idempotency key once, and the selected transport verifies
+the registered operation and its read/mutate class against the bound provider
+authority.
 
 The skill never receives a Slack token, constructs HTTP, or stores a raw
 provider envelope. Search and thread outputs contain bounded previews because
-the operator needs context. Reply receipts contain only stable locators,
+the operator needs context. Post and reply receipts contain only stable locators,
 timestamps, and a content digest; they do not echo the delivered message.
 
 ## Stop conditions
@@ -119,10 +122,9 @@ timestamps, and a content digest; they do not echo the delivered message.
 
 An operator can search for direct mentions or start from a pasted Slack
 permalink. They hydrate only the actionable thread, preserve its canonical
-locator, then pass that normalized observation to a team-specific triage skill. If a reply is needed, `message-send` `plan_reply` binds the proposed text
-to the exact canonical thread. A changed draft fails before approval. An
-approved unchanged reply is posted once, then read back from the exact returned
-message locator before runx seals the effect.
+locator, then pass that normalized observation to a team-specific triage skill. If a reply is needed, `reply` takes the exact text and the canonical
+thread. The person approves that text, it's posted once, and it's read back
+from the exact returned message locator before runx seals the effect.
 
 ## Operator conversation handoff
 

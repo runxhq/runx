@@ -78,6 +78,26 @@ impl JavaScriptPackage {
         self.invoke_worker(inputs, javascript_worker(), BTreeMap::new())
     }
 
+    pub(super) fn invoke_with_cpu_seconds(
+        &self,
+        inputs: JsonObject,
+        cpu_seconds: u64,
+    ) -> Result<InvocationOutput, runx_runtime::RuntimeError> {
+        let mut worker = javascript_worker();
+        worker.cpu_seconds = Some(cpu_seconds);
+        self.invoke_worker(inputs, worker, BTreeMap::new())
+    }
+
+    pub(super) fn invoke_with_stack(
+        &self,
+        inputs: JsonObject,
+        stack_mb: u64,
+    ) -> Result<InvocationOutput, runx_runtime::RuntimeError> {
+        let mut worker = javascript_worker();
+        worker.stack_mb = Some(stack_mb);
+        self.invoke_worker(inputs, worker, BTreeMap::new())
+    }
+
     pub(super) fn invoke_with_environment(
         &self,
         inputs: JsonObject,
@@ -176,6 +196,8 @@ fn javascript_worker() -> WorkerTool {
         module: "main.mjs".to_owned(),
         export: None,
         cpu_seconds: None,
+        memory_mb: None,
+        stack_mb: None,
         paged_input: None,
         environment: EnvironmentRequirements::default(),
     }

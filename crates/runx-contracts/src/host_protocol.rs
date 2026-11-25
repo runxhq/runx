@@ -419,6 +419,13 @@ pub struct ModelCall {
     /// The round of the turn it belongs to, from 1. A reply asked for again
     /// is another call in the same round.
     pub round: u32,
+    /// The rounds its turn may have, as its driver limited the turn when it
+    /// made the call: a pass that replays the turn limits it the same,
+    /// whatever the operator's setting is now. Absent when nothing limited
+    /// them, and for a call recorded before runx kept them, which replays
+    /// safely unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
     /// The model the operator configured.
     pub model: NonEmptyString,
     /// The model the provider says answered, when it says.
@@ -1008,14 +1015,32 @@ pub enum TurnCallOutcome {
     /// The call has not settled. `waiting` is what it waits on, each request
     /// by its address: its own ask or approval, its retry while its effect
     /// is unconfirmed, or what the child run it started waits on, including
-    /// that run's open turns. The call settles when those are answered. A
-    /// safe read in flight waits on nothing, and reruns by itself if a crash
-    /// leaves it unsettled (D33).
-    Pending { waiting: Vec<ResolutionRequest> },
+    /// that run's open turns. `turns` names those of its turns another driver
+    /// works than its caller's: a view of the call shows them so, never
+    /// their invocations. The call
+    /// settles when those are answered. A safe read in flight waits on
+    /// nothing, and reruns by itself if a crash leaves it unsettled (D33).
+    Pending {
+        waiting: Vec<ResolutionRequest>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        turns: Vec<WaitedTurn>,
+    },
     /// Its host cancelled it before it started, or while it only read:
     /// nothing it did is in effect. An effect its host cancels in flight
     /// settles as it actually ends.
     Cancelled,
+}
+
+/// An open turn of a child run another driver works than its caller's: the
+/// skill and method it is a turn of, never its invocation, which only its
+/// own driver reads (surface.md section 4). runx takes it further itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitedTurn {
+    /// The turn's address.
+    pub id: NonEmptyString,
+    pub skill: NonEmptyString,
+    pub method: NonEmptyString,
 }
 
 /// A call of a turn as its agent reads it (rule 1): what it called, how it
@@ -1061,8 +1086,14 @@ pub enum TurnCallViewOutcome {
     Refused { reason: NonEmptyString },
     /// A person declined its approval; nothing ran.
     Declined { reason: NonEmptyString },
-    /// The call has not settled; `waiting` is what it waits on.
-    Pending { waiting: Vec<ResolutionRequest> },
+    /// The call has not settled; `waiting` is what it waits on, and `turns`
+    /// the turns of a child another driver works, which only that driver
+    /// reads in full.
+    Pending {
+        waiting: Vec<ResolutionRequest>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        turns: Vec<WaitedTurn>,
+    },
     /// Its host cancelled it: nothing it did is in effect.
     Cancelled,
 }
@@ -1128,8 +1159,18 @@ impl From<&TurnCallResult> for TurnCallView {
             TurnCallOutcome::Declined { reason } => TurnCallViewOutcome::Declined {
                 reason: reason.clone(),
             },
-            TurnCallOutcome::Pending { waiting } => TurnCallViewOutcome::Pending {
-                waiting: waiting.clone(),
+            TurnCallOutcome::Pending { waiting, turns } => TurnCallViewOutcome::Pending {
+                waiting: waiting
+                    .iter()
+                    .filter(|request| match request {
+                        ResolutionRequest::Turn { id, .. } => {
+                            turns.iter().all(|turn| turn.id != *id)
+                        }
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect(),
+                turns: turns.clone(),
             },
             TurnCallOutcome::Cancelled => TurnCallViewOutcome::Cancelled,
         };

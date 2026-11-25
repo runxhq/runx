@@ -51,7 +51,7 @@ impl SimulationProvider {
         let endpoint = format!("{}/simulation/settle", base.trim_end_matches('/'));
         let transport = ReqwestHttpTransport::for_exact_loopback_post(&endpoint)
             .map_err(|error| error.to_string())?
-            .with_request_timeout(Duration::from_secs(2));
+            .with_request_timeout(Some(Duration::from_secs(2)));
         Ok(Some(Self {
             transport,
             endpoint,

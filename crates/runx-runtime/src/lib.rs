@@ -61,6 +61,7 @@ pub mod receipts;
 pub mod registry;
 pub mod secrets;
 mod services;
+pub mod settings;
 pub mod simulation;
 mod skill_package;
 mod time;
@@ -148,13 +149,14 @@ pub use capability::{
     CapabilityEffect, CapabilityField, CapabilityInput, CapabilityOutput, TypedCapability,
 };
 pub use config::{
-    ConfigError, ConfigKey, DriveAuthMode, DriveConfig, DriveLimits, DriveSetting, DriveThinking,
+    ConfigError, ConfigKey, DriveAuthMode, DriveConfig, DriveLimits, DriveThinking, DriverName,
     MODEL_PROVIDERS, ModelDialect, ModelPrices, ModelProvider, PriceSetting, Pricing,
-    RunxAgentConfig, RunxConfigFile, RunxPublicConfig, RunxSecretRecord, clear_runx_agent_dialect,
-    clear_runx_agent_endpoint_url, clear_runx_agent_secret, clear_runx_agent_serve,
-    clear_runx_drive_setting, clear_runx_price, dollars, load_runx_config_file,
-    lookup_runx_config_value, mask_runx_config_file, model_provider, parse_config_key,
-    update_runx_config_value, write_runx_config_file,
+    RunxAgentConfig, RunxConfigFile, RunxDriverConfig, RunxPublicConfig, RunxSecretRecord,
+    SessionDrivers, clear_runx_agent_dialect, clear_runx_agent_endpoint_url,
+    clear_runx_agent_secret, clear_runx_agent_serve, clear_runx_driver, clear_runx_price,
+    clear_runx_setting, dollars, load_runx_config_file, lookup_runx_config_value,
+    mask_runx_config_file, model_provider, parse_config_key, update_runx_config_value,
+    write_runx_config_file,
 };
 pub use credentials::{CredentialDelivery, CredentialDeliveryError, SecretEnv, SecretString};
 pub use doctor::{DoctorOptions, default_doctor_options, run_doctor};

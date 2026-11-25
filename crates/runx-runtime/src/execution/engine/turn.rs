@@ -98,7 +98,7 @@ pub trait Turn {
             .calls()?
             .into_iter()
             .filter_map(|call| match call.outcome {
-                TurnCallOutcome::Pending { waiting } => Some((call.index, waiting)),
+                TurnCallOutcome::Pending { waiting, .. } => Some((call.index, waiting)),
                 _ => None,
             })
             .collect())
@@ -222,11 +222,11 @@ pub trait Turn {
 
     /// The model's recorded attempts and the replies the driver acted on.
     fn model_history(&self) -> Result<ModelHistory<JsonValue>, RuntimeError>;
-}
 
-/// How many times a model call's spend is held or settled again when
-/// another call of the run spent first.
-const MODEL_SPEND_RETRIES: u32 = 8;
+    /// The money limit the run states, in micro-USD, which its model's
+    /// spend is held against. None when it states none.
+    fn money_limit(&self) -> Option<u64>;
+}
 
 /// Make the call the turn offers as `tool`.
 pub(crate) fn call_tool(
@@ -840,10 +840,10 @@ impl ScriptSource {
     const FIELDS: &'static [&'static str] = &["source", "inputs", "from"];
 
     /// The script a call's `input` gives, refused before anything runs
-    /// unless it is one module within the worker's source bound that
-    /// imports nothing, as the worker's rules hold a package's module.
-    pub(super) fn of(input: &JsonObject) -> Result<Self, String> {
-        use runx_contracts::javascript_worker::MAX_SOURCE_BYTES;
+    /// unless it is one module within `source_bytes`, the operator's
+    /// max.js_input_mb, that imports nothing, as the worker's rules hold a
+    /// package's module.
+    pub(super) fn of(input: &JsonObject, source_bytes: usize) -> Result<Self, String> {
         if let Some(field) = input
             .keys()
             .find(|field| !Self::FIELDS.contains(&field.as_str()))
@@ -857,9 +857,9 @@ impl ScriptSource {
             .and_then(JsonValue::as_str)
             .filter(|source| !source.trim().is_empty())
             .ok_or("a script call gives its source: one ECMAScript module, as text")?;
-        if source.len() > MAX_SOURCE_BYTES {
+        if source.len() > source_bytes {
             return Err(format!(
-                "the script's source is {} bytes, past the worker's bound of {MAX_SOURCE_BYTES}",
+                "the script's source is {} bytes, past the {source_bytes} an invocation holds (max.js_input_mb)",
                 source.len()
             ));
         }
@@ -1342,7 +1342,7 @@ where
             _ => return Ok(Vec::new()),
         };
         Ok(match ended.outcome {
-            TurnCallOutcome::Pending { waiting } => waiting,
+            TurnCallOutcome::Pending { waiting, .. } => waiting,
             _ => Vec::new(),
         })
     }
@@ -1532,8 +1532,12 @@ where
     /// returned it. Its outcome is the read's settlement.
     pub(super) fn read(&mut self, index: u32, digest: &str) -> Result<(), RuntimeError> {
         let held = self.reference_of(digest)?;
-        let bound =
-            u64::try_from(runx_contracts::javascript_worker::MAX_INPUT_BYTES).unwrap_or(u64::MAX);
+        let bound = crate::settings::Size::JsInput
+            .bytes(&self.scope.runtime.options.env)
+            .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX))
+            .map_err(|error| {
+                RuntimeError::effect_state("reading max.js_input_mb", error.to_string())
+            })?;
         let outcome = match held {
             None => CallOutcome::Refused(format!(
                 "{digest} names no artifact a call of step {} returned",
@@ -2897,9 +2901,11 @@ where
             CallOutcome::Pending(_)
             | CallOutcome::Claimed(_)
             | CallOutcome::Executing
-            | CallOutcome::Child(_) => TurnCallOutcome::Pending {
-                waiting: self.requests(outcome)?.unwrap_or_default(),
-            },
+            | CallOutcome::Child(_) => {
+                let waiting = self.requests(outcome)?.unwrap_or_default();
+                let turns = self.others_turns(&waiting)?;
+                TurnCallOutcome::Pending { waiting, turns }
+            }
             CallOutcome::Cancelled => TurnCallOutcome::Cancelled,
             CallOutcome::Waited(_) | CallOutcome::Read(_) | CallOutcome::TooLarge { .. } => {
                 return Err(RuntimeError::EngineInvariant {
@@ -2919,6 +2925,45 @@ where
             call_id: made.call_id.clone().map(Into::into),
             outcome,
         })
+    }
+
+    /// The open turns among `waiting` another driver works than this
+    /// turn's run's: the skill and method each is a turn of, which a view of
+    /// the call shows in place of its invocation (surface.md section 4).
+    fn others_turns(
+        &self,
+        waiting: &[ResolutionRequest],
+    ) -> Result<Vec<runx_contracts::WaitedTurn>, RuntimeError> {
+        let run = &self.scope.runtime.options.run;
+        let mut viewer = None;
+        let mut turns = Vec::new();
+        for request in waiting {
+            let ResolutionRequest::Turn { id, .. } = request else {
+                continue;
+            };
+            let viewer = match viewer {
+                Some(viewer) => viewer,
+                None => *viewer.insert(
+                    crate::execution::run_record::worked_by(run.store(), run.run_id())?
+                        .map(|(driver, ..)| driver),
+                ),
+            };
+            let owner = crate::execution::run_record::run_of_address(
+                crate::execution::run_record::root_run_id(run.run_id()),
+                id.as_str(),
+            );
+            if let Some((driver, skill, method)) =
+                crate::execution::run_record::worked_by(run.store(), &owner)?
+                && Some(driver) != viewer
+            {
+                turns.push(runx_contracts::WaitedTurn {
+                    id: id.clone(),
+                    skill: skill.into(),
+                    method: method.into(),
+                });
+            }
+        }
+        Ok(turns)
     }
 
     fn requests(
@@ -3085,7 +3130,12 @@ where
                     source,
                     inputs: literal,
                     from,
-                } = ScriptSource::of(input)?;
+                } = ScriptSource::of(
+                    input,
+                    crate::settings::Size::JsInput
+                        .bytes(&self.scope.runtime.options.env)
+                        .map_err(|error| error.to_string())?,
+                )?;
                 let turn = self
                     .turn
                     .clone()
@@ -3105,9 +3155,16 @@ where
                     module: SCRIPT_MODULE.to_owned(),
                     export: None,
                     cpu_seconds: None,
+                    memory_mb: None,
+                    stack_mb: None,
                     allowance: self.scope.allowance.clone(),
                     connectors: self.scope.connectors.clone(),
-                    max_calls: runx_contracts::javascript_worker::MAX_SCRIPT_CALLS,
+                    // No step states a turn's script's calls: the operator's
+                    // max.script_calls does.
+                    max_calls: crate::settings::Count::ScriptCalls
+                        .read(&self.scope.runtime.options.env)
+                        .map_err(|error| error.to_string())?
+                        .get(),
                     concurrency: 1,
                 })
             }
@@ -3781,6 +3838,16 @@ where
         self.invocation
     }
 
+    fn money_limit(&self) -> Option<u64> {
+        self.ledger
+            .scope
+            .runtime
+            .options
+            .run_authority
+            .as_ref()
+            .and_then(|authority| authority.max_spend_micro_usd)
+    }
+
     fn reserve_model_call(&mut self, most_micro_usd: Option<u64>) -> Result<(), RuntimeError> {
         self.model_spend = None;
         // An unpriced model's call holds nothing: it runs only where a
@@ -3806,15 +3873,13 @@ where
             super::super::run_record::calls_key(run.run_id(), scope.step_id, scope.attempt)
         );
         // A run with no money limit still records what each call cost.
-        let limit = options
-            .run_authority
-            .as_ref()
-            .and_then(|authority| authority.max_spend_micro_usd)
-            .unwrap_or(u64::MAX);
+        let limit = self.money_limit().unwrap_or(u64::MAX);
         let intent = runx_contracts::sha256_prefixed(key.as_bytes());
         let holding =
             |error: String| RuntimeError::effect_state("holding a model call's spend", error);
-        for _ in 0..MODEL_SPEND_RETRIES {
+        // Each try that loses saw another call of the run spend first, so the
+        // run as a whole moved: try until this one lands.
+        loop {
             let cover = match crate::kernel::spend::cover(
                 run.store(),
                 run.run_id(),
@@ -3850,9 +3915,6 @@ where
                 return Ok(());
             }
         }
-        Err(holding(
-            "the run's other calls kept spending; run the step again".to_owned(),
-        ))
     }
 
     fn record_model_call(
@@ -3887,7 +3949,9 @@ where
         }
         let call = &call;
         let held = self.model_spend.take();
-        for _ in 0..MODEL_SPEND_RETRIES {
+        // Each try that loses saw another call of the run spend first, so the
+        // run as a whole moved: try until this one lands.
+        loop {
             let spent = match &held {
                 Some(key) => crate::kernel::spend::settle_at(
                     run.store(),
@@ -3905,13 +3969,14 @@ where
                 // commit: settle against the ledger as it now stands.
                 Err(crate::execution::run_record::RunRecordError::Contended { .. })
                     if held.is_some() => {}
-                recorded => return recorded.map_err(RuntimeError::from),
+                recorded => {
+                    recorded.map_err(RuntimeError::from)?;
+                    #[cfg(feature = "crash-points")]
+                    crate::crash::at("after_model_reply", &run.address(scope.step_id));
+                    return Ok(());
+                }
             }
         }
-        Err(RuntimeError::effect_state(
-            "recording a model call",
-            "the run's other calls kept spending; run the step again",
-        ))
     }
 
     fn step_id(&self) -> &str {
@@ -3927,6 +3992,8 @@ where
             calls,
             usage,
             replies,
+            rounds,
+            model,
         } = run.model_history(scope.step_id, scope.attempt)?;
         let replies = replies
             .iter()
@@ -3936,6 +4003,8 @@ where
             calls,
             usage,
             replies,
+            rounds,
+            model,
         })
     }
 
@@ -4194,7 +4263,7 @@ where
     }
 
     fn conclude(&mut self, executed: ExecutedCall) -> Result<TurnCallResult, RuntimeError> {
-        self.ledger.conclude_executed(executed)
+        self.ledger.conclude(executed)
     }
 
     fn settle(&mut self, host: &mut dyn Host, index: u32) -> Result<TurnCallResult, RuntimeError> {

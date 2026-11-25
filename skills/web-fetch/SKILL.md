@@ -74,7 +74,7 @@ receipt-safe evidence.
 3. Fetch, following redirects, re-checking each redirect target's host against
    the same `allowlist`. A redirect that lands off-allowlist halts the fetch,
    fails with `policy_denied` naming the hop that failed. The page is read
-   whole: a page larger than the operator's ceiling (`RUNX_WEB_READ_MAX_BYTES`,
+   whole: a page larger than the operator's ceiling (`max.web_read_mb`,
    64 MiB by default) fails with `response_too_large` instead of being cut.
 4. Compute `content_digest` over the retrieved body.
 5. Extract per `extract`: `text` (readable body text, default), `metadata`
@@ -96,8 +96,7 @@ receipt-safe evidence.
 - **Redirect off the allowlist:** halt the fetch, return `policy_denied` naming
   the hop that failed, and discard the partial body.
 - **Page past the ceiling:** fail with `response_too_large`; the operator
-  raises `RUNX_WEB_READ_MAX_BYTES` to read it. A partial page is never
-  returned.
+  raises `max.web_read_mb` to read it. A partial page is never returned.
 - **Raw-body identity:** retain the selected extraction and original
   `content_digest`; do not pass that digest to an artifact reader as if it were
   a registered artifact locator.

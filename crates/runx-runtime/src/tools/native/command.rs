@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use runx_contracts::schema::{BoundedU64, BoundedVec};
 use runx_contracts::{
-    COMMAND_MAX_TIMEOUT_MS, COMMAND_MIN_TIMEOUT_MS, COMMAND_OUTPUT_MAX_BYTES, CommandOutputMode,
-    CommandPlan, CommandPlanSchema, Digest, JsonNumber, JsonObject, JsonValue, ProcessEnvName,
+    COMMAND_MIN_TIMEOUT_MS, CommandOutputMode, CommandPlan, CommandPlanSchema, Digest, JsonNumber,
+    JsonObject, JsonValue, ProcessEnvName,
 };
 
 use super::{NativeInvocation, invalid_input, non_empty};
@@ -36,8 +36,6 @@ use result::{observe_command, render_execution};
 
 const TOOL: &str = "command.execute";
 const MIN_TIMEOUT_MS: u64 = COMMAND_MIN_TIMEOUT_MS;
-const MAX_TIMEOUT_MS: u64 = COMMAND_MAX_TIMEOUT_MS;
-const OUTPUT_LIMIT_BYTES: usize = COMMAND_OUTPUT_MAX_BYTES as usize;
 
 struct PreparedCommand {
     command: String,
@@ -46,7 +44,8 @@ struct PreparedCommand {
     cwd: PathBuf,
     cwd_relative: String,
     explicit_env: BTreeMap<String, String>,
-    timeout_ms: u64,
+    /// The wall-clock time it may run, only when it asked for a bound.
+    timeout_ms: Option<u64>,
     output_mode: CommandOutputMode,
     command_digest: String,
 }
@@ -69,8 +68,13 @@ fn plan(
             command_digest: Digest::new(command.command_digest)
                 .ok_or_else(|| invalid_input(TOOL, "the command digest is not sha256"))?,
             cwd: non_empty(TOOL, "cwd", command.cwd_relative)?,
-            timeout_ms: BoundedU64::new(command.timeout_ms)
-                .ok_or_else(|| invalid_input(TOOL, "timeout_ms is out of bounds"))?,
+            timeout_ms: command
+                .timeout_ms
+                .map(|timeout_ms| {
+                    BoundedU64::new(timeout_ms)
+                        .ok_or_else(|| invalid_input(TOOL, "timeout_ms is out of bounds"))
+                })
+                .transpose()?,
             output_mode: command.output_mode,
             env_names: BoundedVec::new(env_names)
                 .ok_or_else(|| invalid_input(TOOL, "env exceeds its bound"))?,
@@ -100,7 +104,9 @@ fn execute_effect(
         ),
         (
             "timeout_ms".to_owned(),
-            JsonValue::Number(JsonNumber::U64(command.timeout_ms)),
+            command.timeout_ms.map_or(JsonValue::Null, |timeout_ms| {
+                JsonValue::Number(JsonNumber::U64(timeout_ms))
+            }),
         ),
         (
             "env_names".to_owned(),
@@ -138,13 +144,16 @@ fn execute(
         base_env: invocation.env,
     })?;
     let process = process.into_execution_plan();
+    let keeps = crate::settings::Size::ProcessOutput
+        .bytes(invocation.env)
+        .map_err(|error| invalid_input(TOOL, error.to_string()))?;
     let followed = follow(invocation, &command, &process)?;
     let ran = run_process(
-        ProcessSpec::new("native command", process.command, OUTPUT_LIMIT_BYTES)
+        ProcessSpec::new("native command", process.command, keeps)
             .args(process.args)
             .cwd(process.cwd)
             .env(process.env)
-            .timeout(Some(Duration::from_millis(command.timeout_ms)))
+            .timeout(command.timeout_ms.map(Duration::from_millis))
             .cleanup_paths(process.cleanup_paths)
             .follower(
                 followed
@@ -158,7 +167,12 @@ fn execute(
             .map_err(|error| invalid_input(TOOL, error.to_string()))?;
     }
     let outcome = ran.map_err(|error| invalid_input(TOOL, error.to_string()))?;
-    let observation = observe_command(command.output_mode, outcome, invocation.credential_delivery);
+    let observation = observe_command(
+        command.output_mode,
+        outcome,
+        invocation.credential_delivery,
+        keeps,
+    );
     render_execution(command, observation)
 }
 
@@ -184,7 +198,9 @@ fn follow(
             cwd: process.cwd.clone(),
             env: BTreeMap::new(),
             tty: None,
-            max_seconds: command.timeout_ms.div_ceil(1_000),
+            max_seconds: command
+                .timeout_ms
+                .map(|timeout_ms| timeout_ms.div_ceil(1_000)),
         })
     })
     .map(|followed| followed.map(Arc::new))
@@ -340,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_hour_long_operator_commands_without_unbounded_timeouts()
+    fn a_command_runs_without_a_bound_unless_it_asks_for_one()
     -> Result<(), Box<dyn std::error::Error>> {
         let workspace = tempfile::tempdir()?;
         let env = BTreeMap::from([(
@@ -353,35 +369,34 @@ mod tests {
             "command".to_owned(),
             JsonValue::String("true".to_owned()),
         )]))?;
-        inputs.timeout_ms = 3_600_000;
-        plan(&NativeInvocation {
-            inputs: &inputs,
-            observed_at: "2026-01-01T00:00:00Z",
-            env: &env,
-            skill_directory: workspace.path(),
-            credential_delivery: &delivery,
-            local_artifacts: crate::tools::native::fixture_local_artifacts(),
-            effects: &effects,
-            reach: runx_contracts::Reach::Inputs,
-            input_paths: &crate::services::InputPaths::default(),
-            call: None,
-        })?;
-
-        inputs.timeout_ms = 3_600_001;
-        let error = plan(&NativeInvocation {
-            inputs: &inputs,
-            observed_at: "2026-01-01T00:00:00Z",
-            env: &env,
-            skill_directory: workspace.path(),
-            credential_delivery: &delivery,
-            local_artifacts: crate::tools::native::fixture_local_artifacts(),
-            effects: &effects,
-            reach: runx_contracts::Reach::Inputs,
-            input_paths: &crate::services::InputPaths::default(),
-            call: None,
-        })
-        .expect_err("timeouts above one hour must remain bounded");
-        assert!(error.to_string().contains("3600000"));
+        let planned = |inputs: &CommandInput| {
+            plan(&NativeInvocation {
+                inputs,
+                observed_at: "2026-01-01T00:00:00Z",
+                env: &env,
+                skill_directory: workspace.path(),
+                credential_delivery: &delivery,
+                local_artifacts: crate::tools::native::fixture_local_artifacts(),
+                effects: &effects,
+                reach: runx_contracts::Reach::Inputs,
+                input_paths: &crate::services::InputPaths::default(),
+                call: None,
+            })
+        };
+        // Asked for nothing, it has no bound; asked for a day, it has a day.
+        assert_eq!(inputs.timeout_ms, None);
+        assert_eq!(planned(&inputs)?.command_plan.timeout_ms, None);
+        inputs.timeout_ms = Some(86_400_000);
+        assert_eq!(
+            planned(&inputs)?
+                .command_plan
+                .timeout_ms
+                .map(|bound| bound.get()),
+            Some(86_400_000)
+        );
+        inputs.timeout_ms = Some(999);
+        let error = planned(&inputs).expect_err("a bound under a second is refused");
+        assert!(error.to_string().contains("at least 1000"), "{error}");
         Ok(())
     }
 

@@ -74,7 +74,6 @@ fn collect_source_bundle_files(
         let descriptor = encode_package_bundle(BTreeSet::new(), connectors)
             .map_err(RegistryPublishPackageError::invalid)?;
         super::files::insert_source_file(&mut files, PACKAGE_BUNDLE_FILE, descriptor.as_bytes())?;
-        super::files::validate_package_limits(&files)?;
         return Ok(files.into_values().collect());
     }
     let package_paths = portable_package_paths(root, closure)?;
@@ -120,7 +119,6 @@ fn collect_source_bundle_files(
     let descriptor = encode_package_bundle(dependencies, connectors)
         .map_err(RegistryPublishPackageError::invalid)?;
     super::files::insert_source_file(&mut files, PACKAGE_BUNDLE_FILE, descriptor.as_bytes())?;
-    super::files::validate_package_limits(&files)?;
     Ok(files.into_values().collect())
 }
 
@@ -188,7 +186,6 @@ fn collect_materialized_bundle_files(
         }
     }
     super::files::insert_source_file(&mut files, PACKAGE_BUNDLE_FILE, descriptor)?;
-    super::files::validate_package_limits(&files)?;
     Ok(files.into_values().collect())
 }
 

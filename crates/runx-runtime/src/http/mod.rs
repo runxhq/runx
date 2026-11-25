@@ -26,24 +26,26 @@ pub use self::types::{
     RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpResponse, RuntimeHttpTransport,
 };
 
-const DEFAULT_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// A drive request's time limit until the operator sets `agent.request_timeout_seconds`.
-pub(crate) const DRIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
-/// Provider operations may contain one adapter-owned synchronous budget of up
-/// to 120 seconds. Keep the control-plane envelope above that budget so the
-/// caller never abandons a still-running, idempotently recoverable effect.
-pub(crate) const PROVIDER_OPERATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a connection may send nothing before runx takes it as stalled:
+/// measured from its last byte, never its first, so a large or slow answer
+/// that keeps arriving is read to its end, and a server that has gone quiet
+/// doesn't hold a run for ever.
+const SILENCE: Duration = Duration::from_secs(60);
+/// A provider operation's: above the 120 seconds an adapter may hold one
+/// call before it answers, so a still-running, idempotently recoverable
+/// effect is never abandoned.
+const PROVIDER_SILENCE: Duration = Duration::from_secs(180);
+/// How soon an idle connection is probed, how often, and how many probes go
+/// unanswered before its peer is taken as gone: a server that died, or a
+/// network that dropped, is found though nothing else would say so.
+const KEEPALIVE: Duration = Duration::from_secs(15);
+const KEEPALIVE_PROBES: u32 = 4;
 const MAX_REPEATABLE_ATTEMPTS: usize = 3;
 const DEFAULT_SAFE_READ_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_SAFE_READ_RETRY_DELAY: Duration = Duration::from_secs(2);
 static HTTP_CLIENT_RUNTIME: RetryableCell<tokio::runtime::Runtime> = RetryableCell::new();
 const HTTP_CLIENT_PROFILE_COUNT: usize = 6;
-/// The most any response body the runtime reads whole may hold, unless its
-/// caller sets a ceiling of its own (the web driver's is the operator's). A
-/// longer body is refused, never clipped; a remote MCP server's answer and
-/// each event it streams are held to the same bound as a stdio server's line.
-const RESPONSE_CEILING: usize = 32 * 1024 * 1024;
 /// rmcp's streamable HTTP client, carried by the guarded client with every
 /// response bounded.
 #[cfg(feature = "mcp")]
@@ -95,7 +97,9 @@ enum TransportProfile {
 
 #[derive(Clone, Copy)]
 struct TransportConfig {
-    request_timeout: Duration,
+    /// How long a connection may send nothing, if bounded: a model computing
+    /// its answer sends nothing until it has one, so a drive has no bound.
+    silence: Option<Duration>,
     connect_timeout: Duration,
     allow_private_networks: bool,
     no_proxy: bool,
@@ -105,37 +109,37 @@ impl TransportProfile {
     const fn config(self) -> TransportConfig {
         match self {
             Self::PublicStandard => TransportConfig {
-                request_timeout: DEFAULT_HTTP_REQUEST_TIMEOUT,
+                silence: Some(SILENCE),
                 connect_timeout: DEFAULT_HTTP_CONNECT_TIMEOUT,
                 allow_private_networks: false,
                 no_proxy: false,
             },
             Self::PrivateStandard => TransportConfig {
-                request_timeout: DEFAULT_HTTP_REQUEST_TIMEOUT,
+                silence: Some(SILENCE),
                 connect_timeout: DEFAULT_HTTP_CONNECT_TIMEOUT,
                 allow_private_networks: true,
                 no_proxy: false,
             },
             Self::PublicPatient => TransportConfig {
-                request_timeout: DRIVE_REQUEST_TIMEOUT,
+                silence: None,
                 connect_timeout: DEFAULT_HTTP_CONNECT_TIMEOUT,
                 allow_private_networks: false,
                 no_proxy: false,
             },
             Self::PublicProviderOperation => TransportConfig {
-                request_timeout: PROVIDER_OPERATION_REQUEST_TIMEOUT,
+                silence: Some(PROVIDER_SILENCE),
                 connect_timeout: DEFAULT_HTTP_CONNECT_TIMEOUT,
                 allow_private_networks: false,
                 no_proxy: false,
             },
             Self::PrivateProviderOperation => TransportConfig {
-                request_timeout: PROVIDER_OPERATION_REQUEST_TIMEOUT,
+                silence: Some(PROVIDER_SILENCE),
                 connect_timeout: DEFAULT_HTTP_CONNECT_TIMEOUT,
                 allow_private_networks: true,
                 no_proxy: false,
             },
             Self::ExactLoopbackAgent => TransportConfig {
-                request_timeout: DRIVE_REQUEST_TIMEOUT,
+                silence: None,
                 connect_timeout: DEFAULT_HTTP_CONNECT_TIMEOUT,
                 allow_private_networks: true,
                 no_proxy: true,
@@ -163,7 +167,8 @@ impl ReqwestHttpTransport {
         Ok(Self {
             client,
             allow_private_networks: config.allow_private_networks,
-            request_timeout: config.request_timeout,
+            request_timeout: None,
+            response_limit: crate::settings::Size::HttpResponse.default_bytes(),
         })
     }
 
@@ -174,7 +179,7 @@ impl ReqwestHttpTransport {
         allow_private_networks: bool,
     ) -> Result<Self, RuntimeHttpError> {
         let client = build_http_client(TransportConfig {
-            request_timeout,
+            silence: None,
             connect_timeout,
             allow_private_networks,
             no_proxy: false,
@@ -183,7 +188,8 @@ impl ReqwestHttpTransport {
         Ok(Self {
             client,
             allow_private_networks,
-            request_timeout,
+            request_timeout: Some(request_timeout),
+            response_limit: crate::settings::Size::HttpResponse.default_bytes(),
         })
     }
 
@@ -203,12 +209,31 @@ impl ReqwestHttpTransport {
         Self::from_profile(TransportProfile::PublicPatient)
     }
 
-    /// The same transport with each request given `request_timeout`, as the
-    /// operator set it for drive calls (contracts/driver.md).
+    /// The same transport with each request given `request_timeout`, when
+    /// its caller or the operator set one (contracts/driver.md).
     #[must_use]
-    pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+    pub fn with_request_timeout(mut self, request_timeout: Option<Duration>) -> Self {
         self.request_timeout = request_timeout;
         self
+    }
+
+    /// The same transport reading at most what the operator's
+    /// `max.http_response_mb` allows of any response body, a remote MCP
+    /// server's answer and each event it streams included.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the setting's variable in `env` doesn't read.
+    pub fn with_operator_response_limit(
+        mut self,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, RuntimeHttpError> {
+        self.response_limit = crate::settings::Size::HttpResponse
+            .bytes(env)
+            .map_err(|error| RuntimeHttpError::Transport {
+                message: error.to_string(),
+            })?;
+        Ok(self)
     }
 
     /// A transport for exactly `requests`, each a method and a path on the
@@ -268,9 +293,10 @@ impl ReqwestHttpTransport {
         })
     }
 
-    /// The deadline of each request the guarded client sends.
+    /// The deadline of each request the guarded client sends, when its
+    /// caller set one.
     #[cfg(feature = "mcp")]
-    pub(crate) const fn request_timeout(&self) -> Duration {
+    pub(crate) const fn request_timeout(&self) -> Option<Duration> {
         self.request_timeout
     }
 
@@ -305,11 +331,11 @@ impl ReqwestHttpTransport {
             // A POST is sent once: a session the server expired is not
             // reopened to send it again.
             .reinit_on_expired_session(false)
-            .max_sse_event_size(RESPONSE_CEILING);
+            .max_sse_event_size(self.response_limit);
         Ok(McpTransport::with_client(
             mcp_client::BoundedMcpClient {
                 client: self.client.clone(),
-                limit: RESPONSE_CEILING,
+                limit: self.response_limit,
             },
             config,
         ))
@@ -454,8 +480,10 @@ fn build_http_client(config: TransportConfig) -> Result<reqwest::Client, String>
     let builder = reqwest::Client::builder()
         .user_agent(format!("runx/{}", crate::RUNX_VERSION))
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(config.request_timeout)
         .connect_timeout(config.connect_timeout)
+        .tcp_keepalive(KEEPALIVE)
+        .tcp_keepalive_interval(KEEPALIVE)
+        .tcp_keepalive_retries(KEEPALIVE_PROBES)
         .gzip(true)
         .brotli(true)
         .deflate(true)
@@ -475,6 +503,10 @@ fn build_http_client(config: TransportConfig) -> Result<reqwest::Client, String>
     } else {
         builder
     };
+    let builder = match config.silence {
+        Some(silence) => builder.read_timeout(silence),
+        None => builder,
+    };
     let builder = if config.allow_private_networks {
         builder
     } else {
@@ -487,7 +519,7 @@ fn build_http_client(config: TransportConfig) -> Result<reqwest::Client, String>
 
 impl RuntimeHttpTransport for ReqwestHttpTransport {
     fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
-        self.send_with_limit(request, RESPONSE_CEILING, false)
+        self.send_with_limit(request, self.response_limit, false)
     }
 
     fn send_limited(
@@ -502,7 +534,7 @@ impl RuntimeHttpTransport for ReqwestHttpTransport {
         &self,
         request: RuntimeHttpRequest,
     ) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
-        self.send_with_limit(request, RESPONSE_CEILING, true)
+        self.send_with_limit(request, self.response_limit, true)
     }
 }
 
@@ -524,18 +556,18 @@ impl RuntimeHttpTransport for LoopbackProbeTransport {
 
 #[cfg(feature = "agent")]
 impl LoopbackProbeTransport {
-    /// The same transport with each request given `request_timeout`.
+    /// The same transport with each request given `request_timeout`, when set.
     #[must_use]
-    pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+    pub fn with_request_timeout(mut self, request_timeout: Option<Duration>) -> Self {
         self.inner = self.inner.with_request_timeout(request_timeout);
         self
     }
 }
 
 impl ExactLoopbackHttpTransport {
-    /// The same transport with each request given `request_timeout`.
+    /// The same transport with each request given `request_timeout`, when set.
     #[must_use]
-    pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+    pub fn with_request_timeout(mut self, request_timeout: Option<Duration>) -> Self {
         self.inner = self.inner.with_request_timeout(request_timeout);
         self
     }
@@ -566,19 +598,20 @@ impl ReqwestHttpTransport {
         let request_timeout = self.request_timeout;
         let headers = reqwest_headers(&request.headers)?;
         block_on_http(async move {
-            tokio::time::timeout(
+            let sent = send_reqwest(
+                client,
+                request,
+                headers,
+                response_limit,
+                repeatable,
                 request_timeout,
-                send_reqwest(
-                    client,
-                    request,
-                    headers,
-                    response_limit,
-                    repeatable,
-                    request_timeout,
-                ),
-            )
-            .await
-            .map_err(|_| RuntimeHttpError::TimedOut)?
+            );
+            match request_timeout {
+                Some(deadline) => tokio::time::timeout(deadline, sent)
+                    .await
+                    .map_err(|_| RuntimeHttpError::TimedOut)?,
+                None => sent.await,
+            }
         })
     }
 }
@@ -613,14 +646,16 @@ async fn send_reqwest(
     headers: reqwest::header::HeaderMap,
     response_limit: usize,
     repeatable: bool,
-    request_timeout: Duration,
+    request_timeout: Option<Duration>,
 ) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
     let mut attempt = 1_usize;
     loop {
         let mut builder = client
             .request(reqwest_method(request.method), &request.url)
-            .headers(headers.clone())
-            .timeout(request_timeout);
+            .headers(headers.clone());
+        if let Some(deadline) = request_timeout {
+            builder = builder.timeout(deadline);
+        }
         if let Some(body) = &request.body {
             builder = builder.body(body.as_bytes().to_vec());
         }
@@ -648,9 +683,11 @@ async fn send_reqwest(
         let body = read_response_body(response, response_limit).await?;
         let body_bytes = body.len();
         let body_digest = runx_contracts::sha256_prefixed(&body);
+        let (body, binary) = RuntimeHttpResponse::body_of(body);
         return Ok(RuntimeHttpResponse {
             status,
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body,
+            binary,
             headers: response_headers,
             body_digest,
             body_bytes,
@@ -1106,9 +1143,8 @@ mod tests {
     use super::RuntimeHttpResponse;
     use super::RuntimeHttpTransport;
     use super::{
-        DEFAULT_HTTP_CONNECT_TIMEOUT, DEFAULT_HTTP_REQUEST_TIMEOUT, GuardedDnsResolver,
-        PROVIDER_OPERATION_REQUEST_TIMEOUT, ReqwestHttpTransport, TransportProfile, block_on_http,
-        http_runtime,
+        DEFAULT_HTTP_CONNECT_TIMEOUT, GuardedDnsResolver, PROVIDER_SILENCE, ReqwestHttpTransport,
+        SILENCE, TransportProfile, block_on_http, http_runtime,
     };
     use super::{HttpMethod, RuntimeHttpError, RuntimeHttpHeader, RuntimeHttpRequest};
     use super::{RuntimeTestHttpExchange, RuntimeTestHttpRequestBody, TestExchanges};
@@ -1520,14 +1556,22 @@ mod tests {
             provider_public_client,
             provider_private_client
         ));
+        // No profile sets a deadline on a request: a provider's answer, or a
+        // page, is read while it keeps arriving, and a connection that goes
+        // silent is what ends it.
+        assert_eq!(provider_public.request_timeout, None);
+        assert_eq!(provider_private.request_timeout, None);
         assert_eq!(
-            provider_public.request_timeout,
-            PROVIDER_OPERATION_REQUEST_TIMEOUT
+            TransportProfile::PublicStandard.config().silence,
+            Some(SILENCE)
         );
         assert_eq!(
-            provider_private.request_timeout,
-            PROVIDER_OPERATION_REQUEST_TIMEOUT
+            TransportProfile::PublicProviderOperation.config().silence,
+            Some(PROVIDER_SILENCE)
         );
+        // A model sends nothing until it has its answer: its silence is its work.
+        assert_eq!(TransportProfile::PublicPatient.config().silence, None);
+        assert_eq!(TransportProfile::ExactLoopbackAgent.config().silence, None);
         assert!(!provider_public.allow_private_networks);
         assert!(provider_private.allow_private_networks);
         Ok(())
@@ -1916,7 +1960,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let server = std::thread::spawn(move || -> Result<(), std::io::Error> {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut stream, _) = listener.accept()?;
                 let mut buffer = [0_u8; 1024];
                 let _ = stream.read(&mut buffer)?;
@@ -1935,6 +1979,15 @@ mod tests {
         let transport = ReqwestHttpTransport::with_private_network_access_for_tests()?;
         let whole = transport.send(request())?;
         let limited = transport.send_limited(request(), BODY_BYTES - 1).err();
+        // The operator's max.http_response_mb bounds every body it reads.
+        let operator = std::collections::BTreeMap::from([(
+            "RUNX_MAX_HTTP_RESPONSE_MB".to_owned(),
+            "8".to_owned(),
+        )]);
+        let held = ReqwestHttpTransport::with_private_network_access_for_tests()?
+            .with_operator_response_limit(&operator)?
+            .send(request())
+            .err();
         server
             .join()
             .map_err(|_| RuntimeHttpTestError::ServerThread)??;
@@ -1943,6 +1996,10 @@ mod tests {
         assert!(matches!(
             limited,
             Some(RuntimeHttpError::ResponseBodyTooLarge { limit }) if limit == BODY_BYTES - 1
+        ));
+        assert!(matches!(
+            held,
+            Some(RuntimeHttpError::ResponseBodyTooLarge { limit }) if limit == 8 * 1024 * 1024
         ));
         Ok(())
     }
@@ -2008,7 +2065,7 @@ mod tests {
             Duration::ZERO,
             DEFAULT_HTTP_CONNECT_TIMEOUT,
         )?
-        .with_request_timeout(DEFAULT_HTTP_REQUEST_TIMEOUT);
+        .with_request_timeout(Some(Duration::from_secs(30)));
         let response = transport.send(RuntimeHttpRequest {
             method: HttpMethod::Get,
             url: format!("http://{address}/model"),

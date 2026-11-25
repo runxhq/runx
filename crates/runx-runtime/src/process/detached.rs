@@ -104,7 +104,8 @@ pub(crate) struct Start<'a> {
     /// The child's whole environment.
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) tty: Option<TerminalSize>,
-    pub(crate) max_seconds: u64,
+    /// How long it may run, when its start asked for a bound.
+    pub(crate) max_seconds: Option<u64>,
 }
 
 /// A project's detached processes.

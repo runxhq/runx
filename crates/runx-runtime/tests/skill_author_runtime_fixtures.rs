@@ -115,6 +115,7 @@ fn fixture_tool(
         cwd: fixture.cwd.clone(),
         // A case takes the process default: none of them is about a timeout.
         timeout_seconds: None,
+        output_mb: None,
         inputs_via: fixture.inputs_via,
         environment: Default::default(),
     })

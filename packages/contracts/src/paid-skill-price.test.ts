@@ -9,7 +9,7 @@ import {
   paidSkillPriceProblem,
   paidSkillRequiredLeaseProblem,
 } from "./paid-skill-price.js";
-import type { PaidSkillPriceContract } from "./generated/contract-types.js";
+import type { JsonValue, PaidSkillPriceContract } from "./generated/contract-types.js";
 import { paidSkillListingV1Schema } from "./schemas/purchase.js";
 import { validateContractSchema } from "./internal.js";
 
@@ -87,7 +87,7 @@ describe("paid skill prices agree with the Rust contract", () => {
 
 describe("the lease a paid method's buyer holds", () => {
   it("is named by the method's inputs alone", () => {
-    const lease = (target: unknown) => ({ connector: "ausca/inbox", credential: "lease", target });
+    const lease = (target: JsonValue) => ({ connector: "ausca/inbox", credential: "lease", target });
     expect(paidSkillRequiredLeaseProblem(lease({ $concat: ["ausca:agent-inbox/", { $argument: "/inbox_id" }] })))
       .toBeUndefined();
     for (const target of [

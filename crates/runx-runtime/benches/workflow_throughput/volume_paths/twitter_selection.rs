@@ -72,6 +72,8 @@ impl TwitterFixture {
                 module: "twitter-selection.mjs".to_owned(),
                 export: Some("selectArchivePage".to_owned()),
                 cpu_seconds: None,
+                memory_mb: None,
+                stack_mb: None,
                 paged_input: Some(ArtifactPageSource {
                     source: ArtifactPageInput::Path {
                         path: "archive_file".to_owned(),

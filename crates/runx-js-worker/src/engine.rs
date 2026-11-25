@@ -10,7 +10,7 @@ use boa_engine::object::IntegrityLevel;
 use boa_engine::{Context, JsError, JsValue, Module, Source, js_string};
 use thiserror::Error;
 
-use crate::protocol::{InvocationLimits, JAVASCRIPT_HEAP_BYTES, WorkerFailureCode};
+use crate::protocol::{DEFAULT_HEAP_BYTES, InvocationLimits, WorkerFailureCode};
 
 mod globals;
 mod jobs;
@@ -21,17 +21,46 @@ use jobs::BoundedJobExecutor;
 use validation::{validate_bundle, validate_input};
 
 const VIRTUAL_ROOT: &str = "/runx";
-const LOOP_ITERATION_LIMIT: u64 = 10_000_000;
-const RECURSION_LIMIT: usize = 1_024;
 const BACKTRACE_LIMIT: usize = 32;
 const ERROR_MESSAGE_BYTES: usize = 4_096;
 
 /// Boa counts its objects but excludes allocations those objects own. Use
 /// the worker allocator's total to collect before the heap cap is reached.
 pub(crate) fn collect_when_full(allocated: fn() -> usize) {
-    if allocated() > (JAVASCRIPT_HEAP_BYTES / 2) as usize {
+    if allocated() > HEAP.load(std::sync::atomic::Ordering::Relaxed) / 2 {
         boa_gc::force_collect();
     }
+}
+
+/// The heap the invocation the worker is running may hold.
+static HEAP: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DEFAULT_HEAP_BYTES as usize);
+
+/// Bound the worker's heap to what an invocation asked for, before it runs:
+/// `bound` sets the allocator's limit, which refuses one below what's already
+/// held, so what earlier invocations left is collected first.
+pub(crate) fn fit_heap(
+    heap_bytes: u64,
+    allocated: fn() -> usize,
+    bound: fn(usize) -> bool,
+) -> Result<(), EngineError> {
+    let limit = usize::try_from(heap_bytes).unwrap_or(usize::MAX);
+    crate::limits::fit_address_space(heap_bytes)
+        .map_err(|error| EngineError::new(WorkerFailureCode::ResourceLimit, error.to_string()))?;
+    if !bound(limit) {
+        boa_gc::force_collect();
+        if !bound(limit) {
+            return Err(EngineError::new(
+                WorkerFailureCode::ResourceLimit,
+                format!(
+                    "the worker holds {} bytes, more than the {limit}-byte heap this invocation asked for",
+                    allocated()
+                ),
+            ));
+        }
+    }
+    HEAP.store(limit, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// The engine's host: every default, except that local time is UTC, so a
@@ -171,9 +200,9 @@ fn execution_context(
 
 fn configure_context(context: &mut Context, limits: InvocationLimits) -> Result<(), EngineError> {
     let mut runtime_limits = context.runtime_limits();
-    runtime_limits.set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
     runtime_limits.set_stack_size_limit(limits.stack_bytes / std::mem::size_of::<JsValue>());
-    runtime_limits.set_recursion_limit(RECURSION_LIMIT);
+    // Calls go as deep as its stack holds them.
+    runtime_limits.set_recursion_limit(limits.stack_bytes / crate::protocol::STACK_BYTES_PER_CALL);
     runtime_limits.set_backtrace_limit(BACKTRACE_LIMIT);
     context.set_runtime_limits(runtime_limits);
     globals::install(context, limits.input_bytes, limits.output_bytes)

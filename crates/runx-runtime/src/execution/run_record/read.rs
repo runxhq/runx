@@ -18,8 +18,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
     ArtifactLabels, CallRead, CallReadEntry, CallReadSchema, CallTarget, JsonObject, JsonValue,
-    LoadedPackage, ResolutionRequest, RunCallOutcome, RunEventFact, RunEventRecord, RunHold,
-    RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
+    LoadedPackage, ResolutionRequest, RunCallOutcome, RunDriver, RunEventFact, RunEventRecord,
+    RunHold, RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -190,7 +190,24 @@ fn call_reproduction(
     let mut host = runx_contracts::test_fixture::TestHost::default();
     let prefix = format!("{child}/");
     let heads = store.heads_from::<RunEvent>(&prefix)?;
-    for key in std::iter::once(child.as_str()).chain(heads.iter().map(|head| head.key.as_str())) {
+    let keys = std::iter::once(child.as_str())
+        .chain(heads.iter().map(|head| head.key.as_str()))
+        .collect::<Vec<_>>();
+    // The turns runx's own drive answered from its model, each by the run that
+    // holds it: a model call is kept under `<run>/<step>@<attempt>`. Their
+    // answers are recorded as runx's, since runx drove them, and are as much
+    // a model's output as an agent host's.
+    let mut driven = std::collections::BTreeSet::new();
+    for key in &keys {
+        for recorded in store.read::<RunEvent>(key)? {
+            if let RunEvent::ModelCall(called) = recorded.event
+                && let Some((run, _)) = key.rsplit_once('/')
+            {
+                driven.insert((run.to_owned(), called.step_id));
+            }
+        }
+    }
+    for key in keys {
         for recorded in store.read::<RunEvent>(key)? {
             let step = match recorded.event {
                 RunEvent::Step(step) => step,
@@ -205,10 +222,15 @@ fn call_reproduction(
             if value.labels.is_local_only() {
                 return Err(fail("local_only step outputs cannot become a package test"));
             }
+            let modelled = driven.contains(&(key.to_owned(), step.step_id.clone()));
             for answer in step.answers {
-                let agent = matches!(answer.by, runx_contracts::Actor::Agent { .. });
-                if !agent || answer.input_digest.is_none() || answer.gate.is_some() {
-                    return Err(fail("the child used an answer other than an agent output"));
+                let model = match &answer.by {
+                    runx_contracts::Actor::Agent { .. } => true,
+                    runx_contracts::Actor::Runx => modelled,
+                    _ => false,
+                };
+                if !model || answer.input_digest.is_none() || answer.gate.is_some() {
+                    return Err(fail("the child used an answer other than a model's output"));
                 }
                 let relative = answer
                     .request_id
@@ -287,10 +309,12 @@ fn read_run_page(
         .filter_map(|event| project(&store, &paths, &event.key, event.recorded).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     let (run, waiting) = project_standing(&store, &paths, run_id, *started)?;
+    let (waiting, turns) = others_turns(&store, run_id, run.driver, waiting)?;
     Ok(RunRead {
         schema: RunReadSchema::V1,
         run,
         waiting,
+        turns,
         events,
         cursor: Cursor {
             run: run_id.to_owned(),
@@ -339,6 +363,52 @@ pub fn setup_choices(
     Ok(choices)
 }
 
+/// Whether run `run_id` is an attached host's session its process left
+/// open, with work runx can do itself: children its record gives runx to
+/// take further, or settled calls to close it over (surface.md section 4).
+/// It waits only on turns: one that waits on the person goes on when their
+/// answer reaches it.
+///
+/// # Errors
+///
+/// Returns why the run can't be read.
+pub fn departed_session(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<bool, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    let run_id = validate_run_id(run_id)?;
+    if !readable_start(&store, run_id)?.is_session() || driven(&paths, run_id)? {
+        return Ok(false);
+    }
+    let waiting = waiting_requests(&store, run_id)?;
+    Ok(!waiting.is_empty()
+        && waiting.iter().all(|pending| {
+            pending
+                .value
+                .as_object()
+                .and_then(|value| value.get("kind"))
+                .and_then(JsonValue::as_str)
+                == Some("turn")
+        }))
+}
+
+/// Whether run `run_id` is an attached host's session.
+///
+/// # Errors
+///
+/// Returns why the run can't be read.
+pub fn is_session(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<bool, RunRecordError> {
+    let store = KernelStore::for_project(&RunxPaths::resolve(env, cwd))?;
+    Ok(readable_start(&store, validate_run_id(run_id)?)?.is_session())
+}
+
 /// The scope run `run_id`'s streams were opened under, as it was started:
 /// for a loop's run, its owner package and the loop that started it.
 ///
@@ -370,6 +440,36 @@ pub fn run_has_inputs(
     Ok(started.inputs == Blob::json(inputs)?.digest())
 }
 
+/// `waiting` apart from the open turns of the runs of root `root`'s tree
+/// that another driver works than its root's, `driver`: those are the
+/// skill and method each is a turn of, never its invocation, which only its
+/// own driver reads (surface.md section 4).
+fn others_turns(
+    store: &KernelStore,
+    root: &str,
+    driver: RunDriver,
+    waiting: Vec<WaitedRequest>,
+) -> Result<(Vec<WaitedRequest>, Vec<runx_contracts::WaitedTurn>), RunRecordError> {
+    let mut theirs = Vec::new();
+    let mut turns = Vec::new();
+    for waited in waiting {
+        if matches!(waited.request, ResolutionRequest::Turn { .. })
+            && let Some((owner, skill, method)) =
+                super::worked_by(store, &super::run_of_address(root, waited.address.as_str()))?
+            && owner != driver
+        {
+            turns.push(runx_contracts::WaitedTurn {
+                id: waited.address,
+                skill: skill.into(),
+                method: method.into(),
+            });
+        } else {
+            theirs.push(waited);
+        }
+    }
+    Ok((theirs, turns))
+}
+
 fn readable_start(
     store: &KernelStore,
     run_id: &str,
@@ -399,6 +499,8 @@ fn project_standing(
         .committed_at;
     let latest = standing_event(store, run_id)?.ok_or_else(unknown)?;
     let (state, outcome, receipt_id) = standing(&latest.event);
+    let driven = driven(paths, run_id)?;
+    let state = super::truthful(state, driven);
     let waiting = waiting_requests(store, run_id)?
         .into_iter()
         .map(|pending| {
@@ -425,8 +527,13 @@ fn project_standing(
         closure_digest: started.closure_digest.into(),
         driver: started.driver,
         receipt_id: receipt_id.map(Into::into),
-        why: stop(store, run_id, &latest.event)?.map(|stop| reason(stop.to_string())),
-        driven: driven(paths, run_id)?,
+        why: stop(store, run_id, &latest.event)?
+            .map(|stop| stop.to_string())
+            .or_else(|| {
+                (state == runx_contracts::RunState::Stopped).then(|| super::stopped_why(run_id))
+            })
+            .map(reason),
+        driven,
         created_at: started.created_at.into(),
         updated_at: updated_at.into(),
     };
@@ -1078,6 +1185,7 @@ fn project(
             skill: started.skill.into(),
             method: started.method.into(),
             implementation: started.implementation,
+            driver: started.driver,
         },
         RunEvent::EvaluationStarted(_) => {
             return Err(invalid(stream, "an evaluation inside a run".to_owned()));

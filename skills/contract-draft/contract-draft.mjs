@@ -98,7 +98,7 @@ export function finalizeDraft(inputs) {
       clauses: template.clauses.map(clause => draftById.get(clause.id)),
     } : null,
     deviations: confirmedDeviations,
-    send_proposal: drafted ? {gate: "human-approver", delivery_skill: "message-send", sent: false} : null,
+    send_proposal: drafted ? {gate: "human-approver", delivery_skill: "message", sent: false} : null,
     validation: {status: drafted ? "pass" : "fail", findings},
     template_digest: inputs.template_digest, parties_digest: inputs.parties_digest, terms_digest: inputs.terms_digest,
   });

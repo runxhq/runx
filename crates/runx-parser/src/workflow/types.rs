@@ -59,7 +59,7 @@ pub enum StepKind {
     Script(ScriptStep),
 }
 
-/// A script step: `script: { module, export, cpu_seconds }`, called as `(ctx, inputs)`.
+/// A script step: `script: { module, export, cpu_seconds, memory_mb, stack_mb }`, called as `(ctx, inputs)`.
 /// It reaches only what its `calls` list, and replays from its run's record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,9 +69,18 @@ pub struct ScriptStep {
     /// Named export; the module's default export when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<String>,
-    /// CPU time per worker exchange in seconds: 1 to 30, 2 when omitted.
+    /// CPU time per worker exchange in seconds, of any length; none when
+    /// omitted, so the script runs until it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_seconds: Option<u64>,
+    /// The heap its worker may hold, in MiB, of any size from 8; the
+    /// operator's `max.js_heap_mb` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
+    /// The stack it runs on, in MiB, of any size from 1, which sets how deep
+    /// its calls may go; the operator's `max.js_stack_mb` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_mb: Option<u64>,
     /// What the script may call: the step's `calls`, its tools, operations
     /// and skills. Writing them grants nothing.
     #[serde(default, skip_serializing_if = "TurnAllowance::is_empty")]
@@ -177,10 +186,19 @@ pub struct WorkerTool {
     /// Named export; the module's default export when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export: Option<String>,
-    /// The CPU time one invocation may spend, in seconds: 1 to 30, 2 when
-    /// omitted.
+    /// The CPU time one invocation may spend, in seconds, of any length;
+    /// none when omitted, so it runs until it ends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_seconds: Option<u64>,
+    /// The heap one invocation may hold, in MiB, of any size from 8; the
+    /// operator's `max.js_heap_mb` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
+    /// The stack one invocation runs on, in MiB, of any size from 1, which
+    /// sets how deep its calls may go; the operator's `max.js_stack_mb` when
+    /// omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_mb: Option<u64>,
     /// Runtime-owned paging over one contained immutable file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paged_input: Option<ArtifactPageSource>,
@@ -201,6 +219,10 @@ pub struct ProcessTool {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// The MiB of each output stream runx keeps, when the process says how
+    /// much it writes; else the operator's `max.process_output_mb`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs_via: Option<InputMode>,
     /// Non-secret configuration names the process reads. Values are resolved

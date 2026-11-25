@@ -31,7 +31,8 @@
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CommandPlanSchema"
     },
     "timeout_ms": {
-      "maximum": 3600000,
+      "description": "The wall-clock time it may run, when it asked for a bound.",
+      "maximum": 9007199254740991,
       "minimum": 1000,
       "type": "integer"
     }
@@ -40,7 +41,6 @@
     "schema",
     "command_digest",
     "cwd",
-    "timeout_ms",
     "output_mode",
     "env_names"
   ],

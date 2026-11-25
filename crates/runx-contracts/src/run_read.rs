@@ -30,8 +30,13 @@ pub struct RunRead {
     pub schema: RunReadSchema,
     pub run: RunReadSummary,
     /// Every request the run waits on, in full, so a host can rebuild a
-    /// person's decision after a crash.
+    /// person's decision after a crash: but for the turns of a child another
+    /// driver works than its root's, which are in `turns`.
     pub waiting: Vec<WaitedRequest>,
+    /// Each open turn of a child another driver works than its root's, never
+    /// its invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<crate::WaitedTurn>,
     pub events: Vec<RunEventRecord>,
     /// Opaque. Pass it as `--after` to read what follows.
     pub cursor: NonEmptyString,
@@ -71,11 +76,17 @@ pub struct RunReadSummary {
     pub updated_at: NonEmptyString,
 }
 
-/// Where a run stands, from its latest event alone.
+/// Where a run stands: from its latest event, and, for a run that's mid-step,
+/// whether a process is driving it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
+    /// Mid-step, with a process driving it.
     Running,
+    /// Mid-run with nothing driving it: its driver ended before it did, or
+    /// none has taken it up yet. It goes on from its record when it's driven
+    /// again, under its run id.
+    Stopped,
     Paused,
     Sealed,
 }
@@ -86,6 +97,7 @@ impl RunState {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::Stopped => "stopped",
             Self::Paused => "paused",
             Self::Sealed => "sealed",
         }
@@ -93,12 +105,16 @@ impl RunState {
 }
 
 /// Who works a run's agent turns, fixed when it starts: the host it is
-/// attached to, or runx, which drives them (`--drive`).
+/// attached to, runx, which drives them (`--drive`), or nobody. A child of an
+/// attached session is runx's only where the person said so, and nobody's
+/// otherwise: its turn then ends saying what would let one work it
+/// (surface.md section 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunDriver {
     Attached,
     Managed,
+    Unassigned,
 }
 
 /// A request the run waits on: its address, the digest an answer binds to,
@@ -155,6 +171,10 @@ pub enum RunEventFact {
         method: NonEmptyString,
         /// What started it, decided from the child's own method.
         implementation: RunImplementation,
+        /// Who works its turns, fixed when it starts. Absent for a child
+        /// started before runx recorded it, which its root's driver works.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        driver: Option<RunDriver>,
     },
     Step {
         step_id: NonEmptyString,

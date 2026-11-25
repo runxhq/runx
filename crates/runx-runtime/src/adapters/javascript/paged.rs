@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use runx_contracts::javascript_worker::MAX_INPUT_BYTES;
 use runx_contracts::{Artifact, ArtifactLabels, JsonNumber, JsonObject, JsonValue};
 use runx_parser::ArtifactPageInput;
 
@@ -57,6 +56,8 @@ pub(super) fn invoke(
         }
     };
     let prepared = adapter.prepare_invocation(&request, package)?;
+    // Each page's inputs hold as much as one invocation's do.
+    let input_bytes = prepared.limits.input_bytes;
     // One reader for every page, so each byte is read from the store once.
     let mut pages = artifacts
         .pages(&artifact.reference)
@@ -66,8 +67,14 @@ pub(super) fn invoke(
     let mut offset = 0_u64;
     let mut total_duration_ms = 0_u64;
     for page_index in 0..MAX_PAGES {
-        let record_budget =
-            page_record_budget(&request.inputs, &artifact, page_index, offset, &state)?;
+        let record_budget = page_record_budget(
+            &request.inputs,
+            &artifact,
+            page_index,
+            offset,
+            &state,
+            input_bytes,
+        )?;
         let page = pages
             .json_array_page(
                 offset,
@@ -88,7 +95,7 @@ pub(super) fn invoke(
             crate::work_counts::ArtifactCopy::ToWorker,
             page.length,
         );
-        let inputs = page_inputs(&request.inputs, &page, page_index, state)?;
+        let inputs = page_inputs(&request.inputs, &page, page_index, state, input_bytes)?;
         let mut output = adapter.invoke_prepared(&prepared, &inputs)?;
         total_duration_ms = total_duration_ms.saturating_add(output.duration_ms());
         if output.status == InvocationStatus::Failure {
@@ -199,6 +206,7 @@ fn page_inputs(
     page: &crate::services::ArtifactRecordPage,
     page_index: usize,
     state: JsonValue,
+    input_bytes: usize,
 ) -> Result<JsonObject, RuntimeError> {
     let mut inputs = base.clone();
     let records = page
@@ -251,12 +259,12 @@ fn page_inputs(
     inputs.insert(PAGE_CONTROL.to_owned(), JsonValue::Object(context));
     let bytes = serde_json::to_vec(&inputs)
         .map_err(|source| RuntimeError::json("measuring paged JavaScript inputs", source))?;
-    if bytes.len() > MAX_INPUT_BYTES {
+    if bytes.len() > input_bytes {
         return Err(page_error_at(
             page_index,
             page.offset,
             format!(
-                "framed page produces {} input bytes; deterministic worker limit is {MAX_INPUT_BYTES}",
+                "framed page produces {} input bytes; an invocation holds {input_bytes} (max.js_input_mb)",
                 bytes.len()
             ),
         ));
@@ -270,6 +278,7 @@ fn page_record_budget(
     page_index: usize,
     offset: u64,
     state: &JsonValue,
+    input_bytes: usize,
 ) -> Result<usize, RuntimeError> {
     let empty_page = crate::services::ArtifactRecordPage {
         artifact: artifact.clone(),
@@ -280,11 +289,11 @@ fn page_record_budget(
         range_digest: runx_contracts::Digest::from_sha256([0; 32]),
         records: Vec::new(),
     };
-    let inputs = page_inputs(base, &empty_page, page_index, state.clone())?;
+    let inputs = page_inputs(base, &empty_page, page_index, state.clone(), input_bytes)?;
     let fixed_bytes = serde_json::to_vec(&inputs)
         .map_err(|source| RuntimeError::json("measuring fixed page inputs", source))?
         .len();
-    MAX_INPUT_BYTES
+    input_bytes
         .checked_sub(fixed_bytes)
         .and_then(|remaining| remaining.checked_add(2))
         .and_then(|remaining| remaining.checked_sub(128))

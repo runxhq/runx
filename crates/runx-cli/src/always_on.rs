@@ -39,7 +39,6 @@ use serde::{Deserialize, Serialize};
 
 /// The longest it waits before reading the wall clock again.
 const MOST_WAIT: StdDuration = StdDuration::from_secs(60);
-const DEFAULT_MAX_ACTIVE_RUNS: usize = 4;
 
 /// The file it notes it's running in, at most once in each `MOST_WAIT`.
 const ALIVE: &str = "alive";
@@ -842,15 +841,10 @@ fn log(line: &str) {
 
 /// Be the always-on runx, in this process, until asked to stop.
 fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
-    let max_active = workspace.env().get("RUNX_MAX_ACTIVE_RUNS").map_or(
-        Ok(DEFAULT_MAX_ACTIVE_RUNS),
-        |value| {
-            value
-                .parse::<std::num::NonZeroUsize>()
-                .map(std::num::NonZeroUsize::get)
-                .map_err(|_| "RUNX_MAX_ACTIVE_RUNS must be a positive integer".to_owned())
-        },
-    )?;
+    let max_active = runx_runtime::settings::Count::ActiveRuns
+        .read(workspace.env())
+        .map(|count| usize::try_from(count.get()).unwrap_or(usize::MAX))
+        .map_err(|error| error.to_string())?;
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let lock = std::fs::OpenOptions::new()
@@ -944,6 +938,8 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // turns; and when this one last noted it.
     let mut ran_at = last_alive(&dir);
     let mut noted_at: Option<DateTime<Utc>> = None;
+    // When it last looked for a session whose process left it open.
+    let mut sessions_at: Option<DateTime<Utc>> = None;
     // Why the link last couldn't hear what waits on the person.
     let mut unattended: Option<String> = None;
     let mut clock_problem: Option<String> = None;
@@ -966,6 +962,17 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         }) {
             let _ = std::fs::write(dir.join(ALIVE), runx_loops::stamp(now));
             noted_at = Some(now);
+        }
+        // A session's process can end without a word, killed or crashed, so
+        // what it left open is looked for while runx is on, not only as it
+        // starts (surface.md section 4).
+        if sessions_at.is_none_or(|sessions_at| {
+            (now - sessions_at)
+                .to_std()
+                .is_ok_and(|since| since >= MOST_WAIT)
+        }) {
+            recover_sessions(workspace, &bell);
+            sessions_at = Some(now);
         }
         take_ended(&mut served);
         // A pass that ended or a ring moved a store: whoever watches a view
@@ -1881,12 +1888,17 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
     }
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
+    if runx_runtime::run_record::is_session(workspace.env(), workspace.cwd(), run)
+        .map_err(|error| error.to_string())?
+    {
+        return recover_session(&orchestrator, workspace, run);
+    }
     let drive = match started.driver {
         RunDriver::Managed => DrivePolicy::unattended(),
-        RunDriver::Attached => DrivePolicy::HostDriven,
+        RunDriver::Attached | RunDriver::Unassigned => DrivePolicy::HostDriven,
     };
     if crate::commands::is_skill_submission(run)
-        && started.state == RunState::Running
+        && matches!(started.state, RunState::Running | RunState::Stopped)
         && started.driver == RunDriver::Managed
     {
         let result = orchestrator.run_skill_with_binding(
@@ -1938,6 +1950,102 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
         })
         .map(|_| true)
         .map_err(|error| error.to_string())
+}
+
+/// Take a departed session further and close it (surface.md section 4): a
+/// continuation with nothing of the session's own works the children its
+/// record gives runx, under the root's lock, and once every call the session
+/// made has settled its turn is answered with what its host made, and it
+/// seals. A session whose process still holds it is that process's.
+fn recover_session(
+    orchestrator: &runx_runtime::LocalOrchestrator,
+    workspace: &WorkspaceEnv,
+    run: &str,
+) -> Result<bool, String> {
+    let driven = |error: &runx_runtime::orchestrator::OrchestratorError| {
+        matches!(
+            error,
+            runx_runtime::orchestrator::OrchestratorError::SkillRun(error)
+                if matches!(
+                    error.runtime_error(),
+                    Some(runx_runtime::RuntimeError::RunRecord(
+                        runx_runtime::run_record::RunRecordError::Driven { .. }
+                    ))
+                )
+        )
+    };
+    match orchestrator.resume(&ResumeRequest {
+        run_id: run.to_owned(),
+        answers: runx_runtime::Answers {
+            document: Default::default(),
+            by: Answerers::runx(),
+        },
+        receipt_dir: None,
+        env: workspace.env().clone(),
+        cwd: workspace.cwd().to_path_buf(),
+        drive: DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    }) {
+        Ok(_) => {}
+        Err(error) if driven(&error) => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    }
+    let session = match orchestrator.open_turns(&runx_runtime::orchestrator::TurnRequest {
+        run_id: run.to_owned(),
+        by: runx_contracts::Actor::Runx,
+        receipt_dir: None,
+        env: workspace.env().clone(),
+        cwd: workspace.cwd().to_path_buf(),
+    }) {
+        Ok(session) => session,
+        Err(error) if driven(&error) => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Some(turn) = session.own_turn().map_err(|error| error.to_string())? {
+        session
+            .close(&turn, None)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(true)
+}
+
+/// Enqueue each session of a served workspace its process left open with
+/// work runx can do itself: children to take further, or settled calls to
+/// close it over.
+fn recover_sessions(home: &WorkspaceEnv, bell: &Ringer) {
+    let served = match served(home) {
+        Ok(served) => served,
+        Err(why) => {
+            log(&format!("finding departed sessions: {why}"));
+            return;
+        }
+    };
+    for workspace in served {
+        let open = match runx_runtime::run_record::open_run_ids(workspace.env(), workspace.cwd()) {
+            Ok(open) => open,
+            Err(why) => {
+                log(&format!(
+                    "finding departed sessions in {}: {why}",
+                    workspace.cwd().display()
+                ));
+                continue;
+            }
+        };
+        for run in open {
+            match runx_runtime::run_record::departed_session(workspace.env(), workspace.cwd(), &run)
+            {
+                Ok(true) => enqueue_run(bell, &workspace, run),
+                Ok(false) => {}
+                Err(why) => run_troubled(
+                    bell,
+                    workspace.cwd(),
+                    &run,
+                    Some(format!("session {run} can't be read: {why}")),
+                ),
+            }
+        }
+    }
 }
 
 /// Recover standalone submissions and unapplied answers from their records.

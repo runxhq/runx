@@ -1,0 +1,30 @@
+# Slack's record of the reply isn't the text approved, so the step fails on
+# its content digest and nothing is read back as sent.
+name: slack-reply-changed-text-fails-its-check
+method: reply
+inputs:
+  thread_locator: slack://T123/C123/1750000000.000001
+  text: Fixed in 1.4.1, thanks for the report.
+  idempotency_key: support-1750000000-000001-fixed
+host:
+  approvals:
+    reply: true
+providers:
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: slack-reply-fixture
+      provider: slack
+      scopes: [thread.reply, thread.reply.read]
+    operations:
+      - operation: thread.reply
+        target: slack://T123/C123/1750000000.000001
+        access: mutate
+        result:
+          message_locator: slack://T123/C123/1750000000.000002
+          conversation_locator: slack://T123/C123
+          thread_locator: slack://T123/C123/1750000000.000001
+          content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
+          occurred_at: "2026-11-25T05:00:00Z"
+expect:
+  status: failure

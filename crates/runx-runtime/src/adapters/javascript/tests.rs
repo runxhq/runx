@@ -243,6 +243,8 @@ fn invocation(skill_directory: &std::path::Path) -> SkillInvocation {
             module: "domain.mjs".to_owned(),
             export: None,
             cpu_seconds: None,
+            memory_mb: None,
+            stack_mb: None,
             paged_input: None,
             environment: Default::default(),
         }),

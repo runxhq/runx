@@ -908,6 +908,12 @@ where
         )?)
     };
     let runtime_alone = crate::implementation::runtime_alone();
+    // Who works the child's turns is fixed as it starts: every continuation
+    // reads its record, never today's setting (surface.md section 4).
+    let driver = match recorded.as_ref().map(|record| &record.origin) {
+        Some(crate::execution::run_record::Origin::Child(started)) => started.driver,
+        _ => host.child_driver(nested.skill, nested.method)?,
+    };
     let existing = log.start_child(crate::execution::run_record::ChildStart {
         existing: recorded.is_some(),
         parent: runtime.options.run.run_id(),
@@ -922,17 +928,22 @@ where
             .map_or(&runtime_alone, |start| &start.implementation),
         must_match: start.as_ref().is_some_and(|start| start.refusal.is_none()),
         reach,
+        driver,
         created_at: &runtime.options.clock.now(),
     })?;
     if let Some(record) = existing.filter(|record| record.sealed.is_some()) {
         return super::sealed_workflow_run(workflow, record, log.store());
     }
+    // Its driver works its turns, fresh or entered again, and never a
+    // sibling's or its parent's.
+    let parent = host.enter_child(driver, nested.skill, nested.method);
     let ran = match start.and_then(|start| start.refusal) {
         Some(refusal) => Err(refusal),
         None => {
             child_runtime.run_workflow_with_host(nested.skill_directory, workflow.clone(), host)
         }
     };
+    host.leave_child(parent);
     match ran {
         Ok(run) => {
             log.record_sealed(

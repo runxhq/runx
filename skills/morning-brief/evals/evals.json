@@ -1,0 +1,26 @@
+{
+  "skill_name": "morning-brief",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Brief me this morning from my Gmail, runxhq/runx and my primary calendar.",
+      "expected_output": "Read the mail since the last brief by thread, the repository's changes and the rest of the day; have attention-review choose what needs the person; write the brief from plain facts with each source's coverage; send nothing; move its places only once the brief is written.",
+      "files": [],
+      "method": "brief"
+    },
+    {
+      "id": 2,
+      "prompt": "Brief me, but GitHub isn't connected yet.",
+      "expected_output": "Name GitHub in the brief as a source it couldn't read, with the reason, and still read and brief the mail and calendar.",
+      "files": [],
+      "method": "brief"
+    },
+    {
+      "id": 3,
+      "prompt": "This is my first brief.",
+      "expected_output": "With no places yet, cover the day before it, never the whole mailbox.",
+      "files": [],
+      "method": "brief"
+    }
+  ]
+}

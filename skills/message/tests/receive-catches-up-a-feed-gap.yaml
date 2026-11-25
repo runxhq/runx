@@ -1,0 +1,55 @@
+# Mail from the connector's feed: what the feed gave, and, since it couldn't
+# replay from its cursor, the inbox from the start. An away message is a
+# reply that says it's automatic; an envelope that isn't mail is counted,
+# and a type the slot doesn't name asks nothing.
+name: message-receive-catches-up-a-feed-gap
+method: receive
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  mail: {connector: mailsim, arrives: {feed: mail.events}}
+  batch:
+    - {kind: gap, connector: mailsim, feed: mail.events}
+    - kind: feed
+      connector: mailsim
+      feed: mail.events
+      data:
+        id: evt_1
+        type: email.received
+        timestamp: "2026-11-25T04:10:00Z"
+        data: {from: sam@lumen.example, thread_id: thr_9, subject: "Re: Kickoff", text: Tuesday works.}
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments: {connector_operation: inbox.read, limit: 100}
+    result:
+      cursor: "4"
+      more: false
+      events:
+        - id: evt_1
+          type: email.received
+          timestamp: "2026-11-25T04:10:00Z"
+          data: {from: sam@lumen.example, thread_id: thr_9, subject: "Re: Kickoff", text: Tuesday works.}
+        - id: evt_2
+          type: email.received
+          timestamp: "2026-11-25T04:20:00Z"
+          data: {from: jo@lumen.example, thread_id: thr_10, subject: Out of office, text: Back Monday., auto_submitted: auto-replied}
+        - id: evt_3
+          type: email.received
+          timestamp: "2026-11-25T04:30:00Z"
+        - id: evt_4
+          type: email.delivered
+          timestamp: "2026-11-25T04:40:00Z"
+          data: {to: sam@lumen.example}
+expect:
+  status: sealed
+  steps: [receive]
+  output:
+    exact:
+      messages:
+        - {id: evt_1, kind: reply, thread_id: thr_9, rfc_message_id: null, from: sam@lumen.example, subject: "Re: Kickoff", body: Tuesday works., received_at: "2026-11-25T04:10:00.000Z"}
+        - {id: evt_2, kind: auto_reply, thread_id: thr_10, rfc_message_id: null, from: jo@lumen.example, subject: Out of office, body: Back Monday., received_at: "2026-11-25T04:20:00.000Z"}
+      unreadable: 1
+      gap: true
+      cursor: "4"
+      more: false

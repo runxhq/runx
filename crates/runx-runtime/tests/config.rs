@@ -63,7 +63,7 @@ fn a_secret_is_sealed_in_the_home_and_the_agent_names_it() -> Result<(), Box<dyn
         secret
     );
     assert_eq!(
-        lookup_runx_config_value(&config, ConfigKey::AgentSecret),
+        lookup_runx_config_value(&config, &ConfigKey::AgentSecret),
         Some("agent".to_owned())
     );
     assert_eq!(
@@ -108,7 +108,7 @@ fn config_loads_and_writes_supported_keys_only() -> Result<(), Box<dyn std::erro
 
     assert_eq!(load_runx_config_file(&config_path)?, config);
     assert_eq!(
-        lookup_runx_config_value(&config, ConfigKey::AgentProvider),
+        lookup_runx_config_value(&config, &ConfigKey::AgentProvider),
         Some("openai".to_owned())
     );
     assert!(matches!(
@@ -537,7 +537,7 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
     assert_eq!(
         lookup_runx_config_value(
             &load_runx_config_file(&config_path)?,
-            ConfigKey::AgentAuthMode
+            &ConfigKey::AgentAuthMode
         ),
         Some("typo".to_owned())
     );
@@ -723,25 +723,24 @@ fn assert_private_file(_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let home = temp.path().to_str().unwrap_or_default().to_owned();
-    let stored = |config: RunxAgentConfig| RunxConfigFile {
+    let mut stored = RunxConfigFile {
         agent: Some(RunxAgentConfig {
             provider: Some("openai".to_owned()),
             model: Some("gpt-test".to_owned()),
-            ..config
+            ..RunxAgentConfig::default()
         }),
         ..RunxConfigFile::default()
     };
+    for (key, value) in [
+        ("agent.retries", "6"),
+        ("agent.request_timeout_seconds", "900"),
+        ("agent.rounds", "12"),
+    ] {
+        stored = update_runx_config_value(stored, runx_runtime::parse_config_key(key)?, value)?;
+    }
     let config_file =
         RunxPaths::resolve(&env_map([("RUNX_HOME", home.as_str())]), temp.path()).config_file();
-    write_runx_config_file(
-        &config_file,
-        &stored(RunxAgentConfig {
-            retries: Some(6),
-            request_timeout_seconds: Some(900),
-            rounds: Some(12),
-            ..RunxAgentConfig::default()
-        }),
-    )?;
+    write_runx_config_file(&config_file, &stored)?;
     let env = env_map([
         ("RUNX_HOME", home.as_str()),
         ("RUNX_AGENT_API_KEY", "sk-test"),
@@ -754,8 +753,8 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
         limits,
         DriveLimits {
             retries: 6,
-            request_timeout: std::time::Duration::from_secs(900),
-            rounds: 40,
+            request_timeout: Some(std::time::Duration::from_secs(900)),
+            rounds: Some(40),
             ..DriveLimits::default()
         }
     );
@@ -770,32 +769,49 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
     );
     assert!(runx_runtime::DrivePolicy::inline(Some(0)).is_err());
 
+    // Retries are the operator's, of any number.
+    update_runx_config_value(
+        RunxConfigFile::default(),
+        runx_runtime::parse_config_key("agent.retries")?,
+        "50",
+    )?;
     for (key, value, words) in [
-        ("agent.retries", "21", "must be at most 20"),
-        ("agent.output_tokens", "100", "must be at least 256"),
+        (
+            "agent.output_tokens",
+            "100",
+            "agent.output_tokens must be a whole number of at least 256",
+        ),
+        (
+            "agent.request_timeout_seconds",
+            "0",
+            "must be a whole number of at least 1",
+        ),
+        ("agent.rounds", "0", "must be a whole number of at least 1"),
+        (
+            "agent.rounds",
+            "many",
+            "must be a whole number of at least 1",
+        ),
         (
             "agent.max_output_tokens",
             "4096",
             "must be at least agent.output_tokens",
         ),
-        (
-            "agent.request_timeout_seconds",
-            "5",
-            "must be between 10 and 3600",
-        ),
-        ("agent.rounds", "0", "must be at least 1"),
-        ("agent.rounds", "many", "expected a whole number"),
     ] {
-        let refused = update_runx_config_value(
-            RunxConfigFile::default(),
-            runx_runtime::parse_config_key(key)?,
-            value,
-        );
-        assert!(
-            matches!(&refused, Err(ConfigError::InvalidAgentSetting { key: named, message })
-                if *named == key && *message == words),
-            "{key} {value}: {refused:?}"
-        );
+        let set = if key == "agent.max_output_tokens" {
+            update_runx_config_value(
+                RunxConfigFile::default(),
+                runx_runtime::parse_config_key("agent.output_tokens")?,
+                "8192",
+            )?
+        } else {
+            RunxConfigFile::default()
+        };
+        let refused = update_runx_config_value(set, runx_runtime::parse_config_key(key)?, value)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(refused.contains(words), "{key} {value}: {refused}");
     }
     Ok(())
 }

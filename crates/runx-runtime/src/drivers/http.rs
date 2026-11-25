@@ -33,11 +33,13 @@ mod pages;
 /// The status a status-only checking read reports, for the kernel to match.
 pub(crate) const STATUS_FIELD: &str = "http_status";
 
-/// The ceilings of one declared paged request across all its repeated items.
+/// The window one declared paged request reads across all its repeated
+/// items, past which its cursor says where a further read starts: these
+/// pages and items, and as many bytes as one response may hold
+/// (`max.http_response_mb`). It's counted in what was read, never in time,
+/// so a slow provider gives the same window as a fast one.
 const MAX_PAGES: usize = 100;
 const MAX_PAGED_ITEMS: usize = 10_000;
-const MAX_PAGED_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PAGED_DURATION: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// What the kernel renders a request's purchase as when the request
 /// goes through runx Connect. There the kernel renders only to check the
@@ -124,7 +126,11 @@ impl Driver for Http<'_> {
         let performed = (|| {
             for request in spec.requests.iter() {
                 let earlier = (!request.responses().is_empty()).then_some(&answers);
-                let mut page_budget = pages::PageBudget::new();
+                let mut page_budget = pages::PageBudget::new(
+                    crate::settings::Size::HttpResponse
+                        .bytes(self.call.env)
+                        .map_err(|error| not_sent(error.to_string()))?,
+                );
                 let value = match (&request.each, &request.pages) {
                     (Some(each), _) => {
                         let items = match each.render(&self.inputs(None, earlier)) {
@@ -898,9 +904,18 @@ fn decode_body(response: &RuntimeHttpResponse, steps: &[DecodeStep]) -> Result<J
             "status".to_owned(),
             JsonValue::Number(JsonNumber::from(u64::from(response.status))),
         )])),
-        Some(DecodeStep::Text) => JsonValue::String(response.body.clone()),
-        Some(DecodeStep::AutoJson) => serde_json::from_str::<JsonValue>(&response.body)
-            .map_err(|_| "the provider response is not valid JSON".to_owned())?,
+        Some(DecodeStep::Text) => JsonValue::String(
+            response
+                .text()
+                .map_err(|what| format!("the provider's answer can't be read as text: {what}"))?
+                .into_owned(),
+        ),
+        Some(DecodeStep::AutoJson) => serde_json::from_str::<JsonValue>(
+            &response
+                .text()
+                .map_err(|what| format!("the provider's answer is not JSON: {what}"))?,
+        )
+        .map_err(|_| "the provider response is not valid JSON".to_owned())?,
         _ => return Err("the decoder has no source".to_owned()),
     };
     for step in steps.iter().skip(1) {

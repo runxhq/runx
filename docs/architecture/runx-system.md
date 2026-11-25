@@ -208,8 +208,8 @@ JavaScript parsed on the execution hot path.
 
 Retained derived values are `runx.artifact.v1` artifacts, the one descriptor
 every artifact tool gives and takes. `artifact.store` writes one explicitly selected canonical JSON value through
-the project artifact writer, using the native run identity and the existing
-blob byte ceiling. It is immutable result custody, not application state or a
+the project artifact writer, using the native run identity, as large as the
+value it was given. It is immutable result custody, not application state or a
 user-selected filesystem mutation. Repeating the same call and value reuses
 the exact stored bytes. `artifact.open` verifies a selected descriptor against
 the current project artifact root and admits its exact bytes into the existing
@@ -246,14 +246,17 @@ Large workflows retain bounded immutable parts and a compact cursor, rather
 than pass a growing completed-history array to the next run. The host owns
 continuation and scheduling.
 
-Runtime-owned ceilings are 4 MiB source, 4 MiB input, 4 MiB output, 64 MiB
-JavaScript heap, 4 MiB JavaScript stack, 30 seconds of CPU time, and 4,096 queued
-jobs. A worker's CPU time defaults to two seconds. Module tools and script
-steps may declare `cpu_seconds` from 1 through 30. For a script, the budget
-applies to the initial exchange and each call result's continuation, both live
-and on replay. Waiting on a call does not spend this budget. A script step may
-read `ctx.now()` 10,000 times apart from its calls; the read past that throws,
-and the step fails even if the script catches it. Other package limits
+An invocation holds its source, its input and its output to the operator's
+`max.js_input_mb`, 4 MiB unless they set another, and its queued jobs to 4,096.
+Its heap and stack are what its module tool or script step declares,
+`memory_mb` of any size from 8 and `stack_mb` of any size from 1, else the
+operator's `max.js_heap_mb` (64 MiB) and `max.js_stack_mb` (4 MiB); its calls go
+as deep as its stack holds them, 1,024 on the default. CPU time has no
+limit unless a module tool or script step declares `cpu_seconds`, of any
+length, 1 or more: work runs until it ends, fails or is stopped. For a script,
+a declared budget applies to the initial exchange and each call result's
+continuation, both live and on replay. Waiting on a call does not spend it. A
+script step may read `ctx.now()` as often as it needs. Other package limits
 may narrow but never widen the runtime ceiling. A worker that spends no CPU
 time and answers nothing for 60 seconds is discarded as unresponsive.
 The worker starts with a cleared environment, a non-workspace current

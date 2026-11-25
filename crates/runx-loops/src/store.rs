@@ -12,10 +12,6 @@ use crate::{LoopError, Loops};
 /// How many events one read of a stream takes.
 const PAGE: usize = 500;
 
-/// How often an append that only adds to the inbox is tried again when
-/// another writer added first.
-const INBOX_TRIES: usize = 8;
-
 /// What a commit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Committed {
@@ -146,11 +142,6 @@ impl Loops {
         Ok(self.streams.version(&Keys::of(name).inbox)?)
     }
 
-    /// How many times a write that holds whatever else a loop's record notes
-    /// meanwhile, such as a person's stop or the file's revision, reads the
-    /// record again before it says the loop moved.
-    pub(crate) const TRIES: usize = 5;
-
     /// The append that puts `facts` on loop `name`'s record after the
     /// version `state` read: one entry, the commit's, typed by its first
     /// fact. None for no facts.
@@ -186,7 +177,8 @@ impl Loops {
         inbox: Option<&InboxEvent>,
     ) -> Result<Committed, LoopError> {
         let keys = Keys::of(name);
-        for _ in 0..INBOX_TRIES {
+        // A try that loses saw another writer add first: try until this lands.
+        loop {
             let mut appends = Self::record_append(name, state, record)?
                 .into_iter()
                 .collect::<Vec<_>>();
@@ -228,6 +220,5 @@ impl Loops {
                 Err(error) => return Err(error.into()),
             }
         }
-        Err(LoopError::Moved(name.to_string()))
     }
 }

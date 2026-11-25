@@ -2,7 +2,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use runx_contracts::{EnvironmentRequirements, JsonNumber, JsonObject, JsonValue};
-use runx_runtime::RuntimeError;
+use runx_runtime::{InvocationStatus, RuntimeError};
 
 use crate::javascript_worker_support::{JavaScriptPackage, expected_json, success_json};
 
@@ -31,6 +31,65 @@ fn javascript_worker_reuses_a_process_without_reusing_javascript_state()
         expected_json(serde_json::json!({"prior": null, "value": "second"}))
     );
     assert_eq!(package.session_stats().spawned_process_count, 1);
+    Ok(())
+}
+
+/// A module tool declares the stack its work needs: a recursion past the
+/// default stack's depth fails on it, and runs on a stack of its own when the
+/// tool asks for one, and the worker's next invocation runs on its own stack.
+#[test]
+fn a_module_tool_declares_the_stack_its_recursion_needs() -> Result<(), Box<dyn std::error::Error>>
+{
+    let package = JavaScriptPackage::new(
+        "const down = (n) => (n === 0 ? 0 : 1 + down(n - 1)); export default ({ depth }) => ({ depth: down(depth) });",
+    )?;
+    let depth = |depth: u64| {
+        JsonObject::from([(
+            "depth".to_owned(),
+            JsonValue::Number(JsonNumber::U64(depth)),
+        )])
+    };
+    assert_eq!(
+        package.invoke(depth(3000))?.status,
+        InvocationStatus::Failure
+    );
+    assert_eq!(
+        success_json(&package.invoke_with_stack(depth(3000), 16)?)?,
+        expected_json(serde_json::json!({"depth": 3000}))
+    );
+    assert_eq!(
+        success_json(&package.invoke(depth(10))?)?,
+        expected_json(serde_json::json!({"depth": 10}))
+    );
+    Ok(())
+}
+
+/// An invocation holds as much input as the operator's max.js_input_mb
+/// allows: 5 MiB is past the default, and held once it's raised.
+#[test]
+fn an_invocation_holds_the_input_the_operator_allows() -> Result<(), Box<dyn std::error::Error>> {
+    let source = "export default ({ text }) => ({ length: text.length });";
+    let text = || {
+        JsonObject::from([(
+            "text".to_owned(),
+            JsonValue::String("x".repeat(5 * 1024 * 1024)),
+        )])
+    };
+    let refused = JavaScriptPackage::new(source)?.invoke(text())?;
+    assert_eq!(refused.status, InvocationStatus::Failure);
+    let diagnostic = refused.failure_message().unwrap_or_default();
+    assert!(diagnostic.contains("max.js_input_mb"), "{diagnostic}");
+    let raised = JavaScriptPackage::new(source)?.invoke_with_environment(
+        text(),
+        EnvironmentRequirements::default(),
+        [("RUNX_MAX_JS_INPUT_MB".to_owned(), "8".to_owned())]
+            .into_iter()
+            .collect(),
+    )?;
+    assert_eq!(
+        success_json(&raised)?,
+        expected_json(serde_json::json!({"length": 5 * 1024 * 1024}))
+    );
     Ok(())
 }
 

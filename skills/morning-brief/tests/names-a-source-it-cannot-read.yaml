@@ -1,0 +1,42 @@
+# A repository that can't be read, here with no GitHub session at all, is
+# named in the brief with its error, and the mail is still read and the
+# brief still written.
+name: morning-brief-names-a-source-it-cannot-read
+method: brief
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  reader: morning
+  as_of: "2026-11-26T07:00:00Z"
+  mail: {connector: mailsim}
+  repositories: [runxhq/runx]
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments: {connector_operation: inbox.read, limit: 100}
+    result: {cursor: "0", more: false, events: []}
+host:
+  answers:
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: A quiet morning, and GitHub unread
+          body: Nothing that arrived needs you. GitHub's runxhq/runx couldn't be read, since no GitHub account is connected.
+          claims:
+            - claim: Nothing that arrived needs the person.
+              source_digests: [sha256:ff9a4a2c8b39d7ca73281f6a440255c63adfa8ba660572ccc8a10492d7aba69e]
+            - claim: GitHub runxhq/runx couldn't be read.
+              source_digests: [sha256:ff9a4a2c8b39d7ca73281f6a440255c63adfa8ba660572ccc8a10492d7aba69e]
+        review_checklist: [Each line is a fact the brief was given.]
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  output:
+    subset:
+      written: true
+      moved: true
+      chosen: []
+      coverage:
+        - {source: mail, connector: mailsim, complete: true, read: 0, threads: 0}
+        - {source: github, repository: runxhq/runx, complete: false, read: 0}

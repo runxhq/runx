@@ -356,12 +356,11 @@ pub struct RuntimeOptions {
     /// once, which an authority's `max_concurrency` is narrowed to and which
     /// applies when it states none. A child run runs under its parent's.
     pub max_concurrency: crate::MaxConcurrency,
-    /// The host's receipt budget: the most receipts a run's tree may hold,
-    /// its root's included, which each step and call the run admits draws
-    /// from, at every depth. It is at most the bound every verifier holds a
-    /// tree to, [`runx_contracts::MAX_RECEIPT_TREE_RECEIPTS`], its default.
-    /// A child run draws from its root's.
-    pub max_receipts: usize,
+    /// The host's receipt budget, when it set one (`max.receipts`): the most
+    /// receipts a run's tree may hold, its root's included, which each step
+    /// and call the run admits draws from, at every depth. A child run draws
+    /// from its root's.
+    pub max_receipts: Option<usize>,
     /// What the root run's tree has drawn of its receipt budget, shared by
     /// its child runs.
     pub(crate) receipts: std::sync::Arc<receipt_budget::ReceiptTally>,
@@ -370,67 +369,22 @@ pub struct RuntimeOptions {
     pub(crate) pool: std::sync::Arc<call_pool::CallPool>,
 }
 
-/// Where the CLI host reads its concurrency ceiling, a positive integer.
-pub const RUNX_MAX_CONCURRENCY_ENV: &str = "RUNX_MAX_CONCURRENCY";
-
-/// The CLI's conservative default for its concurrency ceiling when
-/// `RUNX_MAX_CONCURRENCY` names none. It's a default, not a measured limit.
-pub const DEFAULT_MAX_CONCURRENCY: crate::MaxConcurrency = match std::num::NonZeroU32::new(16) {
-    Some(ceiling) => ceiling,
-    None => std::num::NonZeroU32::MIN,
-};
-
-/// The concurrency ceiling a host whose environment is `env` sets: its
-/// `RUNX_MAX_CONCURRENCY`, else [`DEFAULT_MAX_CONCURRENCY`].
+/// The resource policy of a host whose environment is `env`, as its operator
+/// set it: `max.concurrency`, and `max.receipts` when they hold runs to some.
 ///
 /// # Errors
 ///
-/// Returns why `RUNX_MAX_CONCURRENCY` is no positive integer, so the host
-/// refuses to start a run under it.
-pub fn host_max_concurrency(
+/// Returns why any setting's variable doesn't read, so the host refuses to
+/// start a run under it, never partway through.
+pub(crate) fn host_policy(
     env: &BTreeMap<String, String>,
-) -> Result<crate::MaxConcurrency, String> {
-    let Some(value) = env.get(RUNX_MAX_CONCURRENCY_ENV) else {
-        return Ok(DEFAULT_MAX_CONCURRENCY);
-    };
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| value.parse::<crate::MaxConcurrency>().ok())
-        .flatten()
-        .ok_or_else(|| {
-            format!(
-                "{RUNX_MAX_CONCURRENCY_ENV} is the most calls a run may have executing at once, a positive integer, not {value:?}"
-            )
-        })
-}
-
-/// Where the CLI host reads its receipt budget, a positive integer.
-pub const RUNX_MAX_RECEIPTS_ENV: &str = "RUNX_MAX_RECEIPTS";
-
-/// The receipt budget a host whose environment is `env` sets: its
-/// `RUNX_MAX_RECEIPTS`, narrowed to the bound every verifier holds a tree
-/// to, else that bound.
-///
-/// # Errors
-///
-/// Returns why `RUNX_MAX_RECEIPTS` is no positive integer, so the host
-/// refuses to start a run under it.
-pub fn host_max_receipts(env: &BTreeMap<String, String>) -> Result<usize, String> {
-    let Some(value) = env.get(RUNX_MAX_RECEIPTS_ENV) else {
-        return Ok(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS);
-    };
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| value.parse::<std::num::NonZeroUsize>().ok())
-        .flatten()
-        .map(|budget| budget.get().min(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS))
-        .ok_or_else(|| {
-            format!(
-                "{RUNX_MAX_RECEIPTS_ENV} is the most receipts a run's tree may hold, a positive integer, not {value:?}"
-            )
-        })
+) -> Result<(crate::MaxConcurrency, Option<usize>), crate::settings::SettingError> {
+    use crate::settings::{Count, Number};
+    crate::settings::check(env)?;
+    let receipts = Number::Receipts
+        .read(env)?
+        .map(|receipts| usize::try_from(receipts).unwrap_or(usize::MAX));
+    Ok((Count::Concurrency.read(env)?, receipts))
 }
 
 /// What a run reads once and holds for the rest of it: each package a runtime
@@ -617,8 +571,8 @@ impl RuntimeOptions {
             chain: Vec::new(),
             reads: RunReads::default(),
             workspace: None,
-            max_concurrency: DEFAULT_MAX_CONCURRENCY,
-            max_receipts: runx_contracts::MAX_RECEIPT_TREE_RECEIPTS,
+            max_concurrency: crate::settings::Count::Concurrency.default_count(),
+            max_receipts: None,
             receipts: std::sync::Arc::default(),
             pool: std::sync::Arc::default(),
         }
@@ -641,25 +595,16 @@ impl RuntimeOptions {
             .enter(usize::try_from(capacity).unwrap_or(usize::MAX))
     }
 
-    /// The most receipts the run's tree may hold: the host's budget, within
-    /// the bound every verifier holds a tree to.
-    pub(crate) fn receipt_bound(&self) -> usize {
-        self.max_receipts
-            .min(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS)
-    }
-
     /// Take the receipt `key` names from the run's receipt budget, for what
     /// `step_id` will seal: refused before it runs when it would take the
-    /// tree past its bound.
+    /// tree past the host's budget, when it set one.
     pub(crate) fn take_receipt(&self, key: String, step_id: &str) -> Result<(), RuntimeError> {
-        let bound = self.receipt_bound();
-        if self.receipts.take(key, 1, bound) {
-            Ok(())
-        } else {
-            Err(RuntimeError::ReceiptBudgetExceeded {
+        match self.receipts.take(key, 1, self.max_receipts) {
+            Ok(()) => Ok(()),
+            Err(bound) => Err(RuntimeError::ReceiptBudgetExceeded {
                 step_id: step_id.to_owned(),
                 bound,
-            })
+            }),
         }
     }
 }

@@ -126,7 +126,7 @@ fn a_schema_response_repairs_an_invalid_answer_without_recording_a_tool_call()
     let config = AgentLoopConfig {
         model: "fixture".into(),
         pricing: None,
-        max_rounds: 2,
+        max_rounds: Some(2),
         limits: Default::default(),
         wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
         max_empty_turn_resamples: 0,
@@ -221,7 +221,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
     let config = AgentLoopConfig {
         model: "fixture-model".to_owned(),
         pricing: None,
-        max_rounds: 2,
+        max_rounds: Some(2),
         limits: runx_runtime::config::DriveLimits::default(),
         wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
         max_empty_turn_resamples: 0,
@@ -330,7 +330,7 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
         &AgentLoopConfig {
             model: "fixture-model".to_owned(),
             pricing: None,
-            max_rounds: 2,
+            max_rounds: Some(2),
             limits: runx_runtime::config::DriveLimits::default(),
             wait: runx_runtime::adapters::agent_loop::Waiter::sleeping(),
             max_empty_turn_resamples: 0,

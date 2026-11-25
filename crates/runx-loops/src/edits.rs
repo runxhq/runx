@@ -14,8 +14,6 @@ use crate::records::RecordEvent;
 use crate::state::Status;
 use crate::{LoopError, LoopFile, LoopName, Loops};
 
-const REMOVE_TRIES: usize = 5;
-
 /// A loop's file as written now: the revision an edit names, and the
 /// document it reads as.
 pub struct WrittenFile {
@@ -281,7 +279,9 @@ impl Loops {
             by: by.clone(),
             at: crate::pass::stamp(now),
         }];
-        for _ in 0..REMOVE_TRIES {
+        // A try that loses saw the record move: read it again and try until
+        // this lands.
+        loop {
             let mut state = self.state(name)?;
             if draft_only && !state.removed && state.status != Status::New {
                 return Err(LoopError::Refused(
@@ -326,7 +326,6 @@ impl Loops {
                 committed => return committed.map(|_| ()),
             }
         }
-        Err(LoopError::Moved(name.to_string()))
     }
 
     /// Write loop `name`'s file, whole or not at all.

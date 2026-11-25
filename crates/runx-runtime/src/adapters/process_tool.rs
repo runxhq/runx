@@ -9,27 +9,21 @@ use crate::adapter_pipeline::AdapterProjection;
 use crate::credentials::CredentialDelivery;
 use crate::observations::Observations;
 use crate::process::{
-    CapturedOutput, ProcessOutcome, ProcessSpec, ProcessStdin, ProcessSupervisorError,
-    STANDARD_PROCESS_OUTPUT_BYTES, run_process,
+    CapturedOutput, ProcessOutcome, ProcessSpec, ProcessStdin, ProcessSupervisorError, run_process,
 };
 use crate::process_invocation::prepare_process_invocation;
-
-const DEFAULT_TIMEOUT_SECONDS: u64 = 60;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessToolAdapter;
 
-impl ProcessToolAdapter {
-    pub(crate) fn invoke_with_output_limit(
-        &self,
-        request: SkillInvocation,
-        output_limit_bytes: usize,
-    ) -> Result<InvocationOutput, RuntimeError> {
+impl SkillAdapter for ProcessToolAdapter {
+    fn invoke(&self, request: SkillInvocation) -> Result<InvocationOutput, RuntimeError> {
         let tool = request.executable.process().cloned().ok_or_else(|| {
             RuntimeError::UnsupportedExecutable {
                 kind: request.executable.kind().to_owned(),
             }
         })?;
+        let output_limit_bytes = output_limit(&tool, &request.env)?;
         crate::execution_environment::enforce_process_execution_policy(
             &tool.command,
             &tool.args,
@@ -60,7 +54,7 @@ impl ProcessToolAdapter {
                 .cwd(process.cwd)
                 .env(process.env)
                 .stdin(stdin)
-                .timeout(Some(timeout))
+                .timeout(timeout)
                 .cleanup_paths(process.cleanup_paths),
         ) {
             Ok(outcome) => outcome,
@@ -94,14 +88,29 @@ impl ProcessToolAdapter {
     }
 }
 
-impl SkillAdapter for ProcessToolAdapter {
-    fn invoke(&self, request: SkillInvocation) -> Result<InvocationOutput, RuntimeError> {
-        self.invoke_with_output_limit(request, STANDARD_PROCESS_OUTPUT_BYTES)
+/// What runx keeps of each output stream: what the tool says it writes, else
+/// the operator's `max.process_output_mb`.
+fn output_limit(
+    tool: &ProcessTool,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<usize, RuntimeError> {
+    match tool.output_mb {
+        Some(megabytes) => Ok(megabytes
+            .checked_mul(1024 * 1024)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .unwrap_or(usize::MAX)),
+        None => crate::settings::Size::ProcessOutput
+            .bytes(env)
+            .map_err(|error| RuntimeError::InvalidProcessInvocation {
+                message: error.to_string(),
+            }),
     }
 }
 
-fn process_timeout(timeout_seconds: Option<u64>) -> Duration {
-    Duration::from_secs(timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS))
+/// The wall-clock time a process may run: only what its tool declares. A
+/// process runs until it exits, fails or is stopped otherwise.
+fn process_timeout(timeout_seconds: Option<u64>) -> Option<Duration> {
+    timeout_seconds.map(Duration::from_secs)
 }
 
 fn process_stdin(
@@ -138,7 +147,7 @@ fn process_output(
     credential_delivery: &CredentialDelivery,
     boundary: ExecutionBoundaryKind,
     output_limit_bytes: usize,
-    timeout: Duration,
+    timeout: Option<Duration>,
 ) -> InvocationOutput {
     let stdout = redacted_capture(outcome.stdout, credential_delivery, output_limit_bytes);
     let stderr = redacted_capture(outcome.stderr, credential_delivery, output_limit_bytes);
@@ -148,7 +157,7 @@ fn process_output(
         (
             String::new(),
             format!(
-                "runx process output exceeded {output_limit_bytes} byte capture limit; stdout/stderr omitted"
+                "runx process output exceeded {output_limit_bytes} byte capture limit; stdout/stderr omitted. A tool that writes more declares output_mb, or the operator raises max.process_output_mb"
             ),
         )
     } else {
@@ -159,7 +168,7 @@ fn process_output(
     if outcome.timed_out {
         let stopped = format!(
             "runx stopped the process at its {} s timeout",
-            timeout.as_secs()
+            timeout.unwrap_or_default().as_secs()
         );
         stderr = if stderr.trim().is_empty() {
             stopped
@@ -199,14 +208,11 @@ mod tests {
 
     use super::*;
 
-    /// A process without a declared timeout is held to the default one; one
-    /// that declares its own is held to that.
+    /// A process without a declared timeout runs until it ends; one that
+    /// declares its own is held to that.
     #[test]
-    fn process_without_declared_timeout_uses_default_timeout() {
-        assert_eq!(
-            process_timeout(None),
-            Duration::from_secs(DEFAULT_TIMEOUT_SECONDS)
-        );
-        assert_eq!(process_timeout(Some(1)), Duration::from_secs(1));
+    fn only_a_declared_timeout_stops_a_process() {
+        assert_eq!(process_timeout(None), None);
+        assert_eq!(process_timeout(Some(1)), Some(Duration::from_secs(1)));
     }
 }

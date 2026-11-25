@@ -2,38 +2,35 @@
 //! each of which settles on its own.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
 
 use runx_contracts::connector::{
     HttpPageCursorLocation, HttpPages, HttpRequest, TemplateError, json_pointer_segments,
 };
 use runx_contracts::{JsonNumber, JsonObject, JsonValue};
 
-use super::{Http, MAX_PAGED_BYTES, MAX_PAGED_DURATION, MAX_PAGED_ITEMS, MAX_PAGES};
+use super::{Http, MAX_PAGED_ITEMS, MAX_PAGES};
 use crate::kernel::operation::confirm::{Unperformed, at_path};
 
 pub(super) struct PageBudget {
     pages: usize,
     items: usize,
     bytes: usize,
-    started: Instant,
+    most_bytes: usize,
 }
 
 impl PageBudget {
-    pub(super) fn new() -> Self {
+    /// A window of at most `most_bytes` read across its pages.
+    pub(super) fn new(most_bytes: usize) -> Self {
         Self {
             pages: 0,
             items: 0,
             bytes: 0,
-            started: Instant::now(),
+            most_bytes,
         }
     }
 
     fn exhausted(&self) -> bool {
-        self.pages >= MAX_PAGES
-            || self.items >= MAX_PAGED_ITEMS
-            || self.bytes >= MAX_PAGED_BYTES
-            || self.started.elapsed() >= MAX_PAGED_DURATION
+        self.pages >= MAX_PAGES || self.items >= MAX_PAGED_ITEMS || self.bytes >= self.most_bytes
     }
 }
 

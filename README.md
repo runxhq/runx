@@ -38,7 +38,7 @@ Search and product analytics can inform the next change to your site. Across
 those handoffs, runx admits calls under explicit authority, delivers credentials
 at the tool boundary, supervises execution, and seals a verifiable record.
 
-![Northstar's team-workspaces launch connects operations-review, audience evidence from lead-enrichment, release preparation, content-package, message-send, and email or Slack delivery. Product-analytics tracks the path from workspace creation to the first teammate invited.](docs/assets/readme/business-ops.svg)
+![Northstar's team-workspaces launch connects operations-review, audience evidence from lead-enrichment, release preparation, content-package, email through message, and a Slack post. Product-analytics tracks the path from workspace creation to the first teammate invited.](docs/assets/readme/business-ops.svg)
 
 **Your agent supplies the judgment. runx owns the execution boundary.** Use the
 CLI, MCP, or a language client with the agent or orchestration framework you
@@ -159,11 +159,12 @@ approval, publication, and verification through the project's commands.
 and product documentation with `research` and `ghostwrite` to prepare the setup
 guide and announcement, then packages them for publication.
 
-[`message-send#plan`](skills/message-send/SKILL.md) binds the principal,
-audience, accepted content, and approval requirements. The calling agent can
-hand that plan to [Nitrosend](https://nitrosend.com/SKILL.md) or another email
-provider's skill for its review, approval, and delivery workflow. For a team
-update, `message-send#send` owns the Slack post and independent readback itself.
+The customer announcement goes to [Nitrosend](https://nitrosend.com/SKILL.md)
+or another email provider's skill, for its campaign review, approval and
+delivery; [`message#send`](skills/message/SKILL.md) sends one exact email to one
+person through the mail connector the run chooses, approved, sent once by its
+key and read back. For a team update, [`slack#post`](skills/slack/SKILL.md)
+posts the exact message under approval and reads it back.
 [`product-analytics`](skills/product-analytics/SKILL.md) establishes the
 workspace-to-invitation baseline from supplied reports and compares later
 results under the same measurement definition.
@@ -174,7 +175,7 @@ decisions, and receipts needed to take it live and follow adoption afterward.
 
 ### Outreach: facts → fit → a useful first contact
 
-![Outreach composition: lead-enrichment and lead-qualify establish facts and fit; research, brand-voice, taste-profile, and contact eligibility feed cold-outreach. Its ghostwrite admission and verification surround the draft. message-send planning hands the accepted email to a selected provider for approval, delivery, and readback.](docs/assets/readme/outreach.svg)
+![Outreach composition: lead-enrichment and lead-qualify establish facts and fit; research, brand-voice, taste-profile, and contact eligibility feed cold-outreach. Its ghostwrite admission and verification surround the draft. message#send sends the accepted email through the chosen mail connector, under approval, once, and read back.](docs/assets/readme/outreach.svg)
 
 [`lead-enrichment`](skills/lead-enrichment/SKILL.md) normalizes supplied facts
 about a confidently matched subject.
@@ -191,10 +192,10 @@ result's source bindings afterward. Missing eligibility, suppression, or an
 unsupported claim produces a hold.
 
 **What comes back:** the exact sender, recipient, subject, body, and a source
-binding for review. `message-send#plan` can take that accepted draft into a
-provider handoff. The selected email skill—Nitrosend or another provider—checks
-its own audience and sender requirements, obtains approval for the exact send,
-and reports the provider result. Choose a provider and delivery mode that permit
+binding for review. [`message#send`](skills/message/SKILL.md) sends that
+accepted draft through the mail connector the run chooses, Nitrosend or
+another, which checks its own sender requirements; the person approves the
+exact email, and the connector reads it back. Choose a provider and delivery mode that permit
 the intended contact; commercial fit alone never grants that permission.
 
 Enrichment uses the evidence you supply; a provider lookup is a separate
@@ -256,7 +257,7 @@ runx test skills/organic-growth/tests/composes-in-workflow.yaml
 runx test skills/product-analytics/tests/composes-in-workflow.yaml
 
 # Exact Slack post → approval → provider response → independent readback
-runx test skills/message-send/tests/post-default-notifies-and-verifies.yaml
+runx test skills/slack/tests/post-approved-posts-once-and-reads-back.yaml
 ```
 
 These are fixture-backed executions, with no live account reads or sends. Live

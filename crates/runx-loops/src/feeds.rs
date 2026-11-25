@@ -258,13 +258,14 @@ impl Loops {
     /// Record `event` on loop `name`'s record as it stands when it's
     /// written, tried again while the record moves.
     fn note(&self, name: &LoopName, event: RecordEvent) -> Result<(), LoopError> {
-        for _ in 0..Self::TRIES {
+        // A try that loses saw the record move: read it again and try until
+        // this lands.
+        loop {
             let state = self.read(name)?;
             match self.commit(name, &state, std::slice::from_ref(&event), None) {
                 Err(LoopError::Moved(_)) => {}
                 committed => return committed.map(|_| ()),
             }
         }
-        Err(LoopError::Moved(name.to_string()))
     }
 }

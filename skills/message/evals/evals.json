@@ -1,0 +1,33 @@
+{
+  "skill_name": "message",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Email this exact welcome to priya@northwind.example from sam@acme.example.",
+      "expected_output": "Ask approval for the exact email, send it once under its key through the chosen mail connector, and return what the provider read back; a queued send comes back with no sent_at and its scheduled time.",
+      "files": [],
+      "method": "send"
+    },
+    {
+      "id": 2,
+      "prompt": "Send this follow-up in reply to <msg_1@mailsim.local>, unless Priya has written since this morning.",
+      "expected_output": "Carry in_reply_to and unless_inbound_since to the connector, so the follow-up goes in its thread and is held back if she wrote.",
+      "files": [],
+      "method": "send"
+    },
+    {
+      "id": 3,
+      "prompt": "What arrived for the mailbox after cursor 12? Mail reaches the loop by webhook.",
+      "expected_output": "Read the inbox on from the cursor, return each message once with its kind, thread and person, count unreadable envelopes, and return the cursor to keep; write nothing.",
+      "files": [],
+      "method": "receive"
+    },
+    {
+      "id": 4,
+      "prompt": "Show the thread thr_1, both ways.",
+      "expected_output": "Read the thread's messages oldest first through the connector's thread read.",
+      "files": [],
+      "method": "thread"
+    }
+  ]
+}

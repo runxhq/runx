@@ -195,9 +195,15 @@ impl ResolutionAnswers {
 
     /// Whether this host brings agent work, not only a person's decisions.
     pub(super) fn answers_agents(&self) -> bool {
+        self.agent_work().next().is_some()
+    }
+
+    /// The addresses of the agent work this host brings.
+    pub(super) fn agent_work(&self) -> impl Iterator<Item = &str> {
         self.entries
-            .values()
-            .any(|entry| entry.brought && !entry.decided())
+            .iter()
+            .filter(|(_, entry)| entry.brought && !entry.decided())
+            .map(|(address, _)| address.as_str())
     }
 
     pub(super) fn is_empty(&self) -> bool {

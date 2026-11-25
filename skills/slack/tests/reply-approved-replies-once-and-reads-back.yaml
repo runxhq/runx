@@ -1,0 +1,40 @@
+name: slack-reply-approved-replies-once-and-reads-back
+method: reply
+inputs:
+  thread_locator: slack://T123/C123/1750000000.000001
+  text: Fixed in 1.4.1, thanks for the report.
+  idempotency_key: support-1750000000-000001-fixed
+host:
+  approvals:
+    reply: true
+providers:
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: slack-reply-fixture
+      provider: slack
+      scopes: [thread.reply, thread.reply.read]
+    operations:
+      - operation: thread.reply
+        target: slack://T123/C123/1750000000.000001
+        access: mutate
+        input:
+          subset: {thread_locator: slack://T123/C123/1750000000.000001, text: "Fixed in 1.4.1, thanks for the report."}
+        result:
+          message_locator: slack://T123/C123/1750000000.000002
+          conversation_locator: slack://T123/C123
+          thread_locator: slack://T123/C123/1750000000.000001
+          content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
+          occurred_at: "2026-11-25T05:00:00Z"
+      - operation: thread.reply.read
+        target: slack://T123/C123/1750000000.000001
+        access: read
+        result:
+          message_locator: slack://T123/C123/1750000000.000002
+          conversation_locator: slack://T123/C123
+          thread_locator: slack://T123/C123/1750000000.000001
+          content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
+          occurred_at: "2026-11-25T05:00:00Z"
+expect:
+  status: sealed
+  steps: [digest, reply, readback]

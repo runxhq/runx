@@ -1,0 +1,43 @@
+name: message-send-approved-sends-once
+method: send
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  mail: {connector: mailsim}
+  to: priya@northwind.example
+  from_email: sam@acme.example
+  from_name: Sam at Acme
+  subject: Welcome to Acme
+  body: Hi Priya, here's how we start.
+  idempotency_key: onboarding-acme:priya@northwind.example:welcome
+  approval_reason: Send this welcome to Priya at Northwind.
+host:
+  approvals:
+    send: true
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments:
+      connector_operation: message.send
+      to: priya@northwind.example
+      from_email: sam@acme.example
+      from_name: Sam at Acme
+      subject: Welcome to Acme
+      body: "Hi Priya, here's how we start."
+      idempotency_key: runx:sha256:f787565f488fc74fd2b813ccdf053687f64babf6dfbb8cb64bb8c986f7ae4c22
+      phase: perform
+    result: {id: msg_7c1d0e2f3a4b5c6d, thread_id: thr_7c1d0e2f3a4b5c6d, rfc_message_id: "<msg_7c1d0e2f3a4b5c6d@mailsim.local>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, reply_to: null, subject: Welcome to Acme, body: "Hi Priya, here's how we start.", in_reply_to: null, outreach: false, unless_inbound_since: null, sent_at: "2026-11-25T05:00:00.000Z"}
+  - tool: mailsim.mail
+    arguments:
+      connector_operation: message.send
+      to: priya@northwind.example
+      from_email: sam@acme.example
+      from_name: Sam at Acme
+      subject: Welcome to Acme
+      body: "Hi Priya, here's how we start."
+      idempotency_key: runx:sha256:f787565f488fc74fd2b813ccdf053687f64babf6dfbb8cb64bb8c986f7ae4c22
+      phase: readback
+      acknowledgement: {id: msg_7c1d0e2f3a4b5c6d, thread_id: thr_7c1d0e2f3a4b5c6d, rfc_message_id: "<msg_7c1d0e2f3a4b5c6d@mailsim.local>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, reply_to: null, subject: Welcome to Acme, body: "Hi Priya, here's how we start.", in_reply_to: null, outreach: false, unless_inbound_since: null, sent_at: "2026-11-25T05:00:00.000Z"}
+    result: {id: msg_7c1d0e2f3a4b5c6d, thread_id: thr_7c1d0e2f3a4b5c6d, rfc_message_id: "<msg_7c1d0e2f3a4b5c6d@mailsim.local>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, reply_to: null, subject: Welcome to Acme, body: "Hi Priya, here's how we start.", in_reply_to: null, outreach: false, unless_inbound_since: null, sent_at: "2026-11-25T05:00:00.000Z"}
+expect:
+  status: sealed

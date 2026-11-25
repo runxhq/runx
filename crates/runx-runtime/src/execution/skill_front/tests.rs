@@ -597,3 +597,83 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
         })
     );
 }
+
+/// Agent work reaches a child's turn only where its host works that child: a
+/// turn runx works, or one nobody does, is refused by its run's recorded
+/// driver, and the root's own turn is its driver's to judge (surface.md
+/// section 4, the child-driver review's finding 3).
+#[test]
+fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
+    use crate::execution::run_record::{ChildStart, RunLog, StartRequest};
+    use runx_contracts::RunDriver;
+    let temp = tempfile::tempdir().unwrap();
+    let store = crate::kernel::store::KernelStore::open(temp.path()).unwrap();
+    let log = RunLog::open(store, "run_owners_1").unwrap();
+    let implementation = runx_contracts::RunImplementation {
+        runtime: "sha256:runtime".into(),
+        worker: None,
+    };
+    log.begin(StartRequest {
+        skill: "agent",
+        skill_path: "skills/agent",
+        method: "session",
+        description: None,
+        package_digest: "sha256:package",
+        closure_digest: "sha256:closure",
+        bundled: None,
+        inputs: &runx_contracts::JsonObject::new(),
+        input_paths: &crate::services::InputPaths::default(),
+        context: &crate::execution::run_record::CallerContext::default(),
+        run_authority: None,
+        act: None,
+        driver: RunDriver::Attached,
+        prepared: None,
+        purchase: None,
+        implementation: &implementation,
+        stream_scope: None,
+        ran_on: runx_contracts::RanOn::Local,
+        created_at: "2026-11-25T00:00:00.000Z",
+    })
+    .unwrap();
+    for (step, driver) in [
+        ("runx", RunDriver::Managed),
+        ("nobody", RunDriver::Unassigned),
+        ("host", RunDriver::Attached),
+    ] {
+        log.child(step)
+            .unwrap()
+            .start_child(ChildStart {
+                existing: false,
+                parent: "run_owners_1",
+                step_id: step,
+                skill: step,
+                method: "write",
+                inputs: &runx_contracts::JsonObject::new(),
+                input_paths: &crate::services::InputPaths::default(),
+                act: None,
+                implementation: &implementation,
+                must_match: true,
+                reach: runx_contracts::Reach::default(),
+                driver: Some(driver),
+                created_at: "2026-11-25T00:00:00.000Z",
+            })
+            .unwrap();
+    }
+    let refused = |address: &str| {
+        super::check_owners(&log, std::iter::once(address))
+            .err()
+            .map(|error| error.to_string())
+    };
+    assert_eq!(refused("session"), None);
+    assert_eq!(refused("host#write"), None);
+    assert!(
+        refused("runx#write").is_some_and(|why| why.contains("is runx's to work")),
+        "{:?}",
+        refused("runx#write")
+    );
+    assert!(
+        refused("nobody#write").is_some_and(|why| why.contains("no driver works")),
+        "{:?}",
+        refused("nobody#write")
+    );
+}

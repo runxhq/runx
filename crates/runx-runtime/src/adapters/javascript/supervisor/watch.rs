@@ -129,17 +129,17 @@ pub(super) enum Verdict {
     Unresponsive,
 }
 
-/// One invocation's watch over its worker: the CPU time it started at, and
-/// when the worker last spent any.
+/// One invocation's watch over its worker: the CPU time it may spend, if
+/// limited, the CPU time it started at, and when the worker last spent any.
 pub(super) struct Watch {
-    budget: Duration,
+    budget: Option<Duration>,
     started: Duration,
     last: Duration,
     progressed_at: Instant,
 }
 
 impl Watch {
-    pub(super) fn start(budget: Duration, cpu: Duration, now: Instant) -> Self {
+    pub(super) fn start(budget: Option<Duration>, cpu: Duration, now: Instant) -> Self {
         Self {
             budget,
             started: cpu,
@@ -161,7 +161,10 @@ impl Watch {
             return Verdict::Unmeasured;
         }
         let cpu = cpu.unwrap_or(self.last);
-        if cpu.saturating_sub(self.started) > self.budget {
+        if self
+            .budget
+            .is_some_and(|budget| cpu.saturating_sub(self.started) > budget)
+        {
             return Verdict::OverBudget;
         }
         if cpu > self.last {
@@ -195,7 +198,7 @@ mod tests {
             process: Some(process),
         };
         let now = Instant::now();
-        let mut watch = Watch::start(Duration::from_millis(1), Duration::ZERO, now);
+        let mut watch = Watch::start(Some(Duration::from_millis(1)), Duration::ZERO, now);
         assert_eq!(watch.observe(clock.spent(), now, true), Verdict::Unmeasured);
         Ok(())
     }

@@ -9,10 +9,6 @@ use std::sync::{Arc, Mutex};
 use crate::adapters::mcp::{StdioJsonRpcTransport, TransportErrorState};
 use crate::process::{OwnedTokioProcess, TokioProcessSpec, spawn_tokio_process};
 
-// A tool result may carry a fully serialized native data result plus JSON-RPC
-// framing. Keep that envelope bounded without capping valid operator results
-// at a small size.
-const MAX_CLIENT_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CLIENT_STDERR_BYTES: usize = 256 * 1024;
 
 /// A stdio MCP server the runtime started: its process tree, held while a
@@ -38,12 +34,14 @@ pub(crate) type StdioClientTransport = StdioJsonRpcTransport<
 >;
 
 /// Start `command` with `args` in `cwd` and exactly `env`, inside the tokio
-/// runtime that will drive its session.
+/// runtime that will drive its session, reading at most `response_limit`
+/// bytes of any one message it writes.
 pub(crate) fn start_stdio_server(
     command: &str,
     args: &[String],
     cwd: PathBuf,
     env: BTreeMap<String, String>,
+    response_limit: usize,
 ) -> Result<(StdioServerProcess, StdioClientTransport), String> {
     let mut child = spawn_tokio_process(
         TokioProcessSpec::new("MCP server", command, cwd)
@@ -64,7 +62,7 @@ pub(crate) fn start_stdio_server(
     let transport = StdioJsonRpcTransport::new(
         stdout,
         stdin,
-        MAX_CLIENT_RESPONSE_BYTES,
+        response_limit,
         TransportErrorState::default(),
     );
     Ok((

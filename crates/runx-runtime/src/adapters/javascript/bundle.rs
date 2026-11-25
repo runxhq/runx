@@ -17,7 +17,14 @@ pub(super) fn validated_module(
         &worker.module,
     );
     let modules = reachable_modules(&loaded.package, &entry_module)?;
-    let limits = invocation_limits(worker.cpu_seconds)?;
+    let limits = invocation_limits(
+        Declared {
+            cpu_seconds: worker.cpu_seconds,
+            memory_mb: worker.memory_mb,
+            stack_mb: worker.stack_mb,
+        },
+        &request.env,
+    )?;
     Ok(PreparedJavaScriptInvocation {
         entry_module,
         export_name: worker
@@ -40,7 +47,7 @@ pub(super) fn validated_module(
 pub(super) fn validated_script(
     script: &runx_parser::ScriptStep,
     loaded: &crate::LoadedSkillPackage,
-    worker_path: Option<String>,
+    env: &BTreeMap<String, String>,
 ) -> Result<super::PreparedScript, RuntimeError> {
     let entry_module = package_relative(
         profile_directory(loaded.profile_path.as_deref()),
@@ -54,21 +61,71 @@ pub(super) fn validated_script(
             .clone()
             .unwrap_or_else(|| "default".to_owned()),
         modules,
-        worker_path,
-        limits: invocation_limits(script.cpu_seconds)?,
+        worker_path: env.get(super::WORKER_PATH_ENV).cloned(),
+        limits: invocation_limits(
+            Declared {
+                cpu_seconds: script.cpu_seconds,
+                memory_mb: script.memory_mb,
+                stack_mb: script.stack_mb,
+            },
+            env,
+        )?,
         max_calls: script.max_calls,
     })
 }
 
-fn invocation_limits(cpu_seconds: Option<u64>) -> Result<InvocationLimits, RuntimeError> {
-    let mut limits = InvocationLimits::default();
-    if let Some(cpu_seconds) = cpu_seconds {
+/// What a tool or step declared of the limits its invocation runs under.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Declared {
+    pub cpu_seconds: Option<u64>,
+    pub memory_mb: Option<u64>,
+    pub stack_mb: Option<u64>,
+}
+
+/// The limits an invocation runs under: its CPU time, of any length, when its
+/// tool or step declared one; its heap and stack, of any size, as declared,
+/// else the operator's `max.js_heap_mb` and `max.js_stack_mb`; and the
+/// operator's `max.js_input_mb` of source, input and output.
+pub(super) fn invocation_limits(
+    declared: Declared,
+    env: &BTreeMap<String, String>,
+) -> Result<InvocationLimits, RuntimeError> {
+    use crate::settings::Size;
+    let worker = |message: String| RuntimeError::JavaScriptWorker { message };
+    let setting = |size: Size| size.bytes(env).map_err(|error| worker(error.to_string()));
+    let declared_bytes = |megabytes: Option<u64>, what: &str| {
+        megabytes
+            .map(|megabytes| {
+                megabytes
+                    .checked_mul(1024 * 1024)
+                    .ok_or_else(|| worker(format!("JavaScript {what} overflowed bytes")))
+            })
+            .transpose()
+    };
+    let io = setting(Size::JsInput)?;
+    let mut limits = InvocationLimits {
+        source_bytes: io,
+        input_bytes: io,
+        output_bytes: io,
+        heap_bytes: match declared_bytes(declared.memory_mb, "heap")? {
+            Some(bytes) => bytes,
+            None => setting(Size::JsHeap)? as u64,
+        },
+        stack_bytes: match declared_bytes(declared.stack_mb, "stack")? {
+            Some(bytes) => usize::try_from(bytes).unwrap_or(usize::MAX),
+            None => setting(Size::JsStack)?,
+        },
+        ..InvocationLimits::default()
+    };
+    if let Some(cpu_seconds) = declared.cpu_seconds {
         limits.cpu_milliseconds =
-            cpu_seconds
-                .checked_mul(1_000)
-                .ok_or_else(|| RuntimeError::JavaScriptWorker {
-                    message: "JavaScript CPU limit overflowed milliseconds".to_owned(),
-                })?;
+            Some(
+                cpu_seconds
+                    .checked_mul(1_000)
+                    .ok_or_else(|| RuntimeError::JavaScriptWorker {
+                        message: "JavaScript CPU limit overflowed milliseconds".to_owned(),
+                    })?,
+            );
     }
     limits
         .validate()

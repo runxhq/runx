@@ -414,6 +414,7 @@ pub fn registry_client(
     env: &BTreeMap<String, String>,
 ) -> Result<RegistryClient, ResolveError> {
     let transport = crate::hosted_api_transport(crate::hosted_private_network_allowed(false, env))
+        .and_then(|transport| transport.with_operator_response_limit(env))
         .map_err(|error| ResolveError::Failed(error.to_string()))?;
     RegistryClient::with_transport(registry_url, transport).map_err(ResolveError::from)
 }

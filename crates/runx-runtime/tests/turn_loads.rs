@@ -280,7 +280,8 @@ fn trust_gate(
     call: &impl crate::support::Viewed,
     address: &str,
 ) -> TestResult<runx_contracts::ApprovalGate> {
-    let runx_contracts::TurnCallViewOutcome::Pending { waiting } = &call.viewed().outcome else {
+    let runx_contracts::TurnCallViewOutcome::Pending { waiting, .. } = &call.viewed().outcome
+    else {
         return Err(format!("the load waits on the person: {call:?}").into());
     };
     match waiting.as_slice() {

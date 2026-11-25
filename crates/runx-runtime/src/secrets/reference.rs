@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use runx_contracts::connector::SecretReference;
 use serde_json::Value;
@@ -21,8 +20,6 @@ use crate::process::{ProcessSpec, run_process};
 
 /// A manager printing more than this is not printing one secret.
 const SECRET_OUTPUT_BYTES: usize = 64 * 1024;
-/// Long enough for a manager to refresh its own session.
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most of a manager's error a refusal quotes to the operator binding.
 const MAX_ERROR_CHARS: usize = 300;
 
@@ -433,8 +430,7 @@ impl Manager<'_> {
             )
             .args(args)
             .cwd(paths.home())
-            .env(child_env)
-            .timeout(Some(READ_TIMEOUT)),
+            .env(child_env),
         )
         .map_err(|error| match error {
             crate::process::ProcessSupervisorError::Spawn { source, .. }
@@ -444,12 +440,6 @@ impl Manager<'_> {
             }
             error => format!("{reference}: {program} could not run: {error}"),
         })?;
-        if outcome.timed_out {
-            return Err(format!(
-                "{reference}: {program} did not answer within {}s",
-                READ_TIMEOUT.as_secs()
-            ));
-        }
         if matches!(outcome.status.code(), Some(126 | 127)) {
             return Err(not_installed());
         }

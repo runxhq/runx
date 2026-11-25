@@ -169,7 +169,6 @@ pub(crate) fn connector_package(
 ) -> Result<RegistryConnectorPackage, RegistryPublishPackageError> {
     let mut files = BTreeMap::new();
     ship_connector(directory, connector, &mut files)?;
-    super::files::validate_package_limits(&files)?;
     let files = files.into_values().collect::<Vec<_>>();
     let content_digest = runx_contracts::registry_content_digest(files.iter().map(|file| {
         runx_contracts::RegistryContentFile {

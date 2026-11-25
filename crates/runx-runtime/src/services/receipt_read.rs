@@ -10,7 +10,7 @@ use super::ReceiptReadContext;
 use super::receipt_proof::load_verified_tree;
 use crate::RuntimeError;
 use crate::execution::run_record::retained_claim;
-use crate::kernel::store::{KERNEL_STORE_FILE, KernelStore, MAX_BLOB_BYTES};
+use crate::kernel::store::{KERNEL_STORE_FILE, KernelStore};
 
 pub(crate) fn read_receipt_claim(
     receipt_id: &str,
@@ -20,10 +20,8 @@ pub(crate) fn read_receipt_claim(
     env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<ReceiptRead, RuntimeError> {
-    if max_bytes == 0 || max_bytes > MAX_BLOB_BYTES as u64 {
-        return Err(invalid(
-            "max_bytes must be positive and at most the native kernel blob ceiling",
-        ));
+    if max_bytes == 0 {
+        return Err(invalid("max_bytes must be at least 1"));
     }
     let context = ReceiptReadContext::resolve(env, cwd)?;
     let tree = load_verified_tree(
