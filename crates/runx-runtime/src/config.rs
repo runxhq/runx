@@ -473,7 +473,7 @@ impl Default for DriveLimits {
             output_tokens: 8192,
             max_output_tokens: 32_768,
             request_timeout: crate::http::DRIVE_REQUEST_TIMEOUT,
-            rounds: 4,
+            rounds: 8,
             context_tokens: None,
         }
     }
