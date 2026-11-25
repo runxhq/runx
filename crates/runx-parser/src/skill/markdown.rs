@@ -43,6 +43,15 @@ pub fn parse_skill_markdown(markdown: &str) -> Result<RawSkillIr, ParseError> {
 
 const AGENT_TASK_HEADING: &str = "## Agent task: ";
 
+/// The task a host's session works. Its section is the orientation a host is
+/// given when it attaches, and the whole of what a turn of it is given,
+/// whoever works it: a host brings its own procedure, and every entry reads
+/// the same words (surface.md, rule 4).
+pub const SESSION_TASK: &str = "session";
+
+/// The most a session's words may be, in bytes (surface.md, M9).
+pub const SESSION_WORDS_BYTES: usize = 1_500;
+
 /// A manual's `## Agent task: <name>` sections, outside code, by name, each
 /// as the bytes it spans. A section carries its task's own instructions,
 /// persona included, and runs from its heading to the next heading of level
@@ -100,17 +109,22 @@ pub fn agent_task_sections(markdown: &str) -> Result<BTreeMap<&str, Range<usize>
 
 /// The manual a turn performing `task` is given: all of it, with every other
 /// task's section left out. So the turn reads the skill's shared procedure
-/// and its own task, and never another task's instructions. None when the
-/// manual has no section for `task`.
+/// and its own task, and never another task's instructions. A turn of the
+/// [`SESSION_TASK`] is given its section's words alone. None when the manual
+/// has no section for `task`.
 ///
 /// # Errors
 ///
 /// Returns an error when the manual's sections are malformed, as
-/// [`agent_task_sections`] says.
+/// [`agent_task_sections`] says, or a session's words are empty or longer
+/// than [`SESSION_WORDS_BYTES`].
 pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, String> {
     let sections = agent_task_sections(markdown)?;
-    if !sections.contains_key(task) {
+    let Some(own) = sections.get(task) else {
         return Ok(None);
+    };
+    if task == SESSION_TASK {
+        return session_words(&markdown[own.clone()]).map(Some);
     }
     let mut others = sections
         .into_iter()
@@ -126,6 +140,21 @@ pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, S
     }
     manual.push_str(&markdown[kept_from..]);
     Ok(Some(manual))
+}
+
+/// A session section's words: all of it but its heading, within its bound.
+fn session_words(section: &str) -> Result<String, String> {
+    let words = section
+        .split_once('\n')
+        .map_or("", |(_, words)| words)
+        .trim();
+    if words.is_empty() || words.len() > SESSION_WORDS_BYTES {
+        return Err(format!(
+            "the \"{AGENT_TASK_HEADING}{SESSION_TASK}\" section is {} bytes of words, and a host's orientation is 1 to {SESSION_WORDS_BYTES}",
+            words.len()
+        ));
+    }
+    Ok(words.to_owned())
 }
 
 /// A heading of level one or two, which ends a task's section.
@@ -164,7 +193,7 @@ fn capture_string(captures: &regex::Captures<'_>, index: usize) -> Result<String
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_task_manual, agent_task_sections};
+    use super::{SESSION_WORDS_BYTES, agent_task_manual, agent_task_sections};
 
     const MANUAL: &str = "---\nname: review\n---\n# Review\n\nThe shared procedure.\n\n## Agent task: draft\n\nYou write drafts.\n\n### Voice\n\nPlain.\n\n```md\n## Agent task: not-a-task\n# not a heading\n```\n\n## Agent task: check\n\nYou check drafts.\n\n## Notes\n\nFor every task.\n";
 
@@ -203,6 +232,24 @@ mod tests {
         assert!(draft.contains("You write drafts.") && draft.contains("The shared procedure."));
         assert!(!draft.contains("You check drafts."), "{draft}");
         assert_eq!(agent_task_manual(MANUAL, "publish")?, None);
+        Ok(())
+    }
+
+    /// A session's turn is given its section's words and nothing shared,
+    /// within the bound a host's orientation has.
+    #[test]
+    fn a_session_is_given_its_own_section_alone() -> Result<(), String> {
+        let manual = "# Agent\n\nShared.\n\n## Agent task: session\n\nYou are a host's agent.\n\n## Next\n\nNot this.\n";
+        assert_eq!(
+            agent_task_manual(manual, "session")?.as_deref(),
+            Some("You are a host's agent.")
+        );
+        let long = format!(
+            "## Agent task: session\n\n{}",
+            "w".repeat(SESSION_WORDS_BYTES + 1)
+        );
+        assert!(agent_task_manual(&long, "session").is_err());
+        assert!(agent_task_manual("## Agent task: session\n\n", "session").is_err());
         Ok(())
     }
 

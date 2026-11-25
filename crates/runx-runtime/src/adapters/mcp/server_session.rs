@@ -35,12 +35,6 @@ use crate::execution::skill_front::{SkillRunError, TurnSession};
 /// it: inside Codex's documented default tool deadline of 60 seconds.
 pub const SESSION_ANSWER_WITHIN: Duration = Duration::from_secs(45);
 
-/// The longest orientation a host is given (surface.md, M9).
-const ORIENTATION_BYTES: usize = 1_500;
-
-/// The section of runx's agent manual that is a host's orientation.
-const ORIENTATION_HEADING: &str = "## Agent task: session";
-
 pub struct McpSession {
     session: TurnSession,
     /// The session's one turn, by its address.
@@ -127,7 +121,9 @@ impl McpSession {
         let holds = session.holds();
         let offered = Offered::new(&status.tools, None, unread, holds.as_deref())
             .map_err(|error| error.to_string())?;
-        let orientation = orientation(envelope.instructions.as_str())?;
+        // The session turn's words are its manual section's alone, as every
+        // entry is given them (runx_parser::SESSION_TASK).
+        let orientation = envelope.instructions.as_str().to_owned();
         Ok(Self {
             session,
             turn,
@@ -147,8 +143,8 @@ impl McpSession {
         self.session.run_id()
     }
 
-    /// What its host is told when it connects: the opening of the agent
-    /// manual's session section.
+    /// What its host is told when it connects: the session turn's words,
+    /// the agent manual's session section.
     #[must_use]
     pub fn orientation(&self) -> &str {
         &self.orientation
@@ -410,28 +406,6 @@ fn runtime_error(error: SkillRunError) -> RuntimeError {
     }
 }
 
-/// The opening of the agent manual's session section: its words up to the
-/// next section, which a host is told when it connects.
-fn orientation(manual: &str) -> Result<String, String> {
-    let section = manual
-        .split_once(ORIENTATION_HEADING)
-        .map(|(_, section)| section)
-        .ok_or("runx's agent manual has no session section")?;
-    let opening = section
-        .split("\n## ")
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    if opening.is_empty() || opening.len() > ORIENTATION_BYTES {
-        return Err(format!(
-            "the session section of runx's agent manual is {} bytes, and a host's orientation is 1 to {ORIENTATION_BYTES}",
-            opening.len()
-        ));
-    }
-    Ok(opening)
-}
-
 fn answered(read: Read) -> McpToolResult {
     let mut content = vec![McpContent { text: read.content }];
     if let Some(guidance) = read.guidance {
@@ -482,19 +456,5 @@ mod tests {
             answer.within(Duration::ZERO).as_ref().map(text),
             Some("settled")
         );
-    }
-
-    /// A host's orientation is the session section's opening, within its
-    /// bound, and a manual without one is refused.
-    #[test]
-    fn a_hosts_orientation_is_the_session_sections_opening() {
-        let manual = "# Agent\n\nIntro.\n\n## Agent task: session\n\nYou are a host's agent.\n\n## Next\n\nNot this.\n";
-        assert_eq!(
-            orientation(manual).as_deref(),
-            Ok("You are a host's agent.")
-        );
-        assert!(orientation("# Agent\n\nNo section.\n").is_err());
-        let long = format!("## Agent task: session\n\n{}", "word ".repeat(400));
-        assert!(orientation(&long).is_err());
     }
 }
