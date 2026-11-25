@@ -14,8 +14,9 @@ export function prng(text: string) {
 
 /** A skill's tile: its own mark, drawn as an image so nothing in it can run, else its initials on its hue. */
 export function Tile({ name, mark, src, cls = "" }: { readonly name: string; readonly mark?: string; readonly src?: string; readonly cls?: string }) {
-  if (mark) return <img class={`tile ${cls}`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(mark)}`} alt="" />;
-  if (src) return <img class={`tile ${cls}`} src={src} alt="" referrerpolicy="no-referrer" />;
+  const [failed, setFailed] = useState<string>();
+  const image = mark ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(mark)}` : src;
+  if (image && failed !== image) return <img class={`tile ${cls}`} src={image} alt="" referrerpolicy="no-referrer" onError={() => setFailed(image)} />;
   const parts = name.split("-");
   // Its initials stand in for a mark: a drawing, never read out before the name they come from.
   return <span class={`tile ${cls}`} aria-hidden="true" style={{ "--hue": Math.floor(prng(name)() * 24) * 15 }}>{(parts[0][0] + (parts[1]?.[0] ?? parts[0][1] ?? "")).toLowerCase()}</span>;
