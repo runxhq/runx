@@ -124,6 +124,7 @@ pub(super) fn bind_regression(
         case: runx_contracts::test_fixture::TestFixture {
             name: regression.name.to_string(),
             method: Some(reproduction.method.to_string()),
+            starts_loop: false,
             inputs: reproduction.inputs.clone(),
             expect: TestExpectation {
                 status: Some(TestExpectedStatus::Sealed),

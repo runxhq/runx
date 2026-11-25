@@ -15428,6 +15428,11 @@ export const runxSchemaArtifacts = {
             "additionalProperties": {},
             "type": "object"
           },
+          "loop": {
+            "const": true,
+            "description": "It starts its skill's own loop: the method that loop calls, with the loop's inputs and each this case gives in their place, as a loop made from it runs. It names no method then.",
+            "type": "boolean"
+          },
           "method": {
             "description": "The method it runs; the package's default when absent.",
             "type": "string"

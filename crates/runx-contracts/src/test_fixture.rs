@@ -245,6 +245,15 @@ pub struct TestFixture {
     /// The method it runs; the package's default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    /// It starts its skill's own loop: the method that loop calls, with the
+    /// loop's inputs and each this case gives in their place, as a loop made
+    /// from it runs. It names no method then.
+    #[serde(
+        rename = "loop",
+        default,
+        skip_serializing_if = "crate::schema::is_default"
+    )]
+    pub starts_loop: bool,
     /// A fixture package under `fixtures/` it runs instead of this one, by
     /// its package-relative directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]

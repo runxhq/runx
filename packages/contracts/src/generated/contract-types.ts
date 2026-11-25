@@ -5094,6 +5094,8 @@ export type TestFixtureContract = {
   readonly expect: TestExpectationContract;
   readonly host?: TestHostContract;
   readonly inputs?: JsonObject;
+  /** It starts its skill's own loop: the method that loop calls, with the loop's inputs and each this case gives in their place, as a loop made from it runs. It names no method then. */
+  readonly loop?: true;
   /** The method it runs; the package's default when absent. */
   readonly method?: string;
   readonly name: string;

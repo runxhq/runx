@@ -34,6 +34,10 @@ Use `kind: skill_record` for a method that requires a specific event in its own 
 
 Use `kind: loop_action` on a loop method when activation also requires a person-started `method`. runx checks that method with the loop inputs and its defaults, including the operations it declares.
 
+## A skill that keeps running
+
+A skill whose job repeats ships its loop at `loops/<name>.yaml`, one per package: what it calls, its brief, inputs and wakes, its goal and end, and the memory, commands and policy it needs, as any loop file writes them. It names its own methods as `.#<method>`, as a step of `run.yaml` does, and a loop made from it calls them as the skill it's made from. Its goal's check and revise are methods of its own, and it names no authority, which the person chooses. Leave out the inputs only the person can give: `loop.new` with `from` takes them, each in place of the loop's own. The check refuses a package whose loop isn't one, as install and publish do. Test the loop as it runs with a case that says `loop: true`: it runs the method the loop calls, with the loop's inputs and each the case gives in their place.
+
 ## Captured source artifacts
 
 An adoption or other caller may supply an immutable project artifact descriptor
@@ -203,6 +207,11 @@ and a short reason when one line cannot implement the requirement safely.
 ## Agent task: skill-lab-author
 
 ### Authoring rules
+
+When the operator's job repeats, the package ships its loop at
+`loops/<name>.yaml`, naming its own methods as `.#<method>`, with a case that
+says `loop: true` so the loop is tested as it runs. Its goal is what the
+operator said success looks like; a loop with no goal they stated has none.
 
 If a correction includes a staged check failure, repair that failure using the
 original brief and package base. Keep the candidate's intended result and tests

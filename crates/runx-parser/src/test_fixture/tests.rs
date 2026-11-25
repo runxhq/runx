@@ -3,6 +3,19 @@
 use super::*;
 use runx_contracts::JsonValue;
 
+/// A case that starts its skill's loop runs the method that loop calls, so
+/// it names none of its own.
+#[test]
+fn a_case_that_starts_its_skills_loop_names_no_method() {
+    assert!(parse_test_fixture("name: loop\nloop: true\nexpect: {status: sealed}\n").is_ok());
+    let refused =
+        parse_test_fixture("name: loop\nloop: true\nmethod: cycle\nexpect: {status: sealed}\n");
+    assert!(
+        matches!(&refused, Err(TestFixtureError::Invalid { field, .. }) if field == "method"),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn a_subset_is_an_object_and_never_a_stringified_assertion() {
     for value in ["'{}'", "null", "true", "12", "[]"] {

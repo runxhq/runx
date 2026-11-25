@@ -23,6 +23,8 @@ struct RawTestFixture {
     name: String,
     #[serde(default)]
     method: Option<String>,
+    #[serde(rename = "loop", default)]
+    starts_loop: bool,
     #[serde(default)]
     package: Option<String>,
     #[serde(default)]
@@ -133,6 +135,13 @@ fn validate_fixture(fixture: RawTestFixture) -> Result<TestFixture, TestFixtureE
     require_non_empty(&fixture.name, "name")?;
     if let Some(method) = &fixture.method {
         require_non_empty(method, "method")?;
+        if fixture.starts_loop {
+            return Err(TestFixtureError::Invalid {
+                field: "method".to_owned(),
+                message: "a case that starts its skill's loop runs the method that loop calls"
+                    .to_owned(),
+            });
+        }
     }
     // A fixture directory is named as fixtures/<directory>, never above it,
     // in names every platform reads the same: no separator but `/`, and no
@@ -166,6 +175,7 @@ fn validate_fixture(fixture: RawTestFixture) -> Result<TestFixture, TestFixtureE
     Ok(TestFixture {
         name: fixture.name,
         method: fixture.method,
+        starts_loop: fixture.starts_loop,
         package: fixture.package,
         workspace: fixture.workspace,
         setup: validate_setup(fixture.setup)?,

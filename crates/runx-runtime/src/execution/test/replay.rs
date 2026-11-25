@@ -256,9 +256,44 @@ where
 pub(crate) fn load_test_case(
     fixture_path: &Path,
 ) -> Result<(TestFixture, PathBuf), TestReplayError> {
-    let fixture = load_test_fixture(fixture_path)?;
+    let mut fixture = load_test_fixture(fixture_path)?;
     let target_path = resolve_target_path(fixture_path, fixture.package.as_deref())?;
+    if fixture.starts_loop {
+        start_its_loop(&mut fixture, &target_path)?;
+    }
     Ok((fixture, target_path))
+}
+
+/// A case that starts its skill's own loop runs the method that loop calls,
+/// with the loop's inputs and each the case gives in their place, as a loop
+/// made from it runs.
+fn start_its_loop(fixture: &mut TestFixture, target_path: &Path) -> Result<(), TestReplayError> {
+    let refused = |message: String| TestReplayError::InvalidReplayMetadata {
+        field: "loop".to_owned(),
+        message,
+    };
+    let loaded = crate::load_validated_skill_package(target_path)?;
+    let shipped = crate::shipped_loop(&loaded.package, crate::OWN_PACKAGE)
+        .map_err(|error| refused(error.to_string()))?
+        .ok_or_else(|| refused("its skill ships no loop".to_owned()))?;
+    let method = shipped
+        .document
+        .get("calls")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|calls| calls.split_once('#'))
+        .map(|(_, method)| method.to_owned())
+        .ok_or_else(|| refused("its skill's loop names no method".to_owned()))?;
+    let mut inputs: runx_contracts::JsonObject = shipped
+        .document
+        .get("inputs")
+        .map(|inputs| serde_json::from_value(inputs.clone()))
+        .transpose()
+        .map_err(|error| refused(error.to_string()))?
+        .unwrap_or_default();
+    inputs.extend(std::mem::take(&mut fixture.inputs));
+    fixture.method = Some(method);
+    fixture.inputs = inputs;
+    Ok(())
 }
 
 /// Replay a case through the tools `runx test` runs, without asserting
@@ -1126,6 +1161,44 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
+
+    /// A case that starts its skill's loop runs the method that loop calls,
+    /// with the loop's inputs and each the case gives in their place.
+    #[test]
+    fn a_case_that_starts_its_skills_loop_runs_what_that_loop_calls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let skill = temp.path();
+        fs::create_dir_all(skill.join("loops"))?;
+        fs::create_dir_all(skill.join("tests"))?;
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: counter\ndescription: Counts.\n---\n\n# Counter\n",
+        )?;
+        let step = "    steps:\n      - id: count\n        tool: data.digest\n        inputs: {value: $input.label}\n";
+        fs::write(
+            skill.join("run.yaml"),
+            format!(
+                "minimum_runx: 0.12.0\nmethods:\n  tidy:\n    inputs:\n      label: {{type: string}}\n{step}  cycle:\n    inputs:\n      label: {{type: string}}\n      keep: {{type: string}}\n{step}"
+            ),
+        )?;
+        fs::write(
+            skill.join("loops/counter.yaml"),
+            "calls: .#cycle\nbrief: Count.\ninputs: {label: shipped, keep: kept}\n",
+        )?;
+        let case = skill.join("tests/its-loop.yaml");
+        fs::write(
+            &case,
+            "name: its-loop\nloop: true\ninputs: {label: given}\nexpect: {status: sealed}\n",
+        )?;
+        let (fixture, _) = super::load_test_case(&case)?;
+        assert_eq!(fixture.method.as_deref(), Some("cycle"));
+        assert_eq!(
+            serde_json::json!(fixture.inputs),
+            serde_json::json!({"label": "given", "keep": "kept"})
+        );
+        Ok(())
+    }
 
     #[test]
     fn installed_connector_is_staged_into_each_case_project()
