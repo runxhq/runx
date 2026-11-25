@@ -100,8 +100,7 @@ paths, not alternative operator choices.
 
 | Directory | Purpose |
 |---|---|
-| `nws-weather/` | Fetch National Weather Service forecast evidence through the NWS API. |
-| `open-meteo-weather/` | Resolve a place and fetch global forecast and air-quality evidence. |
+| `weather/` | Read a forecast for a place or point from Open-Meteo or the National Weather Service, and air quality from Open-Meteo. |
 
 ## Skill Development & Testing
 

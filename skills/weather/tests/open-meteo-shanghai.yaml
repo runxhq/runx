@@ -3,12 +3,11 @@ method: forecast
 inputs:
   latitude: '31.2222'
   longitude: '121.4581'
-  forecast_days: '3'
 providers:
   http:
   - request:
       method: GET
-      url: https://api.open-meteo.com/v1/forecast?current=temperature_2m%2Capparent_temperature%2Cprecipitation%2Cweather_code%2Cwind_speed_10m&daily=weather_code%2Ctemperature_2m_max%2Ctemperature_2m_min%2Cprecipitation_probability_max&forecast_days=3&latitude=31.2222&longitude=121.4581&timezone=auto
+      url: https://api.open-meteo.com/v1/forecast?current=temperature_2m%2Capparent_temperature%2Cprecipitation%2Cweather_code%2Cwind_speed_10m&daily=weather_code%2Ctemperature_2m_max%2Ctemperature_2m_min%2Cprecipitation_probability_max&forecast_days=7&latitude=31.2222&longitude=121.4581&timezone=auto
       body: none
     response:
       status: 200
