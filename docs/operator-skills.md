@@ -81,6 +81,7 @@ Projects should operate themselves through the same surfaces they ship:
   verification;
 - use `receipt-query` and receipt skills for proof and after-action review;
 - use `message` for email and `slack` for a Slack post or reply;
+- use `morning-brief` for the day's read of mail, repositories and calendar;
 - use provider/branded skills for provider-specific work;
 - use project-owned operator skills as the desk that diagnoses, routes, and
   verifies.

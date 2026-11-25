@@ -1,0 +1,12 @@
+[
+  {"query": "Give me my morning brief: what came in overnight, what's on today.", "should_trigger": true},
+  {"query": "Each morning, tell me what in my Gmail and our GitHub needs me, and my meetings.", "should_trigger": true},
+  {"query": "Set up a daily brief from my inbox, the runx repo and my calendar.", "should_trigger": true},
+  {"query": "What needs my attention since yesterday's brief?", "should_trigger": true},
+  {"query": "Reply to Priya that Thursday works.", "should_trigger": false},
+  {"query": "Show me the whole email thread with Lumen.", "should_trigger": false},
+  {"query": "Triage the open issues in runxhq/runx.", "should_trigger": false},
+  {"query": "Am I free at 3pm on Friday?", "should_trigger": false},
+  {"query": "Write a research brief on agent payment rails.", "should_trigger": false},
+  {"query": "Post the release notes to #releases.", "should_trigger": false}
+]

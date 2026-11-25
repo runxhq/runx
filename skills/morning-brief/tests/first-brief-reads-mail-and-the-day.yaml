@@ -1,0 +1,91 @@
+# A first brief: no places yet, so it covers the day before it. The mail
+# since then, by thread, is reviewed; the day ahead is the agenda; what it
+# read from each source is stated; and once the brief is written its places
+# move.
+name: morning-brief-first-brief-reads-mail-and-the-day
+method: brief
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  reader: morning
+  as_of: "2026-11-26T07:00:00Z"
+  mail: {connector: mailsim}
+  calendar_id: primary
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments: {connector_operation: inbox.read, limit: 100}
+    result:
+      cursor: "3"
+      more: false
+      events:
+        - id: evt_old
+          type: email.received
+          timestamp: "2026-11-24T09:00:00Z"
+          data: {from: old@northwind.example, thread_id: thr_0, subject: Last week, text: Before the brief's day.}
+        - id: evt_1
+          type: email.received
+          timestamp: "2026-11-25T21:10:00Z"
+          data: {from: priya@northwind.example, thread_id: thr_1, rfc_message_id: "<r1@northwind.example>", subject: "Re: Your release notes", text: Can we move the review to Thursday?}
+        - id: evt_2
+          type: email.received
+          timestamp: "2026-11-26T05:00:00Z"
+          data: {from: news@letters.example, thread_id: thr_2, subject: Weekly digest, text: Ten links this week.}
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: calendar-fixture
+      provider: google/calendar
+      scopes: [events.read]
+    operations:
+      - operation: events.list
+        target: primary
+        access: read
+        input:
+          subset: {calendar_id: primary}
+        result:
+          calendar_id: primary
+          time_min: "2026-11-26T07:00:00.000Z"
+          time_max: "2026-11-27T07:00:00.000Z"
+          fetched_at: "2026-11-26T07:00:01Z"
+          complete: true
+          events:
+            - {event_id: e1, revision: v1, status: confirmed, visibility: default, transparency: opaque, summary: Design review with Priya, all_day: false, start: "2026-11-26T10:00:00+11:00", end: "2026-11-26T10:30:00+11:00"}
+          page_token: ""
+          next_page_token: ""
+host:
+  answers:
+    judge:
+      draft:
+        decision: brief
+        items: [{source_id: "mail:thr_1", priority: high}]
+        recommended_action_ids: []
+        next_check_minutes: 1440
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Priya asks to move the review
+          body: "Priya asks to move the review to Thursday. Today: the design review with Priya. One other thread arrived that doesn't need you. Mail and the calendar were read to the end."
+          claims:
+            - claim: Priya asks to move the review to Thursday.
+              source_digests: [sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7]
+            - claim: The design review with Priya is today.
+              source_digests: [sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7]
+        review_checklist: [Each line is a fact the brief was given.]
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  output:
+    subset:
+      written: true
+      moved: true
+      since: "2026-11-25T07:00:00.000Z"
+      brief: {title: Priya asks to move the review}
+      chosen:
+        - {source_id: "mail:thr_1", priority: high}
+      agenda:
+        - {start: "2026-11-26T10:00:00+11:00", end: "2026-11-26T10:30:00+11:00", summary: Design review with Priya}
+      coverage:
+        - {source: mail, connector: mailsim, complete: true, read: 2, threads: 2}
+        - {source: calendar, calendar_id: primary, complete: true, read: 1}
