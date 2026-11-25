@@ -395,6 +395,7 @@ fn decided(
                         run: answer.run.into(),
                         at: answer.proposed_at,
                         wakes_on: crate::view::proposed_wakes(&answer.proposal),
+                        acts_on: crate::view::acts_on(loops, &answer.proposal, &answer.revision)?,
                         proposal: answer.proposal,
                         outdated: false,
                     },

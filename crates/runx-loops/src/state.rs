@@ -110,6 +110,9 @@ pub struct Answer {
     /// The run that proposed it, and when.
     pub run: String,
     pub proposed_at: String,
+    /// The revision of the file it was made against, as its pending
+    /// proposal kept it.
+    pub revision: String,
     pub proposal: Proposal,
     pub accepted: bool,
     pub by: Actor,
@@ -669,6 +672,7 @@ impl LoopState {
                         id: id.clone(),
                         run: pending.run,
                         proposed_at: pending.at,
+                        revision: pending.revision,
                         proposal: pending.proposal,
                         accepted: *accepted,
                         by: by.clone(),

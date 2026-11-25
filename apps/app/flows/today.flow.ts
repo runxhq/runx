@@ -96,6 +96,10 @@ test("a start the conversation proposes is the person's to accept, and its decis
   await open("heavy");
   const t = today(page);
   await t.row("Start weekly-digest").click();
+  // The person starts it knowing what it is: what it calls, and how it stands.
+  await expect(t.panel).toContainText("content-package#draft");
+  await expect(t.panel).toContainText("A Friday note to customers");
+  await expect(t.panel).toContainText("Stopped");
   await t.foot.getByRole("button", { name: "Start it" }).click();
   await expect(t.toast).toContainText("Started");
 
@@ -109,12 +113,15 @@ test("a removal the conversation proposes is the person's to accept, and its dec
   await open("heavy");
   const t = today(page);
   await t.row("Remove inbox-brief").click();
+  await expect(t.panel).toContainText("attention-review#review");
   await t.foot.getByRole("button", { name: "Remove it" }).click();
   await expect(t.toast).toContainText("Removed");
 
   await t.history.click();
   await t.row("Remove inbox-brief").click();
   await expect(t.panel).toContainText("inbox-brief was removed. Its record stays.");
+  // What was removed stays said, from the file its record keeps.
+  await expect(t.panel).toContainText("attention-review#review");
   await expect(t.foot.getByRole("button", { name: /^Manage/ })).toHaveCount(0);
 });
 

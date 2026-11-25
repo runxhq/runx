@@ -60,7 +60,7 @@ methods:
         script: {module: boss.mjs, export: act}
         calls:
           operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.edit, runx/loop.new]
-        max_calls: 10
+        max_calls: 11
         outputs:
           said: {type: array, items: {type: string}}
 "#,
@@ -95,6 +95,14 @@ methods:
     said.push(`set an end: ${JSON.stringify(set)}`);
   } catch (error) {
     said.push(`end refused: ${error.message}`);
+  }
+  // An edit that gives back the file it read, what only the person sets as
+  // it's written, is no edit of theirs: it changes nothing.
+  try {
+    await ctx.operation("runx/loop.edit", { loop: "acme", revision: acme.written.revision, brief: acme.written.brief, authority: "", why: "as it is" }, { idempotency_key: "boss:echo:acme" });
+    said.push("echo proposed");
+  } catch (error) {
+    said.push(`echo refused: ${error.message}`);
   }
   return { said };
 }
@@ -303,6 +311,12 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     );
     assert!(
         output.contains("end refused") && output.contains(&refusal("ends")),
+        "{output}"
+    );
+    assert!(
+        output.contains("echo refused: ")
+            && output.contains("it changes nothing")
+            && !output.contains(&refusal("authority")),
         "{output}"
     );
     assert!(
@@ -1011,6 +1025,33 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
     };
     let (start, removal) = (id(true)?, id(false)?);
     assert_eq!(proposals.len(), 2, "{proposals:?}");
+    // The person sees what each acts on, as the file the run read writes it.
+    let host = runx_loops::Host {
+        status: runx_contracts::views::HostStatus {
+            on: false,
+            status: "runx is off".to_owned(),
+        },
+        troubles: Vec::new(),
+    };
+    let briefs = |proposals: &[runx_contracts::views::LoopProposal]| {
+        let mut briefs = proposals
+            .iter()
+            .filter_map(|pending| pending.acts_on.as_ref())
+            .map(|on| (on.calls.ends_with("count#count"), on.brief.clone()))
+            .collect::<Vec<_>>();
+        briefs.sort();
+        briefs
+    };
+    let view = runx_loops::loop_view(&loops, "ws", &name("keeper")?, &host, runx_loops::now())?;
+    assert_eq!(
+        briefs(&view.summary.proposals),
+        [
+            (true, Some("Count acme's ticks.".to_owned())),
+            (true, Some("Tidy the notes.".to_owned()))
+        ],
+        "{:?}",
+        view.summary.proposals
+    );
 
     // Their accept is their own start, and their own removal.
     let accepted = runx(&root, &["loop", "accept", "keeper", &start])?;
@@ -1028,5 +1069,28 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
     );
     assert!(!root.join("loops/tidy.yaml").exists());
     assert!(loops.state(&name("keeper")?)?.proposals.is_empty());
+    // Removed, what it was stays said in the person's day: its record keeps
+    // the file the run read.
+    let now = runx_loops::now();
+    let day = runx_loops::Range {
+        from: now - chrono::Duration::hours(1),
+        until: now + chrono::Duration::hours(1),
+    };
+    let decided = runx_loops::today_part(&loops, "ws", &host, day, None, now)?
+        .decided
+        .into_iter()
+        .filter_map(|decided| match decided.what {
+            runx_contracts::views::DecidedWhat::Proposal { proposal, .. } => Some(proposal),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        briefs(&decided),
+        [
+            (true, Some("Count acme's ticks.".to_owned())),
+            (true, Some("Tidy the notes.".to_owned()))
+        ],
+        "{decided:?}"
+    );
     Ok(())
 }

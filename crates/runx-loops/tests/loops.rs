@@ -2357,8 +2357,18 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     let active = loops.file(&acme, &state)?.ok_or("funded file")?;
     assert_eq!(active.authority.as_deref(), Some("fixture"));
     assert_eq!(active.policy.spend.per_day_micro_usd(), 2_500_000);
+    // Written while runx was off, so no pass has kept it: removed, its record
+    // keeps it as it went.
+    let last = format!(
+        "{}\n# written while runx was off\n",
+        std::fs::read_to_string(root.join("loops/acme.yaml"))?
+    );
+    std::fs::write(root.join("loops/acme.yaml"), &last)?;
+    let last = runx_loops::digest(last.as_bytes());
+    assert!(!loops.state(&acme)?.revisions.contains_key(&last));
     loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
     assert!(!root.join("loops/acme.yaml").exists());
+    assert!(loops.state(&acme)?.revisions.contains_key(&last));
     // Its record stays, stopped, and it leaves the listing; its name is free
     // again.
     assert!(matches!(loops.state(&acme)?.status, Status::Stopped { .. }));

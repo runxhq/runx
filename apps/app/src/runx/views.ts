@@ -6,6 +6,7 @@
    contract carries it. */
 import type {
   ActorContract,
+  ActsOnContract,
   ApprovalGateContract,
   ContentContract,
   EndingContract,
@@ -69,6 +70,7 @@ export type Finding = FindingContract;
 export type Gate = ApprovalGateContract;
 export type LoopFile = LoopFileViewContract;
 export type LoopProposal = LoopProposalContract;
+export type ActsOn = ActsOnContract;
 export type LoopState = LoopStateNameContract;
 export type LoopView = LoopViewContract;
 export type ModelCall = ModelCallContract;

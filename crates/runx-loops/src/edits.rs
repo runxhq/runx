@@ -261,10 +261,14 @@ impl Loops {
         let _change = self.lock_file_change(name)?;
         let path = name.path(self.cwd());
         let mut file_deleted = false;
-        let removed = [RecordEvent::Removed {
+        // The file as it goes, when it validates: its record keeps it, so
+        // what was removed stays said, a file written moments ago or while
+        // runx was off included.
+        let mut going: Option<(String, String)> = None;
+        let removed = RecordEvent::Removed {
             by: by.clone(),
             at: crate::pass::stamp(now),
-        }];
+        };
         // A try that loses saw the record move: read it again and try until
         // this lands.
         loop {
@@ -296,6 +300,13 @@ impl Loops {
                 self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
             }
             if !file_deleted {
+                going = std::fs::read(&path)
+                    .ok()
+                    .filter(|bytes| LoopFile::parse(bytes).is_ok())
+                    .and_then(|bytes| {
+                        let digest = digest(&bytes);
+                        String::from_utf8(bytes).ok().map(|bytes| (digest, bytes))
+                    });
                 match std::fs::remove_file(&path) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -307,7 +318,18 @@ impl Loops {
             }
             // The scheduler may have observed the last written revision
             // while it still existed. Retry the record, without unlinking again.
-            match self.commit(name, &state, &removed, None) {
+            let events = going
+                .as_ref()
+                .filter(|(digest, _)| !state.revisions.contains_key(digest))
+                .map(|(digest, bytes)| RecordEvent::Revision {
+                    digest: digest.clone(),
+                    bytes: bytes.clone(),
+                    at: crate::pass::stamp(now),
+                })
+                .into_iter()
+                .chain([removed.clone()])
+                .collect::<Vec<_>>();
+            match self.commit(name, &state, &events, None) {
                 Err(LoopError::Moved(_)) => {}
                 committed => return committed.map(|_| ()),
             }

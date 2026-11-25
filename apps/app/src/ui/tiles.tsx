@@ -15,8 +15,9 @@ export function SkillTile({ name, cls = "" }: { readonly name: string; readonly 
   return <Tile name={name} mark={useCore().skillNamed(name)?.mark} cls={cls} />;
 }
 
-/** A loop's tile: the skill it calls, else its own name. */
-export function LoopTile({ workspace, name, cls = "" }: { readonly workspace: string; readonly name: string; readonly cls?: string }) {
+/** A loop's tile: the skill it calls, else its own name. `calls` says the skill for a loop no longer listed, as the
+    record kept of it says. */
+export function LoopTile({ workspace, name, calls, cls = "" }: { readonly workspace: string; readonly name: string; readonly calls?: string; readonly cls?: string }) {
   const { loopAt } = useCore();
-  return <SkillTile name={skillOf(loopAt(workspace, name)?.calls) || name} cls={cls} />;
+  return <SkillTile name={skillOf(loopAt(workspace, name)?.calls ?? calls) || name} cls={cls} />;
 }

@@ -317,6 +317,7 @@ fn in_workspace(tool: &str, workspace: &Path, path: &str) -> Result<String, Runt
     }
     let named = Path::new(path);
     if !named.is_absolute() {
+        not_a_loop_file(tool, named)?;
         return Ok(path.to_owned());
     }
     let outside = || {
@@ -353,7 +354,38 @@ fn in_workspace(tool: &str, workspace: &Path, path: &str) -> Result<String, Runt
             format!("{path} names the workspace itself, not a file in it"),
         ));
     }
+    not_a_loop_file(tool, below)?;
     Ok(segments.join("/"))
+}
+
+/// A loop's file is the person's: a run changes one only through runx's own
+/// loop commands, which wait for them, never by writing or deleting it, which would skip
+/// what only they set and their accept of the rest. The path is read by its
+/// segments, as the bundle's admission writes it (`loops/./a.yaml` is
+/// `loops/a.yaml`), and without case, as a file system that ignores case
+/// finds the file.
+fn not_a_loop_file(tool: &str, path: &Path) -> Result<(), RuntimeError> {
+    let mut segments = path.components().filter_map(|component| match component {
+        std::path::Component::Normal(segment) => segment.to_str(),
+        _ => None,
+    });
+    let (Some(dir), Some(file), None) = (segments.next(), segments.next(), segments.next()) else {
+        return Ok(());
+    };
+    let name = file.len().checked_sub(".yaml".len()).and_then(|at| {
+        file.get(at..)
+            .filter(|extension| extension.eq_ignore_ascii_case(".yaml"))
+            .and(file.get(..at))
+    });
+    let Some(name) = name.filter(|_| dir.eq_ignore_ascii_case(crate::loop_file::LOOPS_DIR)) else {
+        return Ok(());
+    };
+    Err(invalid_input(
+        tool,
+        format!(
+            "{dir}/{file} is loop {name}'s file: a run changes it with runx/loop.edit, makes a loop with runx/loop.new and removes one with runx/loop.remove, each waiting for the person to accept it. A turn without those tells the person what to change"
+        ),
+    ))
 }
 
 /// What `fs.write` would change.

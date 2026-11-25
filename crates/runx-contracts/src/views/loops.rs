@@ -367,7 +367,8 @@ pub struct LoopNotice {
     pub action: Option<Action>,
 }
 
-/// A change or a new loop a run proposed, waiting on the person.
+/// What a run proposed of a loop, waiting on the person: a change, a start,
+/// a removal, a new loop, or that its job is done.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopProposal {
@@ -379,9 +380,28 @@ pub struct LoopProposal {
     /// loop's own wakes are said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes_on: Vec<String>,
+    /// The loop a start or a removal acts on, as the file the run read
+    /// writes it: its record keeps that file, so it's said whether or not
+    /// the loop still stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acts_on: Option<ActsOn>,
     /// Made against a file that's no longer what it acts on, or a start of a
     /// loop that runs since, so only declined.
     pub outdated: bool,
+}
+
+/// A loop as a file of it writes it, in a loop summary's words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActsOn {
+    /// The entry method it calls, `<skill>#<method>`.
+    pub calls: String,
+    /// Its brief's first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    /// What wakes it, each trigger in runx's words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes_on: Vec<String>,
 }
 
 /// A person's own run on a loop, still open, and what it waits on.

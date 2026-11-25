@@ -22,7 +22,7 @@ import { Block, Btn, Chip, Facts, type Fact } from "../../ui/kit.js";
 import { templateFacts } from "../../ui/goal.js";
 import { KIND, MANY, OUTCOME, PAUSED, proposedWords, SAID, STATE, STATE_NOW, UNREADY } from "../../ui/labels.js";
 import { History, qid, Track, waitingSel } from "../../ui/marks.js";
-import { loopHref, proposalTitle, proposedFor, runHref, wakeClass, wakeWord, whyOf, wokenWords } from "../../ui/runs.js";
+import { endedAs, loopHref, proposalTitle, proposedFor, runHref, wakeClass, wakeWord, whyOf, wokenWords } from "../../ui/runs.js";
 import { laneOf, useMonth } from "../../ui/schedule.js";
 import { LoopName, LoopTile } from "../../ui/tiles.js";
 import { tokensIn, tookAll, WakeLine, wakeLine } from "../../ui/wakes.js";
@@ -239,21 +239,30 @@ function Change({ before, after }: { readonly before: string; readonly after: st
   return <>{gone ? <p class="before">{gone}</p> : null}<p class="after">{after.slice(0, start)}{come ? <ins>{come}</ins> : null}{after.slice(after.length - end)}</p></>;
 }
 
+/** What wakes a loop, as its facts say it. */
+const wakesRow = (wakes: readonly string[] | undefined): Fact => !!wakes?.length && ["Wakes", <ul class="plain">{wakes.map((wake) => <li>{wake}</li>)}</ul>];
+
 /** What a proposal would write: a change to its loop's file, struck and marked against the file as it stands, or the
     loop it would make. */
 function Proposed({ workspace, loop: by, proposal }: { readonly workspace: string; readonly loop: string; readonly proposal: LoopProposal }) {
-  // Only a change is drawn against the file it changes: a start or a removal acts on its loop whole, and a removed
-  // loop has no view to read.
+  // Only a change is drawn against the file it changes: a start or a removal acts on its loop whole, drawn as the file
+  // the run read writes it, which the loop's record keeps once it's removed, and as it stands now while it does.
+  const { now } = useApp(), { loopAt } = useCore(), t = now.value;
   const pr = proposal.proposal, loop = proposedFor(by, pr), file = useView<LoopView>(pr.kind === "change" ? uri.loop(workspace, loop) : null).data?.file;
   const pairs: [string, string, string][] = pr.kind === "change"
     ? [...(pr.brief != null ? [["brief", file?.brief ?? "", pr.brief] as [string, string, string]] : []), ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [`inputs.${key}`, String(file?.inputs?.[key] ?? ""), String(value)] as [string, string, string])]
     : [];
+  const on = proposal.acts_on, stands = on ? loopAt(workspace, loop) : undefined, ended = stands?.last && endedAs(stands.last.ending);
   return <div class="propose">
-    <div class="who"><LoopTile workspace={workspace} name={loop} />{proposalTitle(loop, pr)}</div>
+    <div class="who"><LoopTile workspace={workspace} name={loop} calls={on?.calls} />{proposalTitle(loop, pr)}</div>
     {pairs.map(([field, before, after]) => <div class="chg"><code>{field}</code><Change before={before} after={after} /></div>)}
+    {on ? <Facts rows={[["Calls", <code>{on.calls}</code>], on.brief && ["Brief", on.brief],
+      wakesRow(on.wakes_on),
+      stands && ["Now", stands.why ? `${STATE[stands.state]}: ${stands.why}` : STATE[stands.state]],
+      stands?.last && ended && ["Last run", `${OUTCOME[ended] ?? ended}, ${when(instant(stands.last.at), t)}`]]} /> : null}
     {pr.kind === "new_loop" ? <Facts rows={[["Name", pr.name], pr.from && ["From", <code>{pr.from}</code>], ["Calls", <code>{pr.calls}</code>], ["Brief", pr.brief],
       ...templateFacts(pr.template),
-      proposal.wakes_on?.length && ["Wakes", <ul class="plain">{proposal.wakes_on.map((on) => <li>{on}</li>)}</ul>],
+      wakesRow(proposal.wakes_on),
       ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [<code>{key}</code>, typeof value === "string" ? value : JSON.stringify(value)] as const)]} /> : null}
   </div>;
 }

@@ -45,6 +45,16 @@ export type ActorContract = {
 /** What proves an actor came through its client. */
 export type ActorProofContract = "none" | "local_user" | "client_key";
 
+/** A loop as a file of it writes it, in a loop summary's words. */
+export type ActsOnContract = {
+  /** Its brief's first line. */
+  readonly brief?: string;
+  /** The entry method it calls, `<skill>#<method>`. */
+  readonly calls: string;
+  /** What wakes it, each trigger in runx's words. */
+  readonly wakes_on?: readonly string[];
+};
+
 /** The checks admission runs, in order; each refuses before the next. */
 export type AdmissionCheckContract = "requirement" | "instance" | "capability" | "delegation" | "cost" | "approval" | "implementation" | "tolerance";
 
@@ -2007,8 +2017,10 @@ export type LoopNoticeContract = {
   readonly text: string;
 };
 
-/** A change or a new loop a run proposed, waiting on the person. */
+/** What a run proposed of a loop, waiting on the person: a change, a start, a removal, a new loop, or that its job is done. */
 export type LoopProposalContract = {
+  /** The loop a start or a removal acts on, as the file the run read writes it: its record keeps that file, so it's said whether or not the loop still stands. */
+  readonly acts_on?: ActsOnContract;
   readonly at: string;
   readonly id: string;
   /** Made against a file that's no longer what it acts on, or a start of a loop that runs since, so only declined. */

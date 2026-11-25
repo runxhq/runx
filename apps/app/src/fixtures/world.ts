@@ -9,7 +9,7 @@ import type { Args, Executed, FileTrigger, Source, Tool } from "../runx/source.j
 import { Refused } from "../runx/source.js";
 import type {
   RegistrySkill, RegistryView,
-  Actor, LoopMessage, LoopProposal, MessageAnswer, Call, Ending, FailingLoop, Finding, Limit, LoopState, LoopSummary, LoopView, LoopsView, MemoryEntry, MemoryView, NextWake, Overdue, Request,
+  Actor, ActsOn, LoopMessage, LoopProposal, MessageAnswer, Call, Ending, FailingLoop, Finding, Limit, LoopState, LoopSummary, LoopView, LoopsView, MemoryEntry, MemoryView, NextWake, Overdue, Request,
   RunView, ScheduleLane, ScheduleView, SettingsView, SkillsView, Step, TodayView, Trigger, Unready, Wake, WaitingProposal, WaitingRequest, WaitingRun, WokenBy,
 } from "../runx/views.js";
 import { TOOLS } from "./tools.js";
@@ -142,6 +142,10 @@ function checkAnswer(questions: Extract<Request, { kind: "input" }>["questions"]
 const tokens = (input: number, output: number, cached: number) => ({ input_tokens: input, output_tokens: output, ...(cached ? { cached_input_tokens: cached } : {}) });
 const some = <K extends string, V>(key: K, list: V[]) => (list.length ? ({ [key]: list } as { [P in K]: V[] }) : {});
 
+/** A loop as its file writes it, in a loop summary's words. */
+const actsOn = (loop: { readonly calls: string; readonly brief: string; readonly on: readonly On[] }): ActsOn =>
+  ({ calls: loop.calls, ...(loop.brief ? { brief: loop.brief.split("\n")[0] } : {}), wakes_on: loop.on.map(triggerWords) });
+
 /** A trigger as its loop file writes it. */
 function triggerWords(on: On): string {
   if (on.trigger === "time") {
@@ -179,6 +183,8 @@ export class World {
   private sched: { loop: string; at: number; on: On }[] = [];
   private controls = new Map<string, { authority?: string; per_day_usd?: number }>();
   private pendingControls = new Map<string, { authority?: string; per_day_usd?: number }>();
+  /** Each removed loop's file as its record keeps it, which a start or a removal of it is drawn as. */
+  private kept = new Map<string, ActsOn>();
   private seq = 1;
   private connected = new Set<string>();
   private checkedAuthorization = false;
@@ -554,7 +560,10 @@ export class World {
       return { by, proposal: { ...at, wakes_on, proposal: { kind: "new_loop", name, calls, brief, inputs: inputs ?? {}, on, why: q.said ?? "" } } };
     }
     // A start or a removal names the loop it acts on, as the conversation's change does.
-    if (q.what.type === "start" || q.what.type === "remove") return { by, proposal: { ...at, proposal: { kind: q.what.type, loop: q.what.target, why: q.said ?? "" } } };
+    if (q.what.type === "start" || q.what.type === "remove") {
+      const acting = this.loopNamed(q.what.target), acts_on = acting ? actsOn(acting) : this.kept.get(q.what.target);
+      return { by, proposal: { ...at, ...(acts_on ? { acts_on } : {}), proposal: { kind: q.what.type, loop: q.what.target, why: q.said ?? "" } } };
+    }
     const w = q.what as Extract<RawRequest["what"], { type: "proposal" }>;
     let brief = this.loopNamed(w.target)?.brief ?? ""; const inputs: Record<string, JsonValue> = {};
     for (const c of w.changes) { if (c.field === "brief") brief = brief.includes(c.after) ? brief : brief.replace(c.before, c.after); else inputs[c.field.replace(/^inputs\./, "")] = Number.isNaN(Number(c.after)) ? c.after : Number(c.after); }
@@ -1008,6 +1017,7 @@ export class World {
         const acted = proposed.kind === "start" || proposed.kind === "remove" ? this.loopNamed(proposed.loop) : undefined;
         if (tool === "proposal_accept" && proposed.kind === "start" && acted) acted.state = "running";
         if (tool === "proposal_accept" && proposed.kind === "remove" && acted) {
+          this.kept.set(acted.name, actsOn(acted));
           this.raw.loops = this.raw.loops.filter((other) => other !== acted);
           this.sched = this.sched.filter((entry) => entry.loop !== acted.name);
         }

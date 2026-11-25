@@ -431,12 +431,70 @@ fn a_write_stays_in_the_workspace() -> Result<(), Box<dyn std::error::Error>> {
             "$package/new.txt".to_owned(),
             "names the skill's own package",
         ),
+        // A loop's file is changed through runx's loop commands, never written.
+        (
+            "loops/tidy.yaml".to_owned(),
+            "loops/tidy.yaml is loop tidy's file: a run changes it with runx/loop.edit",
+        ),
+        // As the bundle writes it, and as a file system without case finds it.
+        ("loops/./tidy.yaml".to_owned(), "with runx/loop.edit"),
+        ("Loops/tidy.YAML".to_owned(), "with runx/loop.edit"),
+        (
+            workspace
+                .path()
+                .join("loops/tidy.yaml")
+                .to_string_lossy()
+                .into_owned(),
+            "with runx/loop.edit",
+        ),
     ] {
         let refused = write_to(path.clone())?
             .err()
             .ok_or("a write left the workspace")?;
         assert!(refused.contains(why), "{path}: {refused}");
     }
+    assert!(!workspace.path().join("loops/tidy.yaml").exists());
+    // Nor is one deleted: a run removes a loop with runx's own command.
+    let loop_file = workspace.path().join("loops/inbox.yaml");
+    fs::create_dir_all(workspace.path().join("loops"))?;
+    fs::write(&loop_file, "calls: inbox#check\n")?;
+    let delete = fixture_input::<FileApplyBundleInput>(JsonObject::from([
+        ("writes".to_owned(), JsonValue::Array(Vec::new())),
+        (
+            "deletes".to_owned(),
+            JsonValue::Array(vec![JsonValue::Object(JsonObject::from([
+                (
+                    "path".to_owned(),
+                    JsonValue::String("loops/inbox.yaml".to_owned()),
+                ),
+                (
+                    "expected_digest".to_owned(),
+                    JsonValue::String(runx_contracts::sha256_prefixed(b"calls: inbox#check\n")),
+                ),
+            ]))]),
+        ),
+    ]))?;
+    let refused = apply_files(&NativeInvocation {
+        inputs: &delete,
+        observed_at: "2026-01-01T00:00:00Z",
+        env: &env,
+        skill_directory: &package,
+        credential_delivery: &delivery,
+        local_artifacts: crate::tools::native::fixture_local_artifacts(),
+        effects: &effects,
+        reach: runx_contracts::Reach::Inputs,
+        input_paths: &crate::services::InputPaths::default(),
+        call: None,
+    })
+    .err()
+    .ok_or("a bundle deleted a loop's file")?;
+    assert!(
+        refused
+            .to_string()
+            .contains("removes one with runx/loop.remove"),
+        "{refused}"
+    );
+    assert!(loop_file.exists());
     assert!(!elsewhere.path().join("new.txt").exists());
     assert!(!package.join("new.txt").exists());
     Ok(())

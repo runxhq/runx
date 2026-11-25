@@ -10,10 +10,10 @@ use crate::pass::stamp;
 use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Waiting};
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{
-    EndedCount, Failing, FailingWhat, FeedRead, GoalStanding, GoalWindow, Holding, HostStatus,
-    LastRun, LiveRun, LoopAction, LoopEnds, LoopFileView, LoopGoal, LoopGoalFailure, LoopNotice,
-    LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView, LoopsViewSchema,
-    OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
+    ActsOn, EndedCount, Failing, FailingWhat, FeedRead, GoalStanding, GoalWindow, Holding,
+    HostStatus, LastRun, LiveRun, LoopAction, LoopEnds, LoopFileView, LoopGoal, LoopGoalFailure,
+    LoopNotice, LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView,
+    LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
 };
 use runx_contracts::{JsonObject, VerdictAnswer, loops::Ending};
 use serde::{Deserialize, Serialize};
@@ -249,13 +249,19 @@ fn summary(
         .filter(|waits_on| *waits_on == WaitsOn::Person)
         .count();
     let startable = runs.is_some() && !state.invalid_file && name.path(loops.cwd()).exists();
+    let (calls, brief, wakes_on) = match runs.map(said) {
+        Some(ActsOn {
+            calls,
+            brief,
+            wakes_on,
+        }) => (Some(calls), brief, wakes_on),
+        None => (None, None, Vec::new()),
+    };
     Ok(LoopSummary {
         name: name.as_str().into(),
-        calls: runs.map(|file| file.calls.to_string()),
-        brief: runs.and_then(|file| file.brief.lines().next().map(str::to_owned)),
-        wakes_on: runs
-            .map(|file| file.on.iter().map(ToString::to_string).collect())
-            .unwrap_or_default(),
+        calls,
+        brief,
+        wakes_on,
         state: state_name,
         why,
         live,
@@ -284,6 +290,7 @@ fn summary(
                     run: pending.run.clone().into(),
                     at: pending.at.clone(),
                     wakes_on: proposed_wakes(&pending.proposal),
+                    acts_on: acts_on(loops, &pending.proposal, &pending.revision)?,
                     proposal: pending.proposal.clone(),
                     outdated: loops.outdated(state, pending)?,
                 })
@@ -619,6 +626,41 @@ pub(crate) fn proposed_wakes(proposal: &runx_contracts::loops::Proposal) -> Vec<
                 .map_or_else(|_| value.to_string(), |trigger| trigger.to_string())
         })
         .collect()
+}
+
+/// The loop a start or a removal acts on, as the file the run read writes
+/// it: from the loop's record, which keeps each revision it ran, else from
+/// its file while that's still the one the run read.
+pub(crate) fn acts_on(
+    loops: &Loops,
+    proposal: &runx_contracts::loops::Proposal,
+    revision: &str,
+) -> Result<Option<ActsOn>, LoopError> {
+    use runx_contracts::loops::Proposal;
+    let (Proposal::Start { target, .. } | Proposal::Remove { target, .. }) = proposal else {
+        return Ok(None);
+    };
+    let Ok(name) = LoopName::new(target) else {
+        return Ok(None);
+    };
+    let bytes = match loops.read(&name)?.revisions.remove(revision) {
+        Some((bytes, _)) => bytes.into_bytes(),
+        None => match std::fs::read(name.path(loops.cwd())) {
+            Ok(bytes) if crate::file::digest(&bytes) == revision => bytes,
+            _ => return Ok(None),
+        },
+    };
+    Ok(LoopFile::parse(&bytes).ok().as_ref().map(said))
+}
+
+/// A loop's file in a loop summary's words: what it calls, its brief's first
+/// line and what wakes it.
+fn said(file: &LoopFile) -> ActsOn {
+    ActsOn {
+        calls: file.calls.to_string(),
+        brief: file.brief.lines().next().map(str::to_owned),
+        wakes_on: file.on.iter().map(ToString::to_string).collect(),
+    }
 }
 
 /// A loop's file as written now, in its own words.

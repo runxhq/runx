@@ -272,14 +272,48 @@ pub(crate) fn execute(
             why,
         }) => {
             let name = loop_name(name)?;
+            let written = loops.written_file(&name).map_err(fail)?;
             // What a loop is for, and what it may act and spend under, are
             // the person's: no run or agent changes them, so no run grades
-            // its own work.
+            // its own work. One given as the file already writes it, as an
+            // edit that gives back the file it read does, changes nothing.
+            let changes = |key: &str, value: Option<Value>| {
+                let now = written
+                    .as_ref()
+                    .and_then(|file| file.document.pointer(key))
+                    .filter(|now| !now.is_null());
+                match (now, value.as_ref()) {
+                    (Some(now), Some(value)) => match (now.as_f64(), value.as_f64()) {
+                        (Some(now), Some(value)) => now != value,
+                        _ => now != value,
+                    },
+                    (None, None) => false,
+                    _ => true,
+                }
+            };
             let given = [
-                authority.is_some(),
-                per_day_usd.is_some(),
-                goal.is_some(),
-                ends.is_some(),
+                authority.as_deref().is_some_and(|authority| {
+                    let authority = authority.trim();
+                    changes(
+                        "/authority",
+                        (!authority.is_empty()).then(|| Value::String(authority.to_owned())),
+                    )
+                }),
+                per_day_usd.is_some_and(|amount| {
+                    changes(
+                        "/policy/spend/per_day_usd",
+                        serde_json::Number::from_f64(amount).map(Value::Number),
+                    )
+                }),
+                goal.as_ref()
+                    .is_some_and(|goal| changes("/goal", goal_written(goal).map(Value::Object))),
+                ends.as_deref().is_some_and(|ends| {
+                    let ends = ends.trim();
+                    changes(
+                        "/ends",
+                        (!ends.is_empty()).then(|| Value::String(ends.to_owned())),
+                    )
+                }),
             ];
             let control_field = runx_contracts::control::PERSON_SETS
                 .iter()
@@ -293,7 +327,11 @@ pub(crate) fn execute(
                     field: Some(format!("/{field}")),
                 });
             }
-            if let Some(authority) = authority.as_deref().filter(|name| !name.is_empty()) {
+            // An authority it changes to is one saved; one as written is the
+            // file's own, whatever was saved since.
+            if let Some(authority) = authority.as_deref().filter(|name| !name.is_empty())
+                && given[0]
+            {
                 runx_runtime::saved_authorities::named(
                     workspace.paths(),
                     authority,
@@ -317,7 +355,6 @@ pub(crate) fn execute(
             if let Some((from, run)) = proposing {
                 // What wakes the loop is the person's to change: the `on` a
                 // run gives as the file writes it already changes nothing.
-                let written = loops.written_file(&name).map_err(fail)?;
                 let unchanged = |on: &[runx_contracts::loops::WakeText]| {
                     let given = on.iter().map(|wake| &wake.0).collect::<Vec<_>>();
                     serde_json::to_value(given).ok().as_ref()

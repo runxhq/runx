@@ -542,7 +542,7 @@ impl Kind {
                 "Make a loop, its file written, not started: from a skill's own loop, or from the method it calls, its brief and what wakes it."
             }
             Self::LoopEdit => {
-                "Edit a loop as its file was read. Only the person sets authority, daily spend, goal and end."
+                "Change a loop: the revision its file was read at, and only the fields that change. Only the person sets authority, daily spend, goal and end."
             }
             Self::LoopRemove => "Remove a loop: stopped, and its file deleted. Its record stays.",
             Self::LoopStart => "Start a loop, on its file as written now.",
@@ -613,6 +613,25 @@ impl Kind {
             Self::SkillInstall => InstallArgs::accepted_schema(),
             Self::SkillRemove => SkillArgs::accepted_schema(),
         }
+    }
+
+    /// The schema of its arguments as a run is offered them. What only the
+    /// person sets is offered as what it is, not its shape: a run is refused
+    /// it and told where the person sets it, so its fields would only be
+    /// read, every turn, and never given.
+    pub fn run_arguments(self) -> Value {
+        let mut schema = self.arguments();
+        if matches!(self, Self::LoopEdit) {
+            for field in PERSON_SETS {
+                if let Some(offered) = schema.pointer_mut(&format!("/properties/{field}"))
+                    && offered.get("properties").is_some()
+                {
+                    let says = offered.get("description").cloned().unwrap_or(Value::Null);
+                    *offered = json!({"type": "object", "description": says});
+                }
+            }
+        }
+        schema
     }
 }
 
@@ -848,7 +867,7 @@ pub fn connector_manifest() -> String {
         operation(
             by_run.operation,
             &description,
-            &kind.arguments(),
+            &kind.run_arguments(),
             Does::Command {
                 tool: kind.tool(),
                 asks: by_run.asks,

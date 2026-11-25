@@ -1489,6 +1489,33 @@ export const runxSchemaArtifacts = {
         "title": "ActorProof",
         "type": "string"
       },
+      "ActsOn": {
+        "additionalProperties": false,
+        "description": "A loop as a file of it writes it, in a loop summary's words.",
+        "properties": {
+          "brief": {
+            "description": "Its brief's first line.",
+            "type": "string"
+          },
+          "calls": {
+            "description": "The entry method it calls, `<skill>#<method>`.",
+            "type": "string"
+          },
+          "wakes_on": {
+            "description": "What wakes it, each trigger in runx's words.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "calls"
+        ],
+        "title": "ActsOn",
+        "type": "object"
+      },
       "AdmissionCheck": {
         "description": "The checks admission runs, in order; each refuses before the next.",
         "enum": [
@@ -6931,8 +6958,12 @@ export const runxSchemaArtifacts = {
       },
       "LoopProposal": {
         "additionalProperties": false,
-        "description": "A change or a new loop a run proposed, waiting on the person.",
+        "description": "What a run proposed of a loop, waiting on the person: a change, a start, a removal, a new loop, or that its job is done.",
         "properties": {
+          "acts_on": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ActsOn",
+            "description": "The loop a start or a removal acts on, as the file the run read writes it: its record keeps that file, so it's said whether or not the loop still stands."
+          },
           "at": {
             "type": "string"
           },
