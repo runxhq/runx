@@ -1242,10 +1242,16 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
         .ok_or_else(|| format!("the registry's skill is found: {echo}"))?;
     assert_eq!(hit["source"], "registry");
     assert_eq!(hit["trust_tier"], "verified");
-    // The registry lists its methods by name; a purpose comes with the
-    // package's own description. It says nothing of pausing or spending,
-    // so the hit says nothing of them either: never that it does neither.
-    assert_eq!(hit["methods"], serde_json::json!([{"name": "say"}]));
+    // The registry gives each method with what it takes, as a held skill's
+    // hit has it. It says nothing of pausing or spending, so the hit says
+    // nothing of them either: never that it does neither.
+    assert_eq!(
+        hit["methods"],
+        serde_json::json!([{
+            "name": "say",
+            "inputs": [{"name": "value", "type": "string", "required": true}],
+        }])
+    );
     // Nor does it say whether the skill ships a loop.
     assert_eq!(hit.get("ships_loop"), None);
     let notes = found("notes")?;

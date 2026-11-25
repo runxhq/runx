@@ -17,7 +17,9 @@ pub struct RegistryPackageMetadata {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    pub method_names: Vec<String>,
+    /// Each method, with what it's for and what it takes, as a registry's
+    /// search gives it to a model choosing one.
+    pub methods: Vec<runx_contracts::SkillHitMethod>,
     pub visibility: String,
     /// Each paid method's offer, with the digests of the input and output
     /// schemas its listing, purchases and receipts bind.
@@ -81,7 +83,9 @@ pub(crate) fn project_registry_package_metadata(
         name: skill.name.clone(),
         description: skill.description.clone(),
         category: manifest.and_then(|manifest| manifest.category.clone()),
-        method_names: registry_method_names(manifest),
+        methods: manifest
+            .map(crate::skill_package::hit_methods)
+            .unwrap_or_default(),
         visibility: registry_visibility(manifest).as_str().to_owned(),
         offers: registry_offers(manifest)?,
         tags: manifest.map(registry_tags).unwrap_or_default(),
@@ -207,12 +211,6 @@ fn registry_skills(manifest: Option<&SkillMethodManifest>) -> Vec<String> {
         }
     }
     refs.into_iter().collect()
-}
-
-fn registry_method_names(manifest: Option<&SkillMethodManifest>) -> Vec<String> {
-    manifest
-        .map(|manifest| manifest.methods.keys().cloned().collect())
-        .unwrap_or_default()
 }
 
 /// The package's tags, then its category as a tag.

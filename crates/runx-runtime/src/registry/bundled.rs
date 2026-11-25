@@ -217,7 +217,13 @@ impl BundledSkill {
             version: Some(version.to_owned()),
             signed_manifest: None,
             profile_digest,
-            method_names: self.package.metadata.method_names.clone(),
+            method_names: self
+                .package
+                .metadata
+                .methods
+                .iter()
+                .map(|method| method.name.clone())
+                .collect(),
             tier_statement: None,
             manifest_source_authority: None,
         };

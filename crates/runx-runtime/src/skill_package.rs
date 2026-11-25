@@ -64,18 +64,35 @@ impl LoadedSkillPackage {
     }
 }
 
-/// Each method `manifest` declares, as a model chooses it from an index.
-pub(crate) fn hit_methods(manifest: &SkillMethodManifest) -> Vec<runx_contracts::SkillHitMethod> {
+/// Each method `manifest` declares, as a model chooses it from an index:
+/// what it's for and what it takes.
+pub fn hit_methods(manifest: &SkillMethodManifest) -> Vec<runx_contracts::SkillHitMethod> {
     manifest
         .methods
         .values()
         .map(|method| runx_contracts::SkillHitMethod {
             name: method.name.clone(),
             purpose: method.description.clone(),
-            inputs: Vec::new(),
+            inputs: method_inputs(method),
             // A manifest alone doesn't say what a method's steps reach.
             pauses: None,
             spends: None,
+        })
+        .collect()
+}
+
+/// Each input `method` takes, as an index lists it.
+pub(crate) fn method_inputs(
+    method: &runx_parser::SkillMethodDefinition,
+) -> Vec<runx_contracts::views::MethodInput> {
+    method
+        .inputs
+        .iter()
+        .map(|(name, input)| runx_contracts::views::MethodInput {
+            name: name.as_str().into(),
+            input_type: input.input_type.as_str().into(),
+            required: input.required,
+            description: input.description.clone(),
         })
         .collect()
 }

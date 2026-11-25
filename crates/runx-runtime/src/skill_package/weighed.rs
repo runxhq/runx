@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use runx_contracts::TrustTier;
 use runx_contracts::schema::NonEmptyString;
-use runx_contracts::views::{BrokenSkill, LoopTemplate, MethodInput, Skill, SkillMethod};
+use runx_contracts::views::{BrokenSkill, LoopTemplate, Skill, SkillMethod};
 
 use super::LoadedSkillPackage;
 use super::inspection::ClosureInspector;
@@ -345,16 +345,7 @@ fn methods(
                         ))
                     })
                     .collect(),
-                inputs: method
-                    .inputs
-                    .iter()
-                    .map(|(name, input)| MethodInput {
-                        name: name.as_str().into(),
-                        input_type: input.input_type.as_str().into(),
-                        required: input.required,
-                        description: input.description.clone(),
-                    })
-                    .collect(),
+                inputs: crate::skill_package::method_inputs(method),
                 input_schema: method.input_schema(),
                 step_outputs: method
                     .workflow

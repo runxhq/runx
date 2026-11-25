@@ -107,6 +107,12 @@ fn search(
                     let mut texts = vec![result.skill_id.as_str(), result.name.as_str()];
                     texts.extend(result.summary.as_deref());
                     texts.extend(result.method_names.iter().map(String::as_str));
+                    texts.extend(
+                        result
+                            .methods
+                            .iter()
+                            .filter_map(|method| method.purpose.as_deref()),
+                    );
                     let score = query.score(&texts).unwrap_or(0);
                     skills.push((score, registry_hit(result)));
                 }
@@ -348,18 +354,23 @@ fn registry_hit(result: crate::registry::RegistrySearchResult) -> SkillHit {
         summary: result.summary,
         // A registry's hit doesn't say whether its skill ships a loop.
         ships_loop: None,
-        methods: result
-            .method_names
-            .into_iter()
-            .map(|name| SkillHitMethod {
-                name,
-                purpose: None,
-                inputs: Vec::new(),
-                // A registry's hit names its methods and says no more.
-                pauses: None,
-                spends: None,
-            })
-            .collect(),
+        methods: if result.methods.is_empty() {
+            // A version the registry took before it kept what each method
+            // takes names its methods and says no more.
+            result
+                .method_names
+                .into_iter()
+                .map(|name| SkillHitMethod {
+                    name,
+                    purpose: None,
+                    inputs: Vec::new(),
+                    pauses: None,
+                    spends: None,
+                })
+                .collect()
+        } else {
+            result.methods
+        },
     }
 }
 

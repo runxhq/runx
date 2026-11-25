@@ -254,7 +254,8 @@ export interface PublicSkillMaterial {
     readonly name: string;
     readonly visibility?: string;
     readonly category?: string;
-    readonly method_names: readonly string[];
+    /** Each method, as the native packager reports it. */
+    readonly methods: readonly { readonly name: string }[];
     readonly input_names: readonly string[];
     readonly skills: readonly string[];
   };
@@ -278,7 +279,7 @@ export function assertPublicSkill(material: PublicSkillMaterial): void {
   const presentationFile = packageFiles.find((file) => file.path === PRESENTATION_PATH);
   const presentation = presentationFile && readRegistryPresentation(presentationFile.content, {
     packagePaths: new Set(packageFiles.map((file) => file.path)),
-    methodNames: metadata.method_names,
+    methodNames: metadata.methods.map((method) => method.name),
     inputNames: metadata.input_names,
     skills: metadata.skills,
   });

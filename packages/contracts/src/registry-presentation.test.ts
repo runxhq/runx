@@ -121,7 +121,7 @@ describe("public skill presentation", () => {
       name: "research-brief",
       visibility: "public",
       category: "research",
-      method_names: ["default"],
+      methods: [{ name: "default" }],
       input_names: ["question"],
       skills: ["../research"],
       ...metadata,

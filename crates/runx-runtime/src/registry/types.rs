@@ -107,6 +107,11 @@ pub struct RegistrySearchResult {
     pub source_label: Option<String>,
     pub profile_mode: ProfileMode,
     pub method_names: Vec<String>,
+    /// Each method with what it's for and what it takes, where the registry
+    /// gives them; a version it took before it kept them names its methods
+    /// alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<runx_contracts::SkillHitMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

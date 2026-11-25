@@ -449,6 +449,12 @@ fn build_record(publication: &Publication<'_>) -> Result<Value, Error> {
             .root_manifest()
             .map(|manifest| manifest.methods.keys().cloned().collect::<Vec<_>>())
             .unwrap_or_default(),
+        // What each method is for and takes, as the native packager reports
+        // it and the registry's search gives it.
+        "methods": package
+            .root_manifest()
+            .map(runx_runtime::hit_methods)
+            .unwrap_or_default(),
         "trust_tier": publication.trust_tier,
         "tags": [],
         "publisher": {
@@ -972,6 +978,7 @@ fn search_skills(
                 "digest": record["digest"],
                 "profile_mode": if record["profile_document"].is_string() { "profiled" } else { "portable" },
                 "method_names": record["method_names"],
+                "methods": record["methods"],
                 "profile_digest": record["profile_digest"],
                 "tags": record["tags"],
                 "trust_tier": record["trust_tier"],

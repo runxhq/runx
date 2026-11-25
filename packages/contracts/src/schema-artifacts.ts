@@ -13452,7 +13452,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "pauses": {
-            "description": "Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does.",
+            "description": "Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index say what a method is for and takes, not what its steps reach.",
             "type": "boolean"
           },
           "purpose": {

@@ -4495,7 +4495,7 @@ export type SkillHitMethodContract = {
   /** Each input it takes, when its source states them. */
   readonly inputs?: readonly MethodInputContract[];
   readonly name: string;
-  /** Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index name a method and nothing of what it does. */
+  /** Whether a run of it can wait on the person, for an approval or a question. Absent where its source doesn't say: a registry's hit and a load's index say what a method is for and takes, not what its steps reach. */
   readonly pauses?: boolean;
   /** What it does and when to use it, as its package states it. */
   readonly purpose?: string;

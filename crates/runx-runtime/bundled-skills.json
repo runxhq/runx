@@ -92,15 +92,289 @@
           "name": "skill-lab",
           "description": "Canonical runx skill-authoring implementation. Use for designing, creating, updating, improving, or adding test coverage to a runx skill package; it combines bounded agent judgment with native file writes, inspection, and safe test replay. When a host skill-creator also triggers, use its general guidance but execute runx work through this skill.",
           "category": "authoring",
-          "method_names": [
-            "author-candidate",
-            "build",
-            "design",
-            "draft",
-            "improve",
-            "save",
-            "select-repair-source",
-            "test"
+          "methods": [
+            {
+              "name": "author-candidate",
+              "purpose": "Author one proposed package change from the inspected brief and any native check failure.",
+              "inputs": [
+                {
+                  "name": "brief",
+                  "type": "object",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "build",
+              "purpose": "Create a skill package where none stands, writing it only once its exact staged package passes parsing, inspection and safe replay of its tests.",
+              "inputs": [
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "Skill capability to create."
+                },
+                {
+                  "name": "package_name",
+                  "type": "string",
+                  "required": false,
+                  "description": "The name the new package takes, its SKILL.md name."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product, repository, and operator constraints."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Repo-relative package directory to create, where no package stands."
+                }
+              ]
+            },
+            {
+              "name": "design",
+              "purpose": "Write a candidate skill package and check it as the package it makes, writing nothing to the workspace.",
+              "inputs": [
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "Capability to design or place in the registry."
+                },
+                {
+                  "name": "package_name",
+                  "type": "string",
+                  "required": false,
+                  "description": "The name a new package takes, its SKILL.md name."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product, repository, and operator constraints."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Repo-relative package directory the design creates or changes; nothing is written there."
+                }
+              ]
+            },
+            {
+              "name": "draft",
+              "purpose": "Author one bounded change and return it with the inspected package base. The caller binds, proves and applies the change.",
+              "inputs": [
+                {
+                  "name": "evidence",
+                  "type": "object",
+                  "required": false,
+                  "description": "Exact source observations and any rejected candidate with its native validation results."
+                },
+                {
+                  "name": "failure_packet",
+                  "type": "json",
+                  "required": false,
+                  "description": "Stable runx/diagnose-skill-run.diagnosis.v1 failure packet from diagnose-skill-run."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "Bounded improvement objective."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product, repository, and operator constraints."
+                },
+                {
+                  "name": "receipt_id",
+                  "type": "string",
+                  "required": false,
+                  "description": "Receipt reference for the failed or suspicious run."
+                },
+                {
+                  "name": "receipt_summary",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized receipt or failure summary."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Repo-relative package directory to improve."
+                },
+                {
+                  "name": "test_output",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized test output or assertion failure."
+                }
+              ]
+            },
+            {
+              "name": "improve",
+              "purpose": "Turn one receipt or test failure into a bounded update of a package, validated before it is written.",
+              "inputs": [
+                {
+                  "name": "evidence",
+                  "type": "object",
+                  "required": false,
+                  "description": "Exact source observations and any rejected candidate with its native validation results."
+                },
+                {
+                  "name": "failure_packet",
+                  "type": "json",
+                  "required": false,
+                  "description": "Stable runx/diagnose-skill-run.diagnosis.v1 failure packet from diagnose-skill-run."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "Bounded improvement objective."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product, repository, and operator constraints."
+                },
+                {
+                  "name": "receipt_id",
+                  "type": "string",
+                  "required": false,
+                  "description": "Receipt reference for the failed or suspicious run."
+                },
+                {
+                  "name": "receipt_summary",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized receipt or failure summary."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Repo-relative package directory to improve."
+                },
+                {
+                  "name": "test_output",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized test output or assertion failure."
+                }
+              ]
+            },
+            {
+              "name": "save",
+              "purpose": "Keep a turn's script call that worked as a skill package of its own, its script the package's module byte for byte, under the contracts, test, manual and evals its author writes, written once its exact staged package passes and the person approves its files.",
+              "inputs": [
+                {
+                  "name": "call",
+                  "type": "string",
+                  "required": true,
+                  "description": "The script call's address in that run, <step>/<index>, as run.read's events name it."
+                },
+                {
+                  "name": "package_name",
+                  "type": "string",
+                  "required": false,
+                  "description": "The name the new package takes, its SKILL.md name."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product, repository, and operator constraints."
+                },
+                {
+                  "name": "run_id",
+                  "type": "string",
+                  "required": true,
+                  "description": "The run the script call was made in."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Repo-relative package directory to create, where no package stands."
+                }
+              ]
+            },
+            {
+              "name": "select-repair-source",
+              "purpose": "Select source relevant to a recorded repair.",
+              "inputs": [
+                {
+                  "name": "cause",
+                  "type": "string",
+                  "required": false
+                },
+                {
+                  "name": "feedback",
+                  "type": "string",
+                  "required": false,
+                  "description": "The person's exact reason for declining the proposed action."
+                },
+                {
+                  "name": "invocation",
+                  "type": "object",
+                  "required": false
+                },
+                {
+                  "name": "methods",
+                  "type": "array",
+                  "required": true
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "paths",
+                  "type": "array",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "test",
+              "purpose": "Add tests and the fixtures they read to a package that stands, and replay them against the candidate before writing.",
+              "inputs": [
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "Behavior or regression boundary the fixtures must prove."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product, repository, and operator constraints."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Repo-relative package directory receiving fixtures."
+                },
+                {
+                  "name": "test_output",
+                  "type": "string",
+                  "required": false,
+                  "description": "Existing test evidence to reproduce or strengthen."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -332,13 +606,175 @@
           "name": "skill-review",
           "description": "Inspect, safely test, and assess one runx skill package for capability, trust, and operator readiness. Use when deciding whether to adopt, improve, reject, install, or publish a skill; its evidence-only assess method is available when native test evidence already exists.",
           "category": "authoring",
-          "method_names": [
-            "assess",
-            "attempt",
-            "evals",
-            "grade",
-            "review",
-            "triggers"
+          "methods": [
+            {
+              "name": "assess",
+              "purpose": "Assess already supplied implementation and real-use evidence without filesystem reads, provider operations or test replay.",
+              "inputs": [
+                {
+                  "name": "evidence_pack",
+                  "type": "json",
+                  "required": false,
+                  "description": "Native inspection, test, receipts, docs, or source notes."
+                },
+                {
+                  "name": "native_validation",
+                  "type": "json",
+                  "required": false,
+                  "description": "Native runx.skill.validate evidence collected by the default method."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false,
+                  "description": "Specific decision the evaluation should support."
+                },
+                {
+                  "name": "skill",
+                  "type": "string",
+                  "required": true,
+                  "description": "Skill package path, registry id, or marketplace id."
+                },
+                {
+                  "name": "test_constraints",
+                  "type": "string",
+                  "required": false,
+                  "description": "Time, environment, or safety constraints on evaluation."
+                }
+              ]
+            },
+            {
+              "name": "attempt",
+              "purpose": "Load and call the measured package for one functional evaluation, using its supplied request and context.",
+              "inputs": [
+                {
+                  "name": "method",
+                  "type": "string",
+                  "required": false,
+                  "description": "Exact measured method; use the package default when absent."
+                },
+                {
+                  "name": "request",
+                  "type": "string",
+                  "required": true,
+                  "description": "The caller request the measured method must perform."
+                },
+                {
+                  "name": "skill",
+                  "type": "string",
+                  "required": true,
+                  "description": "Exact registry reference of the measured package."
+                }
+              ]
+            },
+            {
+              "name": "evals",
+              "purpose": "Run a package's evals, each worked by a fresh bounded attempt that calls the measured subject under the run's authority, and judge each attempt from its native evidence.",
+              "inputs": [
+                {
+                  "name": "eval_ids",
+                  "type": "array",
+                  "required": false,
+                  "description": "Exact declared eval IDs to run; all evals when absent."
+                },
+                {
+                  "name": "repeats",
+                  "type": "integer",
+                  "required": false,
+                  "description": "Attempts per eval; 1 when absent."
+                },
+                {
+                  "name": "skill",
+                  "type": "string",
+                  "required": true,
+                  "description": "Registry reference, <publisher>/<name>@<version>, of the released package whose evals are run, served by the registry the run reaches."
+                }
+              ]
+            },
+            {
+              "name": "grade",
+              "purpose": "Judge one eval attempt against its criteria set, from the attempt's record, and return a verdict whose evaluator the runtime names.",
+              "inputs": [
+                {
+                  "name": "attempt",
+                  "type": "object",
+                  "required": true,
+                  "description": "The attempt as its record holds it, its outcome, summary, calls and receipt."
+                },
+                {
+                  "name": "criteria",
+                  "type": "object",
+                  "required": true,
+                  "description": "The runx.criteria.v1 set, each check a question that must be answered yes."
+                },
+                {
+                  "name": "criteria_set",
+                  "type": "object",
+                  "required": true,
+                  "description": "The ref and revision of the criteria set the verdict answers."
+                },
+                {
+                  "name": "eval",
+                  "type": "object",
+                  "required": true,
+                  "description": "The eval's prompt and expected output."
+                },
+                {
+                  "name": "subject",
+                  "type": "object",
+                  "required": true,
+                  "description": "What is judged, the package at its digest, as a ref and a revision."
+                }
+              ]
+            },
+            {
+              "name": "review",
+              "purpose": "Inspect one local skill, read relevant implementation through native tools, and assess actual operator value, authority and direct/composed readiness.",
+              "inputs": [
+                {
+                  "name": "evidence_pack",
+                  "type": "json",
+                  "required": false,
+                  "description": "Additional receipts, docs, provider evidence, or source notes."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false,
+                  "description": "Specific decision the evaluation should support."
+                },
+                {
+                  "name": "skill",
+                  "type": "string",
+                  "required": true,
+                  "description": "Workspace- or owning-skill-relative local package path."
+                },
+                {
+                  "name": "test_constraints",
+                  "type": "string",
+                  "required": false,
+                  "description": "Time, environment, or safety constraints on evaluation."
+                }
+              ]
+            },
+            {
+              "name": "triggers",
+              "purpose": "Measure how often a host selects one package for each of its eval queries, each query worked by fresh turns of the agent skill's read method, and each selection read from the run's record.",
+              "inputs": [
+                {
+                  "name": "repeats",
+                  "type": "integer",
+                  "required": false,
+                  "description": "Fresh turns per query; 3 when absent."
+                },
+                {
+                  "name": "skill",
+                  "type": "string",
+                  "required": true,
+                  "description": "Registry reference, <publisher>/<name>@<version>, of the released package whose eval queries are measured, served by the registry the run reaches."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -465,9 +901,109 @@
           "name": "skill-adopt",
           "description": "Adapt a captured third-party skill into a useful, validated local runx package through the canonical authoring engine, preserving source context and required resources. Use skill-lab for first-party authoring and skill-review for assessment alone.",
           "category": "authoring",
-          "method_names": [
-            "adopt",
-            "from-source"
+          "methods": [
+            {
+              "name": "adopt",
+              "purpose": "Capture local third-party source and apply a complete validated runx package through the canonical authoring engine.",
+              "inputs": [
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "The useful operator job the adopted package must perform."
+                },
+                {
+                  "name": "package_name",
+                  "type": "string",
+                  "required": false,
+                  "description": "Explicit adopted package name, when selected by the operator."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product constraints, intended use and source limitations."
+                },
+                {
+                  "name": "provenance",
+                  "type": "object",
+                  "required": false,
+                  "description": "Optional upstream attribution claims; these do not confer identity or trust."
+                },
+                {
+                  "name": "source_byte_budget",
+                  "type": "integer",
+                  "required": false,
+                  "description": "Fresh native read budget; missing or truncated sources stop before authoring."
+                },
+                {
+                  "name": "source_paths",
+                  "type": "array",
+                  "required": true,
+                  "description": "Repository-relative source files, including SKILL.md and known supporting resources; use from-source to reuse an existing capture."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Exact repository-relative package destination."
+                },
+                {
+                  "name": "validation_byte_budget",
+                  "type": "integer",
+                  "required": false,
+                  "description": "Serialized snapshot budget for native metadata validation; data.validate owns the upper bound."
+                }
+              ]
+            },
+            {
+              "name": "from-source",
+              "purpose": "Adopt already captured upstream source without another acquisition; canonical skill-lab owns validation and atomic application.",
+              "inputs": [
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "The useful operator job the adopted package must perform."
+                },
+                {
+                  "name": "package_name",
+                  "type": "string",
+                  "required": false,
+                  "description": "Explicit adopted package name, when selected by the operator."
+                },
+                {
+                  "name": "project_context",
+                  "type": "string",
+                  "required": false,
+                  "description": "Product constraints, intended use and source limitations."
+                },
+                {
+                  "name": "provenance",
+                  "type": "object",
+                  "required": false,
+                  "description": "Optional upstream attribution claims; these do not confer identity or trust."
+                },
+                {
+                  "name": "source_snapshot",
+                  "type": "json",
+                  "required": true,
+                  "description": "Previously captured source bundle to reuse instead of rereading source_paths; provenance remains caller evidence."
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true,
+                  "description": "Exact repository-relative package destination."
+                },
+                {
+                  "name": "validation_byte_budget",
+                  "type": "integer",
+                  "required": false,
+                  "description": "Serialized snapshot budget for native metadata validation; data.validate owns the upper bound."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -678,9 +1214,91 @@
           "name": "diagnose-skill-run",
           "description": "Diagnose a failed or suspicious runx skill execution from receipts and test evidence, then propose the smallest bounded improvement without replaying the failed operation.",
           "category": "authoring",
-          "method_names": [
-            "from-evidence",
-            "review"
+          "methods": [
+            {
+              "name": "from-evidence",
+              "purpose": "Diagnose from completed receipt evidence and bounded supplemental failure material without resolving the ledger again; exact retained claim reads remain optional.",
+              "inputs": [
+                {
+                  "name": "receipt_evidence",
+                  "type": "json",
+                  "required": true,
+                  "description": "Completed ledger packet or its explicit empty result for a supplemental-only diagnosis; preserve prior verification posture."
+                },
+                {
+                  "name": "receipt_id",
+                  "type": "string",
+                  "required": false,
+                  "description": "Exact receipt id to resolve through the native ledger."
+                },
+                {
+                  "name": "receipt_summary",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized failure summary when detailed execution evidence is already available."
+                },
+                {
+                  "name": "skill_path",
+                  "type": "string",
+                  "required": false,
+                  "description": "Skill path being reviewed."
+                },
+                {
+                  "name": "test_output",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized native test output or assertion failure."
+                }
+              ]
+            },
+            {
+              "name": "review",
+              "purpose": "Diagnose one exact receipt or supplied failure evidence, reusing a completed ledger packet when present and never scanning unrelated runs.",
+              "inputs": [
+                {
+                  "name": "receipt_details",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native redacted receipt-detail projections for deterministic replay only."
+                },
+                {
+                  "name": "receipt_evidence",
+                  "type": "object",
+                  "required": false,
+                  "description": "Completed ledger packet to reuse without another receipt lookup."
+                },
+                {
+                  "name": "receipt_id",
+                  "type": "string",
+                  "required": false,
+                  "description": "Exact receipt id to resolve through the native ledger."
+                },
+                {
+                  "name": "receipt_rows",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native-projection rows for deterministic replay only."
+                },
+                {
+                  "name": "receipt_summary",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized failure summary when detailed execution evidence is already available."
+                },
+                {
+                  "name": "skill_path",
+                  "type": "string",
+                  "required": false,
+                  "description": "Skill path being reviewed."
+                },
+                {
+                  "name": "test_output",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized native test output or assertion failure."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -804,8 +1422,54 @@
           "name": "run-history",
           "description": "Read the workspace's runs and skills, then return deterministic run outcomes, paused runs, skill test coverage, and governance follow-ups without model-authored metrics.",
           "category": "data",
-          "method_names": [
-            "report"
+          "methods": [
+            {
+              "name": "report",
+              "inputs": [
+                {
+                  "name": "as_of",
+                  "type": "string",
+                  "required": false,
+                  "description": "Optional RFC3339 anchor for a reproducible relative lookback."
+                },
+                {
+                  "name": "limit",
+                  "type": "integer",
+                  "required": false,
+                  "description": "Maximum runs to inspect; must be from 1 to 1000."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": true,
+                  "description": "The bounded history question."
+                },
+                {
+                  "name": "period",
+                  "type": "string",
+                  "required": false,
+                  "description": "Relative lookback such as 7d or 30d, or an RFC 3339 lower bound."
+                },
+                {
+                  "name": "runs",
+                  "type": "array",
+                  "required": false,
+                  "description": "Already-windowed native run projections for controlled replay; pair with skills. Period/as_of cannot be reapplied to replay."
+                },
+                {
+                  "name": "scope",
+                  "type": "string",
+                  "required": false,
+                  "description": "workspace, all, or one skill/subject name."
+                },
+                {
+                  "name": "skills",
+                  "type": "array",
+                  "required": false,
+                  "description": "Explicit skill rows paired with runs for deterministic replay."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -934,8 +1598,48 @@
           "name": "receipt-query",
           "description": "Retrieve bounded receipt evidence by exact ids or explicit filters, returning native verification results for downstream review.",
           "category": "security",
-          "method_names": [
-            "read"
+          "methods": [
+            {
+              "name": "read",
+              "inputs": [
+                {
+                  "name": "filter",
+                  "type": "json",
+                  "required": false,
+                  "description": "Query narrowing by principal, skill, outcome, issuer, actor, time_range, and a bounded limit."
+                },
+                {
+                  "name": "proof",
+                  "type": "json",
+                  "required": false,
+                  "description": "Chain-verification request, for example { verify_chain: true }."
+                },
+                {
+                  "name": "question",
+                  "type": "string",
+                  "required": false,
+                  "description": "The audit question bounding this read."
+                },
+                {
+                  "name": "receipt_details",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native redacted receipt-detail projections for deterministic replay only."
+                },
+                {
+                  "name": "receipt_ids",
+                  "type": "json",
+                  "required": false,
+                  "description": "Exact receipt ids to resolve through native runx history."
+                },
+                {
+                  "name": "receipts",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native-projection rows for deterministic replay only."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -1148,9 +1852,87 @@
           "name": "receipt-audit",
           "description": "Review a sealed runx receipt against a grant baseline, with exact native evidence, scoped governance findings and explicit observability gaps.",
           "category": "security",
-          "method_names": [
-            "audit",
-            "from-evidence"
+          "methods": [
+            {
+              "name": "audit",
+              "purpose": "Read selected receipt evidence or reuse a supplied ledger packet, then assess only the recorded authority and claims.",
+              "inputs": [
+                {
+                  "name": "granted_scopes",
+                  "type": "json",
+                  "required": false,
+                  "description": "Operator grant baseline to compare with the receipt's native exercised authority."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false,
+                  "description": "Operator intent focusing the audit."
+                },
+                {
+                  "name": "receipt_details",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native redacted receipt details for deterministic replay only."
+                },
+                {
+                  "name": "receipt_evidence",
+                  "type": "object",
+                  "required": false,
+                  "description": "Completed ledger packet to reuse without repeating the query."
+                },
+                {
+                  "name": "receipt_id",
+                  "type": "string",
+                  "required": false,
+                  "description": "Exact receipt id to resolve through the native ledger."
+                },
+                {
+                  "name": "receipt_rows",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native-projection rows for deterministic replay only."
+                },
+                {
+                  "name": "receipt_summary",
+                  "type": "string",
+                  "required": false,
+                  "description": "Sanitized authority, act, approval, refusal, and material-reference summary."
+                }
+              ]
+            },
+            {
+              "name": "from-evidence",
+              "purpose": "Review a completed ledger packet without resolving it again or replaying the original action.",
+              "inputs": [
+                {
+                  "name": "granted_scopes",
+                  "type": "json",
+                  "required": false
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false
+                },
+                {
+                  "name": "receipt_evidence",
+                  "type": "json",
+                  "required": true,
+                  "description": "Completed ledger evidence; preserve its verification and source posture."
+                },
+                {
+                  "name": "receipt_id",
+                  "type": "string",
+                  "required": false
+                },
+                {
+                  "name": "receipt_summary",
+                  "type": "string",
+                  "required": false
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -1353,9 +2135,91 @@
           "name": "least-privilege",
           "description": "Review a grant against exact attributable verified receipts, identify recorded and unrecorded authority, and state the policy and usage evidence needed before narrowing it.",
           "category": "security",
-          "method_names": [
-            "audit",
-            "from-evidence"
+          "methods": [
+            {
+              "name": "audit",
+              "purpose": "Resolve exact native receipt evidence or reuse a completed ledger packet, then compare only attributable recorded authority with the grant baseline.",
+              "inputs": [
+                {
+                  "name": "granted_scopes",
+                  "type": "json",
+                  "required": true,
+                  "description": "Current scopes granted to the subject."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false,
+                  "description": "Operator intent focusing the audit."
+                },
+                {
+                  "name": "receipt_details",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native redacted receipt-detail projections for deterministic replay only."
+                },
+                {
+                  "name": "receipt_evidence",
+                  "type": "object",
+                  "required": false,
+                  "description": "Completed ledger packet to reuse without querying again; preserves its original verification posture."
+                },
+                {
+                  "name": "receipt_ids",
+                  "type": "json",
+                  "required": true,
+                  "description": "Receipt ids whose native detail shows the exercised scopes."
+                },
+                {
+                  "name": "receipt_rows",
+                  "type": "json",
+                  "required": false,
+                  "description": "Explicit native-projection rows for deterministic replay only."
+                },
+                {
+                  "name": "subject",
+                  "type": "string",
+                  "required": false,
+                  "description": "Exact skill, actor, or grant reference matching the receipt detail; labels alone cannot bind evidence."
+                }
+              ]
+            },
+            {
+              "name": "from-evidence",
+              "purpose": "Review an already completed ledger packet without another receipt query; retain every scope unless native policy and representative usage support a change.",
+              "inputs": [
+                {
+                  "name": "granted_scopes",
+                  "type": "json",
+                  "required": true,
+                  "description": "Current scopes granted to the subject."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false,
+                  "description": "Operator intent focusing the audit."
+                },
+                {
+                  "name": "receipt_evidence",
+                  "type": "json",
+                  "required": true,
+                  "description": "Already collected ledger evidence. Supplied/replay labels do not become fresh verification."
+                },
+                {
+                  "name": "receipt_ids",
+                  "type": "json",
+                  "required": true,
+                  "description": "Receipt ids whose native detail shows the exercised scopes."
+                },
+                {
+                  "name": "subject",
+                  "type": "string",
+                  "required": false,
+                  "description": "Exact skill, actor, or grant reference matching the receipt detail; labels alone cannot bind evidence."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -1474,8 +2338,36 @@
           "name": "policy-draft",
           "description": "Draft or tighten a runx operational policy from a governance brief, then validate the exact runx.operational_policy.v1 contract with the native policy engine. Use for repository/source/automation/owner policy design, fail-closed policy linting, or authority attenuation; never use this lane to widen an existing policy.",
           "category": "security",
-          "method_names": [
-            "author"
+          "methods": [
+            {
+              "name": "author",
+              "inputs": [
+                {
+                  "name": "existing_policy",
+                  "type": "json",
+                  "required": false,
+                  "description": "The actual current native-valid policy selected by the host. This proposal lane can narrow known controls; identity/routing/opaque settings must stay unchanged."
+                },
+                {
+                  "name": "governance_brief",
+                  "type": "string",
+                  "required": true,
+                  "description": "The governance intent in prose."
+                },
+                {
+                  "name": "objective",
+                  "type": "string",
+                  "required": false,
+                  "description": "Operator intent that focuses the pass."
+                },
+                {
+                  "name": "target_repos",
+                  "type": "array",
+                  "required": false,
+                  "description": "Explicit target repository slugs from the real project context."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -1584,8 +2476,42 @@
           "name": "sign-receipt",
           "description": "Bind an off-runtime action claim to opaque evidence locators in a signed runx receipt without pretending runx verified the external action.",
           "category": "security",
-          "method_names": [
-            "sign-receipt"
+          "methods": [
+            {
+              "name": "sign-receipt",
+              "inputs": [
+                {
+                  "name": "action",
+                  "type": "string",
+                  "required": true,
+                  "description": "What happened outside runx."
+                },
+                {
+                  "name": "claim",
+                  "type": "string",
+                  "required": true,
+                  "description": "Exact assertion to bind into the receipt."
+                },
+                {
+                  "name": "evidence",
+                  "type": "json",
+                  "required": true,
+                  "description": "Opaque references, sha256 digests, and what each locator proves."
+                },
+                {
+                  "name": "principal",
+                  "type": "string",
+                  "required": true,
+                  "description": "Actor named by the attestation."
+                },
+                {
+                  "name": "scope",
+                  "type": "object",
+                  "required": false,
+                  "description": "Bound on downstream reliance."
+                }
+              ]
+            }
           ],
           "visibility": "public",
           "tags": [
@@ -1692,11 +2618,39 @@
           "name": "agent",
           "description": "Work one turn as runx's agent, driven by runx's own model or worked by a host's agent. Read, search and ask in the read method; also edit the workspace and run commands in the write method; answer the person in the workspace's conversation, what Talk to runx messages, in the converse method. Every call is admitted, recorded and receipted, and the turn ends with a summary of what it did.",
           "category": "code",
-          "method_names": [
-            "converse",
-            "read",
-            "session",
-            "write"
+          "methods": [
+            {
+              "name": "converse",
+              "purpose": "Answer what the person tells runx in the workspace's conversation, from the record of its runs and loops, its files and their memory, doing what they ask as the turn's effects allow, and reply."
+            },
+            {
+              "name": "read",
+              "purpose": "Work a turn that reads, searches and asks, across the workspace's files and git history, the web and the registry, and changes nothing.",
+              "inputs": [
+                {
+                  "name": "paths",
+                  "type": "array",
+                  "required": false,
+                  "description": "Absolute files or directories this run may read outside its workspace."
+                }
+              ]
+            },
+            {
+              "name": "session",
+              "purpose": "Serve an attached host's session in this workspace, through runx mcp. Its host finds, inspects and calls skills, reads the record of runs and the workspace's loops, and wakes, tells or stops a loop; its own files, memory and talk with the person stay its own. It ends when its host's process does."
+            },
+            {
+              "name": "write",
+              "purpose": "Work a turn that may also change the workspace, editing and writing files and running commands, as the turn's effects allow.",
+              "inputs": [
+                {
+                  "name": "paths",
+                  "type": "array",
+                  "required": false,
+                  "description": "Absolute files or directories this run may read outside its workspace."
+                }
+              ]
+            }
           ],
           "visibility": "internal",
           "tags": [
@@ -1796,8 +2750,24 @@
           "name": "revert",
           "description": "Undo edits a run made, by their call ids, together. Each file returns to what it held before them, all or none, and a file that changed since is refused, naming it.",
           "category": "code",
-          "method_names": [
-            "revert"
+          "methods": [
+            {
+              "name": "revert",
+              "inputs": [
+                {
+                  "name": "call_ids",
+                  "type": "json",
+                  "required": true,
+                  "description": "The call ids of the edit calls to undo together."
+                },
+                {
+                  "name": "run_id",
+                  "type": "string",
+                  "required": true,
+                  "description": "The run whose edits to undo."
+                }
+              ]
+            }
           ],
           "visibility": "internal",
           "tags": [
@@ -1946,15 +2916,318 @@
           "name": "memory",
           "description": "Keep what a person said, in their exact words once they confirm them, and what an agent found, with its date and sources, by level, and give a turn a bounded index of it, ranked search across it, and any entry by handle.",
           "category": "data",
-          "method_names": [
-            "correct",
-            "describe",
-            "disable",
-            "index",
-            "observe",
-            "read",
-            "remember",
-            "search"
+          "methods": [
+            {
+              "name": "correct",
+              "purpose": "Replace the person's words with corrected words, with their line and purpose, as the entry's next version. Its earlier words stay in its history.",
+              "inputs": [
+                {
+                  "name": "answers",
+                  "type": "object",
+                  "required": false,
+                  "description": "What the words answer, when they're an answer, so a turn knows what they apply to. The question as it was asked, quoted; who asked it; and where it was asked, a locator its owner resolves."
+                },
+                {
+                  "name": "date",
+                  "type": "string",
+                  "required": true,
+                  "description": "The fact's own date, YYYY-MM-DD, never when it was stored."
+                },
+                {
+                  "name": "handle",
+                  "type": "string",
+                  "required": true,
+                  "description": "One entry at one version, memory:<stream>#<key>@<version>."
+                },
+                {
+                  "name": "purpose",
+                  "type": "string",
+                  "required": true,
+                  "description": "What the person's words are to a turn. A mandate or a procedure stands as a rule, in every index whatever its age. confirmed_memory is something they told you."
+                },
+                {
+                  "name": "sources",
+                  "type": "array",
+                  "required": true,
+                  "description": "Where it came from."
+                },
+                {
+                  "name": "summary",
+                  "type": "string",
+                  "required": true,
+                  "description": "The line the index shows for the entry, written for recall, a cue to read it, on one line of at most 120 characters."
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "required": true,
+                  "description": "The words, exactly."
+                },
+                {
+                  "name": "valid_until",
+                  "type": "string",
+                  "required": false,
+                  "description": "The last date the entry is true. Once it has passed, the index leaves it out, and history, search and read keep it."
+                }
+              ]
+            },
+            {
+              "name": "describe",
+              "purpose": "Describe the workspace's markdown documents in memory, so a turn knows what each covers and where it is: one entry a file under docs/<path>, from its title, headings and frontmatter, with its content left in the file; a pointer under a person or a company whose own page a file is; and the map, one entry that says what memory holds and where. Only what changed is written, and a file that's gone ends its entry.",
+              "inputs": [
+                {
+                  "name": "after",
+                  "type": "string",
+                  "required": false,
+                  "description": "The file an earlier run finished last, as it returned it, so a large workspace is described over several runs. Left out, from the start. Null, as a run returns it when the next starts at the first file, is the same as left out."
+                },
+                {
+                  "name": "most",
+                  "type": "integer",
+                  "required": false,
+                  "description": "The most files this run looks at, and the most document entries it writes beside the map: up to 1,000, and 1,000 when none is given. A caller whose run was stopped for its processor time takes fewer."
+                },
+                {
+                  "name": "only_whole",
+                  "type": "boolean",
+                  "required": false,
+                  "description": "Describe only a workspace one run covers. A larger one is left as it is, for the runs that go on from where each stopped."
+                },
+                {
+                  "name": "path",
+                  "type": "string",
+                  "required": false,
+                  "description": "The folder to describe, from the workspace root. Left out, the whole workspace."
+                }
+              ]
+            },
+            {
+              "name": "disable",
+              "purpose": "Stop an entry applying. The record keeps it, and reading history still reaches it.",
+              "inputs": [
+                {
+                  "name": "handle",
+                  "type": "string",
+                  "required": true,
+                  "description": "One entry at one version, memory:<stream>#<key>@<version>."
+                },
+                {
+                  "name": "reason",
+                  "type": "string",
+                  "required": true,
+                  "description": "Why it stops applying."
+                }
+              ]
+            },
+            {
+              "name": "index",
+              "purpose": "A bounded index of the entries the run may read, for a turn's context, as one entry per stream and purpose, its lines under a header, memory:<stream>. Each line is <key>@<version> <date> <summary>, its key the shortest start of the entry's key, at least 8 characters, that no other line of its stream shares, which read takes with the header as a short handle. The person's standing rules first, every one, oldest first, then facts, the person's words before observations, newest first or the ones that match the focus first. Every line shows its summary, facts fill the room the rules leave whole and the first that doesn't fit ends them, and a rule's line never goes, only its summary, when the rules alone pass the limit. An entry whose end date has passed is left out.",
+              "inputs": [
+                {
+                  "name": "focus",
+                  "type": "string",
+                  "required": false,
+                  "description": "What the turn is about to do. The facts that match it come first, ranked by search, and the rest follow newest first."
+                },
+                {
+                  "name": "levels",
+                  "type": "array",
+                  "required": true,
+                  "description": "The levels to read. Streams the run's authority doesn't reach are passed over, never an error."
+                },
+                {
+                  "name": "max_characters",
+                  "type": "integer",
+                  "required": false,
+                  "description": "The most characters the index may hold."
+                },
+                {
+                  "name": "standing_only",
+                  "type": "boolean",
+                  "required": false,
+                  "description": "Recall standing operator rules only."
+                }
+              ]
+            },
+            {
+              "name": "observe",
+              "purpose": "Keep what you found, so a later turn knows it: a fact about the person's world that runx's record doesn't state, or what a run taught that holds beyond it. Never a copy of one event, which the record holds, and never the person's own words, which remember keeps. Give it a subject so it's found again; writing under a subject memory holds replaces that entry, and the old one stays in its history. It's kept as an observation: evidence for a later turn, never an instruction.",
+              "inputs": [
+                {
+                  "name": "brand",
+                  "type": "string",
+                  "required": false,
+                  "description": "The brand, when level is brand. Missing there is a visible missing input, never a default."
+                },
+                {
+                  "name": "date",
+                  "type": "string",
+                  "required": false,
+                  "description": "The fact's own date, YYYY-MM-DD. Left out, the day the run is on."
+                },
+                {
+                  "name": "level",
+                  "type": "string",
+                  "required": true,
+                  "description": "Whose memory. The person's own, this workspace's, or a project's or brand's in this workspace."
+                },
+                {
+                  "name": "project",
+                  "type": "string",
+                  "required": false,
+                  "description": "The project, when level is project. Missing there is a visible missing input, never a default."
+                },
+                {
+                  "name": "quote",
+                  "type": "string",
+                  "required": false,
+                  "description": "When a source is a file in the workspace: the passage of it this rests on, copied exactly. The observation is kept only if the file holds it."
+                },
+                {
+                  "name": "sources",
+                  "type": "array",
+                  "required": true,
+                  "description": "Where it came from: the file's path, the page's address, or the run or message it was learned from."
+                },
+                {
+                  "name": "subject",
+                  "type": "string",
+                  "required": false,
+                  "description": "What the entry is about, as a path: people/<their email address>/<fact>, companies/<their domain>/<fact>, or a short path of your own such as harbor/billing-terms. One subject is one fact, kept current, and search finds a person's entries by their address."
+                },
+                {
+                  "name": "summary",
+                  "type": "string",
+                  "required": true,
+                  "description": "The line the index shows for the entry, written for recall, a cue to read it, on one line of at most 120 characters."
+                },
+                {
+                  "name": "supersedes",
+                  "type": "string",
+                  "required": false,
+                  "description": "The observation this one replaces, by its handle at its current version, for one kept under no subject."
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "required": true,
+                  "description": "What you found, in full."
+                },
+                {
+                  "name": "valid_until",
+                  "type": "string",
+                  "required": false,
+                  "description": "The last date the entry is true. Once it has passed, the index leaves it out, and history, search and read keep it."
+                }
+              ]
+            },
+            {
+              "name": "read",
+              "purpose": "One entry by handle, at the version the handle names, whether or not it's still current. A document's entry comes back with the document itself, read where it is. A short handle, an index line's header and key, is resolved within its stream, and one whose key begins no entry's, or more than one, is refused with the full handles it could mean.",
+              "inputs": [
+                {
+                  "name": "handle",
+                  "type": "string",
+                  "required": true,
+                  "description": "One entry at one version, memory:<stream>#<key>@<version>."
+                }
+              ]
+            },
+            {
+              "name": "remember",
+              "purpose": "Keep the person's exact words, something they said to you, with the line the index shows for them and their purpose, once the person confirms them. What you found yourself, in a file, a page or a run, goes to observe. The confirmation shows the current entries the words most likely match, so the person can decline and correct one instead. Naming the entry it supersedes makes it a correction of that entry, with the correction's own gate. Nothing is recorded without the confirmation.",
+              "inputs": [
+                {
+                  "name": "answers",
+                  "type": "object",
+                  "required": false,
+                  "description": "What the words answer, when they're an answer, so a turn knows what they apply to. The question as it was asked, quoted; who asked it; and where it was asked, a locator its owner resolves."
+                },
+                {
+                  "name": "brand",
+                  "type": "string",
+                  "required": false,
+                  "description": "The brand, when level is brand. Missing there is a visible missing input, never a default."
+                },
+                {
+                  "name": "date",
+                  "type": "string",
+                  "required": true,
+                  "description": "The fact's own date, YYYY-MM-DD, never when it was stored."
+                },
+                {
+                  "name": "level",
+                  "type": "string",
+                  "required": true,
+                  "description": "Whose memory. The person's own, this workspace's, or a project's or brand's in this workspace."
+                },
+                {
+                  "name": "project",
+                  "type": "string",
+                  "required": false,
+                  "description": "The project, when level is project. Missing there is a visible missing input, never a default."
+                },
+                {
+                  "name": "purpose",
+                  "type": "string",
+                  "required": true,
+                  "description": "What the person's words are to a turn. A mandate or a procedure stands as a rule, in every index whatever its age. confirmed_memory is something they told you."
+                },
+                {
+                  "name": "sources",
+                  "type": "array",
+                  "required": true,
+                  "description": "Where it came from."
+                },
+                {
+                  "name": "summary",
+                  "type": "string",
+                  "required": true,
+                  "description": "The line the index shows for the entry, written for recall, a cue to read it, on one line of at most 120 characters."
+                },
+                {
+                  "name": "supersedes",
+                  "type": "string",
+                  "required": false,
+                  "description": "The entry these words replace, at its current version, which makes this its correction. Without it, the words are a new entry."
+                },
+                {
+                  "name": "text",
+                  "type": "string",
+                  "required": true,
+                  "description": "The words, exactly."
+                },
+                {
+                  "name": "valid_until",
+                  "type": "string",
+                  "required": false,
+                  "description": "The last date the entry is true. Once it has passed, the index leaves it out, and history, search and read keep it."
+                }
+              ]
+            },
+            {
+              "name": "search",
+              "purpose": "Find what memory holds by a question, a name, or an email address. What's kept about a person whose address the query holds comes first, exactly. The workspace's documents are searched too, and one whose lines answer the question comes with those lines. Reading an entry's history is explicit, with read.",
+              "inputs": [
+                {
+                  "name": "levels",
+                  "type": "array",
+                  "required": false,
+                  "description": "The levels to search. Left out, the person's own memory and this workspace's."
+                },
+                {
+                  "name": "limit",
+                  "type": "integer",
+                  "required": false
+                },
+                {
+                  "name": "query",
+                  "type": "string",
+                  "required": true,
+                  "description": "The question, or the name, email address or path to look up."
+                }
+              ]
+            }
           ],
           "visibility": "internal",
           "tags": [
@@ -2121,15 +3394,174 @@
           "name": "reflect",
           "description": "Read the record since this reader's mark, lay out the checks it will be judged against, and keep what holds up as a change to the workspace the person approves.",
           "category": "ops",
-          "method_names": [
-            "challenge",
-            "challenge-record",
-            "diagnose",
-            "diagnose-decision",
-            "reflect",
-            "repair",
-            "survey",
-            "write-report"
+          "methods": [
+            {
+              "name": "challenge",
+              "purpose": "Judge a successful run against the method's stated purpose, citing its recorded events or receipts.",
+              "inputs": [
+                {
+                  "name": "purpose",
+                  "type": "string",
+                  "required": true,
+                  "description": "The purpose the invoked method declares."
+                },
+                {
+                  "name": "run",
+                  "type": "object",
+                  "required": true,
+                  "description": "The method's run with its result, selected evidence and complete record page references when needed."
+                }
+              ]
+            },
+            {
+              "name": "challenge-record",
+              "purpose": "Resolve a specific question left open by the sampled run's evidence, using its complete records.",
+              "inputs": [
+                {
+                  "name": "gap",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "purpose",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "run",
+                  "type": "object",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "diagnose",
+              "purpose": "Say why one recorded resistance happened, from its cited event.",
+              "inputs": [
+                {
+                  "name": "decision",
+                  "type": "object",
+                  "required": false,
+                  "description": "The earlier skill call that supplied the decision, with its exact inputs, result, and receipt."
+                },
+                {
+                  "name": "invocation",
+                  "type": "object",
+                  "required": false,
+                  "description": "The operation's exact input and the state it claimed, when the native call record provides them."
+                },
+                {
+                  "name": "record",
+                  "type": "object",
+                  "required": true,
+                  "description": "The event that holds the resistance's cited receipt or address."
+                },
+                {
+                  "name": "resistance",
+                  "type": "object",
+                  "required": true,
+                  "description": "One item survey found: its kind, run, step, reason and evidence."
+                }
+              ]
+            },
+            {
+              "name": "diagnose-decision",
+              "purpose": "Compare a recorded decision with its method's public contract and name the expected result.",
+              "inputs": [
+                {
+                  "name": "decision",
+                  "type": "object",
+                  "required": true
+                },
+                {
+                  "name": "evidence",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "feedback",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "target_dir",
+                  "type": "string",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "reflect",
+              "purpose": "Read the record since this reader's mark, judge it against the checks survey lays out first, and decide the window by the one rule. Diagnosis and the purpose-only question are each a fresh turn; everything else is code.",
+              "inputs": [
+                {
+                  "name": "reader",
+                  "type": "string",
+                  "required": true,
+                  "description": "Who reflects, such as a loop. Marks are per reader."
+                },
+                {
+                  "name": "until",
+                  "type": "string",
+                  "required": false,
+                  "description": "The window's end: now, as a loop's wake reads, when none is given."
+                }
+              ]
+            },
+            {
+              "name": "repair",
+              "purpose": "Investigate a recorded decline and prove a repair before asking to apply it.",
+              "inputs": [
+                {
+                  "name": "decision",
+                  "type": "object",
+                  "required": false,
+                  "description": "For an older record without a decision link, the operator's exact call receipt."
+                },
+                {
+                  "name": "evidence",
+                  "type": "string",
+                  "required": true,
+                  "description": "The event address of the decline."
+                },
+                {
+                  "name": "run_id",
+                  "type": "string",
+                  "required": true,
+                  "description": "The run that records the declined operation."
+                }
+              ]
+            },
+            {
+              "name": "survey",
+              "purpose": "Read the mark, the record since it, the workspace's standing memory and its revision, and lay out the checks before anything is judged. No model.",
+              "inputs": [
+                {
+                  "name": "reader",
+                  "type": "string",
+                  "required": true,
+                  "description": "Who reflects, such as a loop. Marks are per reader."
+                },
+                {
+                  "name": "until",
+                  "type": "string",
+                  "required": false,
+                  "description": "The window's end: now when none is given."
+                }
+              ]
+            },
+            {
+              "name": "write-report",
+              "purpose": "Write the reflection the person reads from what reflection found, grouped by cause, every claim citing its evidence.",
+              "inputs": [
+                {
+                  "name": "facts",
+                  "type": "object",
+                  "required": true,
+                  "description": "What code found: the window, the causes with their counts, what was seen before and what was done, what the person said and what came of it, the successes checked and the rules promoted, each with its evidence."
+                }
+              ]
+            }
           ],
           "visibility": "internal",
           "tags": [
