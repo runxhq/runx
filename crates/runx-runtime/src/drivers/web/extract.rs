@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -50,22 +50,62 @@ fn extract_text(body: &str) -> Result<String, String> {
     decode_entities(normalized.trim())
 }
 
+/// Each link once, in the order the page gives them: its absolute address and
+/// its text, which says what it leads to. A link given more than once keeps
+/// its fullest text; a link with no text of its own, such as an image, is
+/// named by its label.
 fn extract_links(body: &str, base_url: &Url) -> Result<Vec<JsonValue>, String> {
-    let mut seen = BTreeSet::new();
-    let mut links = Vec::new();
-    for captures in link_regex()?.captures_iter(body) {
-        let Some(raw) = captures.get(1) else {
+    let mut order = Vec::new();
+    let mut texts = BTreeMap::<String, String>::new();
+    for captures in anchor_regex()?.captures_iter(body) {
+        let (Some(attributes), Some(inner)) = (captures.get(1), captures.get(2)) else {
             continue;
         };
-        let decoded = decode_entities(raw.as_str())?;
-        let Ok(url) = base_url.join(&decoded) else {
+        let Some(href) = href_regex()?
+            .captures(attributes.as_str())
+            .and_then(|found| found.get(1))
+        else {
             continue;
         };
-        if seen.insert(url.to_string()) {
-            links.push(JsonValue::String(url.to_string()));
+        let Ok(url) = base_url.join(&decode_entities(href.as_str())?) else {
+            continue;
+        };
+        let text = link_text(attributes.as_str(), inner.as_str())?;
+        let url = url.to_string();
+        match texts.get_mut(&url) {
+            Some(known) if text.len() > known.len() => *known = text,
+            Some(_) => {}
+            None => {
+                order.push(url.clone());
+                texts.insert(url, text);
+            }
         }
     }
-    Ok(links)
+    Ok(order
+        .into_iter()
+        .map(|url| {
+            let text = texts.remove(&url).unwrap_or_default();
+            JsonValue::Object(JsonObject::from([
+                ("url".to_owned(), JsonValue::String(url)),
+                ("text".to_owned(), JsonValue::String(text)),
+            ]))
+        })
+        .collect())
+}
+
+/// A link's text, or the label of a link that has none.
+fn link_text(attributes: &str, inner: &str) -> Result<String, String> {
+    let text = extract_text(inner)?;
+    if !text.is_empty() {
+        return Ok(text);
+    }
+    let label = label_regex()?
+        .captures(attributes)
+        .or(label_regex()?.captures(inner))
+        .and_then(|found| found.get(1))
+        .map(|found| found.as_str().trim().to_owned())
+        .unwrap_or_default();
+    decode_entities(&label)
 }
 
 fn meta_description(body: &str) -> Result<Option<String>, String> {
@@ -171,9 +211,22 @@ fn canonical_regex() -> Result<&'static Regex, String> {
     )
 }
 
-fn link_regex() -> Result<&'static Regex, String> {
+fn anchor_regex() -> Result<&'static Regex, String> {
     static VALUE: OnceLock<Result<Regex, String>> = OnceLock::new();
-    cached_regex(&VALUE, r#"(?is)<a\b[^>]*\bhref=["']([^"']+)["']"#)
+    cached_regex(&VALUE, r"(?is)<a\b([^>]*)>(.*?)</a\s*>")
+}
+
+fn href_regex() -> Result<&'static Regex, String> {
+    static VALUE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(&VALUE, r#"(?is)\bhref=["']([^"']+)["']"#)
+}
+
+fn label_regex() -> Result<&'static Regex, String> {
+    static VALUE: OnceLock<Result<Regex, String>> = OnceLock::new();
+    cached_regex(
+        &VALUE,
+        r#"(?is)\b(?:aria-label|title|alt)=["']([^"']+)["']"#,
+    )
 }
 
 fn hidden_regex() -> Result<&'static Regex, String> {
@@ -209,9 +262,25 @@ mod tests {
     fn extraction_is_native_and_resolves_links() -> Result<(), Box<dyn std::error::Error>> {
         let body = r#"<html><body><script>no</script><p>A &amp; B</p><a href="/next">Next</a></body></html>"#;
         assert_eq!(extract_text(body)?, "A & B Next");
+        let link = |url: &str, text: &str| {
+            JsonValue::Object(runx_contracts::JsonObject::from([
+                ("url".to_owned(), JsonValue::String(url.to_owned())),
+                ("text".to_owned(), JsonValue::String(text.to_owned())),
+            ]))
+        };
         assert_eq!(
             extract_links(body, &Url::parse("https://example.com/start")?)?,
-            vec![JsonValue::String("https://example.com/next".to_owned())]
+            vec![link("https://example.com/next", "Next")]
+        );
+        // A story linked by its picture and by its headline keeps the headline;
+        // a link with no text is named by its label.
+        let front = r#"<a href="/s/1"><img src="a.jpg" alt="A photo"></a><h2><a class="t" href="/s/1">Cities that &amp; worked</a></h2><a href="https://x.example/" aria-label="Share"><svg></svg></a>"#;
+        assert_eq!(
+            extract_links(front, &Url::parse("https://news.example/")?)?,
+            vec![
+                link("https://news.example/s/1", "Cities that & worked"),
+                link("https://x.example/", "Share")
+            ]
         );
         Ok(())
     }

@@ -79,8 +79,8 @@ receipt-safe evidence.
 4. Compute `content_digest` over the retrieved body.
 5. Extract per `extract`: `text` (readable body text, default), `metadata`
    (title, description, canonical, declared language, content type), `links`
-   (absolute hrefs found in the document), or `json` (the body as one JSON
-   document).
+   (each link once, as its absolute address and its text, which says what it
+   leads to), or `json` (the body as one JSON document).
 6. Return the `provider_operation` packet whose result holds the final URL,
    status, digest, extracted slice, and provenance. A refused URL, a transport
    failure, or a non-2xx answer fails the step; no result stands for a page
