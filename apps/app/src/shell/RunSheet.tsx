@@ -69,8 +69,7 @@ function Submit({ skill, workspace, command, methods, action, prefilled, loopInp
   const [waitingRun, setWaitingRun] = useState<string>();
   const { data: runView } = useView<RunView>(waitingRun ? uri.run(workspace, waitingRun) : null);
   const setup = runView?.waiting.find((waited) => waited.request.kind === "setup");
-  const described = method && configuration?.schema ? { ...method, input_schema: configuration.schema } : method;
-  const { schema: inputs, defaults, looks } = setupInputs(described, settings, workspace, command.properties?.inputs);
+  const { schema: inputs, defaults, looks } = setupInputs(method, settings, workspace, command.properties?.inputs, configuration?.schema);
   const takesBrief = !!command.properties?.brief;
   const names = Object.keys(inputs.properties ?? {}), needed = inputs.required?.length ?? 0, optional = names.length - needed;
   const inherited = Object.fromEntries(Object.entries(loopInputs).filter(([key]) => names.includes(key)));
@@ -81,7 +80,7 @@ function Submit({ skill, workspace, command, methods, action, prefilled, loopInp
     inputs: { ...defaults, ...prefilled, ...draft?.inputs }, ...(draft?.brief ? { brief: draft.brief } : {}),
   }, {
     "/inputs": { layout: "pairs", label: "Inputs", requiredOnly: !all },
-    "/brief": { label: "Brief", widget: "textarea", rows: 3, placeholder: "What should Runx know for this run?" },
+    "/brief": { label: "Brief", widget: "textarea", rows: 3, placeholder: "What should runx know for this run?" },
     ...looks,
   }, (value) => {
     if (!method || configuration || waitingRun) return;

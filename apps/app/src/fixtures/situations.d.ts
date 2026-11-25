@@ -1,4 +1,5 @@
 /* The shape of round 9's situation data, as fixtures/world.ts reads it. */
+import type { JsonObject } from "@runxhq/contracts";
 import type { FileTrigger } from "../runx/source.js";
 
 export type On = { trigger: "time" | "feed" | "webhook" | "message"; days?: number[]; at?: number[]; source?: string; rate?: number; hours?: [number, number]; today?: number[]; pins?: number[] };
@@ -12,7 +13,7 @@ export type RawLoop = {
   /** Its file went outside runx, which keeps only its record. */
   unfiled?: boolean;
   typical: { secs: [number, number]; inp: [number, number]; out: [number, number] };
-  inputs: Record<string, unknown>; authority: string[];
+  inputs: JsonObject; authority: string[];
   limits: { label: string; used: number; of: number; unit?: string }[];
   watches: { what: string; position: string }[];
   records: unknown[];
@@ -30,12 +31,12 @@ export type What =
       description, and what it's given. */
   | { type: "operation"; reason: string; payload: Record<string, unknown> }
   | { type: "purchase"; amount: string; currency: string; payee: string; memo: string; due: string; lines: [string, string][] }
-  | { type: "command"; argv: string[]; cwd: string; runner: string; network: string[]; writes: string[] }
+  | { type: "command"; argv: string[]; cwd: string; method: string; network: string[]; writes: string[] }
   | { type: "question"; text: string; note?: boolean }
   | { type: "retry"; target: string; arg: string; attempts: number; failure: Failure }
   | { type: "proposal"; target: string; validated: boolean; checks: string[]; changes: { field: string; before: string; after: string }[] }
   /** A loop a run proposes making, its wakes in runx's words as well as its file's. */
-  | { type: "new_loop"; name: string; calls: string; brief: string; inputs?: Record<string, unknown>; on: FileTrigger[]; wakes_on: string[] }
+  | { type: "new_loop"; name: string; calls: string; brief: string; inputs?: JsonObject; on: FileTrigger[]; wakes_on: string[] }
   | { type: "memory"; method: string; quote: string; line: string; purpose: string; stream: string; date: string; from: string; likely?: { handle: string; line: string }[] }
   | { type: "pairing"; client: string; origin: string; passkey: string; address: string; approving: string };
 export type RawRequest = {

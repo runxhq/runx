@@ -96,7 +96,7 @@ test("a skill runx makes for itself is saved on the person's approval, its files
   await expect(turn.locator(".asked .ln.add").first()).toHaveCSS("display", "block");
   // A skill from the registry is installed the same way: the command's approval says what it does and what it's given.
   const install = page.locator(".thread .t-turn").filter({ hasText: "install the redact-pii skill" });
-  await expect(install.locator(".asked .gate .what")).toHaveText("Install a registry skill in a workspace, verified as it's written.");
+  await expect(install.locator(".asked .gate .what")).toHaveText("Install a registry skill in a workspace to keep it there, verified as it's written. Running one needs no install.");
   await expect(install.locator(".asked .gate .facts")).toContainText("proof/redact-pii");
   await install.locator(".asked").getByRole("button", { name: /^Decline/ }).click();
   await expect(install.locator(".asked")).toHaveCount(0);

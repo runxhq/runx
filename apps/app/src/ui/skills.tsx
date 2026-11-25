@@ -15,14 +15,19 @@ export const loopMethods = (skill: Skill) => skill.methods.filter((method) => me
 
 type Method = Skill["methods"][number];
 
-/** Use declared and connected provider choices at the method's own input paths. */
+/**
+ * Use declared and connected provider choices at the method's own input
+ * paths. A configuration's `stated` schema, with its cross-field rules,
+ * describes the inputs in place of the method's.
+ */
 export function setupInputs(
   method: Method | undefined,
   settings: SettingsView | undefined,
   workspace: string,
   base?: Schema,
+  stated?: Schema,
 ): { schema: Schema; looks: Looks; defaults: Record<string, unknown> } {
-  const schema = method ? { ...base, ...method.input_schema, type: "object" as const } : base ?? { type: "object" as const };
+  const schema = method ? { ...base, ...(stated ?? method.input_schema), type: "object" as const } : base ?? { type: "object" as const };
   const looks: Record<string, Looks[string]> = {};
   const profile = settings?.workspaces.find((item) => item.id === workspace)?.profile;
   let defaults = inputDefaults(schema, profile, looks) ?? {};

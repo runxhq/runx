@@ -26,14 +26,14 @@ const SKILLS = [
   { name: "support-triage", ref: "runx/support-triage", version: "1.2.0", tier: "first_party", template: true,
     says: "Triage a customer request against supplied product evidence and return a grounded, unsent reply or a specialist review route.",
     methods: [{ name: "triage", purpose: "Answer one request from the evidence, or route it", inputs: ["request", "evidence"], pauses: true, spends: false }] },
-  { name: "message-send", ref: "runx/message-send", version: "1.3.1", tier: "first_party",
+  { name: "message", ref: "runx/message", version: "0.2.0", tier: "first_party",
     says: "Send one digest-bound message on behalf of a principal, posting to a channel or replying in a bound conversation through a compatible connector, after exact approval and independent provider readback.",
     methods: [{ name: "send", purpose: "Send one exact message and read it back", inputs: ["message", "principal"], pauses: true, spends: false }] },
   { name: "release", ref: "runx/release", version: "1.0.0", tier: "first_party", template: true,
     says: "Prepare, approve, execute, and independently verify a versioned release through a project-owned exact-command profile.",
     methods: [{ name: "prepare", purpose: "Prepare a release and run its profile's commands", inputs: ["project", "version"], pauses: true, spends: false }] },
   { name: "cve-audit", ref: "runx/cve-audit", version: "1.1.0", tier: "first_party", template: true,
-    says: "Audit exact npm dependency versions against OSV through Runx native HTTP and emit replay-verified evidence with no unverified findings.",
+    says: "Audit exact npm dependency versions against OSV through runx native HTTP and emit replay-verified evidence with no unverified findings.",
     methods: [{ name: "audit", purpose: "Check a lockfile's exact versions against OSV", inputs: ["lockfile"], pauses: false, spends: false }] },
   { name: "attention-review", ref: "runx/attention-review", version: "0.8.0", tier: "first_party", template: true,
     says: "Decide which bounded personal observations warrant attention, then return a source-bound private briefing intent and next-check proposal.",
@@ -111,7 +111,7 @@ const LOOPS = [
     on: [{ trigger: "time", days: [1, 2, 3, 4, 5], at: [H(9), H(14)] }],
     typical: { secs: [70, 160], inp: [38e3, 64e3], out: [2200, 4600] },
     inputs: { audience: "ops leads, freight forwarders, 50 to 500 staff", offer: "quaywise pilot", sender: "alex@quaywise.example", max_per_wake: 6 },
-    authority: ["read runx/memory/said:*", "write runx/memory/observed:brand:*", "web-fetch, any host", "message-send as alex@quaywise.example, each on your approval"],
+    authority: ["read runx/memory/said:*", "write runx/memory/observed:brand:*", "web-fetch, any host", "message as alex@quaywise.example, each on your approval"],
     limits: [{ label: "messages a day", used: 4, of: 20 }],
     watches: [{ what: "store leads", position: "row 218 of 640" }],
     records: [{ view: "stream", name: "prospects", stages: [["found", 38], ["qualified", 14], ["drafted", 4], ["sent", 9], ["replied", 2], ["held", 6]] }] },
@@ -173,7 +173,7 @@ const LOOPS = [
     on: [{ trigger: "time", days: [5], at: [H(15)] }],
     typical: { secs: [120, 200], inp: [40e3, 60e3], out: [3e3, 5e3] },
     inputs: { sources: ["CHANGELOG.md", "merged pull requests"], channel: "email, customers list" },
-    authority: ["files: CHANGELOG.md, read", "github: quaywise/api, read", "message-send to the customers list, on your approval"],
+    authority: ["files: CHANGELOG.md, read", "github: quaywise/api, read", "message to the customers list, on your approval"],
     limits: [], watches: [],
     records: [{ view: "document", name: "drafts", rows: 7 }] },
   { name: "reflect", calls: "reflect#review", state: "running",
@@ -279,13 +279,13 @@ const REQUESTS = [
     options: [{ id: "refund", label: "Refund AUD 89.00", primary: true }, { id: "ask", label: "Ask for her bank reference first" }, { id: "mine", label: "Leave it with me" }] },
   { id: "q8", kind: "retry", loop: "support", run: ["support", H(16, 1)], since: H(16, 2), digest: "b21f9e04c6d8a370", proof: false,
     uses: { connector: "gmail", binding: "support@quaywise.example" },
-    what: { type: "retry", target: "message-send#send", arg: "reply to Jonah Petrie", attempts: 3, failure: { decided_by: "gmail", at: H(16, 2), reason: "429: user rate limit exceeded", next: "runx tries again at 16:42" } },
+    what: { type: "retry", target: "message#send", arg: "reply to Jonah Petrie", attempts: 3, failure: { decided_by: "gmail", at: H(16, 2), reason: "429: user rate limit exceeded", next: "runx tries again at 16:42" } },
     trail: [
       { target: "support-triage#triage", arg: "Jonah Petrie, export fails", ms: 6200, result: "reply, grounded in docs/export.md" },
-      { target: "message-send#send", arg: "reply to Jonah Petrie", ms: 900, result: "refused by gmail, 3 times", bad: true }],
+      { target: "message#send", arg: "reply to Jonah Petrie", ms: 900, result: "refused by gmail, 3 times", bad: true }],
     options: [{ id: "retry", label: "Retry now", primary: true }, { id: "stop", label: "Stop this run" }] },
   { id: "q9", kind: "approval", loop: "releases", run: ["releases", H(12, 40)], since: H(12, 44), digest: "3d6a08b5e1f2c947", proof: true,
-    what: { type: "command", argv: ["pnpm", "release", "--version", "2.4.0", "--publish"], cwd: "~/work/quaywise/api", runner: "develop", network: ["registry.npmjs.org", "github.com"], writes: ["package.json", "CHANGELOG.md", "tag v2.4.0"] },
+    what: { type: "command", argv: ["pnpm", "release", "--version", "2.4.0", "--publish"], cwd: "~/work/quaywise/api", method: "develop", network: ["registry.npmjs.org", "github.com"], writes: ["package.json", "CHANGELOG.md", "tag v2.4.0"] },
     said: "main is at 3c1e9f2, six commits past 2.3.2, and its checks passed. This is the publish step of release.yaml, exactly as the file has it.",
     trail: [
       { target: "files#read", arg: "release.yaml", ms: 8, result: "4 steps" },
@@ -359,7 +359,7 @@ const SCRIPTS = {
       { step: "send", text: "Each message waits for your approval. Nothing is sent until then.", ms: 1900, wait: true,
         reasoning: "Four of the six leads name a role I could check against the company's own pages. Lena Fors and S. Idowu don't, and the brief says to hold anyone whose role can't be verified, so they stay out of this batch.\n\nEach draft opens with one fact from the lead's own site and leaves Quaywise's figures out: the three drafts declined this week all opened with our numbers. None of the four states a price, so the pricing rule doesn't come into it.\n\nSending is gated, and four more keeps today's messages at 8 of 20. I ask for all four together and send nothing until each is approved.",
         sent: { policy: 1180, budget: 240, work: 1900, step: 900, manuals: 8400, context: 7400, tools: 1900, transcript: 6000 }, usage: { inp: 9600, out: 210, cached: 8800 },
-        calls: [{ target: "message-send#send", arg: "4 messages as alex@quaywise.example", result: "waiting on you", waiting: true }] }] },
+        calls: [{ target: "message#send", arg: "4 messages as alex@quaywise.example", result: "waiting on you", waiting: true }] }] },
   "github-issue-to-pr#implement": {
     findings: [],
     rounds: [
@@ -566,7 +566,7 @@ function heavy() {
   // Asked to install a skill, the conversation's run gives runx/skill.install, which waits on the person's approval.
   s.messages.push({ loop: "runx", who: "you", text: "install the redact-pii skill", at: H(13, 5) });
   s.requests.push({ id: "q43", kind: "approval", loop: "runx", run: ["runx", H(13, 5)], since: H(13, 6), digest: "7d02c9e1b84a5f36", proof: false,
-    what: { type: "operation", reason: "Install a registry skill in a workspace, verified as it's written.", payload: { skill: "proof/redact-pii" } },
+    what: { type: "operation", reason: "Install a registry skill in a workspace to keep it there, verified as it's written. Running one needs no install.", payload: { skill: "proof/redact-pii" } },
     trail: [{ target: "skill.install", arg: "proof/redact-pii", result: "waiting on you", waiting: true }],
     options: [{ id: "approve", label: "Approve", primary: true }, { id: "decline", label: "Decline" }] });
   return s;

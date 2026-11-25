@@ -4,6 +4,7 @@ import type { SetupRequirementContract } from "@runxhq/contracts";
    data is made up; everything it returns is typed as runx's own views, so the
    screens draw a fixture exactly as they draw a person's runx. Its clock
    stands still at the situation's time, today, in the person's zone. */
+import type { JsonObject, JsonValue } from "@runxhq/contracts";
 import type { Args, Executed, FileTrigger, Source, Tool } from "../runx/source.js";
 import { Refused } from "../runx/source.js";
 import type {
@@ -504,18 +505,18 @@ export class World {
   }
   private request(q: RawRequest): Request {
     const w = q.what;
-    const gate = (content: object, unmapped: Record<string, unknown> | null, revisable: string[], reason: string): Request => ({
+    const gate = (content: object, unmapped: JsonObject | null, revisable: string[], reason: string): Request => ({
       kind: "approval", id: q.id, gate: { id: q.id, reason, presented: { content: content as never, ...(unmapped ? { unmapped } : {}) }, ...(revisable.length ? { revisable } : {}) },
     });
     const files = (changed: readonly ChangedFile[]) => changed.map((f) => ({ path: f.path, diff: f.hunks ? f.hunks.map((hunk) => [hunk.at, ...hunk.lines.map(([sign, text]) => `${sign}${text}`)].join("\n")).join("\n") : `@@ -0,0 +${f.add ? 1 : 0},${f.add} @@` }));
     switch (w.type) {
-      case "message": return gate({ kind: "message", from: w.from, to: [w.to], subject: w.subject, body: w.body.join("\n\n"), format: "text" }, null, ["subject", "body"], "message-send#send");
+      case "message": return gate({ kind: "message", from: w.from, to: [w.to], subject: w.subject, body: w.body.join("\n\n"), format: "text" }, null, ["subject", "body"], "message#send");
       case "change": return gate({ kind: "change", files: files(w.files) }, { "/title": w.title, "/repository": w.repo, "/head": w.head, "/base": w.base }, [], "github#pull.create");
       case "skill": return gate({ kind: "change", files: files(w.files) }, null, [], "runx.skill.apply");
       case "operation": return { kind: "approval", id: q.id, gate: { id: q.id, reason: w.reason, payload: w.payload as never } };
       case "purchase": return gate({ kind: "payment", amount_minor: Math.round(Number(w.amount.replace(/,/g, "")) * 100), currency: w.currency, payee: w.payee, memo: w.memo, method: "link" },
         { "/due": w.due, "/lines": w.lines.map(([label, amount]) => ({ label, amount })) }, [], "link#pay");
-      case "command": return gate({ kind: "command", argv: w.argv, cwd: w.cwd }, { "/runner": w.runner, "/network": w.network, "/writes": w.writes }, [], "command");
+      case "command": return gate({ kind: "command", argv: w.argv, cwd: w.cwd }, { "/method": w.method, "/network": w.network, "/writes": w.writes }, [], "command");
       case "memory": return gate({ kind: "document", title: w.line, body: w.quote, format: "text" }, { "/purpose": w.purpose, "/stream": w.stream, "/from": w.from }, ["title"], "memory#remember");
       // Round 9's note on a question is a second question, in the person's own words.
       case "question": return { kind: "input", id: q.id, questions: [{ id: "answer", prompt: w.text, type: "choice", required: true, options: q.options.map((o) => ({ label: o.label })) },
@@ -549,7 +550,7 @@ export class World {
       return { by, proposal: { ...at, wakes_on, proposal: { kind: "new_loop", name, calls, brief, inputs: inputs ?? {}, on, why: q.said ?? "" } } };
     }
     const w = q.what as Extract<RawRequest["what"], { type: "proposal" }>;
-    let brief = this.loopNamed(w.target)?.brief ?? ""; const inputs: Record<string, unknown> = {};
+    let brief = this.loopNamed(w.target)?.brief ?? ""; const inputs: Record<string, JsonValue> = {};
     for (const c of w.changes) { if (c.field === "brief") brief = brief.includes(c.after) ? brief : brief.replace(c.before, c.after); else inputs[c.field.replace(/^inputs\./, "")] = Number.isNaN(Number(c.after)) ? c.after : Number(c.after); }
     return { by, proposal: { ...at, proposal: { kind: "change", ...(by === w.target ? {} : { loop: w.target }), brief, inputs, why: q.said ?? "" } } };
   }
@@ -863,7 +864,7 @@ export class World {
       const choices = setupConnections.find((row) => row.kind === "connector" && row.readiness.connector === connector);
       if (choices?.kind !== "connector" || JSON.stringify(choices.readiness.setup?.uses) !== JSON.stringify(setup.uses)) throw new Refused("The connection uses changed.");
       if (setup.action.kind === "open_secure_entry" && connector === "mail" && setup.action.credential === "token") {
-        return { said: "Enter your credential on the Runx host", at: this.at(), connection: { status: "entry_opened" } };
+        return { said: "Enter your credential on the runx host", at: this.at(), connection: { status: "entry_opened" } };
       }
       if (connector === "mail") {
         if (setup.action.kind !== "bind_secret" || setup.action.credential !== "token" || setup.action.secret !== "mail-test") throw new Refused("Choose the stored secret reference.");
