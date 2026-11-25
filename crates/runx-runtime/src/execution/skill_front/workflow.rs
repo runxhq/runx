@@ -73,9 +73,6 @@ impl BoundRun {
                     self.request.drive.bounded_only(),
                 ))
             });
-            if host.work.root.is_some() {
-                host.work.working.driver = RunDriver::Managed;
-            }
         }
         self.advance(&mut host)
             .map_err(|source| match &self.request.run_id {
@@ -171,6 +168,13 @@ impl BoundRun {
                     )));
                 }
                 None => {
+                    // A new run is worked as it records it: runx's where it
+                    // drives the run, else its host's.
+                    host.work.working.driver = if request.drive.is_inline() {
+                        RunDriver::Managed
+                    } else {
+                        RunDriver::Attached
+                    };
                     let inputs = request
                         .inputs
                         .iter()
@@ -294,11 +298,7 @@ impl BoundRun {
                     context: &request_context,
                     run_authority: request.run_authority.as_ref(),
                     act: request.act.as_ref(),
-                    driver: if request.drive.is_inline() {
-                        RunDriver::Managed
-                    } else {
-                        RunDriver::Attached
-                    },
+                    driver: host.work.working.driver,
                     prepared: prepared.as_ref(),
                     purchase: self.purchase(),
                     implementation: &start.implementation,
