@@ -1,0 +1,7 @@
+[
+  {"query": "Onboard our new client Priya: get her logo and analytics access and book the kickoff.", "should_trigger": true},
+  {"query": "Chase this client for the onboarding items and set up a kickoff call.", "should_trigger": true},
+  {"query": "Run onboarding for a design partner until everything's in and we've had the kickoff.", "should_trigger": true},
+  {"query": "Write a cold email to a prospect.", "should_trigger": false},
+  {"query": "Send a one-off invoice reminder.", "should_trigger": false}
+]

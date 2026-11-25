@@ -1,0 +1,146 @@
+version: "0.1.0"
+minimum_runx: 0.12.0
+default_method: cycle
+visibility: public
+category: ops
+shared_inputs:
+  client:
+    type: object
+    description: The client being onboarded, who the messages go to and whose mail is read.
+    additionalProperties: false
+    required: [name, email]
+    properties:
+      name: {type: string, minLength: 1, maxLength: 200}
+      email: {type: string, format: email, maxLength: 320}
+  sender:
+    type: object
+    description: The name and address the messages go from.
+    additionalProperties: false
+    required: [name, from_address]
+    properties:
+      name: {type: string, minLength: 1, maxLength: 200}
+      from_address: {type: string, format: email, maxLength: 320}
+  footer:
+    type: string
+    description: The sender's exact sign-off, appended to each message unchanged.
+    minLength: 1
+    maxLength: 3000
+    optional: true
+  mail:
+    type: object
+    description: The mail connector the messages go out and come back through, one message lists.
+    additionalProperties: true
+    required: [connector]
+    properties:
+      connector: {type: string, minLength: 1, maxLength: 64}
+  items:
+    type: array
+    description: What the client sends for onboarding, each item by id with what they're asked for. Onboarding is done when every one has come in and the kickoff was held.
+    minItems: 1
+    maxItems: 20
+    items:
+      type: object
+      additionalProperties: false
+      required: [id, ask]
+      properties:
+        id: {type: string, pattern: "^[a-z][a-z0-9_]{0,40}$"}
+        ask: {type: string, minLength: 1, maxLength: 300}
+  kickoff:
+    type: object
+    description: The kickoff call. The times are the person's to offer; the calendar drops any it shows busy, and the call is held once the calendar shows an event at the agreed time that has ended.
+    additionalProperties: false
+    required: [calendar_id, minutes, times]
+    properties:
+      calendar_id: {type: string, minLength: 1, maxLength: 1024}
+      minutes: {type: integer, minimum: 15, maximum: 240}
+      times:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items: {type: string, format: date-time}
+  facts:
+    type: array
+    description: What the sender may say beyond the asks and times, such as what the kickoff covers.
+    maxItems: 50
+    items: {type: string, minLength: 1, maxLength: 2000}
+    optional: true
+  memory:
+    type: array
+    description: The memory levels to recall the person's standing rules and what's known of the client from, as ghostwrite takes them.
+    minItems: 1
+    maxItems: 8
+    items: {type: object, additionalProperties: true}
+    optional: true
+  as_of:
+    type: string
+    format: date-time
+    description: The time the pass is for, outside a loop; a loop's pass is for the time it woke.
+    optional: true
+methods:
+  cycle:
+    launches: [loop]
+    prerequisites:
+      - kind: loop_action
+        method: send
+    description: "One pass over a client's onboarding: their mail read through message, each item they send and the kickoff time they agree taken in with extract, and, while anything is still to come, one message asking for it, with kickoff times the calendar shows free, written by ghostwrite and waiting for the person's review. Once every item is in and the calendar shows the kickoff held, it proposes that onboarding is done. Sends nothing."
+    inputs:
+      client: {}
+      sender: {}
+      footer: {}
+      mail: {}
+      items: {}
+      kickoff: {}
+      facts: {}
+      memory: {}
+      as_of: {}
+    result_from: [cycle]
+    examples:
+      - client: {name: Priya, email: priya@northwind.example}
+        sender: {name: Sam at Shipwright, from_address: sam@shipwright.example}
+        footer: Sam
+        mail: {connector: mailsim}
+        items:
+          - {id: brand_assets, ask: your logo and brand colours}
+          - {id: access, ask: access to your analytics account}
+        kickoff: {calendar_id: primary, minutes: 30, times: ["2026-12-01T23:00:00Z", "2026-12-03T23:00:00Z"]}
+    steps:
+      - id: cycle
+        script: {module: client-onboarding.mjs, export: cycle}
+        inputs: $input
+        calls:
+          operations: [store/key.inspect, store/events.append]
+          skills: [../message#receive, ../extract#extract, ../ghostwrite#draft, ../google-calendar#freebusy, ../google-calendar#events]
+        # Mail is read on until the inbox says there's no more; each message
+        # is one extract, and each call's result is read.
+        max_calls: 600
+        # It may call only message's receive, whose process connectors runx
+        # can't prove read-only, and its own record.
+        effects: allow
+        outputs:
+          loop: {type: object, additionalProperties: true, description: "runx/loop.result.v1: whether it changed anything, its notices, and done once onboarding is."}
+          summary: {type: object, additionalProperties: true, description: What the pass found.}
+  send:
+    launches: [loop_action]
+    description: The person's review of the message cycle wrote. It goes through message once, at its gate, and is recorded.
+    inputs:
+      client: {}
+      sender: {}
+      footer: {}
+      mail: {}
+      items: {}
+      kickoff: {}
+      facts: {}
+      memory: {}
+    result_from: [send]
+    steps:
+      - id: send
+        script: {module: client-onboarding.mjs, export: send}
+        inputs: $input
+        calls:
+          operations: [store/key.inspect, store/events.append]
+          skills: [../message#send]
+        max_calls: 8
+        effects: allow
+        outputs:
+          loop: {type: object, additionalProperties: true}
+          sent: {type: [object, "null"], additionalProperties: true}

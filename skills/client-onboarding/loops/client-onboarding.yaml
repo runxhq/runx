@@ -1,0 +1,23 @@
+# The loop `runx loop new registry:runx/client-onboarding@0.1.0 <name>`
+# copies: one per client. Set the client, the sender, the mail connector, what
+# the client sends, and the kickoff calendar, length and the times you offer.
+# Each message waits for your review; the loop proposes it's done once every
+# item is in and the kickoff was held, and ends when you accept.
+calls: registry:runx/client-onboarding@0.1.0#cycle
+brief: Onboard this client until every item they send is in and the kickoff was held.
+inputs:
+  client: {name: Priya, email: priya@northwind.example}
+  sender: {name: Sam at Shipwright, from_address: sam@shipwright.example}
+  footer: Sam
+  # nitrosend, google/gmail or any other mail connector message lists.
+  mail: {connector: nitrosend}
+  items:
+    - {id: brand_assets, ask: your logo and brand colours}
+    - {id: access, ask: access to your analytics account}
+  kickoff:
+    calendar_id: primary
+    minutes: 30
+    times: ["2026-12-01T23:00:00Z", "2026-12-03T23:00:00Z"]
+  facts: ["The kickoff covers goals, timeline and who does what."]
+on:
+  - {every: 1h}

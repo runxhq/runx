@@ -1,0 +1,20 @@
+# The person's review with no message waiting: nothing goes out, and the
+# loop's record is unchanged.
+name: client-onboarding-send-with-nothing-waiting-sends-nothing
+method: send
+inputs:
+  client: {name: Priya, email: priya@northwind.example}
+  sender: {name: Sam at Shipwright, from_address: sam@shipwright.example}
+  mail: {connector: mailsim}
+  items:
+    - {id: brand_assets, ask: your logo and brand colours}
+  kickoff: {calendar_id: primary, minutes: 30, times: ["2026-12-01T23:00:00Z"]}
+expect:
+  status: sealed
+  steps: [send]
+  step_outputs:
+    send:
+      subset:
+        loop: {changed: false}
+        sent: null
+  receipt: {schema: runx.receipt.v1}

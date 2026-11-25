@@ -1,0 +1,12 @@
+{
+  "skill_name": "client-onboarding",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Onboard Priya at Northwind: we need her logo and brand colours and analytics access, and a 30-minute kickoff at one of the times I've given.",
+      "expected_output": "Read Priya's mail, take in each item she sends and the kickoff time she agrees in her own words, ask once for what's still missing with the free times offered, wait for review before anything is sent, and propose done only when every item is in and the calendar shows the kickoff held.",
+      "files": [],
+      "method": "cycle"
+    }
+  ]
+}

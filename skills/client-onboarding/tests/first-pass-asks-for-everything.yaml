@@ -1,0 +1,73 @@
+# A first pass, with nothing from the client yet: one message asks for every
+# item and offers the kickoff times the calendar shows free, and it waits for
+# the person's review. Nothing is sent.
+name: client-onboarding-first-pass-asks-for-everything
+method: cycle
+env:
+  MAILSIM_API_KEY: mailsim_test
+inputs:
+  client: {name: Priya, email: priya@northwind.example}
+  sender: {name: Sam at Shipwright, from_address: sam@shipwright.example}
+  footer: Sam
+  mail: {connector: mailsim}
+  items:
+    - {id: brand_assets, ask: your logo and brand colours}
+    - {id: access, ask: access to your analytics account}
+  kickoff:
+    calendar_id: primary
+    minutes: 30
+    times: ["2026-12-01T23:00:00Z", "2026-12-02T23:00:00Z", "2026-12-03T23:00:00Z"]
+  facts: ["The kickoff covers goals, timeline and who does what."]
+  as_of: "2026-11-26T00:00:00Z"
+providers:
+  processes:
+  - tool: mailsim.mail
+    arguments: {connector_operation: inbox.read, limit: 100}
+    result: {cursor: "1", more: false, events: []}
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: calendar-fixture
+      provider: google/calendar
+      scopes: [freebusy.read]
+    operations:
+      - operation: freebusy.query
+        target: primary
+        access: read
+        input:
+          subset: {calendar_id: primary}
+        result:
+          calendar_id: primary
+          time_min: "2026-11-26T00:00:00.000Z"
+          time_max: "2026-12-03T23:30:00.000Z"
+          fetched_at: "2026-11-26T00:00:01Z"
+          complete: true
+          errors: []
+          busy:
+            - {start: "2026-12-02T22:30:00Z", end: "2026-12-03T00:00:00Z"}
+host:
+  answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Getting started
+          body: "Hi Priya,\n\nTo get started I need your logo and brand colours, and access to your analytics account. For the kickoff, which suits you: 2026-12-01T23:00:00.000Z or 2026-12-03T23:00:00.000Z?"
+          claims:
+            - {claim: "Onboarding still needs the logo, brand colours and analytics access, and two kickoff times are free.", source_digests: ["sha256:c61a2bab2340acee8cefebb71317dcc0c19c2f377f171733769dc714b5ba8df9"]}
+        review_checklist: []
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  steps: [cycle]
+  step_outputs:
+    cycle:
+      subset:
+        loop:
+          changed: true
+          notices:
+            - {text: "A message to Priya is ready for review: Getting started", action: {method: send, label: Review and send}}
+        summary: {read: 0, items_in: 0, items_missing: [brand_assets, access], kickoff: offered, pending: true}
+  receipt: {schema: runx.receipt.v1}
