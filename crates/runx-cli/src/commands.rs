@@ -585,17 +585,24 @@ pub(crate) fn woken(
         // A wake's commit starts its run, whose record may not be there yet.
         let standing =
             runx_runtime::run_record::read_run_standing(workspace.env(), workspace.cwd(), &run);
-        match standing.as_ref().map(|(summary, _)| summary.state) {
-            Ok(RunState::Sealed) => return sealed_wake(workspace, by, name, run),
-            Ok(RunState::Paused) => {
+        match standing
+            .as_ref()
+            .map(|(summary, _)| (summary.state, summary.driven))
+        {
+            // A sealed run is read once its driver lets it go, as it does
+            // moments after the seal: before, a read of it reaches only the
+            // driver's inbox.
+            Ok((RunState::Sealed, false)) => return sealed_wake(workspace, by, name, run),
+            Ok((RunState::Paused, _)) => {
                 return Ok(Woken {
                     said: format!("{name} woke as {run}, which waits on the person in runx"),
                     run: Some(run),
                     result: None,
                 });
             }
-            // A wake's run that nothing drives yet is about to be.
-            Ok(RunState::Running | RunState::Stopped)
+            // A wake's run going on, about to be driven, or sealed with its
+            // driver still finishing: looked at again.
+            Ok((RunState::Sealed, true) | (RunState::Running | RunState::Stopped, _))
             | Err(runx_runtime::RunRecordError::UnknownRun { .. }) => {}
             Err(error) => return Err(error.to_string()),
         }
