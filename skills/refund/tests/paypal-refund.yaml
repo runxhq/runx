@@ -18,7 +18,7 @@ env:
   PAYPAL_CLIENT_CREDENTIALS: '{"client_id":"fixture-app","client_secret":"fixture-secret"}'
 host:
   approvals:
-    paypal: true
+    refund: true
 providers:
   http:
     - request:
@@ -48,7 +48,7 @@ providers:
             amount:
               currency_code: USD
               value: "1.00"
-            custom_id: 4fb3d19e-0d43-41a4-8269-927f1be1c949
+            custom_id: 03a8fd04-eb47-49a8-8749-277075df234b
       response:
         status: 200
         headers:

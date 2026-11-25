@@ -1,0 +1,2 @@
+# A point NWS names no forecast for has none to read.
+{"name": "nws-forecast-without-a-gridpoint", "method": "forecast", "inputs": {"provider": "national-weather-service", "latitude": "38.8894", "longitude": "-77.0352"}, "providers": {"http": [{"request": {"method": "GET", "url": "https://api.weather.gov/points/38.8894,-77.0352", "body": "none"}, "response": {"status": 200, "headers": {"content-type": "application/geo+json"}, "body": "{\"type\":\"Feature\",\"properties\":{}}"}}]}, "expect": {"status": "failure"}}

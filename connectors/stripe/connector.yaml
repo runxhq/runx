@@ -64,7 +64,7 @@ operations:
         preconditions: []
         result_paths:
           account_id: acknowledgement.account_id
-  payment.stripe:
+  payment.charge:
     description: Collect one exact payment using an existing Stripe payment method. Only a succeeded PaymentIntent independently read back with the approved terms confirms collection.
     verb: write
     approval: required
@@ -401,7 +401,7 @@ operations:
           status: acknowledgement.status
           charge_id: acknowledgement.charge_id
           reference: acknowledgement.reference
-  payment.stripe.refund:
+  payment.refund:
     description: Refund one original PaymentIntent on its account and currency. Stripe atomically enforces its remaining refundable amount, including concurrent partial refunds.
     verb: write
     approval: required

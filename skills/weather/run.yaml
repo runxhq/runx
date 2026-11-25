@@ -1,18 +1,33 @@
-version: "0.1.11"
+version: "0.2.0"
 minimum_runx: 0.12.0
-default_method: weather
+default_method: place
 visibility: public
 category: data
+connectors:
+  # The weather providers a run may choose, each reading a forecast at a
+  # point as forecast.read, the one list of them weather holds.
+  weather:
+    choose: $input.provider
+    from: [open-meteo, national-weather-service]
+shared_inputs:
+  provider:
+    type: string
+    default: open-meteo
+    description: "The weather slot's provider: open-meteo anywhere in the world, or national-weather-service for a point in the US."
+  latitude:
+    type: string
+    description: Decimal latitude, to at most four places, selected from the location evidence.
+    pattern: "^-?[0-9]{1,2}(\\.[0-9]{1,4})?$"
+  longitude:
+    type: string
+    description: Decimal longitude, to at most four places, selected from the location evidence.
+    pattern: "^-?[0-9]{1,3}(\\.[0-9]{1,4})?$"
 methods:
   air_quality:
-    description: Read air quality for a latitude and longitude.
+    description: Read air quality for a latitude and longitude, from Open-Meteo.
     inputs:
-      latitude:
-        type: string
-        description: Decimal latitude selected from the location evidence.
-      longitude:
-        type: string
-        description: Decimal longitude selected from the location evidence.
+      latitude: {}
+      longitude: {}
     result_from:
     - air_quality
     steps:
@@ -22,28 +37,21 @@ methods:
         latitude: $input.latitude
         longitude: $input.longitude
   forecast:
-    description: Read a forecast for a latitude and longitude, anywhere in the world.
+    description: Read the seven-day forecast for a latitude and longitude from the run's weather provider.
     inputs:
-      latitude:
-        type: string
-        description: Decimal latitude selected from the location evidence.
-      longitude:
-        type: string
-        description: Decimal longitude selected from the location evidence.
-      forecast_days:
-        type: string
-        default: '3'
-        description: Number of forecast days to request.
-        optional: true
+      provider: {}
+      latitude: {}
+      longitude: {}
+    examples:
+    - {provider: national-weather-service, latitude: '38.8894', longitude: '-77.0352'}
     result_from:
     - forecast
     steps:
     - id: forecast
-      operation: open-meteo/forecast.read
+      operation: weather/forecast.read
       inputs:
         latitude: $input.latitude
         longitude: $input.longitude
-        forecast_days: $input.forecast_days
   locate:
     description: Find coordinates for a place name, as candidates to choose from before a forecast.
     inputs:
@@ -55,15 +63,15 @@ methods:
       operation: open-meteo/geocode.search
       inputs:
         name: $input.name
-  weather:
-    description: Resolve an intended place and read its forecast or air quality, keeping ambiguity explicit.
+  place:
+    description: Resolve an intended place and read its forecast, from the run's weather provider, or its air quality, keeping ambiguity explicit.
     inputs:
       name: {type: string, description: 'Place name; include country or region when known.', minLength: 1, maxLength: 100}
       location_context: {type: string, description: 'Optional region or other intent that distinguishes similarly named places; never coordinates to invent.', optional: true}
       kind: {type: string, default: forecast, description: Requested weather evidence., enum: [forecast, air_quality], optional: true}
-      forecast_days: {type: string, default: '3', description: 'Requested horizon for forecast; not used for air quality.', pattern: '^([1-9]|1[0-6])$', optional: true}
+      provider: {}
     examples:
-    - {name: Shanghai, location_context: China, kind: forecast, forecast_days: '3'}
+    - {name: Shanghai, location_context: China, kind: forecast}
     result_from: [bind-location, forecast, air_quality]
     steps:
     - id: locate
@@ -107,8 +115,8 @@ methods:
               properties: {latitude: {type: string}, longitude: {type: string}}
     - id: forecast
       when: {value: $steps.bind-location.location.requested_operation, equals: forecast.read}
-      operation: open-meteo/forecast.read
-      inputs: {latitude: $steps.bind-location.location.request_coordinates.latitude, longitude: $steps.bind-location.location.request_coordinates.longitude, forecast_days: $input.forecast_days}
+      operation: weather/forecast.read
+      inputs: {latitude: $steps.bind-location.location.request_coordinates.latitude, longitude: $steps.bind-location.location.request_coordinates.longitude}
     - id: air_quality
       when: {value: $steps.bind-location.location.requested_operation, equals: air_quality.read}
       operation: open-meteo/air_quality.read

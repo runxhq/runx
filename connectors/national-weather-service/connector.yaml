@@ -1,7 +1,7 @@
 schema: runx.connector.v1
 name: national-weather-service
 title: National Weather Service
-description: Resolve US gridpoints and read National Weather Service forecasts.
+description: Resolve US gridpoints and read the National Weather Service forecast at a point.
 category: public-data
 auth:
   none: {}
@@ -34,7 +34,7 @@ operations:
               user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
               accept: "application/geo+json, application/json"
   forecast.read:
-    description: Read the forecast for one NWS office gridpoint.
+    description: Read the forecast at a latitude and longitude, from the NWS gridpoint that covers it.
     verb: read
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://www.weather.gov/documentation/services-web-api'}
     scopes: [weather.read]
@@ -42,19 +42,29 @@ operations:
       template: "https://api.weather.gov/gridpoints"
     input_schema:
       type: object
-      required: [office, grid_x, grid_y]
+      required: [latitude, longitude]
       additionalProperties: false
       properties:
-        office: {type: string, pattern: "^[A-Z]{3}$"}
-        grid_x: {type: string, pattern: "^[0-9]+$"}
-        grid_y: {type: string, pattern: "^[0-9]+$"}
+        latitude: {type: string, pattern: "^-?[0-9]{1,2}(\\.[0-9]{1,4})?$"}
+        longitude: {type: string, pattern: "^-?[0-9]{1,3}(\\.[0-9]{1,4})?$"}
     result_fields: [forecast]
     implementation:
       http:
         allowed_hosts: [api.weather.gov]
         requests:
-          - http_method: GET
-            url: {"$concat": ["https://api.weather.gov/gridpoints/", {"$argument": "/office"}, "/", {"$argument": "/grid_x"}, ",", {"$argument": "/grid_y"}, "/forecast"]}
+          - id: points
+            http_method: GET
+            url: {"$concat": ["https://api.weather.gov/points/", {"$argument": "/latitude"}, ",", {"$argument": "/longitude"}]}
             headers:
               user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
               accept: "application/geo+json, application/json"
+          - id: forecast
+            http_method: GET
+            url: {"$response": "points.json.properties.forecast"}
+            headers:
+              user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
+              accept: "application/geo+json, application/json"
+        # The forecast is the second response: the first is the points read
+        # that names the gridpoint.
+        result_paths:
+          forecast: acknowledgement.1

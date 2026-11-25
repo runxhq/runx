@@ -26,10 +26,10 @@ The local CLI is the reference implementation for self-hosted orchestrators and
 operator dogfood. It should feel direct, literal, and governed:
 
 ```bash
-runx skill nws-weather#forecast \
-  -i office=LWX \
-  -i grid_x=97 \
-  -i grid_y=71
+runx skill weather#forecast \
+  -i provider=national-weather-service \
+  -i latitude=38.8894 \
+  -i longitude=-77.0352
 ```
 
 Operator rules:

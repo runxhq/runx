@@ -159,7 +159,7 @@ Name a skill so an agent instinctively reaches for the right one:
 - One distinct **verb per pipeline layer** so sibling skills never blur. The
   security trio is the model: `cve-audit` (detect, deterministic) ->
   `vuln-triage` (assess, agent); publishing the advisory is the operator's step.
-- Keep provider rails and integrations descriptive (`web-fetch`, `nws-weather`).
+- Keep provider rails and integrations descriptive (`web-fetch`, `weather`).
 - Retrieval beats cleverness: the searchable term wins, and keywords the name
   drops go in the `description`.
 

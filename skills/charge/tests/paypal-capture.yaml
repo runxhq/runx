@@ -18,7 +18,7 @@ env:
   PAYPAL_CLIENT_CREDENTIALS: '{"client_id":"fixture-app","client_secret":"fixture-secret"}'
 host:
   approvals:
-    paypal: true
+    charge: true
 providers:
   http:
     - request:

@@ -1500,7 +1500,7 @@ The runx-maintained skills are explicit about why each package is public:
 - canonical governed skills: `charge`, `dispute-respond`,
   `skill-lab`, `skill-review`, `least-privilege`, `skill-adopt`,
   `policy-draft`, `receipt-audit`, `refund`, `operations-review`, `message`, `pay`,
-  `invoice-pay`, `nws-weather`, `open-meteo-weather`
+  `invoice-pay`, `weather`
 - context skills: `brand-voice`, `taste-profile`
 
 Other bundled packages stay in the same `SKILL.md` + `run.yaml` shape, but are

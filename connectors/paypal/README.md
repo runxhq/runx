@@ -27,13 +27,13 @@ USD money limit still refuses an outgoing currency it cannot count.
 
 `payment.paypal.order.create` confirms only that the order exists with the
 requested merchant and terms. Its returned links include the provider's buyer
-approval step. It does not claim the buyer approved or paid. `payment.paypal`
+approval step. It does not claim the buyer approved or paid. `payment.charge`
 requires an `APPROVED` order with one purchase unit and checks its merchant,
 reference, amount and currency before capture. Independent order and capture
 reads must both confirm the original identity, exact terms and `COMPLETED`
 state. Pending or declined captures do not confirm collection.
 
-`payment.paypal.refund` reads the original capture before submitting a partial
+`payment.refund` reads the original capture before submitting a partial
 refund. Its `original_status` pins the observed refundable state (`COMPLETED`
 or `PARTIALLY_REFUNDED`). PayPal enforces the remaining refundable amount,
 including concurrent refunds. Readback must confirm the refund's identity,

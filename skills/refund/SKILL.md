@@ -31,10 +31,11 @@ the same declared connector contract.
 
 Stripe independently confirms the refund against the original PaymentIntent
 and currency. PayPal independently confirms the original capture and exact
-refund amount, currency and complete capture relationship. Coinbase CDP retains
-its original settlement evidence and separate refund readback. Only confirmed
-`succeeded`, `COMPLETED` or x402 `settled` evidence completes the respective
-lane. The result is that provider's bounded native packet, not a fabricated
+refund amount, currency and complete capture relationship. Coinbase CDP
+refunds and reads the refund back, against its original settlement. Each
+connector offers the refund as `payment.refund`, so the method is one step on
+the payments slot, and only its readback's confirmed `succeeded`, `COMPLETED`
+or x402 `settled` evidence completes it. The result is that provider's bounded native packet, not a fabricated
 universal payment record.
 
 ## Unknown and pending outcomes

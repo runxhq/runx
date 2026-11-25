@@ -21,14 +21,14 @@ Prices are exact
 integer currency units as Stripe defines them; `2500` with `currency: aud`
 means AUD 25.00. Currency codes in these provider inputs are lowercase.
 
-`payment.stripe` creates and confirms a PaymentIntent with the approved amount,
+`payment.charge` creates and confirms a PaymentIntent with the approved amount,
 currency, payment method and caller reference. Collection confirms only after
 an independent read matches those terms, the received amount and `succeeded`
 status. A response requiring customer action or still processing does not
 confirm payment. The projection retained for recovery excludes client secrets
 and payment-method details.
 
-`payment.stripe.refund` reads the original PaymentIntent and checks its currency
+`payment.refund` reads the original PaymentIntent and checks its currency
 and status before requesting a partial refund. Stripe enforces the remaining
 refundable amount, including concurrent requests. An independent refund read
 must match the original payment, requested amount, currency and `succeeded`

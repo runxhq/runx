@@ -1,20 +1,22 @@
-version: "0.7.3"
+version: "0.8.0"
 minimum_runx: 0.12.0
 visibility: public
 category: payments
+connectors:
+  # The merchant connectors a run may choose, as charge has them: a refund
+  # goes through the connector the original payment did.
+  payments:
+    choose: $input.connector
+    from: [stripe, paypal, coinbase/cdp]
 methods:
   refund:
     description: Refund one original confirmed payment through its original merchant connector and independently confirm the exact refund.
     inputs:
       connector:
         type: string
-        description: Original payment connector; never choose another rail when reconciliation is uncertain.
-        enum:
-          - stripe
-          - paypal
-          - coinbase/cdp
+        description: The original payment's connector, one of the payments slot's; never choose another rail when reconciliation is uncertain.
       request:
-        description: Exact public arguments from the original connector refund operation input_schema. Inspect that connector; preserve original account, payment, amount and currency. No credentials.
+        description: Exact public arguments of the original connector's payment.refund input_schema. Inspect that connector; preserve original account, payment, amount and currency. No credentials.
       idempotency_seed:
         type: string
         description: Stable refund idempotency material.
@@ -46,16 +48,13 @@ methods:
           currency: USD
           reason: The report was not delivered.
         idempotency_seed: northstar-refund-42
-    result_from:
-      - stripe
-      - paypal
-      - readback
+    result_from: [refund]
     steps:
-      - id: stripe
-        when:
-          value: $input.connector
-          equals: stripe
-        operation: stripe/payment.stripe.refund
+      # The connector reads the refund back and returns only one settled
+      # against the original payment on exactly the approved terms; its
+      # readback is the check.
+      - id: refund
+        operation: payments/payment.refund
         inputs: $input.request
         idempotency_key: $input.idempotency_seed
         approval:
@@ -64,79 +63,17 @@ methods:
         result:
           required:
             - refund_id
-            - payment_id
-            - amount_minor
             - currency
             - status
-          equals:
-            status: succeeded
-      - id: paypal
-        when:
-          value: $input.connector
-          equals: paypal
-        operation: paypal/payment.paypal.refund
-        inputs: $input.request
-        idempotency_key: $input.idempotency_seed
-        approval:
-          type: payment_refund
-          reason: Approve this exact refund against the original merchant capture.
-        result:
-          required:
-            - refund_id
+          # Each connector's own evidence of the refund, kept when it gives it.
+          optional:
+            - payment_id
+            - amount_minor
             - amount_decimal
-            - currency
-            - status
             - relationships
-          equals:
-            status: COMPLETED
-      - id: refund
-        operation: coinbase/cdp/payment.x402.merchant.refund
-        idempotency_key: $input.idempotency_seed
-        approval:
-          reason: Approve this exact refund against the original payment.
-          type: payment_refund
-        result:
-          required:
-            - refund_id
-            - payment_id
             - resource
-            - amount_minor
-            - currency
-            - status
             - refund_settlement_id
             - payer
             - pay_to
             - network
             - settled_at
-        inputs: $input.request
-        when:
-          value: $input.connector
-          equals: coinbase/cdp
-      - id: readback
-        operation: coinbase/cdp/payment.x402.merchant.refund.read
-        result:
-          required:
-            - refund_id
-            - payment_id
-            - resource
-            - amount_minor
-            - currency
-            - status
-            - refund_settlement_id
-            - payer
-            - pay_to
-            - network
-            - settled_at
-          equals:
-            refund_id: $steps.refund.provider_operation.result.refund_id
-            payment_id: $input.request.payment_id
-            resource: $input.request.resource
-            amount_minor: $input.request.amount_minor
-            currency: $input.request.currency
-            status: settled
-        inputs:
-          resource: $input.request.resource
-          refund_id: $steps.refund.provider_operation.result.refund_id
-        when:
-          value: $input.connector
-          equals: coinbase/cdp

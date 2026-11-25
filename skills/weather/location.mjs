@@ -12,6 +12,6 @@ export function bindLocation({geocoding, selection, kind}) {
     location: {decision, candidates, selected: valid ? selected : null, reason,
       readback_uri: geocoding.readback_uri, result_digest: geocoding.result_digest,
       requested_operation: valid ? kind + ".read" : null,
-      request_coordinates: valid ? {latitude: selected.latitude.toFixed(6), longitude: selected.longitude.toFixed(6)} : null},
+      request_coordinates: valid ? {latitude: selected.latitude.toFixed(4), longitude: selected.longitude.toFixed(4)} : null},
   };
 }
