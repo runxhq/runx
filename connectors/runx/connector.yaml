@@ -167,7 +167,7 @@ operations:
     implementation:
       control: {command: skill_run}
   skill.install:
-    description: "Install a registry skill in a workspace, verified as it's written."
+    description: "Install a registry skill in a workspace to keep it there, verified as it's written. Running one needs no install."
     verb: write
     scopes: [runx.skill.install]
     # Runs in runx itself, so nothing charges for it.

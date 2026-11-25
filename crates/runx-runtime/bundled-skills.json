@@ -2693,9 +2693,9 @@
             },
             {
               "connector": "runx",
-              "version": "sha-2e83d00746a6",
-              "manifest_digest": "sha256:629e9a997c93777795fb0b5714761f82008ad2ca47f5ee54a9fea745becef324",
-              "connector_digest": "sha256:855a85363ebae89fd75287ee8a2d8eb0f0d2338fec70971d8626403077d04643",
+              "version": "sha-290968b4acd3",
+              "manifest_digest": "sha256:3ace77ad409abd021d6ece18e744a6111d3cd1111c17afb4365dfeb8b7e5d553",
+              "connector_digest": "sha256:6ae3fc1078aa1a459ddf23dc27c0d094167b64243a8a0d1319e91c01a83e30ff",
               "runtime_capability": true,
               "operations": [
                 "loop.edit",
