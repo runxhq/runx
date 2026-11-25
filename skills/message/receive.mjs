@@ -86,7 +86,10 @@ export function given(batch, mail) {
       entry.connector === mail.connector &&
       entry.feed === mail.arrives.feed;
     if (entry.kind === "gap" && feed) gap = true;
-    const pushed = entry.kind === "webhook" && entry.name === mail.arrives?.webhook;
+    const pushed =
+      entry.kind === "webhook" &&
+      mail.arrives?.webhook !== undefined &&
+      entry.name === mail.arrives.webhook;
     const envelope =
       entry.kind === "feed" && feed ? entry.data : pushed ? entry.payload : undefined;
     if (envelope === undefined) continue;

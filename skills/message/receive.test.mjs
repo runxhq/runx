@@ -227,3 +227,17 @@ test("the mail a loop is given is what its connector's feed or its mail webhook 
     unreadable: 0,
   });
 });
+
+test("with no arrives named, nothing in the batch is this mailbox's mail", () => {
+  const envelope = {
+    id: "evt_1",
+    type: "email.received",
+    timestamp: "2026-11-25T04:00:00Z",
+    data: { from: "a@b.example" },
+  };
+  const batch = [
+    { kind: "webhook", payload: envelope },
+    { kind: "feed", connector: "mailsim", data: envelope },
+  ];
+  assert.deepEqual(given(batch, { connector: "mailsim" }), { envelopes: [], gap: false });
+});
