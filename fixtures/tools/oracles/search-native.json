@@ -5,7 +5,7 @@
     {
       "tool_id": "native/fs.read",
       "name": "fs.read",
-      "summary": "Read lines of one UTF-8 file of up to eight MiB through native workspace and symlink containment: from start_line, at most line_count lines within max_bytes, with the file's total lines and whole-file digest.",
+      "summary": "Read lines of one UTF-8 file of any size through native workspace and symlink containment: from start_line, at most line_count lines within max_bytes, with the file's total lines and whole-file digest.",
       "source": "runx-runtime/filesystem",
       "source_label": "runx-runtime/filesystem",
       "namespace": "fs",
