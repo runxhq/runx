@@ -60,38 +60,59 @@ describe("Skill Lab authoring ownership", () => {
     expect(() => validateSkillChangeDraftContract(draft)).toThrow(/writes/);
   });
 
-  it("reads selected source before authoring and binds and checks natively", async () => {
+  it("reads selected source before authoring, and binds and checks each candidate natively before it is offered", async () => {
     const profile = validateMethodManifestYaml({
       skill: "skill-lab",
       yaml: await readFile(path.join(root, "skills/skill-lab/run.yaml"), "utf8"),
     }).raw.document as Record<string, any>;
     const methods = profile.methods;
+
+    // A design is bound and checked, and writes nothing.
     expect(stepIds(methods.design)).toEqual(["inspect", "author", "bind", "check"]);
+    expect(step(methods.design, "author").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
+    expect(step(methods.design, "bind")).toMatchObject({
+      tool: "runx.skill.bind",
+      inputs: { mode: "design", change_draft: "$steps.author.change_draft" },
+    });
+    expect(step(methods.design, "check")).toMatchObject({
+      tool: "runx.skill.check",
+      inputs: { mode: "design", change_bundle: "$steps.bind.change_bundle" },
+    });
+
+    // A repair reads the source it selected before its author turn.
     const repair = methods.draft;
     const authorSteps = (repair.steps as Array<Record<string, any>>)
       .filter((candidate) => candidate.agent)
       .map((candidate) => candidate.id);
     expect(authorSteps).toEqual(["author", "recorded-author"]);
+    expect(stepIds(repair)).toEqual(["inspect", "source", "author", "draft", "recorded-author", "recorded-draft"]);
     expect(step(repair, "source").calls.skills).toEqual([".#select-repair-source"]);
     expect(step(repair, "author").inputs.source).toBe("$steps.source.source");
-    expect(step(methods.improve, "bind").inputs.reproduction).toBe("$steps.draft.reproduction");
     expect(step(repair, "author").inputs.failure.reproduction).toBe("$input.test_output");
-    expect(step(methods.improve, "bind").tool).toBe("runx.skill.bind");
-    expect(step(methods.improve, "bind").inputs.change_draft).toBe("$steps.draft.change_draft");
-    expect(step(repair, "draft").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
     expect(step(repair, "author").calls).toBeUndefined();
-    expect(stepIds(repair)).toEqual(["inspect", "source", "author", "draft", "recorded-author", "recorded-draft"]);
-    expect(stepIds(methods.improve)).toEqual(["draft", "bind", "apply"]);
-    for (const methodName of ["build", "test"]) {
-      expect(stepIds(methods[methodName])).toEqual(["inspect", "author", "bind", "apply"]);
-    }
-    for (const methodName of ["design", "build", "test"]) {
+    expect(step(repair, "draft").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
+    expect(step(methods["author-candidate"], "author").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
+
+    // A method that writes offers only a candidate it bound and checked: one
+    // script step authors, binds and checks it, and apply takes its bundle.
+    for (const [methodName, candidateStep, author, mode] of [
+      ["build", "author", ".#author-candidate", "build"],
+      ["save", "author", ".#author-candidate", "build"],
+      ["test", "author", ".#author-candidate", "test"],
+      ["improve", "draft", ".#draft", "improve"],
+    ] as const) {
       const method = methods[methodName];
-      expect(step(method, "bind").tool).toBe("runx.skill.bind");
-      expect(step(method, "author").outputs.change_draft.packet).toBe("runx.skill.change_draft.v1");
+      const candidate = step(method, candidateStep);
+      expect(candidate.script, methodName).toEqual({ module: "repair.mjs", export: "checkedCandidate" });
+      expect(candidate.calls, methodName).toEqual({ tools: ["runx.skill.bind", "runx.skill.check"], skills: [author] });
+      expect(candidate.inputs.mode, methodName).toBe(mode);
+      expect(candidate.outputs.change_bundle.packet, methodName).toBe("runx.skill.change_bundle.v1");
+      expect(stepIds(method).slice(-2), methodName).toEqual([candidateStep, "apply"]);
+      expect(step(method, "apply"), methodName).toMatchObject({
+        tool: "runx.skill.apply",
+        inputs: { mode, change_bundle: `$steps.${candidateStep}.change_bundle` },
+      });
     }
-    expect(step(methods.design, "check").tool).toBe("runx.skill.apply");
-    expect(step(methods.design, "check").inputs.mode).toBe("design");
 
     const testRoot = path.join(root, "skills/skill-lab/tests");
     const testFiles = (await readdir(testRoot)).filter((entry) => entry.endsWith(".yaml"));
@@ -100,15 +121,59 @@ describe("Skill Lab authoring ownership", () => {
     ) as Array<Record<string, any>>;
     expect(tests.length).toBeGreaterThan(0);
     for (const fixture of tests) {
-      const answers = fixture.host?.answers ?? {};
-      // A test refused before any turn answers none.
-      if (Object.keys(answers).length === 0) continue;
-      // One turn authors: it decides and writes, and never states a digest.
-      expect(Object.keys(answers)).toEqual(["author"]);
-      const draft = answers["author"].change_draft ?? answers["author"];
-      expect(draft).toHaveProperty("decision");
-      expect(draft).not.toHaveProperty("base_digest");
+      // One turn authors, as its own step or inside a candidate's call
+      // (`author/<call>#author`): it decides and writes, and never states a
+      // digest. A test refused before any turn answers none.
+      for (const [turn, answer] of Object.entries(fixture.host?.answers ?? {}) as Array<[string, Record<string, any>]>) {
+        expect(turn, fixture.name).toMatch(/^(?:author|author\/\d+#author)$/u);
+        const draft = answer.change_draft ?? answer;
+        expect(draft, fixture.name).toHaveProperty("decision");
+        expect(draft, fixture.name).not.toHaveProperty("base_digest");
+      }
     }
+  });
+
+  it("binds and checks an improvement before offering it, and drafts once more with what was rejected", async () => {
+    const { checkedCandidate } = await import("../skills/skill-lab/repair.mjs");
+    const reproduction = { method: "digest", inputs: { value: "a" } };
+    const drafts = [
+      { schema: "runx.skill.change_draft.v1", decision: "write", summary: "First." },
+      { schema: "runx.skill.change_draft.v1", decision: "write", summary: "Second." },
+    ];
+    const calls: Array<[string, Record<string, any>]> = [];
+    let checks = 0;
+    // As improve's step calls it: the draft brings its own authoring context.
+    const result = await checkedCandidate({
+      read: async (value: unknown) => value,
+      skill: async (skill: string, input: Record<string, any>) => {
+        calls.push([skill, input]);
+        const change_draft = drafts[calls.filter(([name]) => name === ".#draft").length - 1];
+        return { change_draft, authoring_context: { target_dir: "skills/demo" }, reproduction };
+      },
+      tool: async (tool: string, input: Record<string, any>) => {
+        calls.push([tool, input]);
+        if (tool === "runx.skill.bind") return { change_bundle: { bound: input.change_draft.summary } };
+        checks += 1;
+        if (checks === 1) throw Object.assign(new Error("a case fails"), { code: "failed" });
+        return {};
+      },
+    }, { mode: "improve", authoring_context: undefined, brief: { target_dir: "skills/demo", evidence: { method: "digest" } } });
+
+    expect(calls.map(([name]) => name)).toEqual([
+      ".#draft", "runx.skill.bind", "runx.skill.check",
+      ".#draft", "runx.skill.bind", "runx.skill.check",
+    ]);
+    // Bound to the draft's own context and reproduction, and checked as bound.
+    expect(calls[1]![1]).toMatchObject({
+      mode: "improve",
+      authoring_context: { target_dir: "skills/demo" },
+      change_draft: drafts[0],
+      reproduction,
+    });
+    expect(calls[2]![1]).toEqual({ target_dir: "skills/demo", mode: "improve", change_bundle: { bound: "First." } });
+    // The second draft is told which candidate was rejected and why.
+    expect(calls[3]![1].evidence).toEqual({ method: "digest", correction: { candidate: drafts[0], rejection: "a case fails" } });
+    expect(result).toMatchObject({ change_draft: drafts[1], change_bundle: { bound: "Second." }, reproduction });
   });
 
   it("preserves the substantive operator manual", async () => {
