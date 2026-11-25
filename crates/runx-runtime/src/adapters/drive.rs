@@ -14,8 +14,8 @@ use std::path::PathBuf;
 
 use runx_contracts::{
     AgentContextEnvelope, ContextEntry, ContextPurpose, ContextTrust, JsonObject, JsonValue,
-    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine,
-    TurnLocator, TurnOutput, validate_output_schema_value,
+    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnLocator, TurnOutput,
+    validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -23,8 +23,9 @@ use super::agent::DriveError;
 use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
-    AgentLoopConfig, AgentTurn, CallUsage, ModelCaller, ModelMeterError, ModelReply, PromptParts,
-    ToolExecutor, ToolOutcome, Waiter, opening_policy, run_agent_loop,
+    AgentLoopConfig, AgentTurn, CONTEXT_LABELS, CallUsage, LOADED_MANUALS, ModelCaller,
+    ModelMeterError, ModelReply, PromptParts, ToolExecutor, ToolOutcome, Waiter, opening_policy,
+    run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use crate::RuntimeError;
@@ -1053,20 +1054,34 @@ fn build_prompt(
         && (inline_current.len() < envelope.current_context.len()
             || !envelope.historical_context.is_empty()
             || !calls.is_empty());
-    let reading = if readable {
-        format!(
-            " Use context data already included. {TURN_READ_TOOL} reads other entries \
-             or earlier calls by locator, a page at a time from next_offset."
-        )
-    } else {
-        String::new()
-    };
-    let instructions = format!(
-        "Work the task the run context names, as one step of a method that is already \
-         running.{reading}\n\n{}{manuals}\n\nEach tool call is admitted and recorded \
-         by runx. When tools are offered, {TURN_COMPLETE_TOOL} submits the answer and {TURN_FORWARD_TOOL} returns an exact call result when available.",
-        envelope.instructions
-    );
+    // What runx says of the turn's context, only where the turn holds what
+    // it speaks of: the labels where it has entries, reading where it has
+    // something to read, and a loaded manual's reach where it loaded one.
+    let mut said = Vec::new();
+    if !envelope.current_context.is_empty() || !envelope.historical_context.is_empty() {
+        said.push(CONTEXT_LABELS.to_owned());
+    }
+    if readable {
+        said.push(format!(
+            "Use context data already included. {TURN_READ_TOOL} reads other entries or \
+             earlier calls by locator, a page at a time from next_offset."
+        ));
+    }
+    let mut instructions = said.join(" ");
+    if !instructions.is_empty() {
+        instructions.push_str("\n\n");
+    }
+    instructions.push_str(&envelope.instructions);
+    if !manuals.is_empty() {
+        instructions.push_str("\n\n");
+        instructions.push_str(LOADED_MANUALS);
+        instructions.push_str(&manuals);
+    }
+    // The answer's way in, last, where a model looks for it: a tool where
+    // tools are offered, the offered form where they aren't.
+    instructions.push_str(&format!(
+        "\n\nWhen tools are offered, {TURN_COMPLETE_TOOL} submits the answer."
+    ));
     let purpose = envelope
         .act
         .as_ref()
@@ -1111,32 +1126,99 @@ fn context_json(value: &impl Serialize) -> Result<String, DriveError> {
 /// view, with its instructions given apart, as the system's, and its answer
 /// as the tool that ends it. runx drives the turn, so it is the turn's host,
 /// and the project's instructions are given as a host's agent reads them.
+///
+/// It holds only what the model works from. What runx keeps for itself, the
+/// step's id, the skill it runs in, where each input came from and the
+/// receipts behind it, and whom an entry may be shared with, is runx's
+/// record, not the turn's; a host program reads it from the host protocol's
+/// turn view. The task stays: it names the manual's section the turn works.
 #[derive(Serialize)]
 struct AgentPromptContext<'a> {
     task: &'a runx_contracts::schema::NonEmptyString,
-    skill: &'a runx_contracts::schema::NonEmptyString,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    step_id: Option<&'a runx_contracts::schema::NonEmptyString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     act: Option<&'a runx_contracts::CallAct>,
     inputs: &'a JsonObject,
-    #[serde(skip_serializing_if = "<[runx_contracts::ProvenanceEntry]>::is_empty")]
-    provenance: &'a [runx_contracts::ProvenanceEntry],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     current_context: Vec<PromptContextEntry<'a>>,
-    historical_context: Vec<TurnContextLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    historical_context: Vec<PromptContextLine<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    profiles: Option<runx_contracts::TurnProfiles>,
+    profiles: Option<PromptProfiles<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    voice_profile: Option<runx_contracts::TurnFile>,
+    voice_profile: Option<PromptFile<'a>>,
 }
 
 /// A model still sees the locator and evidence labels beside any inline data.
 #[derive(Serialize)]
 struct PromptContextEntry<'a> {
     #[serde(flatten)]
-    line: TurnContextLine,
+    line: PromptContextLine<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<&'a JsonObject>,
+}
+
+/// One context entry as its model reads it in the index: its locator, what
+/// it is, what it's labelled as a source, when it was made and how large it
+/// is, the size being what tells a model whether reading it is worth a round.
+#[derive(Serialize)]
+struct PromptContextLine<'a> {
+    locator: String,
+    #[serde(rename = "type")]
+    kind: &'a runx_contracts::schema::NonEmptyString,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'a runx_contracts::schema::NonEmptyString>,
+    labels: PromptLabels,
+    created_at: &'a runx_contracts::schema::NonEmptyString,
+    size_bytes: u64,
+}
+
+impl<'a> PromptContextLine<'a> {
+    fn of(locator: TurnLocator, entry: &'a runx_contracts::ContextEntry) -> Self {
+        Self {
+            locator: locator.to_string(),
+            kind: &entry.r#type,
+            summary: entry.summary.as_ref(),
+            labels: PromptLabels {
+                purpose: entry.labels.purpose,
+                trust: entry.labels.trust,
+            },
+            created_at: &entry.origin.created_at,
+            size_bytes: entry.origin.size_bytes,
+        }
+    }
+}
+
+/// An entry's labels as the guard names them: what it's for and whose it is.
+#[derive(Serialize)]
+struct PromptLabels {
+    purpose: ContextPurpose,
+    trust: ContextTrust,
+}
+
+/// The project's files the turn reads, each by its path and what it says.
+#[derive(Serialize)]
+struct PromptProfiles<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory: Option<PromptFile<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conventions: Option<PromptFile<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    instructions: Vec<PromptFile<'a>>,
+}
+
+#[derive(Serialize)]
+struct PromptFile<'a> {
+    path: &'a runx_contracts::schema::NonEmptyString,
+    content: &'a str,
+}
+
+impl<'a> PromptFile<'a> {
+    fn of(file: &'a runx_contracts::ProfileFile) -> Self {
+        Self {
+            path: &file.path,
+            content: &file.content,
+        }
+    }
 }
 
 const INLINE_ENTRY_BYTES: usize = 2048;
@@ -1154,7 +1236,7 @@ impl<'a> AgentPromptContext<'a> {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let line = TurnContextLine::of(TurnLocator::Current(index), entry);
+                let line = PromptContextLine::of(TurnLocator::Current(index), entry);
                 let mut data = None;
                 // The host has already checked that this model can read the
                 // envelope. Size determines which admitted entries need a read.
@@ -1172,26 +1254,21 @@ impl<'a> AgentPromptContext<'a> {
             .collect::<Result<Vec<_>, DriveError>>()?;
         Ok(Self {
             task,
-            skill: &envelope.skill,
-            step_id: envelope.step_id.as_ref(),
             act: envelope.act.as_ref(),
             inputs: &envelope.inputs,
-            provenance: &envelope.provenance,
             current_context,
             historical_context: envelope
                 .historical_context
                 .iter()
                 .enumerate()
-                .map(|(index, entry)| TurnContextLine::of(TurnLocator::Historical(index), entry))
+                .map(|(index, entry)| PromptContextLine::of(TurnLocator::Historical(index), entry))
                 .collect(),
-            profiles: envelope
-                .context
-                .as_ref()
-                .map(runx_contracts::TurnProfiles::from),
-            voice_profile: envelope
-                .voice_profile
-                .as_ref()
-                .map(runx_contracts::TurnFile::from),
+            profiles: envelope.context.as_ref().map(|profiles| PromptProfiles {
+                memory: profiles.memory.as_ref().map(PromptFile::of),
+                conventions: profiles.conventions.as_ref().map(PromptFile::of),
+                instructions: profiles.instructions.iter().map(PromptFile::of).collect(),
+            }),
+            voice_profile: envelope.voice_profile.as_ref().map(PromptFile::of),
         })
     }
 }
@@ -1504,9 +1581,18 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("Write with direct clarity."));
-        assert!(prompt.contains("rx_receipt"));
-        assert!(prompt.contains("sha256:artifact"));
-        for kept in ["/workspace/skills/review", "trust_boundary"] {
+        // What runx keeps for itself stays in its record: where an input came
+        // from and the receipts behind it, the step's id, and whom an entry
+        // may be shared with never reach the model.
+        for kept in [
+            "rx_receipt",
+            "sha256:artifact",
+            "provenance",
+            "\"step_id\"",
+            "\"sharing\"",
+            "/workspace/skills/review",
+            "trust_boundary",
+        ] {
             assert!(!prompt.contains(kept), "{kept} in {prompt}");
         }
         assert!(instructions.contains(TURN_COMPLETE_TOOL));
