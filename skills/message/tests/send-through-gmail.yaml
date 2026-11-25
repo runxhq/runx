@@ -1,0 +1,34 @@
+# Gmail through runx Connect: the same send, on the person's own mailbox.
+# Connect's answer is the read-back: Gmail's Sent copy, under the Message-ID
+# the key set.
+name: message-send-through-gmail
+method: send
+inputs:
+  mail: {connector: google/gmail}
+  to: priya@northwind.example
+  from_email: sam@acme.example
+  from_name: Sam at Acme
+  subject: Welcome to Acme
+  body: Hi Priya, here's how we start.
+  idempotency_key: onboarding-acme:priya@northwind.example:welcome
+  approval_reason: Send this welcome to Priya at Northwind.
+host:
+  approvals:
+    send: true
+providers:
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: gmail-fixture
+      provider: google/gmail
+      scopes: [mail.send]
+    operations:
+      - operation: message.send
+        target: priya@northwind.example
+        access: mutate
+        input:
+          subset: {to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, subject: Welcome to Acme, body: "Hi Priya, here's how we start."}
+        result: {id: 18c2f0a1b2c3d4e5, thread_id: 18c2f0a1b2c3d4e5, rfc_message_id: "<3f1c9a0e7b2d4c6e8a1b3d5f7092e4c6a8b0d2f4@runx.ai>", to: priya@northwind.example, from_email: sam@acme.example, from_name: Sam at Acme, subject: Welcome to Acme, body: "Hi Priya, here's how we start.", in_reply_to: null, sent_at: "2026-11-25T05:00:00.000Z", scheduled_for: null}
+expect:
+  status: sealed
+  steps: [send]

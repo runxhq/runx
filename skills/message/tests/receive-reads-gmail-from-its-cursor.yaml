@@ -1,0 +1,45 @@
+# Gmail's inbox, read on from the cursor the last receive returned: what
+# Gmail's history added to the inbox since, and a delivery report as the
+# bounce it is.
+name: message-receive-reads-gmail-from-its-cursor
+method: receive
+inputs:
+  mail: {connector: google/gmail}
+  after: h4kq2x.t5vb3k0
+providers:
+  hosted:
+    principal_id: operator-fixture
+    grant:
+      grant_id: gmail-fixture
+      provider: google/gmail
+      scopes: [mail.read]
+    operations:
+      - operation: inbox.read
+        target: gmail://inbox
+        access: read
+        input:
+          subset: {after: h4kq2x.t5vb3k0, limit: 100}
+        result:
+          cursor: h4kq3a.t5vb4p2
+          more: false
+          events:
+            - id: 18c2f0a1b2c3d4f0
+              type: email.received
+              timestamp: "2026-11-25T21:10:00.000Z"
+              data: {from: priya@northwind.example, to: [sam@acme.example], thread_id: 18c2f0a1b2c3d4e5, rfc_message_id: "<CAx1@mail.gmail.com>", subject: "Re: Welcome to Acme", text: "Sounds good, Thursday works.", auto_submitted: null}
+            - id: 18c2f0a1b2c3d4f1
+              type: email.bounced
+              timestamp: "2026-11-25T21:12:00.000Z"
+              data: {to: ola@northwind.example, thread_id: 18c2f0a1b2c3d4e6, rfc_message_id: "<CAx2@mail.gmail.com>", subject: "Delivery Status Notification (Failure)", text: null, bounce: {type: hard, status: 5.1.1}}
+expect:
+  status: sealed
+  steps: [receive]
+  output:
+    exact:
+      messages:
+        - {id: 18c2f0a1b2c3d4f0, kind: reply, thread_id: 18c2f0a1b2c3d4e5, rfc_message_id: "<CAx1@mail.gmail.com>", from: priya@northwind.example, subject: "Re: Welcome to Acme", body: "Sounds good, Thursday works.", received_at: "2026-11-25T21:10:00.000Z"}
+        - {id: 18c2f0a1b2c3d4f1, kind: bounce, thread_id: 18c2f0a1b2c3d4e6, rfc_message_id: "<CAx2@mail.gmail.com>", from: ola@northwind.example, subject: "Delivery Status Notification (Failure)", body: null, received_at: "2026-11-25T21:12:00.000Z"}
+      unreadable: 0
+      gap: false
+      cursor: h4kq3a.t5vb4p2
+      more: false

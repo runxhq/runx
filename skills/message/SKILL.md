@@ -6,8 +6,8 @@ description: Send one exact email from a mailbox and read what comes back to it,
 # Message
 
 One mailbox, sending and receiving, the same way through every mail
-connector: mailsim for rehearsal, Nitrosend, and any other that offers the
-mail slot's operations (`message.send`, `message.read`, `inbox.read`,
+connector: mailsim for rehearsal, Nitrosend, Gmail (`google/gmail`, through
+runx Connect), and any other that offers the mail slot's operations (`message.send`, `message.read`, `inbox.read`,
 `thread.read`). The run chooses the connector with `mail.connector`. A skill
 that sends or reads mail composes this one, so the mail connectors are listed
 once, here.

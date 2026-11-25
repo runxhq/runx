@@ -8,7 +8,7 @@ connectors:
   # that sends or reads mail through message shares.
   mail:
     choose: $input.mail.connector
-    from: [mailsim, nitrosend]
+    from: [mailsim, nitrosend, google/gmail]
 shared_inputs:
   mail:
     type: object
