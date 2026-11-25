@@ -2599,13 +2599,17 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
 /// what a model gave its child's turns: an agent host's answers, or runx's
 /// own drive's of its model, which runx records as its own and keeps a model
 /// call beside. An answer recorded as runx's with no model call beside it is
-/// no model's, and the call isn't replayed.
+/// no model's, and the call isn't replayed. A child that runs a skill as a
+/// step carries that skill's answers up on the step, and each is judged by
+/// the turn that asked it, in the skill's own run.
 #[test]
 fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
-    for (by, modelled, replays) in [
-        (runx_contracts::Actor::mcp_agent(), false, true),
-        (runx_contracts::Actor::Runx, true, true),
-        (runx_contracts::Actor::Runx, false, false),
+    for (by, modelled, composed, replays) in [
+        (runx_contracts::Actor::mcp_agent(), false, false, true),
+        (runx_contracts::Actor::Runx, true, false, true),
+        (runx_contracts::Actor::Runx, false, false, false),
+        (runx_contracts::Actor::Runx, true, true, true),
+        (runx_contracts::Actor::Runx, false, true, false),
     ] {
         let workspace = tempfile::tempdir().unwrap();
         let env = BTreeMap::from([(
@@ -2635,34 +2639,68 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
-        if modelled {
-            let call: runx_contracts::ModelCall = serde_json::from_value(serde_json::json!({
-                "round": 1,
-                "model": "fixture-model",
-                "started_at": "2026-11-21T00:00:00Z",
-                "ended_at": "2026-11-21T00:00:01Z",
-                "outcome": {"as": "replied"},
-            }))
-            .unwrap();
-            child.record_model_call("extract", 1, &call, None).unwrap();
-        }
+        let call: runx_contracts::ModelCall = serde_json::from_value(serde_json::json!({
+            "round": 1,
+            "model": "fixture-model",
+            "started_at": "2026-11-21T00:00:00Z",
+            "ended_at": "2026-11-21T00:00:01Z",
+            "outcome": {"as": "replied"},
+        }))
+        .unwrap();
         let said: JsonValue = serde_json::from_value(
             serde_json::json!({"interpretation": {"disposition": "interest"}}),
         )
         .unwrap();
+        let answer = Answer {
+            request_id: if composed {
+                "relay/1/extract#extract"
+            } else {
+                "relay/1#extract"
+            }
+            .to_owned(),
+            request_digest: "sha256:request".to_owned(),
+            value: said.clone(),
+            by: by.clone(),
+            input_digest: Some("sha256:input".to_owned()),
+            gate: None,
+        };
+        // Composed, the turn is asked in the skill the child runs as its
+        // step, where its model call is kept.
+        let asking = if composed {
+            let nested = child.child("extract").unwrap();
+            nested
+                .start_child(ChildStart {
+                    existing: false,
+                    parent: child.run_id(),
+                    step_id: "extract",
+                    skill: "extract",
+                    method: "extract",
+                    inputs: &inputs,
+                    input_paths: &crate::services::InputPaths::default(),
+                    act: None,
+                    implementation: &implementation(),
+                    must_match: true,
+                    reach: runx_contracts::Reach::default(),
+                    driver: None,
+                    created_at: "2026-10-09T00:00:00.000Z",
+                })
+                .unwrap();
+            nested
+                .record_step(
+                    &step(nested.run_id(), "extract"),
+                    std::slice::from_ref(&answer),
+                )
+                .unwrap();
+            nested
+        } else {
+            child.clone()
+        };
+        if modelled {
+            asking.record_model_call("extract", 1, &call, None).unwrap();
+        }
         let extract = step(child.run_id(), "extract");
         child
-            .record_step(
-                &extract,
-                &[Answer {
-                    request_id: "relay/1#extract".to_owned(),
-                    request_digest: "sha256:request".to_owned(),
-                    value: said.clone(),
-                    by: by.clone(),
-                    input_digest: Some("sha256:input".to_owned()),
-                    gate: None,
-                }],
-            )
+            .record_step(&extract, std::slice::from_ref(&answer))
             .unwrap();
         let sealed = workflow_receipt(
             RunScope {
@@ -2718,7 +2756,12 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
         if replays {
             let (reproduced, host) = replayed.unwrap_or_else(|error| panic!("{by:?}: {error}"));
             assert_eq!(reproduced.method, "read", "{by:?}");
-            assert_eq!(host.answers.get("extract"), Some(&said), "{by:?}");
+            let turn = if composed {
+                "extract#extract"
+            } else {
+                "extract"
+            };
+            assert_eq!(host.answers.get(turn), Some(&said), "{by:?}");
         } else {
             let Err(refused) = replayed else {
                 panic!("an answer no model gave is refused");

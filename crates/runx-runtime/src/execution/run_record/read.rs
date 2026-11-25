@@ -194,9 +194,11 @@ fn call_reproduction(
         .chain(heads.iter().map(|head| head.key.as_str()))
         .collect::<Vec<_>>();
     // The turns runx's own drive answered from its model, each by the run that
-    // holds it: a model call is kept under `<run>/<step>@<attempt>`. Their
+    // asked it: a model call is kept under `<run>/<step>@<attempt>`. Their
     // answers are recorded as runx's, since runx drove them, and are as much
-    // a model's output as an agent host's.
+    // a model's output as an agent host's. An answer names the turn that
+    // asked it, `<path>#<step>` under `run_id`, so one a composing step
+    // carries up from the skill it ran is judged where it was asked.
     let mut driven = std::collections::BTreeSet::new();
     for key in &keys {
         for recorded in store.read::<RunEvent>(key)? {
@@ -207,6 +209,11 @@ fn call_reproduction(
             }
         }
     }
+    let modelled = |request_id: &str| {
+        request_id.rsplit_once('#').is_some_and(|(path, turn)| {
+            driven.contains(&(format!("{run_id}/{path}"), turn.to_owned()))
+        })
+    };
     for key in keys {
         for recorded in store.read::<RunEvent>(key)? {
             let step = match recorded.event {
@@ -222,11 +229,10 @@ fn call_reproduction(
             if value.labels.is_local_only() {
                 return Err(fail("local_only step outputs cannot become a package test"));
             }
-            let modelled = driven.contains(&(key.to_owned(), step.step_id.clone()));
             for answer in step.answers {
                 let model = match &answer.by {
                     runx_contracts::Actor::Agent { .. } => true,
-                    runx_contracts::Actor::Runx => modelled,
+                    runx_contracts::Actor::Runx => modelled(&answer.request_id),
                     _ => false,
                 };
                 if !model || answer.input_digest.is_none() || answer.gate.is_some() {
