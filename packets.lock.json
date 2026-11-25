@@ -3,7 +3,7 @@
   "packets": [
     {
       "id": "runx/attention-review.briefing.v1",
-      "digest": "sha256:1f29ea90923c65ccc481911fe350b96988da861f647faa1f86cfebd8807a7109"
+      "digest": "sha256:17f8210c324b770bc51c400a6c03abecc3c0086035bf14e81612f80ee971799b"
     },
     {
       "id": "runx/brand-voice.context.v1",

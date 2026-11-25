@@ -67,14 +67,6 @@
       "maxItems": 5,
       "type": "array"
     },
-    "next_check_minutes": {
-      "maximum": 1440,
-      "minimum": 1,
-      "type": [
-        "integer",
-        "null"
-      ]
-    },
     "recommended_action_ids": {
       "items": {
         "maxLength": 100,
@@ -175,7 +167,6 @@
     "recommended_action_ids",
     "work_proposals",
     "brief",
-    "next_check_minutes",
     "delivery_status",
     "validation"
   ],
