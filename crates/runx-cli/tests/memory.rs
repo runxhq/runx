@@ -1392,6 +1392,106 @@ fn describe_keeps_a_line_a_document_and_the_map_and_writes_only_what_changed() -
 }
 
 #[test]
+fn a_skill_package_is_a_models_instructions_never_a_document_of_the_persons() -> TestResult {
+    let memory = Memory::new("runx-memory-packages")?;
+    fs::create_dir_all(memory.root.join("notes"))?;
+    fs::create_dir_all(memory.root.join("skills/outreach/references"))?;
+    fs::write(
+        memory.root.join("notes/pricing.md"),
+        "# Pricing\n\nThe studio plan pricing we agreed.\n",
+    )?;
+    fs::write(
+        memory.root.join("skills/outreach/references/operation.md"),
+        "# Operating\n\nHow to quote studio plan pricing.\n",
+    )?;
+    let not_a_package = |shown: &str| shown.contains("skills/outreach");
+    let workspace = json!({"levels": [{"level": "workspace"}]});
+
+    // A folder with no manual is the person's: its file is a document.
+    let first = memory.completed("describe", json!({}))?;
+    assert_eq!(first["documents"], 2, "{first}");
+
+    // Its manual makes it a skill package, which runx reaches as a skill:
+    // what memory described of it ends, saying why, and the map counts the
+    // person's own documents alone.
+    fs::write(
+        memory.root.join("skills/outreach/SKILL.md"),
+        "---\nname: outreach\ndescription: Quote studio plan pricing.\n---\n# Outreach\n\nQuote studio plan pricing.\n",
+    )?;
+    let second = memory.completed("describe", json!({}))?;
+    assert_eq!(
+        (&second["documents"], &second["ended"]),
+        (&json!(1), &json!(1)),
+        "{second}"
+    );
+    let index = memory.completed("index", workspace.clone())?;
+    let shown = lines(&entries(&index["entries"])?).join("\n");
+    assert!(shown.contains("notes/pricing.md"), "{shown}");
+    assert!(shown.contains("Map: 1 document"), "{shown}");
+    let ended = memory.completed(
+        "search",
+        json!({"query": "skills/outreach/references/operation.md"}),
+    )?;
+    assert!(
+        ended
+            .to_string()
+            .contains("is part of a skill package, which memory doesn't hold as a document"),
+        "{ended}"
+    );
+
+    // A search of the workspace's words finds the person's note, and of the
+    // package only what memory once held of it, ended, as search finds any
+    // ended entry: never the package's files as documents.
+    let found = memory.completed("search", json!({"query": "studio plan pricing"}))?;
+    let found = entries(&found["entries"])?;
+    assert!(
+        found
+            .iter()
+            .any(|entry| entry.to_string().contains("notes/pricing.md")),
+        "{found:?}"
+    );
+    for entry in found
+        .iter()
+        .filter(|entry| not_a_package(&entry.to_string()))
+    {
+        assert!(entry["data"]["valid_until"].is_string(), "{entry}");
+        assert!(entry["data"].get("matching_lines").is_none(), "{entry}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_search_before_any_describe_leaves_a_skill_package_out() -> TestResult {
+    let memory = Memory::new("runx-memory-packages-undescribed")?;
+    fs::create_dir_all(memory.root.join("notes"))?;
+    fs::create_dir_all(memory.root.join("skills/outreach"))?;
+    fs::write(
+        memory.root.join("notes/pricing.md"),
+        "# Pricing\n\nThe studio plan pricing we agreed.\n",
+    )?;
+    fs::write(
+        memory.root.join("skills/outreach/SKILL.md"),
+        "---\nname: outreach\ndescription: Quote studio plan pricing.\n---\n# Outreach\n\nQuote studio plan pricing.\n",
+    )?;
+    // With no map yet, the packages are found by their manuals.
+    let found = memory.completed("search", json!({"query": "studio plan pricing"}))?;
+    let found = entries(&found["entries"])?;
+    assert!(
+        found
+            .iter()
+            .any(|entry| entry.to_string().contains("notes/pricing.md")),
+        "{found:?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|entry| entry.to_string().contains("skills/outreach")),
+        "{found:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_observation_replay_never_resurrects_or_supersedes_a_disabled_entry() -> TestResult {
     let memory = Memory::new("runx-memory-observation-replay")?;
     let inputs = observation("The build runs on Node 26.", "2026-11-09");

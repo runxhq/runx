@@ -45,8 +45,12 @@ frontmatter by code, never written by a model. The content stays in the file,
 and a turn reads it there. A file whose frontmatter states an `email` or a
 `domain` is that person's or company's own page, and is found under them too.
 Only an entry whose words changed is written again, and a file that's gone
-ends its entry. `describe` also keeps the map, one entry that says what
-memory holds and where, which every index shows after the person's rules.
+ends its entry. A skill package, any folder below the workspace's root that
+holds a `SKILL.md`, is a model's instructions, which runx reaches as a skill:
+its files are neither described nor searched as documents, and an entry
+describe wrote before its folder became one ends, saying why. `describe` also
+keeps the map, one entry that says what memory holds and where, which every
+index shows after the person's rules.
 
 One run looks at 1,000 files, or `most`, in path order, writes what changed
 of them and the map, a folder's entries in one append, and returns `after`,

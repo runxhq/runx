@@ -45,8 +45,35 @@ const MAP = "memory/map";
 /// A markdown file's lines that say what it is: where its frontmatter opens
 /// and closes, what it names itself and whose page it is, and its headings.
 const DESCRIBING = "^(---\\s*$|#{1,3} |(title|name|description|aliases|tags|email|domain):)";
-/// The files at a workspace's root that already reach every turn whole.
-const INSTRUCTION_FILES = new Set(["AGENTS.md", "CLAUDE.md"]);
+/// The files at a workspace's root that already reach every turn whole, and
+/// the root's own skill manual, which is a model's instructions too.
+const INSTRUCTION_FILES = new Set(["AGENTS.md", "CLAUDE.md", "SKILL.md"]);
+/// The manual that makes its folder a skill package, by the Agent Skills
+/// format.
+const SKILL_MANUAL = "SKILL.md";
+
+/// The folders among `files` that are skill packages: each one holding a
+/// SKILL.md below the workspace's root. A package's files are a model's
+/// instructions, which runx reaches through skill_search and skill_inspect,
+/// never the person's documents, so memory neither describes nor searches
+/// them. The root itself isn't one, so a workspace that is a skill still
+/// holds its notes.
+function skillPackages(files) {
+  const packages = new Set();
+  for (const file of files) {
+    const at = file.lastIndexOf("/");
+    if (at > 0 && file.slice(at + 1) === SKILL_MANUAL) packages.add(file.slice(0, at));
+  }
+  return packages;
+}
+
+/// Whether `file` is within one of `packages`.
+function inPackage(file, packages) {
+  for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) {
+    if (packages.has(file.slice(0, at))) return true;
+  }
+  return false;
+}
 /// The most files one describe reads on their own, where a folder's lines
 /// pass what one search holds. Past it a file is described by its name, and
 /// the result and the map say how many.
@@ -1070,8 +1097,18 @@ export async function search(ctx, { levels = READ_LEVELS, query, limit = 10, wor
       const read = await ctx.read(
         (await ctx.tool("fs.search", { path: ".", glob: "**/*.{md,markdown}", pattern: asked.join("|"), regex: true, case_sensitive: false, context_lines: 0, max_results: 1000 })).file_search,
       );
+      // The skill packages describe left out, as its map keeps them; a map
+      // from before it kept them is found by each manual's frontmatter name,
+      // which the Agent Skills format requires.
+      const map = (await allKept(ctx, streamOf("observed", { level: "workspace", workspace_id }), MAP)).get(MAP);
+      const packages = Array.isArray(map?.event.data?.packages)
+        ? new Set(map.event.data.packages)
+        : skillPackages(
+            ((await ctx.read((await ctx.tool("fs.search", { path: ".", glob: `**/${SKILL_MANUAL}`, pattern: "^name:", regex: true, context_lines: 0, max_results: 1000 })).file_search))?.matches ?? []).map((match) => match.path),
+          );
       const files = new Map();
       for (const match of read?.matches ?? []) {
+        if (match.path === SKILL_MANUAL || inPackage(match.path, packages)) continue;
         const holds = asked.filter((word) => match.text.toLowerCase().includes(word)).length;
         if (holds < Math.min(2, asked.length)) continue;
         if (!files.has(match.path)) files.set(match.path, []);
@@ -1280,10 +1317,14 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
   }
   const parent = (file) => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".");
   // The files in path order, which is the order runs take them in, and
-  // each folder's own files.
-  const files = entries
-    .filter((entry) => entry.kind === "file" && /\.(md|markdown)$/iu.test(entry.path) && !INSTRUCTION_FILES.has(entry.path))
-    .map((entry) => entry.path)
+  // each folder's own files: the person's documents, not a skill package's.
+  const paths = entries.filter((entry) => entry.kind === "file").map((entry) => entry.path);
+  const packages = skillPackages(paths);
+  // Why memory no longer holds a file it described.
+  const left_out = (file) =>
+    inPackage(file, packages) ? `${file} is part of a skill package, which memory doesn't hold as a document.` : `${file} is no longer in the workspace.`;
+  const files = paths
+    .filter((file) => /\.(md|markdown)$/iu.test(file) && !INSTRUCTION_FILES.has(file) && !inPackage(file, packages))
     .sort();
   const folders = new Map();
   for (const file of files) {
@@ -1471,7 +1512,7 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
       for (const [subject, held] of gone.slice(0, Math.max(0, room))) {
         const path = held.event.data.sources?.[0] ?? subject;
         pend(
-          { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${path} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
+          { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${left_out(path)}`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
           { valid_until: date, standing: true },
         );
       }
@@ -1498,7 +1539,7 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
       if (held.event.valid_until) continue;
       const gone = held.event.data.sources?.[0] ?? subject;
       pend(
-        { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${gone} is no longer in the workspace.`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
+        { subject, summary: clipped(`gone: ${held.event.data.summary}`, 120), text: `${held.event.data.text} ${left_out(gone)}`.slice(0, 4000), sources: held.event.data.sources, within: directly(folder) },
         { valid_until: date, standing: true },
       );
     }
@@ -1546,13 +1587,15 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
       ...(unlisted > 0 ? [`${unlisted} ${unlisted === 1 ? "folder holds" : "folders hold"} more files than one listing reads, and the rest of each isn't described.`] : []),
     ].join("\n"),
     sources: [path],
-    holds: { folders: [...described_folders].sort(), documents: files.length },
+    // The skill packages it left out, so a search leaves them out as well.
+    holds: { folders: [...described_folders].sort(), documents: files.length, packages: [...packages].sort() },
   };
   // The map is one entry, written past any run's count.
   if (
     kept_map && same(kept_map, map) &&
     kept_map.event.data?.documents === map.holds.documents &&
-    JSON.stringify(kept_map.event.data?.folders ?? []) === JSON.stringify(map.holds.folders)
+    JSON.stringify(kept_map.event.data?.folders ?? []) === JSON.stringify(map.holds.folders) &&
+    JSON.stringify(kept_map.event.data?.packages ?? []) === JSON.stringify(map.holds.packages)
   ) counts.unchanged += 1;
   else await write(map, { standing: true, always: true });
   return {
