@@ -171,12 +171,15 @@ impl SetupRequirement {
     }
 }
 
-/// One consent can cover compatible uses with the same connector, target,
-/// and setup choice. Keep each operation visible while offering that consent once.
+/// One consent covers the compatible operations of one declared use: the
+/// same connector, target and setup choice. Each operation stays visible
+/// while that consent is offered once. A use keeps its own account, so two
+/// uses of one provider can each name a different one.
 pub fn group_setup_requirements(requirements: &mut [SetupRequirement]) {
     let mut groups = Vec::<ConnectorSetupRequirement>::new();
     let compatible = |a: &ConnectorSetupRequirement, b: &ConnectorSetupRequirement| {
-        a.binding == b.binding
+        a.uses == b.uses
+            && a.binding == b.binding
             && a.target == b.target
             && a.parameters == b.parameters
             && a.choices == b.choices
@@ -188,9 +191,6 @@ pub fn group_setup_requirements(requirements: &mut [SetupRequirement]) {
             group.scopes.extend(setup.scopes.iter().cloned());
             group.scopes.sort();
             group.scopes.dedup();
-            group.uses.extend(setup.uses.iter().cloned());
-            group.uses.sort();
-            group.uses.dedup();
             group
                 .instances
                 .retain(|candidate| setup.instances.contains(candidate));
@@ -296,7 +296,7 @@ impl ConnectionSelection {
     }
 
     /// A verified provider account may be reconnected under a new grant.
-    /// A stored credential's principal names the same secret in the Runx
+    /// A stored credential's principal names the same secret in the runx
     /// home even when a new connector revision needs its own instance.
     /// Other unverified selections must keep their exact instance.
     pub fn same_account(&self, other: &Self) -> bool {
@@ -345,4 +345,70 @@ pub enum ConnectorSetupChoice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         credential: Option<CredentialName>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SetupRequirement, group_setup_requirements};
+
+    fn row(use_: &str, operation: &str, scope: &str) -> SetupRequirement {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        serde_json::from_value(serde_json::json!({
+            "kind": "connector",
+            "readiness": {
+                "requirement": use_,
+                "connector": "nitrosend",
+                "operation": operation,
+                "ready": false,
+                "reasons": [],
+                "setup": {
+                    "binding": {
+                        "connector": "nitrosend",
+                        "manifest_digest": digest,
+                        "connector_digest": digest,
+                    },
+                    "uses": [format!("launch/{use_}=nitrosend")],
+                    "reason": "missing_instance",
+                    "scopes": [scope],
+                    "choices": [{"kind": "confirm_local_session"}],
+                },
+            },
+        }))
+        .expect("a setup row")
+    }
+
+    fn shown(requirements: &[SetupRequirement]) -> Vec<(Vec<String>, Vec<String>)> {
+        requirements
+            .iter()
+            .filter_map(SetupRequirement::connector)
+            .map(|setup| {
+                let strings = |values: &[crate::schema::NonEmptyString]| {
+                    values
+                        .iter()
+                        .map(|value| value.as_str().to_owned())
+                        .collect()
+                };
+                (strings(&setup.uses), strings(&setup.scopes))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn two_uses_of_one_provider_keep_their_own_account_choice() {
+        let mut requirements = vec![
+            row("mail", "message.read", "mail.read"),
+            row("mail", "eligibility.read", "eligibility.read"),
+            row("inbox", "message.read", "mail.read"),
+        ];
+        group_setup_requirements(&mut requirements);
+        let mail = (
+            vec!["launch/mail=nitrosend".to_owned()],
+            vec!["eligibility.read".to_owned(), "mail.read".to_owned()],
+        );
+        let inbox = (
+            vec!["launch/inbox=nitrosend".to_owned()],
+            vec!["mail.read".to_owned()],
+        );
+        assert_eq!(shown(&requirements), [mail.clone(), mail, inbox]);
+    }
 }
