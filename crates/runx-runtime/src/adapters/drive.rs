@@ -324,14 +324,25 @@ impl Drive {
             Some(window) => {
                 let empty = BTreeSet::new();
                 let base = opening(&mut calls, Some(&empty))?;
-                counted =
-                    opening_count(&config, window, &calls, &base.0, (single_round, max_rounds));
-                let inline = select_opening(
-                    &calls.turn.invocation().envelope.current_context,
-                    base.1,
-                    |bytes| fits_first_call(window, base.2, bytes, counted),
-                )
+                let entries = &calls.turn.invocation().envelope.current_context;
+                let bounded = select_opening(entries, base.1, |bytes| {
+                    fits_first_call(window, base.2, bytes, None)
+                })
                 .map_err(&fail)?;
+                // Its server is asked to count only where the bound alone
+                // leaves context out, or the opening itself: elsewhere the
+                // turn opens as the bound sizes it, and nothing more is sent.
+                if bounded.len() < entries.len() || !fits_first_call(window, base.2, base.1, None) {
+                    counted =
+                        opening_count(&config, window, &calls, &base.0, (single_round, max_rounds));
+                }
+                let inline = match counted {
+                    Some(_) => select_opening(entries, base.1, |bytes| {
+                        fits_first_call(window, base.2, bytes, counted)
+                    })
+                    .map_err(&fail)?,
+                    None => bounded,
+                };
                 if inline.is_empty() {
                     base
                 } else {
@@ -847,6 +858,17 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
     })
 }
 
+/// Whether a count of a turn's opening costs nothing outside the run's
+/// record: its model is served at this machine's own address and runx is
+/// told no price for it. One priced, or served elsewhere, sizes its opening
+/// from the bound, as a hosted model's larger window allows.
+fn counts_free(config: &DriveConfig) -> bool {
+    config
+        .pricing
+        .is_none_or(|pricing| pricing == crate::config::Pricing::default())
+        && local_endpoint(config)
+}
+
 fn fits_first_call(
     window: super::window::ModelWindow,
     can_work: bool,
@@ -868,6 +890,8 @@ fn fits_first_call(
 /// instructions and tools), with nothing asked of the model, and kept while
 /// this runx runs; the server keeps what it counted, so the turn's own request
 /// reuses that work. A server that doesn't count leaves the bound in its place.
+/// Asked only where the bound alone leaves the turn's context out, and only
+/// of a model this machine serves at no price (`counts_free`).
 fn opening_count(
     config: &DriveConfig,
     window: super::window::ModelWindow,
@@ -881,6 +905,10 @@ fn opening_count(
     static COUNTED: OnceLock<Mutex<Counts>> = OnceLock::new();
     // As many as a long-running runx's methods open with; more starts over.
     const KEPT: usize = 256;
+
+    if !counts_free(config) {
+        return None;
+    }
 
     let completion;
     let tools = if single_round {
@@ -1723,6 +1751,39 @@ mod tests {
         project_operation(&mut untouched);
         assert_eq!(untouched, TurnCallView::from(&tool));
         Ok(())
+    }
+
+    /// A turn's opening is counted only where the count costs nothing
+    /// outside the run's record: a model this machine serves, at no price.
+    #[test]
+    fn an_opening_is_counted_only_of_a_free_model_this_machine_serves() {
+        let config = |endpoint: &str, pricing| crate::config::DriveConfig {
+            provider: non_empty("ollama"),
+            dialect: ModelDialect::ChatCompletions,
+            model: "fixture-model".to_owned(),
+            api_key: None,
+            endpoint_url: endpoint.to_owned(),
+            auth_mode: crate::config::DriveAuthMode::LocalNone,
+            thinking: crate::config::DriveThinking::Default,
+            limits: crate::config::DriveLimits::default(),
+            pricing,
+        };
+        let priced = crate::config::Pricing {
+            input: 100,
+            output: 400,
+            cached_input: 10,
+        };
+        let here = "http://127.0.0.1:11434/v1/chat/completions";
+        assert!(super::counts_free(&config(here, None)));
+        assert!(super::counts_free(&config(
+            here,
+            Some(crate::config::Pricing::default())
+        )));
+        assert!(!super::counts_free(&config(here, Some(priced))));
+        assert!(!super::counts_free(&config(
+            "https://api.example.invalid/v1/chat/completions",
+            None
+        )));
     }
 
     /// A model served elsewhere is refused what the person keeps on this
