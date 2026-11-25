@@ -238,7 +238,8 @@ fn enforce_response_limit(
 pub struct ReqwestHttpTransport {
     pub(super) client: reqwest::Client,
     pub(super) allow_private_networks: bool,
-    pub(super) request_timeout: std::time::Duration,
+    /// The deadline each request is given, when its caller set one.
+    pub(super) request_timeout: Option<std::time::Duration>,
 }
 
 /// Only the selected local model endpoint is reachable through this transport.

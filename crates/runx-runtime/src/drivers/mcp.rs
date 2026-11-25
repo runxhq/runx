@@ -58,7 +58,7 @@ pub(crate) struct StandInCall {
 /// One initialized session on a server.
 pub(crate) struct Session {
     peer: Peer,
-    deadline: Duration,
+    deadline: Option<Duration>,
 }
 
 /// Why a stdio session did not open, and whether its server had started
@@ -95,7 +95,11 @@ pub(crate) struct StdioServer {
 impl StdioServer {
     /// Start the server and initialize a session on it within `deadline`.
     /// `started` is set once the process runs.
-    async fn session(&self, deadline: Duration, started: &AtomicBool) -> Result<Session, String> {
+    async fn session(
+        &self,
+        deadline: Option<Duration>,
+        started: &AtomicBool,
+    ) -> Result<Session, String> {
         let (process, transport) = start_stdio_server(
             &self.command,
             &self.args,
@@ -173,7 +177,7 @@ impl Sessions {
     pub(crate) fn open_stdio(
         &self,
         server: &StdioServer,
-        deadline: Duration,
+        deadline: Option<Duration>,
     ) -> Result<Arc<Session>, StdioOpenFailure> {
         if let Some(stand_in) = self.stand_in(&BTreeMap::new(), deadline) {
             return Ok(stand_in);
@@ -194,7 +198,7 @@ impl Sessions {
     fn stand_in(
         &self,
         headers: &BTreeMap<String, String>,
-        deadline: Duration,
+        deadline: Option<Duration>,
     ) -> Option<Arc<Session>> {
         self.stand_in.as_ref().map(|calls| {
             Arc::new(Session {
@@ -210,7 +214,7 @@ impl Sessions {
     fn reuse_or(
         &self,
         key: String,
-        deadline: Duration,
+        deadline: Option<Duration>,
         start: impl Future<Output = Result<Session, String>>,
     ) -> Result<Arc<Session>, String> {
         if let Some(session) = self
@@ -280,7 +284,7 @@ fn unrepeated(tools: Vec<ServedTool>, taint: &SecretTaint) -> Result<Vec<ServedT
 /// process started for it, for an author to pin.
 pub(crate) fn served_stdio_tools(
     server: &StdioServer,
-    deadline: Duration,
+    deadline: Option<Duration>,
 ) -> Result<Vec<ServedTool>, String> {
     block_on(deadline, async move {
         let (process, transport) = start_stdio_server(
@@ -335,7 +339,7 @@ async fn list(
 
 impl Session {
     /// Initialize over `transport`.
-    async fn initialize<T, E, A>(transport: T, deadline: Duration) -> Result<Self, String>
+    async fn initialize<T, E, A>(transport: T, deadline: Option<Duration>) -> Result<Self, String>
     where
         T: rmcp::transport::IntoTransport<RoleClient, E, A>,
         E: std::error::Error + Send + Sync + 'static,
@@ -562,19 +566,25 @@ impl Mcp<'_> {
 
 /// Drive `future` on the runtime that owns the guarded client's connections,
 /// within `deadline`.
-fn block_on<T>(deadline: Duration, future: impl Future<Output = T>) -> Result<T, String> {
+/// Wait on `future`, until `deadline` when its caller set one. A stdio
+/// server that dies closes its pipe and a remote one its connection, so with
+/// no deadline a call ends when the server answers or is gone.
+fn block_on<T>(deadline: Option<Duration>, future: impl Future<Output = T>) -> Result<T, String> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err("an MCP call cannot block inside an async runtime".to_owned());
     }
-    crate::http::http_runtime()
-        .map_err(|error| error.to_string())?
-        .block_on(async { tokio::time::timeout(deadline, future).await })
-        .map_err(|_| {
-            format!(
-                "the MCP server did not answer within {}ms",
-                deadline.as_millis()
-            )
-        })
+    let runtime = crate::http::http_runtime().map_err(|error| error.to_string())?;
+    match deadline {
+        Some(deadline) => runtime
+            .block_on(async { tokio::time::timeout(deadline, future).await })
+            .map_err(|_| {
+                format!(
+                    "the MCP server did not answer within {}ms",
+                    deadline.as_millis()
+                )
+            }),
+        None => Ok(runtime.block_on(future)),
+    }
 }
 
 /// A tool result as one value: its structured content, else its one JSON
@@ -667,7 +677,7 @@ mod tests {
 
     fn session() -> Result<Session, String> {
         // The deadline production gives a provider operation.
-        let deadline = crate::http::PROVIDER_OPERATION_REQUEST_TIMEOUT;
+        let deadline = None;
         block_on(deadline, async move {
             let (client, server) = tokio::io::duplex(64 * 1024);
             tokio::spawn(async move {
@@ -900,7 +910,7 @@ mod tests {
             env: BTreeMap::from([("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())]),
         };
         // The deadline production gives a provider operation.
-        let deadline = crate::http::PROVIDER_OPERATION_REQUEST_TIMEOUT;
+        let deadline = None;
 
         let stand_in = Sessions::standing_in(Vec::new())
             .open_stdio(&server("node", &[]), deadline)
@@ -937,7 +947,7 @@ mod tests {
             ]),
         };
         // The deadline production gives a provider operation.
-        let deadline = crate::http::PROVIDER_OPERATION_REQUEST_TIMEOUT;
+        let deadline = None;
         let sessions = Sessions::default();
         let open = || {
             sessions

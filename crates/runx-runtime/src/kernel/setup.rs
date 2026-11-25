@@ -550,15 +550,12 @@ pub fn served_stdio_mcp_tools(
         env: crate::process_invocation::process_base_environment(env)
             .map_err(|error| error.to_string())?,
     };
-    Ok(crate::drivers::mcp::served_stdio_tools(
-        &server,
-        crate::http::PROVIDER_OPERATION_REQUEST_TIMEOUT,
-    )?
-    .into_iter()
-    .map(|(name, tool_digest, definition)| ServedTool {
-        name,
-        tool_digest,
-        definition,
-    })
-    .collect())
+    Ok(crate::drivers::mcp::served_stdio_tools(&server, None)?
+        .into_iter()
+        .map(|(name, tool_digest, definition)| ServedTool {
+            name,
+            tool_digest,
+            definition,
+        })
+        .collect())
 }

@@ -2698,10 +2698,7 @@ fn mcp(
         }
         runx_contracts::connector::McpServer::Stdio { command, args } => {
             let server = stdio_server(context, call, command.as_str(), args)?;
-            let opened = context
-                .placements
-                .mcp
-                .open_stdio(&server, crate::http::PROVIDER_OPERATION_REQUEST_TIMEOUT);
+            let opened = context.placements.mcp.open_stdio(&server, None);
             // A server the runtime started received the instance's credential,
             // whether or not its session then opened; a stand-in received none.
             let started = match &opened {

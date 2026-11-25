@@ -754,7 +754,7 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
         limits,
         DriveLimits {
             retries: 6,
-            request_timeout: std::time::Duration::from_secs(900),
+            request_timeout: Some(std::time::Duration::from_secs(900)),
             rounds: Some(40),
             ..DriveLimits::default()
         }
@@ -778,11 +778,7 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
             "4096",
             "must be at least agent.output_tokens",
         ),
-        (
-            "agent.request_timeout_seconds",
-            "5",
-            "must be between 10 and 3600",
-        ),
+        ("agent.request_timeout_seconds", "0", "must be at least 1"),
         ("agent.rounds", "0", "must be at least 1"),
         ("agent.rounds", "many", "expected a whole number"),
     ] {

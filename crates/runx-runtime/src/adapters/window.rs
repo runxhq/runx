@@ -182,7 +182,7 @@ pub(crate) fn served_window(config: &DriveConfig) -> Option<ModelWindow> {
                     .map(|probe| probe.with_request_timeout(timeout))
             };
             ollama_served(
-                &probe(READ_TIMEOUT)?,
+                &probe(Some(READ_TIMEOUT))?,
                 &probe(config.limits.request_timeout)?,
                 &config.endpoint_url,
                 &config.model,

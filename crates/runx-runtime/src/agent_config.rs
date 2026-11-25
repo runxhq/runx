@@ -348,11 +348,8 @@ pub(crate) fn drive_limits(
             "must be at least agent.output_tokens",
         );
     }
-    if request_timeout_seconds.is_some_and(|seconds| !(10..=3600).contains(&seconds)) {
-        return refuse(
-            "agent.request_timeout_seconds",
-            "must be between 10 and 3600",
-        );
+    if request_timeout_seconds == Some(0) {
+        return refuse("agent.request_timeout_seconds", "must be at least 1");
     }
     if rounds == Some(0) {
         return refuse("agent.rounds", "must be at least 1");
@@ -364,9 +361,9 @@ pub(crate) fn drive_limits(
         retries,
         output_tokens,
         max_output_tokens,
-        request_timeout: request_timeout_seconds.map_or(defaults.request_timeout, |seconds| {
-            std::time::Duration::from_secs(u64::from(seconds))
-        }),
+        request_timeout: request_timeout_seconds
+            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
+            .or(defaults.request_timeout),
         rounds,
         context_tokens,
     })

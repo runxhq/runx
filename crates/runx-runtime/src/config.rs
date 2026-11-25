@@ -460,7 +460,9 @@ pub struct DriveLimits {
     pub retries: u32,
     pub output_tokens: u32,
     pub max_output_tokens: u32,
-    pub request_timeout: std::time::Duration,
+    /// One request's deadline, when the operator set one: by default a
+    /// request waits on its model while the connection to it lives.
+    pub request_timeout: Option<std::time::Duration>,
     pub rounds: Option<u32>,
     /// The tokens a request may take, as the operator set them for a server
     /// that doesn't say; `None` until then.
@@ -473,7 +475,7 @@ impl Default for DriveLimits {
             retries: 4,
             output_tokens: 8192,
             max_output_tokens: 32_768,
-            request_timeout: crate::http::DRIVE_REQUEST_TIMEOUT,
+            request_timeout: None,
             rounds: None,
             context_tokens: None,
         }

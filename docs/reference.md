@@ -627,8 +627,11 @@ read from `RUNX_AGENT_<KEY>` over `runx config set`:
 - `agent.output_tokens` (default 8,192) and `agent.max_output_tokens` (default
   32,768): the first ask's output cap, and the most a reply cut at its cap is
   given when it's asked again with twice the room;
-- `agent.request_timeout_seconds` (default 180, 10 to 3,600): one request's
-  time limit, which a slow local model may need raised;
+- `agent.request_timeout_seconds` (no limit by default): one request's time
+  limit, when the operator wants one. Without it a request waits on its model
+  while the connection to it lives: a model sends nothing until it has its
+  answer, so its silence is its work, and a server that dies or a network that
+  drops is found by the connection's keepalive;
 - `agent.rounds` (no limit by default): the rounds a driven turn may have,
   which `--drive-rounds` sets for one run. With none, a turn goes on until it
   answers, fails or is stopped; with a limit, the final round is reserved for
