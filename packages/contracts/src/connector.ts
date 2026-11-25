@@ -8,7 +8,7 @@
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 
 import { generatedSchema, validateContractSchema } from "./internal.js";
-import type { HttpPagesContract } from "./generated/contract-types.js";
+import type { ConnectorFeedContract, HttpPagesContract, OperationCostContract, PresentsContract } from "./generated/contract-types.js";
 import { runtimeCapabilityConnectors } from "./generated/runtime-capabilities.js";
 
 /** Exact revision identity, validated by the Rust-owned binding schema. */
@@ -151,6 +151,8 @@ export interface ConnectorOperation {
   readonly idempotency_key_format?: "runx" | "uuid";
   readonly guarantees?: JsonObject;
   readonly amount?: "none" | { readonly units: Template; readonly currency: Template };
+  /** What a call costs at the provider, per request or per success, and where that's stated. */
+  readonly cost?: OperationCostContract;
   readonly input_schema?: JsonObject;
   readonly result_fields?: readonly string[];
   /**
@@ -162,6 +164,10 @@ export interface ConnectorOperation {
   readonly lease?: OperationLease;
   /** The provider's own permissions, needed under delegated auth. */
   readonly provider_scopes?: readonly string[];
+  /** What the person approves, drawn from the call's arguments. */
+  readonly presents?: PresentsContract;
+  /** The presented fields the person may revise before approving. */
+  readonly revisable?: readonly string[];
   readonly implementation?: {
     readonly http?: HttpImplementation;
     readonly mcp?: JsonObject;
@@ -215,6 +221,8 @@ export interface ConnectorManifest {
     readonly local?: JsonObject;
   };
   readonly operations: { readonly [name: string]: ConnectorOperation };
+  /** Events a host reads after a cursor through one of the connector's reads. */
+  readonly feeds?: { readonly [name: string]: ConnectorFeedContract };
   readonly references?: readonly ReferenceDeclaration[];
   /** What a payment connector pays in, so a purchase offers it only for a quote it can pay. */
   readonly payment?: { readonly [family: string]: PaymentCompatibility };
