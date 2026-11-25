@@ -3,7 +3,7 @@
 name: message-receive-takes-a-feed-alone
 method: receive
 env:
-  MAILSIM_API_KEY: mailsim_test
+  MAILSIM_API_KEY: rehearsal-key
 inputs:
   mail: {connector: mailsim, arrives: {feed: mail.events}}
   batch:

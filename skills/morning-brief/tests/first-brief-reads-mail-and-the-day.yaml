@@ -5,7 +5,7 @@
 name: morning-brief-first-brief-reads-mail-and-the-day
 method: brief
 env:
-  MAILSIM_API_KEY: mailsim_test
+  MAILSIM_API_KEY: rehearsal-key
 inputs:
   reader: morning
   as_of: "2026-11-26T07:00:00Z"

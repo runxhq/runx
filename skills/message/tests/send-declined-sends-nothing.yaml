@@ -3,7 +3,7 @@
 name: message-send-declined-sends-nothing
 method: send
 env:
-  MAILSIM_API_KEY: mailsim_test
+  MAILSIM_API_KEY: rehearsal-key
 inputs:
   mail: {connector: mailsim}
   to: priya@northwind.example

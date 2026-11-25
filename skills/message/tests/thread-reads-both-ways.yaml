@@ -1,7 +1,7 @@
 name: message-thread-reads-both-ways
 method: thread
 env:
-  MAILSIM_API_KEY: mailsim_test
+  MAILSIM_API_KEY: rehearsal-key
 inputs:
   mail: {connector: mailsim}
   thread_id: thr_1

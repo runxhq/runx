@@ -4,7 +4,7 @@
 name: client-onboarding-first-pass-asks-for-everything
 method: cycle
 env:
-  MAILSIM_API_KEY: mailsim_test
+  MAILSIM_API_KEY: rehearsal-key
 inputs:
   client: {name: Priya, email: priya@northwind.example}
   sender: {name: Sam at Shipwright, from_address: sam@shipwright.example}
