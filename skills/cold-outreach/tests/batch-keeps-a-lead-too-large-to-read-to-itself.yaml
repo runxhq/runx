@@ -1247,13 +1247,7 @@ host:
       assessment_draft:
         assessments:
         - {criterion_id: industry, status: met, rationale: The admitted company industry is B2B software., fact_fields: [company.industry]}
-    plan:
-      angle:
-        decision: ready
-        reason: The sender can show build notifications to an operator evaluating release automation.
-        reply: ""
-        update: ""
-    draft:
+    author:
       content_draft:
         decision: ready
         draft:
@@ -1267,8 +1261,8 @@ host:
             source_digests: ['sha256:b181b461c20de4db9d9d93be512dfe728eae6ce10521808bc880f2a6a51a8fba']
         review_checklist: [Confirm current contact eligibility before any send.]
         context_binding: {applied: []}
-    quality:
-      quality: {decision: ready, reason: "", contact: []}
+    reader:
+      reading: {decision: ready, reason: ""}
 expect:
   status: sealed
   steps: [batch]

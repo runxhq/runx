@@ -9,6 +9,19 @@ inputs:
     text: Open Settings > Domains and select Verify. Pending records may take up to 24 hours to resolve.
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: 'Re: How do I verify my sending domain?'
+          body: Open Settings > Domains and select Verify.
+          claims:
+          - claim: Open Settings > Domains and select Verify.
+            source_digests: ["sha256:89a61cfbc42caf42ad05917ebb519591e75c9b7dd0024336dea689ae41018968"]
+        review_checklist: []
+        context_binding: {applied: []}
     judge:
       draft:
         classification: how_to
@@ -23,14 +36,15 @@ host:
         missing_context: []
         operator_notes:
         - No account state was read.
-        draft_email:
-          subject: 'Re: How do I verify my sending domain?'
-          body: Open Settings > Domains and select Verify.
 expect:
   status: sealed
+  steps: [request-digest, context-digest, judge, brief, reply, finalize-reply]
   step_outputs:
-    finalize:
+    finalize-reply:
       subset:
         support_triage_packet:
           decision: ready
+          draft_email:
+            subject: 'Re: How do I verify my sending domain?'
+            body: Open Settings > Domains and select Verify.
           delivery_status: not_sent

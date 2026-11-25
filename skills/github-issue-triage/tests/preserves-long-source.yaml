@@ -1214,6 +1214,18 @@ inputs:
   objective: Draft the next helpful maintainer response.
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Sourcey output path
+          body: Thanks for flagging this. Which output directory did you expect Sourcey to use?
+          claims:
+          - {claim: 'This issue is open and titled "Sourcey output path is unclear".', source_digests: ["sha256:7742a43a92b2eb82a460138df83f1cb19302cc97d6298d9f4bb8ff98201cc9c7"]}
+        review_checklist: []
+        context_binding: {applied: []}
     draft:
       issue_profile:
         repository: runxhq/runx
@@ -1223,9 +1235,6 @@ host:
         summary: The source report includes detailed evidence and meaningful leading indentation; verify the documented output directory before changing it.
       response_strategy:
         stance: acknowledge and clarify
-      response_draft:
-        channel: github_issue_comment
-        body: Thanks for flagging this. The canonical path is being verified before we update the conflicting documentation.
       follow_up_actions:
         - Verify the canonical path.
         - Correct the conflicting documentation.
@@ -1235,6 +1244,8 @@ expect:
     - digest-snapshot
     - admit
     - draft
+    - brief
+    - reply
     - finalize
   step_outputs:
     finalize:

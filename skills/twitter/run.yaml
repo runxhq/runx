@@ -1,4 +1,4 @@
-version: "0.5.12"
+version: "0.6.0"
 minimum_runx: 0.12.0
 default_method: read
 visibility: public
@@ -194,7 +194,7 @@ methods:
               created_at: Mon Apr 03 14:00:00 +0000 2017
               metrics: {likes: 0, reposts: 0}
         operator_policy: Keep anything with likes or reposts.
-    result_from: [draft, digest]
+    result_from: [write, digest]
     steps:
       - id: draft
         inputs:
@@ -206,13 +206,31 @@ methods:
           operator_context: "$input.operator_context"
         agent: twitter-plan
         outputs:
+          plan:
+            type: object
+            description: The plan of acts as judged, each post, reply, quote or thread naming in params.say what its words state, before they're written.
+      - id: write
+        script: {module: twitter-plan.mjs, export: write}
+        inputs:
+          plan: $steps.draft.plan
+          principal: $input.principal
+          evidence_json: $input.evidence_json
+          operator_policy: $input.operator_policy
+          operator_context: $input.operator_context
+          brand_context: $input.brand_context
+        calls:
+          skills: [../ghostwrite#draft]
+        # At most 50 acts, each written once, and the reads of what it returns.
+        max_calls: 400
+        effects: none
+        outputs:
           twitter_plan:
             type: object
             packet: runx/twitter.plan.v1
       - id: digest
         tool: data.digest
         inputs:
-          value: $steps.draft.twitter_plan
+          value: $steps.write.twitter_plan
   select:
     description: Choose posts to delete or accounts to unfollow from an archive by a mechanical rule, for thousands of matches that need no judgment each.
     inputs:

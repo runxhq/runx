@@ -37,13 +37,7 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    plan:
-      angle:
-        decision: ready
-        reason: The sender can review the specific guide.
-        reply: ""
-        update: ""
-    draft:
+    author:
       content_draft:
         decision: ready
         draft:
@@ -54,13 +48,13 @@ host:
             source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
         review_checklist: [Confirm current contact eligibility before any send.]
         context_binding: {applied: []}
-    quality:
-      quality: {decision: ready, reason: "", contact: []}
+    reader:
+      reading: {decision: ready, reason: ""}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, plan, draft, quality, assemble, verify, digest-draft, review]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
-    verify:
+    write:
       subset:
         content_draft_packet:
           draft:

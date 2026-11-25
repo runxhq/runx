@@ -19,7 +19,6 @@ host:
         - Which product and documented calendar workflow?
         operator_notes:
         - No account state was read.
-        draft_email: null
 expect:
   status: sealed
   step_outputs:

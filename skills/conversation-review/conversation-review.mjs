@@ -1,11 +1,54 @@
+/** What the sender may say: what they were given to, and their own messages in the thread. */
+function sayable({facts, thread}) {
+  const own = thread.messages.filter((entry) => entry.is_self === true && entry.text?.trim())
+    .map((entry) => (entry.occurred_at ? "You wrote at " + entry.occurred_at + ": " : "You wrote: ") + entry.text);
+  return [...(Array.isArray(facts) ? facts : []), ...own];
+}
+
+/** The message a reply answers, with who wrote it. */
+function answering({title, body, thread}) {
+  const selected = thread.messages.findLast((entry) => entry.text === body && entry.is_self !== true);
+  const who = selected?.author_id ? selected.author_id : "They";
+  const when = selected?.occurred_at ? " at " + selected.occurred_at : "";
+  return who + " wrote" + when + " in \"" + title + "\":\n\n" + body;
+}
+
+/**
+ * What ghostwrite is given to write the reply: a complete thread's reply,
+ * from what the sender may say, answering the message under review.
+ */
+export function writing({title, body, thread, source_complete, facts, draft}) {
+  const known = sayable({facts, thread});
+  const replying_to = answering({title, body, thread});
+  const write = draft.kind === "reply" && source_complete === true && !thread.coverage_incomplete
+    && known.length > 0 && known.length <= 100;
+  return {
+    write,
+    writing: write ? {
+      objective: "Reply in this conversation to the latest message, answering only what the thread and the sender's facts support.",
+      audience: "the people in this conversation",
+      channel: "conversation reply",
+      facts: known,
+      replying_to,
+    } : {},
+  };
+}
+
 export function finalizeConversation(inputs) {
   const {draft, thread} = inputs;
-  const {kind, summary, reason, draft_message: message, request_quote: quote, follow_up_task: followUpTask} = draft;
+  const {kind, summary, reason, request_quote: quote, follow_up_task: followUpTask} = draft;
   const sourceComplete = inputs.source_complete && !thread.coverage_incomplete;
   const findings = [];
   if (thread.source_locator !== inputs.source_locator || thread.source_digest !== inputs.source_digest ||
       thread.thread_locator !== inputs.thread_locator) findings.push("source binding is incomplete or inconsistent");
-  if (kind === "reply" && !message?.trim()) findings.push("reply requires an exact draft");
+  // ghostwrite wrote the reply, or held it for its reasons.
+  const reply = inputs.written?.data ?? inputs.written;
+  const message = reply?.decision === "ready" && reply.validation?.status === "pass" ? reply.draft.body : null;
+  if (kind === "reply" && sourceComplete && !message) {
+    const withheld = (Array.isArray(reply?.review_checklist) ? reply.review_checklist : []).find((entry) => typeof entry === "string" && entry.trim());
+    findings.push(reply ? "the reply was withheld: " + (withheld ?? "the thread doesn't support it")
+      : "a reply needs what the sender can say: their own messages in the thread, or facts");
+  }
   if (kind === "coding" && (!quote?.trim() ||
       ![inputs.title, inputs.body, ...thread.messages.map(entry => entry.text)].some(value => value.includes(quote)))) {
     findings.push("coding requires a verbatim request quote from one bound message");

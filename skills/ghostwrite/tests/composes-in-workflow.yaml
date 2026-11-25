@@ -2,6 +2,8 @@ name: ghostwrite-composes-in-workflow
 package: fixtures/composed
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     author:
       content_draft:
         decision: ready

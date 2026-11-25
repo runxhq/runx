@@ -100,6 +100,29 @@ export function admitIssue(inputs) {
   };
 }
 
+/**
+ * What ghostwrite is given to write the maintainer's comment: the issue's
+ * identity and any facts the maintainer may state, answering the issue's own
+ * words, in the repository's norms.
+ */
+export function writing({ issue_evidence, objective, maintainer_context, facts }) {
+  const issue = object(issue_evidence);
+  const known = [
+    `${issue.repository}#${issue.number} is ${issue.state}, titled "${issue.title}".`,
+    ...(Array.isArray(facts) ? facts : []),
+  ];
+  return {
+    writing: {
+      objective: text(objective) || "Draft the next helpful maintainer response.",
+      audience: "the issue's reporter and the people following it",
+      channel: "github_issue_comment",
+      facts: known,
+      ...(issue.body ? { replying_to: issue.body } : {}),
+      ...(text(maintainer_context) ? { voice_guide: text(maintainer_context) } : {}),
+    },
+  };
+}
+
 export function finalizeResponse(inputs) {
   const evidence = object(inputs.issue_evidence);
   const profile = object(inputs.issue_profile);
@@ -113,17 +136,19 @@ export function finalizeResponse(inputs) {
       });
     }
   }
-  const draft = object(inputs.response_draft);
-  const channel = text(draft.channel);
-  const body = text(draft.body);
-  if (channel !== "github_issue_comment") {
+  // ghostwrite wrote the comment, or withheld it for its reasons.
+  const written = object(inputs.written?.data ?? inputs.written);
+  const ready = written.decision === "ready" && object(written.validation).status === "pass";
+  const channel = "github_issue_comment";
+  const body = ready ? text(object(written.draft).body) : "";
+  if (!ready) {
+    const reasons = Array.isArray(written.review_checklist) ? written.review_checklist.map(text).filter(Boolean) : [];
     findings.push({
-      code: "issue_triage.channel_invalid",
-      field: "response_draft.channel",
-      message: "response_draft.channel must be github_issue_comment",
+      code: "issue_triage.reply_withheld",
+      field: "response_draft.body",
+      message: `the reply was withheld: ${reasons[0] ?? "the issue evidence doesn't support one"}`,
     });
-  }
-  if (!body) {
+  } else if (!body) {
     findings.push({
       code: "issue_triage.body_missing",
       field: "response_draft.body",
@@ -140,11 +165,11 @@ export function finalizeResponse(inputs) {
   const actions = Array.isArray(inputs.follow_up_actions)
     ? inputs.follow_up_actions.map((value) => text(value)).filter(Boolean)
     : [];
-  const ready = findings.length === 0;
+  const passed = findings.length === 0;
   return {
     issue_triage_packet: {
       schema: "runx/github-issue-triage.triage.v1",
-      decision: ready ? "draft_ready" : "blocked",
+      decision: passed ? "draft_ready" : "blocked",
       issue_profile: profile,
       response_strategy: object(inputs.response_strategy),
       response_draft: { channel, body },
@@ -152,7 +177,7 @@ export function finalizeResponse(inputs) {
       evidence_digests: text(evidence.digest) ? [evidence.digest] : [],
       delivery_status: "not_sent",
       provider_status: text(evidence.provider_status) || "supplied_snapshot",
-      validation: { status: ready ? "pass" : "fail", findings },
+      validation: { status: passed ? "pass" : "fail", findings },
     },
   };
 }

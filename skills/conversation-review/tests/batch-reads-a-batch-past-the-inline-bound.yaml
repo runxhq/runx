@@ -9,6 +9,7 @@ inputs:
       thread_locator: nitrosend://example/1
       title: The export keeps timing out
       body: &long "The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list. The nightly export keeps timing out on the full contact list.."
+      facts: ["Exports over 1 GB run in the background and email a link when finished."]
       thread:
         source_locator: nitrosend://example/1/2
         source_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -31,6 +32,7 @@ inputs:
       thread_locator: nitrosend://example/2
       title: The export keeps timing out again
       body: *long
+      facts: ["Exports over 1 GB run in the background and email a link when finished."]
       thread:
         source_locator: nitrosend://example/2/2
         source_digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -50,12 +52,23 @@ inputs:
       source_complete: true
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: "Re: The export"
+          body: Exports over 1 GB run in the background and email a link when finished, so it won't time out.
+          claims:
+          - {claim: "Exports over 1 GB run in the background and email a link when finished.", source_digests: ["sha256:f23bd779ebc0f87db8d5a413d8812d2fb0289f5d388cade9cb7752a21409c60f"]}
+        review_checklist: []
+        context_binding: {applied: []}
     judge:
       draft:
         kind: reply
         summary: The export times out on the full list.
         reason: The sender asks for a way to run the export.
-        draft_message: Thanks for the detail. We'll look into the export timeout and come back to you.
         request_quote: ""
 expect:
   status: sealed

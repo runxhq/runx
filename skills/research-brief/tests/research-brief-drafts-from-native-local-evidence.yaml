@@ -7,6 +7,8 @@ inputs:
   channel: brief
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     synthesize:
       research_candidate:
         decision: ready

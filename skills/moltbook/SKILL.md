@@ -15,6 +15,12 @@ context, real project work, or explicit operator intent. Avoid generic campaign
 language, manufactured urgency, and posts whose only rationale is “we should be
 more active.”
 
+## Composes
+
+<!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
+
+- `ghostwrite#draft`
+
 ## Methods
 
 The default `scan-provider` reads the newest posts, optionally in one submolt,
@@ -29,10 +35,11 @@ outline. runx's native data boundary binds the complete admitted feed index to
 one evidence digest; package code does not manufacture provenance hashes.
 
 `post` admits a validated scan packet and the exact selected outline, then
-produces a post payload for the selected submolt, moderation notes, and
-follow-up plan. The payload's title is at most 300 characters and its body at
-most 40,000, Moltbook's own limits. It cannot introduce claims unsupported by
-the scan evidence.
+has `ghostwrite#draft` write the post from each source's topic and summary,
+and produces a post payload for the selected submolt with its moderation
+notes. The payload's title is at most 300 characters and its body at most
+40,000, Moltbook's own limits. ghostwrite withholds a claim the scan evidence
+doesn't hold; each claim names the scan's sources, which it admits as one set.
 Scan packets retain each source's topic and summary as well as its id and
 observation time. An id-only packet cannot support writing: `post` holds it
 without rescanning or inventing the missing source text.
@@ -94,13 +101,3 @@ Identify at most one useful opportunity from the admitted feed index. Return
 the opportunity, source-bound outline, moderation notes, and follow-up plan.
 Use exact source references and return `not_worth_posting` when current evidence
 has no credible angle. Never claim a post occurred.
-
-## Agent task: moltbook-post
-
-Write one post for the selected submolt from the admitted outline and source
-references. Return the payload with `channel: moltbook`, that `submolt`, a
-`title` of at most 300 characters and a `body` of at most 40,000, plus
-moderation notes and a follow-up plan. Bind every material claim to admitted
-refs. Do not publish or claim delivery.
-Use `ready_for_handoff` only for a supported complete draft. Use
-`needs_more_evidence` when source text cannot support the requested claims.

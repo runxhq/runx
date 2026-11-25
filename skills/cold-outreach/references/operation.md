@@ -7,12 +7,12 @@ supplied prospect research, approved offer facts, `brand-voice` and `taste-profi
 context. The calling application selects that workspace context; this skill never
 searches global memory or a private credential database.
 
-`prepare` admits the evidence and writing context through `ghostwrite#admit` and
-checks the supplied contact-policy status and suppression state. A planning
-turn decides whether there's a credible reason to write and what the sender
-needs next. The writer gets that next step and the evidence. A separate
-reading checks the complete subject and body from the recipient's side.
-`ghostwrite#verify` binds a draft that passes to the admitted evidence. A matched
+`prepare` checks the supplied contact-policy status and suppression state,
+then has `ghostwrite#draft` write the email: ghostwrite admits the evidence and
+writing context, its writer decides whether there's a credible reason to
+write and what the sender needs next, its reader checks the complete subject
+and body from the recipient's side, and its verifier binds a draft that
+passes to the admitted evidence and adds the sign-off unchanged. A matched
 lead, public address or good commercial fit does not establish contact permission.
 Unknown eligibility, suppression, missing policy evidence or an unsupported draft
 produces a hold. No approval, delivery or provider acknowledgement is implied.
@@ -107,7 +107,7 @@ Use `lead-enrichment` for missing facts and `lead-qualify` for fit;
 neither is mandatory when adequate evidence is supplied. If `qualification` is
 supplied, bind `prospect.id` to its exact subject; a hold or mismatched subject
 stops drafting even when other contact inputs are eligible. `research` supplies a validated evidence packet when research was needed.
-For known prospect/offer facts, supply `facts` instead; `ghostwrite#admit` binds
+For known prospect/offer facts, supply `facts` instead; ghostwrite's admission binds
 that source directly without a research run. Never supply both source forms.
 These facts remain caller-supplied assertions, not independently verified
 research or contact-policy evidence. `audience` names the reader segment the prospect
@@ -129,8 +129,11 @@ the user allows. The caller reads the conversation and the suppression list
 fresh for it. Code holds a follow-up past the limit, or after a reply, which
 ends the cold sequence, or an opt-out, complaint or invalid address, which
 stops it; an away message is no answer and isn't buying interest. A follow-up
-that repeats an earlier email is withheld. The writing turn also holds if it
-has no new supported detail worth the recipient's attention. This skill owns
+that repeats an earlier email is revised once and then withheld, and one
+whose words say the recipient answered, spoke or met with the sender, read
+with `extract#extract` from the draft itself, is held: a cold sequence has
+none of those. The writer also holds if it has no new supported detail worth
+the recipient's attention. This skill owns
 no timer, queue or send ledger. Each outward message still follows the
 configured approval policy.
 

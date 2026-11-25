@@ -24,39 +24,6 @@ export function sequenceBlockers(follows) {
   return [...new Set(blockers)];
 }
 
-/** The fewest words in a row a reader would notice said twice. */
-const SUBSTANTIVE_WORDS = 8;
-
-/** A text's words as compared: lower case, with no punctuation around them. */
-function wordsOf(text) {
-  return text
-    .toLowerCase()
-    .split(/\s+/u)
-    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
-    .filter((word) => word.length > 0);
-}
-
-/**
- * The longest run of words `body` shares with an earlier email of the
- * sequence, when it's long enough for a reader to notice: a follow-up says
- * something the sequence hasn't. A sentence reworded around the same clause
- * still repeats the clause, so runs of words are compared, never whole
- * sentences. The footer is the sender's own, and never a repeat.
- */
-export function repeated(body, earlier, footer) {
-  const said = earlier.map((email) => ` ${wordsOf(email.body.replace(footer, "")).join(" ")} `);
-  const words = wordsOf(body.replace(footer, ""));
-  let longest = [];
-  for (let from = 0; from + SUBSTANTIVE_WORDS <= words.length; from += 1) {
-    let to = from + SUBSTANTIVE_WORDS;
-    if (!said.some((text) => text.includes(` ${words.slice(from, to).join(" ")} `))) continue;
-    while (to < words.length && said.some((text) => text.includes(` ${words.slice(from, to + 1).join(" ")} `))) to += 1;
-    if (to - from > longest.length) longest = words.slice(from, to);
-    from = to - SUBSTANTIVE_WORDS;
-  }
-  return longest.length > 0 ? longest.join(" ") : null;
-}
-
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /** A day as an email says it, 20 November 2026, in UTC: a worker has no locale. */
@@ -82,25 +49,18 @@ export function history(follows, prospect) {
   ].join(" ");
 }
 
-/**
- * The first phrase of `body` that says the recipient answered, or that the
- * two spoke or met, among the phrases its reviewer quoted from it. A cold
- * follow-up goes to someone who hasn't answered, so the sequence supports
- * neither. A phrase the body doesn't hold is the reviewer's own, and counts
- * for nothing.
- */
-export function inventedContact(body, contact = []) {
-  const written = ` ${wordsOf(body).join(" ")} `;
-  return (
-    contact.find(({ quote, says }) => {
-      const quoted = wordsOf(quote ?? "").join(" ");
-      return says !== "sender_wrote" && quoted.length > 0 && written.includes(` ${quoted} `);
-    })?.quote ?? null
-  );
+/** A line as a sentence, ending as one. */
+const sentence = (line) => (/[.!?]$/u.test(line.trim()) ? line.trim() : `${line.trim()}.`);
+
+/** Who the email goes to, as its writer is told: their name and company, or their address. */
+function addressee(prospect) {
+  const name = prospect.name ?? prospect.email;
+  return prospect.company ? `${name} at ${prospect.company}` : name;
 }
 
 export function admitContact({
-  sender, prospect, purpose, offer, required_footer, contact_policy, qualification, evidence_context, memory, recipient_memory = true, follows,
+  sender, prospect, audience, purpose, offer, required_footer, contact_policy, qualification,
+  evidence_pack, facts, brand_context, taste_context, memory, recipient_memory = true, follows,
 }) {
   const blockers = [];
   if (qualification) {
@@ -117,20 +77,31 @@ export function admitContact({
   }
   if (!required_footer.trim()) blockers.push("the sender sign-off is empty");
   blockers.push(...sequenceBlockers(follows));
-  blockers.push(...evidence_context.blockers);
-  const eligible = blockers.length === 0 && evidence_context.decision === "ready";
+  const thread = follows ? { earlier: follows.earlier, history: history(follows, prospect) } : null;
+  // ghostwrite writes it: the objective says who writes to whom and why,
+  // a follow-up gets the sequence it follows, and the offer and footer are
+  // the sender's own words. Standing rules are recalled, and what memory
+  // holds about the recipient unless the caller admits its own evidence of them.
+  const them = addressee(prospect);
+  const writing = {
+    objective: follows
+      ? `${sender.name} follows up with ${them}, in a cold sequence they haven't answered. ${sentence(purpose)}`
+      : `${sender.name} writes to ${them} for the first time. ${sentence(purpose)} The offer: ${sentence(offer)}`,
+    audience,
+    channel: "email",
+    ...(evidence_pack !== undefined ? { evidence_pack } : {}),
+    ...(facts !== undefined ? { facts } : {}),
+    ...(brand_context !== undefined ? { brand_context } : {}),
+    ...(taste_context !== undefined ? { taste_context } : {}),
+    quoted: [offer],
+    footer: required_footer,
+    ...(thread ? { follows: thread } : {}),
+    ...(memory ? { memory, ...(recipient_memory === false ? {} : { focus: prospect.email }) } : {}),
+  };
   return {
-    writing_evidence: writingEvidence(evidence_context),
-    previous_subject: follows?.earlier[0]?.subject ?? null,
-    first_offer: follows ? null : offer,
-    // Recall standing rules, and what memory holds about the recipient
-    // unless the caller admits its own evidence of them, only for a draft,
-    // at the levels the caller names.
-    memory_recall: eligible && memory
-      ? { path: "index", levels: memory, focus: prospect.email, standing_only: recipient_memory === false }
-      : { path: "none" },
+    writing,
     contact_brief: {
-      decision: eligible ? "eligible_for_draft" : "hold",
+      decision: blockers.length === 0 ? "eligible_for_draft" : "hold",
       sender,
       prospect,
       purpose,
@@ -139,57 +110,44 @@ export function admitContact({
       policy_id: contact_policy.policy_id,
       policy_evidence_ids: contact_policy.evidence_ids,
       blockers,
-      follows: follows ? { ...follows, history: history(follows, prospect) } : null,
+      follows: follows ? { ...follows, history: thread.history } : null,
     },
   };
 }
 
-/** Keep the admitted claims and their sources without copying verification metadata. */
-function writingEvidence(evidence) {
-  const brief = evidence.research_brief;
-  const sources = new Map();
-  for (const { source_digest, claim, confidence, relevance } of evidence.evidence_log ?? []) {
-    if (!sources.has(source_digest)) sources.set(source_digest, []);
-    sources.get(source_digest).push(
-      confidence === "operator_supplied" ? claim : { claim, confidence, relevance },
-    );
-  }
-  return {
-    ...(evidence.evidence_assurance ? { assurance: evidence.evidence_assurance } : {}),
-    ...(sources.size ? { sources: [...sources].map(([source_digest, claims]) => ({ source_digest, claims })) } : {}),
-    ...(brief && Object.keys(brief).length ? { research_brief: brief } : {}),
-    ...(evidence.writing_contexts?.length ? { writing_contexts: evidence.writing_contexts } : {}),
-  };
+/**
+ * Whether a follow-up's own words are read for what they say of earlier
+ * contact: only a follow-up's, and only a draft ghostwrite finished.
+ */
+export function contactCheck({ contact_brief: brief, content_draft_packet: draft }) {
+  const body = draft?.decision === "ready" && draft?.validation?.status === "pass" ? draft.draft?.body : null;
+  const read = Boolean(brief.follows) && typeof body === "string" && body.trim() !== "";
+  return { read, body: read ? body : "" };
 }
 
-/** Finish the supported draft before its evidence is verified and its bytes digested. */
-export function assembleEmail({ content_draft: candidate, required_footer, sender_name, previous_subject }) {
-  const body = candidate.draft?.body;
-  if (candidate.decision !== "ready" || typeof body !== "string" || !body.trim()) {
-    return { content_draft: candidate };
-  }
-  const draft = { ...candidate.draft, title: previous_subject ?? candidate.draft.title };
-  if (body.trimEnd().endsWith(required_footer)) return { content_draft: { ...candidate, draft } };
-  const text = body.trimEnd();
-  const lastParagraph = text.match(/(?:\r?\n[ \t]*){2}([^\r\n]*(?:\r?\n[^\r\n]*)?)$/u);
-  const signOff = lastParagraph?.[1].split(/\r?\n/u).map((line) => line.trim()) ?? [];
-  const repeatsSender = signOff.at(-1) === sender_name && (
-    signOff.length === 1 || /^(?:best|thanks|thank you|cheers|regards|kind regards)[,.]?$/iu.test(signOff[0])
-  );
-  const message = repeatsSender ? text.slice(0, lastParagraph.index) : text;
-  draft.body = `${message}\n\n${required_footer}`;
-  return { content_draft: { ...candidate, draft } };
+/**
+ * The first phrase of a follow-up that says the recipient answered, or that
+ * the two spoke or met, as extract read and quoted it from the draft. A cold
+ * follow-up goes to someone who hasn't answered, so the sequence holds none.
+ */
+function inventedContact(read) {
+  const value = read?.value ?? {};
+  return [...(value.replied ?? []), ...(value.spoke ?? []), ...(value.met ?? [])][0] ?? null;
 }
 
 export function finalizeReview({ contact_brief: brief, content_draft_packet: draft, draft_packet_digest, contact }) {
   const blockers = [...brief.blockers];
   if (brief.decision === "eligible_for_draft") {
     if (draft?.decision !== "ready" || draft?.validation?.status !== "pass") {
-      // The person is told why: the writer's and the verifier's own reasons.
-      const [reason, ...more] = [
-        ...(Array.isArray(draft?.review_checklist) ? draft.review_checklist : []),
-        ...(Array.isArray(draft?.validation?.findings) ? draft.validation.findings.map((finding) => finding?.message) : []),
-      ].filter((reason) => typeof reason === "string" && reason.trim()).map((reason) => reason.trim());
+      // The person is told why: the reasons ghostwrite withheld it for, or,
+      // when it gave none, what its verifier found. A verifier's findings
+      // about a withheld draft only follow from the reasons.
+      const reasons = (list) => (Array.isArray(list) ? list : [])
+        .filter((reason) => typeof reason === "string" && reason.trim()).map((reason) => reason.trim());
+      const given = reasons(draft?.review_checklist);
+      const [reason, ...more] = given.length
+        ? given
+        : reasons(Array.isArray(draft?.validation?.findings) ? draft.validation.findings.map((finding) => finding?.message) : []);
       blockers.push(reason ? `the draft was withheld: ${reason}` : "a validated, supported draft is required", ...more);
     } else if (typeof draft.draft?.title !== "string" || typeof draft.draft?.body !== "string"
         || /[\r\n]/u.test(draft.draft.title)) {
@@ -197,10 +155,10 @@ export function finalizeReview({ contact_brief: brief, content_draft_packet: dra
     } else if (!draft.draft.body.trimEnd().endsWith(brief.required_footer)) {
       blockers.push("the exact required footer is missing");
     } else if (brief.follows) {
-      const again = repeated(draft.draft.body, brief.follows.earlier, brief.required_footer);
-      if (again) blockers.push(`a follow-up says what the sequence hasn't, and this repeats: "${again}"`);
-      const invented = inventedContact(draft.draft.body, contact ?? []);
-      if (invented) blockers.push(`a follow-up goes to someone who hasn't answered, and this says otherwise: "${invented}"`);
+      const read = contact?.data ?? contact;
+      const invented = read?.decision === "ready" ? inventedContact(read) : null;
+      if (read?.decision !== "ready") blockers.push("what the follow-up says of earlier contact couldn't be read from its words");
+      else if (invented) blockers.push(`a follow-up goes to someone who hasn't answered, and this says otherwise: "${invented}"`);
     }
   }
   const ready = blockers.length === 0;

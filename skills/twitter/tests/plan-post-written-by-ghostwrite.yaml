@@ -1,0 +1,51 @@
+name: plan-post-written-by-ghostwrite
+method: plan
+inputs:
+  objective: Announce background exports.
+  principal: account:@example
+host:
+  answers:
+    # The plan names what the post states; ghostwrite writes its words.
+    draft:
+      plan:
+        decision: ready
+        objective: Announce background exports.
+        principal: account:@example
+        acts:
+          - act_id: act-001
+            kind: post
+            params:
+              say: ["Exports of any size now run in the background and email a link when finished."]
+            consequence: public_send
+            rationale: Tell followers exports no longer time out.
+        gates: {human_approval_required: true, approval_id: null}
+        evidence_locators: []
+        open_questions: []
+        blockers: []
+        success_checkpoint: {milestone: post_ready, description: One post is ready for approval.}
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Background exports
+          body: Exports of any size now run in the background and email you a link when they're done.
+          claims:
+            - {claim: "Exports of any size now run in the background and email a link when finished.", source_digests: ["sha256:ada6beac9ee948e6e474c63fb195fd462315da8abacd867ae4867f1246e898e8"]}
+        review_checklist: []
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  steps: [draft, write, digest]
+  step_outputs:
+    write:
+      subset:
+        twitter_plan:
+          decision: ready
+          acts:
+            - act_id: act-001
+              kind: post
+              params:
+                text: Exports of any size now run in the background and email you a link when they're done.
+  receipt: {schema: runx.receipt.v1}

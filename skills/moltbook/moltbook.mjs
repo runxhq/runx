@@ -116,14 +116,54 @@ export function admitScan(inputs) {
   if (text(packet.post_outline?.headline) !== text(outline.headline)) {
     blockers.push("outline does not match the scan packet");
   }
+  const ready = blockers.length === 0;
+  // ghostwrite writes the post from what the scan observed, each source's
+  // topic and summary a fact, to the outline it chose.
+  const beats = ready ? outline.beats.map(text).filter(Boolean) : [];
   return {
     post_context: {
-      decision: blockers.length === 0 ? "ready" : "needs_more_evidence",
+      decision: ready ? "ready" : "needs_more_evidence",
       outline,
       source_ids: sourceIds,
       source_evidence: evidence,
       blockers,
     },
+    writing: ready ? {
+      objective: "Write a Moltbook post for m/" + text(inputs.submolt) + " headed \"" + text(outline.headline) + "\""
+        + (beats.length ? ", covering " + beats.join("; ") : "") + ". The title is at most 300 characters and the body at most 40,000.",
+      audience: text(inputs.community_context) || `the readers of m/${text(inputs.submolt)}`,
+      channel: "moltbook post",
+      facts: evidence.slice(0, 100).map((source) => `${text(source.topic)}: ${text(source.summary)}`.slice(0, 4000)),
+      ...(text(inputs.operator_guidance) ? { voice_guide: text(inputs.operator_guidance) } : {}),
+    } : {},
+  };
+}
+
+/**
+ * The post as Moltbook takes it, from what ghostwrite wrote: its claims rest
+ * on the scan's evidence, admitted as one set, so each names the scan's sources.
+ */
+export function postPayload({ submolt, post_context, written }) {
+  const packet = object(written?.data ?? written);
+  const draft = object(packet.draft);
+  const ready = packet.decision === "ready" && object(packet.validation).status === "pass";
+  const sources = strings(object(post_context).source_ids);
+  const reasons = strings(packet.review_checklist);
+  return {
+    post_draft: ready
+      ? {
+          decision: "ready_for_handoff",
+          post_payload: {
+            channel: "moltbook",
+            submolt: text(submolt),
+            title: text(draft.title),
+            body: text(draft.body),
+            claims: (Array.isArray(draft.claims) ? draft.claims : []).map((claim) => ({ claim: text(claim?.claim), source_ids: sources })),
+          },
+          moderation_notes: { final_check: reasons },
+          follow_up_plan: { monitor_for: [] },
+        }
+      : { decision: "needs_more_evidence", post_payload: {}, moderation_notes: { final_check: reasons } },
   };
 }
 
@@ -139,7 +179,8 @@ export function finalizePost(inputs) {
 
   if (context.decision === "ready") {
     if (text(draft.decision) !== "ready_for_handoff") {
-      findings.push({ code: "moltbook.post.not_ready", message: "post decision is not ready_for_handoff" });
+      const [reason] = strings(object(draft.moderation_notes).final_check);
+      findings.push({ code: "moltbook.post.not_ready", message: reason ? `the post was withheld: ${reason}` : "post decision is not ready_for_handoff" });
     }
     const payload = object(draft.post_payload);
     if (text(payload.channel) !== "moltbook" || !text(payload.title) || !text(payload.body)) {

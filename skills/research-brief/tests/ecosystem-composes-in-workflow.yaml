@@ -2,6 +2,8 @@ name: ecosystem-composes-in-workflow
 package: fixtures/ecosystem
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     synthesize:
       research_candidate:
         decision: ready

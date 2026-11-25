@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { finalizeConversation } from "./conversation-review.mjs";
+import { finalizeConversation, writing } from "./conversation-review.mjs";
 const source = {
   source_locator: "host://qa/conversation/registry-status/message-2",
   source_digest: "sha256:72f89585f9e2a3001e88ad62245daa0dcab37d60670634f1a9b22a7ae55b852b",
@@ -33,15 +33,38 @@ const draft = {
   kind: "reply",
   summary: "A status reply is requested.",
   reason: "Use the admitted checkpoint only.",
-  draft_message: "  Exact reply text.\n",
   request_quote: "",
 };
-test("preserves the exact admitted reply and source binding", () => {
-  const result = finalizeConversation({ ...source, draft }).conversation_packet;
+const written = { decision: "ready", validation: { status: "pass" }, draft: { title: "Re", body: "  Exact reply text.\n", claims: [] } };
+test("preserves the exact reply ghostwrite wrote and the source binding", () => {
+  const result = finalizeConversation({ ...source, draft, written }).conversation_packet;
   assert.equal(result.status, "reply");
-  assert.equal(result.draft_message, draft.draft_message);
+  assert.equal(result.draft_message, written.draft.body);
   assert.equal(result.source_locator, source.source_locator);
   assert.equal(result.delivery_status, "not_sent");
+});
+test("a reply is written from the sender's own messages and facts, answering the message under review", () => {
+  assert.deepEqual(writing({ ...source, draft }), {
+    write: true,
+    writing: {
+      objective: "Reply in this conversation to the latest message, answering only what the thread and the sender's facts support.",
+      audience: "the people in this conversation",
+      channel: "conversation reply",
+      facts: ["You wrote: " + source.thread.messages[0].text],
+      replying_to: "requester wrote in \"Registry completion status\":\n\nCan you confirm the registry work is finished?",
+    },
+  });
+  // With nothing the sender may say, no reply is written, and the review holds for context.
+  const silent = structuredClone(source);
+  silent.thread.messages = silent.thread.messages.slice(1);
+  assert.equal(writing({ ...silent, draft }).write, false);
+  const held = finalizeConversation({ ...silent, draft }).conversation_packet;
+  assert.equal(held.status, "needs_context");
+  assert.equal(held.reason, "a reply needs what the sender can say: their own messages in the thread, or facts");
+  assert.equal(writing({ ...silent, facts: ["I'm free Tuesday afternoon."], draft }).write, true);
+  const withheld = finalizeConversation({ ...source, draft, written: { decision: "needs_more_evidence", review_checklist: ["Nothing says the work is finished."] } }).conversation_packet;
+  assert.equal(withheld.status, "needs_context");
+  assert.equal(withheld.reason, "the reply was withheld: Nothing says the work is finished.");
 });
 test("a coding quote must occur within one admitted source, not bridge separate messages", () => {
   const input = structuredClone(source);
@@ -54,7 +77,6 @@ test("a coding quote must occur within one admitted source, not bridge separate 
       kind: "coding",
       summary: "An alleged request.",
       reason: "Test exact source fidelity.",
-      draft_message: "",
       request_quote: "Please fix\nthe parser",
     },
   }).conversation_packet;

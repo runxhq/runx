@@ -186,10 +186,10 @@ research, and the exact recipient's suppression state to prepare one email.
 
 The draft can use [`brand-voice`](skills/brand-voice/SKILL.md) and
 [`taste-profile`](skills/taste-profile/SKILL.md) without allowing either to
-invent product claims. Inside `cold-outreach`, `ghostwrite#admit` validates the
-evidence and writing context before drafting; `ghostwrite#verify` checks the
-result's source bindings afterward. Missing eligibility, suppression, or an
-unsupported claim produces a hold.
+invent product claims. `cold-outreach` has `ghostwrite#draft` write the email:
+it admits the evidence and writing context, writes, reads the draft as its
+reader would, and checks its source bindings afterward. Missing eligibility,
+suppression, or an unsupported claim produces a hold.
 
 **What comes back:** the exact sender, recipient, subject, body, and a source
 binding for review. [`message#send`](skills/message/SKILL.md) sends that

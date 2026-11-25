@@ -9,18 +9,18 @@ inputs:
       - account_status
 host:
   answers:
-    reconcile:
-      update_draft:
-        updates:
-          - record_id: acct-1
-            field: account_status
-            to: at_risk
-            evidence_quote: customer threatened to churn immediately
+    extract:
+      extraction:
+        value: {"acct-1": {"account_status": "at_risk"}}
+        citations: [{"pointer": "/acct-1/account_status", "quote": "customer threatened to churn immediately"}]
+        missing_fields: []
+
 expect:
   status: sealed
   steps:
     - digest-transcript
     - digest-records
+    - read-plan
     - reconcile
     - finalize
   step_outputs:

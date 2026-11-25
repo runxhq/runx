@@ -10,13 +10,12 @@ inputs:
       - secondary_email
 host:
   answers:
-    reconcile:
-      update_draft:
-        updates:
-          - record_id: northstar
-            field: secondary_email
-            to: null
-            evidence_quote: Clear the secondary email; it belongs to a former employee.
+    extract:
+      extraction:
+        value: {"northstar": {"secondary_email": ""}}
+        citations: [{"pointer": "/northstar/secondary_email", "quote": "Clear the secondary email; it belongs to a former employee."}]
+        missing_fields: []
+
 expect:
   status: sealed
   step_outputs:
@@ -28,6 +27,6 @@ expect:
             - record_id: northstar
               field: secondary_email
               from: former@northstar.example
-              to: null
+              to: ""
               evidence_quote: Clear the secondary email; it belongs to a former employee.
           write_performed: false

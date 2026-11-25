@@ -11,6 +11,7 @@ methods:
           thread_locator: nitrosend://example/1
           title: A quick call
           body: Could we find time to talk next week?
+          facts: ["I'm free Tuesday and Thursday afternoons next week."]
           thread:
             source_locator: nitrosend://example/1/2
             source_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

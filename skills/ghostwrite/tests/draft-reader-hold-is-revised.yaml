@@ -1,0 +1,75 @@
+name: ghostwrite-a-reader-hold-is-revised-once
+method: draft
+inputs:
+  objective: Explain the strongest runx architecture signal.
+  audience: operators
+  channel: email
+  footer: "Sam\nShipwright"
+  evidence_pack:
+    decision: ready
+    research_brief:
+      objective: Explain the strongest runx architecture signal.
+      scope: agent infrastructure
+      summary: Evidence-bound portable execution is the strongest signal.
+      open_questions: []
+    evidence_log:
+      - claim: Receipts bind actions to authority evidence.
+        source_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+        content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        confidence: verified
+        relevance: Supports the governance claim.
+    decision_support: []
+    risks: []
+    source_evidence:
+      - evidence_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+        content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        source_uri: https://example.com/evidence
+        source_kind: fetch
+        provenance: {observed_at: "2026-07-17T00:00:00Z", bytes: 0, status: 200, redirects: []}
+    index_digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    validation: {status: pass, findings: []}
+host:
+  answers:
+    # The reader holds the first draft for its subject, and reads the
+    # revision as ready; it goes out with the footer once.
+    author#reader:
+      reading: {decision: hold, reason: "\"Quarterly update\" names nothing the email says: name the receipts."}
+    revise#reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Quarterly update
+          body: "Receipts bind operator actions to explicit authority evidence.\n\nSam"
+          claims:
+            - {claim: Receipts bind operator actions to explicit authority evidence., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]}
+        review_checklist: []
+        context_binding: {applied: []}
+    revise#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Receipts bind actions to authority
+          body: Receipts bind operator actions to explicit authority evidence.
+          claims:
+            - {claim: Receipts bind operator actions to explicit authority evidence., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]}
+        review_checklist: []
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  steps: [admit, recall-plan, author, finalize, review-draft, revise, verify-revision]
+  step_outputs:
+    review-draft:
+      subset:
+        revise: true
+        findings: ["\"Quarterly update\" names nothing the email says: name the receipts."]
+    verify-revision:
+      subset:
+        content_draft_packet:
+          decision: ready
+          draft:
+            title: Receipts bind actions to authority
+            body: "Receipts bind operator actions to explicit authority evidence.\n\nSam\nShipwright"
+          validation: {status: pass}
+  receipt: {schema: runx.receipt.v1}

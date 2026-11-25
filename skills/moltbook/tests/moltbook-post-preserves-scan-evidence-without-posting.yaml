@@ -24,26 +24,33 @@ inputs:
   operator_guidance: Keep it factual.
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     author:
-      post_draft:
-        decision: ready_for_handoff
-        post_payload:
-          channel: moltbook
-          submolt: agents
+      content_draft:
+        decision: ready
+        draft:
           title: How to move a runx skill into a package root
           body: runx now enforces package-rooted skills.
           claims:
-            - {claim: runx now enforces package-rooted skills., source_ids: [changelog_1]}
-        moderation_notes: {final_check: [No unsupported claims.]}
-        follow_up_plan: {monitor_for: [migration questions]}
+            - {claim: runx now enforces package-rooted skills., source_digests: ["sha256:ea32cf8c8270182409c5e3b547a07792d42739ca0c640ad1b97973493ef5dbe4"]}
+        review_checklist: []
+        context_binding: {applied: []}
 expect:
   status: sealed
-  steps: [admit-scan, author, digest-post, finalize-post]
+  steps: [admit-scan, write, payload, digest-post, finalize-post]
   step_outputs:
     finalize-post:
       subset:
         moltbook_post_packet:
           decision: ready_for_handoff
+          post_payload:
+            channel: moltbook
+            submolt: agents
+            title: How to move a runx skill into a package root
+            body: runx now enforces package-rooted skills.
+            claims:
+              - {claim: runx now enforces package-rooted skills., source_ids: [changelog_1]}
           delivery_status: not_posted
           validation: {status: pass}
           source_evidence:

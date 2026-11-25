@@ -2,12 +2,23 @@ name: conversation-review-composes-in-workflow
 package: fixtures/composed
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: "Re: A quick call"
+          body: Happy to talk. I'm free Tuesday and Thursday afternoons next week. Which suits you?
+          claims:
+          - {claim: "I'm free Tuesday and Thursday afternoons next week.", source_digests: ["sha256:547fdb18773afb24c666b7a1af3072151d709c54ff119f7c41fca94c19760b1b"]}
+        review_checklist: []
+        context_binding: {applied: []}
     judge:
       draft:
         kind: reply
         summary: A call was requested.
         reason: The sender asked for a scheduling response.
-        draft_message: Happy to talk. I will check my availability and get back to you with times.
         request_quote: ""
 expect:
   status: sealed

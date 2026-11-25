@@ -524,9 +524,9 @@ fn the_index_counts_every_row_it_visits_the_ones_it_passes_over_included() -> Te
 }
 
 /// A contact memory already holds is drafted as known: cold-outreach's
-/// prepare searches memory for its recipient at the levels its caller
-/// names, under a term that reads memory, and its draft is given what memory
-/// observed, labelled by memory's own run. Named no levels, it searches
+/// prepare has ghostwrite search memory for its recipient at the levels its
+/// caller names, under a term that reads memory, and the draft is given what
+/// memory observed, labelled by memory's own run. Named no levels, it searches
 /// nothing and its draft is given none, as before (plans 390a69f).
 #[test]
 fn a_known_contact_is_drafted_as_known() -> TestResult {
@@ -570,7 +570,7 @@ fn a_known_contact_is_drafted_as_known() -> TestResult {
             .join("skills/cold-outreach")
             .display()
     );
-    // The request cold-outreach's draft waits on, with `levels` named and
+    // The request ghostwrite's writer waits on for cold-outreach, with `levels` named and
     // the run under `authority`.
     let draft = |levels: Option<Value>, authority: Option<String>| -> TestResult<String> {
         let mut inputs = json!({
@@ -606,7 +606,11 @@ fn a_known_contact_is_drafted_as_known() -> TestResult {
     };
     let known = draft(
         Some(json!([{"level": "personal"}])),
-        Some(term(&["runx/memory", "project:cold-outreach"])),
+        Some(term(&[
+            "runx/memory",
+            "project:cold-outreach",
+            "project:ghostwrite",
+        ])),
     )?;
     assert!(known.contains(observed), "{known}");
     assert!(

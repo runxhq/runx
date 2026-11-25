@@ -19,7 +19,6 @@ host:
         kind: coding
         summary: A parser test needs repair.
         reason: The message explicitly requests a repository fix.
-        draft_message: ""
         request_quote: Please fix the failing parser test in the repository.
 expect:
   status: sealed

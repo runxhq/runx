@@ -1,13 +1,14 @@
 /**
  * Whether the draft recalls from memory first: the levels it was given, and
  * what it's about as the index's focus. Nothing is recalled without levels.
+ * What memory holds about something comes only when the draft says what it's
+ * about, and never for a message it answers, which speaks for itself;
+ * otherwise only the person's standing rules are recalled.
  */
 export function recallPlan({ memory, focus, replying_to }) {
   if (!Array.isArray(memory) || memory.length === 0) return { memory_recall: { path: "none" } };
-  const scope = typeof replying_to === "string" && replying_to.trim()
-    ? { standing_only: true }
-    : typeof focus === "string" && focus.trim() ? { focus: focus.trim() } : {};
-  return { memory_recall: { path: "index", inputs: { levels: memory, ...scope } } };
+  const about = typeof focus === "string" && focus.trim() && !(typeof replying_to === "string" && replying_to.trim());
+  return { memory_recall: { path: "index", inputs: { levels: memory, ...(about ? { focus: focus.trim() } : { standing_only: true }) } } };
 }
 
 export function selectEvidence({ evidence_pack, facts }) {
@@ -470,24 +471,105 @@ export function inventedNumbers(context, draft, quoted = []) {
   return [...new Set(stated.filter((quantity) => !held(quantity)).map((quantity) => quantity.said))];
 }
 
-/** Only a submitted draft that failed verification can be revised. */
+/**
+ * A submitted draft is revised once, for what verification found or what its
+ * reader held it for.
+ */
 export function draftFeedback({ candidate, verified }) {
   const result = object(verified?.data ?? verified);
-  if (candidate?.decision !== "ready" || result.validation?.status !== "fail") return { revise: false, findings: [] };
+  if (candidate?.decision !== "ready") return { revise: false, findings: [] };
+  const reading = object(candidate.reading);
   const findings = [...new Set([
-    ...strings(result.review_checklist),
-    ...(result.validation.findings ?? []).map((finding) => finding.message),
-  ])];
+    ...(result.validation?.status === "fail"
+      ? [...strings(result.review_checklist), ...(result.validation.findings ?? []).map((finding) => finding.message)]
+      : []),
+    ...(reading.decision === "hold" ? [text(reading.reason)] : []),
+  ].filter(Boolean))];
   return { revise: findings.length > 0, findings };
+}
+
+/** A draft its writer withheld goes to verification as written. */
+export function asWritten({ content_draft }) {
+  return { content_draft };
+}
+
+/**
+ * The reader's read of a draft. A hold on a first draft is a finding its one
+ * revision answers; a hold on the revision withholds it, for the reader's reason.
+ */
+export function foldReading({ content_draft, reading, revision }) {
+  if (object(reading).decision !== "hold") return { content_draft };
+  const reason = text(reading.reason) || "Its reader held it.";
+  return revision
+    ? { content_draft: { ...content_draft, decision: "needs_more_evidence", review_checklist: [reason] } }
+    : { content_draft: { ...content_draft, reading: { decision: "hold", reason } } };
+}
+
+/** The fewest words in a row a reader would notice said twice. */
+const SUBSTANTIVE_WORDS = 8;
+
+/** A text's words as compared: lower case, with no punctuation around them. */
+function wordsOf(value) {
+  return value
+    .toLowerCase()
+    .split(/\s+/u)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((word) => word.length > 0);
+}
+
+/**
+ * The longest run of words `body` shares with an earlier message of the
+ * thread, when it's long enough for a reader to notice: a follow-up says
+ * something the thread hasn't. A sentence reworded around the same clause
+ * still repeats the clause, so runs of words are compared, never whole
+ * sentences. The footer is the sender's own, and never a repeat.
+ */
+export function repeated(body, earlier, footer = "") {
+  const strip = (value) => (footer ? value.replace(footer, "") : value);
+  const said = earlier.map((message) => ` ${wordsOf(strip(message.body)).join(" ")} `);
+  const words = wordsOf(strip(body));
+  let longest = [];
+  for (let from = 0; from + SUBSTANTIVE_WORDS <= words.length; from += 1) {
+    let to = from + SUBSTANTIVE_WORDS;
+    if (!said.some((known) => known.includes(` ${words.slice(from, to).join(" ")} `))) continue;
+    while (to < words.length && said.some((known) => known.includes(` ${words.slice(from, to + 1).join(" ")} `))) to += 1;
+    if (to - from > longest.length) longest = words.slice(from, to);
+    from = to - SUBSTANTIVE_WORDS;
+  }
+  return longest.length > 0 ? longest.join(" ") : null;
+}
+
+/**
+ * The draft as it goes out: the subject of the thread it follows, and the
+ * sender's footer after the writer's last line. A sign-off the writer added
+ * that the footer gives again goes, so the reader sees it once.
+ */
+export function finished(draft, footer, follows) {
+  const subject = text(object(object(follows).earlier?.[0]).subject);
+  const done = { ...draft, ...(subject ? { title: subject } : {}) };
+  const body = typeof draft.body === "string" ? draft.body.trimEnd() : "";
+  if (!text(footer) || !body) return done;
+  if (body.endsWith(footer.trimEnd())) return { ...done, body };
+  const lines = new Set(footer.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean));
+  const last = body.match(/(?:\r?\n[ \t]*){2}([^\r\n]*(?:\r?\n[^\r\n]*)?)$/u);
+  const signOff = last?.[1].split(/\r?\n/u).map((line) => line.trim()) ?? [];
+  const repeats = lines.has(signOff.at(-1)) && (
+    signOff.length === 1 || /^(?:best|thanks|thank you|cheers|regards|kind regards)[,.]?$/iu.test(signOff[0])
+  );
+  return { ...done, body: `${repeats ? body.slice(0, last.index) : body}\n\n${footer}` };
 }
 
 export function draftResult({ verified }) {
   return { content_draft_packet: verified.data ?? verified };
 }
 
-export function reviewContextUse({ evidence_context, content_draft, quoted }) {
+export function reviewContextUse({ evidence_context, content_draft, quoted, footer, follows }) {
   const context = object(evidence_context);
-  const candidate = object(content_draft);
+  // What its reader said was for its revision; the draft is what's checked.
+  const { reading: _reading, ...written } = object(content_draft);
+  const candidate = written.decision === "ready" && written.draft
+    ? { ...written, draft: finished(object(written.draft), footer, follows) }
+    : written;
   const bindings = Array.isArray(object(candidate.context_binding).applied)
     ? candidate.context_binding.applied
     : [];
@@ -517,11 +599,16 @@ export function reviewContextUse({ evidence_context, content_draft, quoted }) {
         blockers.push("A claim made for the sender rests on the sender's evidence, never on their message: what they say isn't the sender's to vouch for.");
       }
     }
-    const invented = inventedNumbers(context, object(candidate.draft), quoted);
+    const invented = inventedNumbers(context, object(candidate.draft), [...strings(quoted), ...strings([footer])]);
     if (invented.length > 0)
       blockers.push(
         `The draft states ${invented.join(", ")}, which nothing admitted holds: a number comes from the evidence.`,
       );
+    const earlier = object(follows).earlier;
+    const again = Array.isArray(earlier) && typeof candidate.draft?.body === "string"
+      ? repeated(candidate.draft.body, earlier, text(footer))
+      : null;
+    if (again) blockers.push(`A follow-up says what the thread hasn't, and this repeats: "${again}"`);
   }
   reviewApplicability(requirements, bindings, blockers);
   // A withheld draft reaches verification whole: a writer that withheld

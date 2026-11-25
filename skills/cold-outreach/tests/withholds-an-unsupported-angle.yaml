@@ -10,13 +10,7 @@ inputs:
   facts: [Aster Studio recently launched a new wordmark.]
 host:
   answers:
-    plan:
-      angle:
-        decision: ready
-        reason: A stationery client could use an introduction to this studio.
-        reply: ""
-        update: ""
-    draft:
+    author:
       content_draft:
         decision: needs_more_evidence
         draft: null
@@ -24,9 +18,9 @@ host:
         context_binding: {applied: []}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, plan, draft, hold-draft]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
-    hold-draft:
+    review:
       subset:
         outreach_review:
           decision: hold

@@ -1,4 +1,4 @@
-version: "0.1.10"
+version: "0.2.0"
 minimum_runx: 0.12.0
 default_method: prepare
 visibility: public
@@ -128,7 +128,7 @@ methods:
           number: {type: integer, minimum: 1, maximum: 10}
           limit: {type: integer, minimum: 0, maximum: 10}
         optional: true
-    result_from: [hold, hold-plan, hold-draft, hold-quality, review]
+    result_from: [hold, review, review-follow-up]
     examples:
     - sender:
         name: "Jo"
@@ -154,43 +154,28 @@ methods:
       - "Jo can pull a proof on one supplied carton for Lee to approve before running the rest."
       - "If Lee already has a foil die, Jo can check whether it fits the press from its dimensions."
     steps:
-    - id: admit-evidence
-      skill: ../ghostwrite#admit
-      inputs:
-        objective: $input.purpose
-        audience: $input.audience
-        channel: email
-        evidence_pack: $input.evidence_pack
-        facts: $input.facts
-        brand_context: $input.brand_context
-        taste_context: $input.taste_context
     - id: admit
       tool: {module: cold-outreach.mjs, export: admitContact}
       inputs:
         sender: $input.sender
         prospect: $input.prospect
+        audience: $input.audience
         purpose: $input.purpose
         offer: $input.offer
         required_footer: $input.required_footer
         contact_policy: $input.contact_policy
         qualification: $input.qualification
-        evidence_context: $steps.admit-evidence.evidence_context
+        evidence_pack: $input.evidence_pack
+        facts: $input.facts
+        brand_context: $input.brand_context
+        taste_context: $input.taste_context
         memory: $input.memory
         recipient_memory: $input.recipient_memory
         follows: $input.follows
       outputs:
-        writing_evidence: {type: object}
-        previous_subject: {type: [string, 'null']}
-        first_offer: {type: [string, 'null']}
-        memory_recall:
+        writing:
           type: object
-          additionalProperties: false
-          required: [path]
-          properties:
-            path: {enum: [index, none]}
-            levels: {type: array, items: {type: object, additionalProperties: true}}
-            focus: {type: string}
-            standing_only: {type: boolean}
+          description: What ghostwrite#draft is given to write this email, as its inputs.
         contact_brief:
           type: object
           additionalProperties: false
@@ -233,197 +218,63 @@ methods:
       inputs: {contact_brief: $steps.admit.contact_brief}
       outputs:
         outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
-    - id: memory
-      when: {value: $steps.admit.memory_recall.path, equals: index}
-      skill: runx/memory#index
-      inputs:
-        levels: $steps.admit.memory_recall.levels
-        focus: $steps.admit.memory_recall.focus
-        standing_only: $steps.admit.memory_recall.standing_only
-    - id: plan
+    - id: write
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
-      agent: cold-outreach-plan
-      calls: {script: false}
-      context:
-        inherit: false
-        entries: [$steps.memory.entries]
-      outputs:
-        angle:
-          type: object
-          additionalProperties: false
-          required: [decision, reason, reply, update]
-          properties:
-            decision: {enum: [ready, needs_more_evidence]}
-            reason: {type: string, minLength: 1, maxLength: 800}
-            reply:
-              type: string
-              maxLength: 400
-              description: A noun phrase naming the one answer or item the sender needs next. An empty string when the plan is held or the email needs no reply.
-            update:
-              type: string
-              maxLength: 800
-              description: The supported new information for a follow-up, or an empty string for first contact or a hold.
-      inputs:
-        sender: $steps.admit.contact_brief.sender
-        prospect: $steps.admit.contact_brief.prospect
-        purpose: $steps.admit.contact_brief.purpose
-        offer: $steps.admit.contact_brief.offer
-        follows: $steps.admit.contact_brief.follows
-        evidence_context: $steps.admit.writing_evidence
-    - id: hold-plan
-      when: {value: $steps.plan.angle.decision, equals: needs_more_evidence}
-      tool: {module: cold-outreach.mjs, export: finalizeReview}
-      inputs:
-        contact_brief: $steps.admit.contact_brief
-        content_draft_packet:
-          decision: needs_more_evidence
-          review_checklist: [$steps.plan.angle.reason]
-      outputs:
-        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
-    - id: draft
-      when: {value: $steps.plan.angle.decision, equals: ready}
-      agent: cold-outreach-draft
-      calls: {script: false}
-      context:
-        inherit: false
-        entries: [$steps.memory.entries]
-      outputs:
-        content_draft:
-          type: object
-          additionalProperties: false
-          properties:
-            decision:
-              enum: [ready, needs_more_evidence]
-            draft:
-              type: [object, 'null']
-              description: The supported email, or null when the evidence supports no worthwhile angle.
-              properties:
-                title:
-                  type: string
-                body:
-                  type: string
-                  pattern: '^[^\u2013\u2014]*$'
-                  description: The email in first person as the sender, speaking directly to the recipient. Use plain text and admitted facts. The method supplies the sign-off and footer.
-                claims:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      claim:
-                        type: string
-                      source_digests:
-                        type: array
-                        items:
-                          type: string
-                    required:
-                    - claim
-                    - source_digests
-              required:
-              - title
-              - body
-              - claims
-            review_checklist:
-              type: array
-              items:
-                type: string
-            context_binding: $steps.admit-evidence.profile_schema
-          required:
-          - decision
-          - draft
-          - context_binding
-      inputs:
-        next_step: $steps.plan.angle.reply
-        update: $steps.plan.angle.update
-        sender: $steps.admit.contact_brief.sender
-        prospect: $steps.admit.contact_brief.prospect
-        offer: $steps.admit.first_offer
-        previous_subject: $steps.admit.previous_subject
-        follows: $steps.admit.contact_brief.follows
-        evidence_context: $steps.admit.writing_evidence
-    - id: hold-draft
-      when: {value: $steps.draft.content_draft.decision, equals: needs_more_evidence}
-      tool: {module: cold-outreach.mjs, export: finalizeReview}
-      inputs:
-        contact_brief: $steps.admit.contact_brief
-        content_draft_packet: $steps.draft.content_draft
-      outputs:
-        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
-    - id: quality
-      when: {value: $steps.draft.content_draft.decision, equals: ready}
-      agent: cold-outreach-review
-      calls: {script: false}
-      context:
-        inherit: false
-        entries: [$steps.memory.entries]
-      inputs:
-        subject: $steps.draft.content_draft.draft.title
-        body: $steps.draft.content_draft.draft.body
-        sender: $steps.admit.contact_brief.sender
-        prospect: $steps.admit.contact_brief.prospect
-        offer: $steps.admit.contact_brief.offer
-        next_step: $steps.plan.angle.reply
-        follows: $steps.admit.contact_brief.follows
-        evidence_context: $steps.admit.writing_evidence
-      outputs:
-        quality:
-          type: object
-          additionalProperties: false
-          required: [decision, reason, contact]
-          properties:
-            decision: {enum: [ready, hold]}
-            reason: {type: string, maxLength: 800}
-            contact:
-              type: array
-              maxItems: 16
-              description: Every phrase of the body that refers to earlier contact between the sender and the recipient, each quoted exactly as the body has it, with what the phrase says happened. Empty when the body refers to none.
-              items:
-                type: object
-                additionalProperties: false
-                required: [quote, says]
-                properties:
-                  quote: {type: string, minLength: 1, maxLength: 400}
-                  says:
-                    enum: [sender_wrote, recipient_replied, they_spoke, they_met]
-                    description: "What the phrase says happened: the sender wrote before, the recipient answered, the two spoke, or the two met."
-    - id: hold-quality
-      when: {value: $steps.quality.quality.decision, equals: hold}
-      tool: {module: cold-outreach.mjs, export: finalizeReview}
-      inputs:
-        contact_brief: $steps.admit.contact_brief
-        content_draft_packet:
-          decision: needs_more_evidence
-          review_checklist: [$steps.quality.quality.reason]
-      outputs:
-        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
-    - id: assemble
-      when: {value: $steps.quality.quality.decision, equals: ready}
-      tool: {module: cold-outreach.mjs, export: assembleEmail}
-      inputs:
-        content_draft: $steps.draft.content_draft
-        required_footer: $steps.admit.contact_brief.required_footer
-        sender_name: $steps.admit.contact_brief.sender.name
-        previous_subject: $steps.admit.previous_subject
-      outputs:
-        content_draft: {type: object, additionalProperties: true}
-    - id: verify
-      when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
-      skill: ../ghostwrite#verify
-      inputs:
-        evidence_context: $steps.admit-evidence.evidence_context
-        content_draft: $steps.assemble.content_draft
-        quoted: [$steps.admit.contact_brief.required_footer, $steps.admit.contact_brief.offer]
+      skill: ../ghostwrite#draft
+      inputs: $steps.admit.writing
     - id: digest-draft
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
       tool: data.digest
-      inputs: {value: $steps.verify.content_draft_packet}
-    - id: review
+      inputs: {value: $steps.write.content_draft_packet}
+    - id: contact-check
       when: {value: $steps.admit.contact_brief.decision, equals: eligible_for_draft}
+      tool: {module: cold-outreach.mjs, export: contactCheck}
+      inputs:
+        contact_brief: $steps.admit.contact_brief
+        content_draft_packet: $steps.write.content_draft_packet
+      outputs:
+        read: {type: boolean}
+        body: {type: string}
+    # A follow-up goes to someone who hasn't answered, so whatever it says of
+    # an answer, a call or a meeting, read from its own words, holds it.
+    - id: contact
+      when: {value: $steps.contact-check.read, equals: true}
+      skill: ../extract#extract
+      inputs:
+        content: $steps.contact-check.body
+        source_id: follow-up draft
+        objective: >-
+          Quote every phrase of this email that says or implies the recipient
+          answered or replied (replied), that the sender and the recipient
+          spoke or talked (spoke), or that they met (met), each exactly as the
+          email has it. A phrase about something only the sender wrote before,
+          such as "As I said" or "I wrote last week", is none of these. Leave a
+          list empty when the email says nothing of the kind.
+        schema:
+          type: object
+          additionalProperties: false
+          required: [replied, spoke, met]
+          properties:
+            replied: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 400}}
+            spoke: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 400}}
+            met: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 400}}
+    - id: review
+      when: {value: $steps.contact-check.read, equals: false}
       tool: {module: cold-outreach.mjs, export: finalizeReview}
       inputs:
         contact_brief: $steps.admit.contact_brief
-        content_draft_packet: $steps.verify.content_draft_packet
+        content_draft_packet: $steps.write.content_draft_packet
         draft_packet_digest: $steps.digest-draft.digest_result.digest
-        contact: $steps.quality.quality.contact
+      outputs:
+        outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
+    - id: review-follow-up
+      when: {value: $steps.contact-check.read, equals: true}
+      tool: {module: cold-outreach.mjs, export: finalizeReview}
+      inputs:
+        contact_brief: $steps.admit.contact_brief
+        content_draft_packet: $steps.write.content_draft_packet
+        draft_packet_digest: $steps.digest-draft.digest_result.digest
+        contact: $steps.contact.structured_extraction_result
       outputs:
         outreach_review: {type: object, packet: runx/cold-outreach.review.v1}
   batch:

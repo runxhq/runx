@@ -19,7 +19,6 @@ host:
         kind: coding
         summary: A deployment review is requested.
         reason: The visible message mentions a review.
-        draft_message: ""
         request_quote: Please review the deployment.
 expect:
   status: sealed

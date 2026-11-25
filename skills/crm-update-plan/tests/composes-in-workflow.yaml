@@ -2,17 +2,12 @@ name: crm-update-plan-composes-in-workflow
 package: fixtures/composed
 host:
   answers:
-    reconcile:
-      update_draft:
-        updates:
-          - record_id: acct-globex
-            field: account_status
-            to: at_risk
-            evidence_quote: the rollout stalled and they want an executive review before renewing
-          - record_id: acct-globex
-            field: next_action
-            to: send the Q3 usage report by Friday
-            evidence_quote: "send the Q3 usage report by Friday"
+    extract:
+      extraction:
+        value: {"acct-globex": {"account_status": "at_risk", "next_action": "send the Q3 usage report by Friday"}}
+        citations: [{"pointer": "/acct-globex/account_status", "quote": "the rollout stalled and they want an executive review before renewing"}, {"pointer": "/acct-globex/next_action", "quote": "send the Q3 usage report by Friday"}]
+        missing_fields: []
+
 expect:
   status: sealed
   steps: [crm-update-plan, digest]
