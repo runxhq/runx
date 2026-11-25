@@ -747,7 +747,8 @@ export class World {
 
   /** The registry, searched as runx searches it: by name, title and words, a page at a time. */
   registry(q: string, cursor?: string): RegistryView {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const search = q.trim().toLowerCase();
+    const words = search.split(/\s+/).filter(Boolean);
     const all: RegistrySkill[] = [...REGISTRY, ...this.raw.skills.filter((s) => !REGISTRY.some((r) => r.ref === s.ref))].map((s) => {
       const listed = REGISTRY.find((r) => r.ref === s.ref), held = this.raw.skills.find((h) => h.ref === s.ref && !h.ref.startsWith("runx/"));
       const [slug] = s.ref.split("/");
@@ -757,7 +758,7 @@ export class World {
         tier: s.tier as RegistrySkill["tier"], ...(listed ? { maturity: listed.maturity as RegistrySkill["maturity"] } : {}), version: s.version,
         ...(held ? { installed: [{ workspace: held.workspace ?? WORKSPACE, version: held.version }] } : {}),
       };
-    }).filter((s) => words.every((w) => `${s.name} ${s.title} ${s.description} ${s.publisher.slug}`.toLowerCase().includes(w)));
+    }).filter((s) => s.package === search || words.every((w) => `${s.name} ${s.title} ${s.description} ${s.publisher.slug}`.toLowerCase().includes(w)));
     const from = Number(cursor ?? 0), page = all.slice(from, from + 20);
     return { schema: "runx.registry.v1", registry: "https://api.runx.ai", q, skills: page, ...(from + 20 < all.length ? { next: String(from + 20) } : {}) };
   }

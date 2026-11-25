@@ -24,7 +24,7 @@ export function Skills({ pkg, installRef }: { readonly pkg?: string; readonly in
   const [installPackage, installVersion] = installRef?.split("@", 2) ?? [];
   const tab = ui.skills.tab.value, typed = ui.skills.q.value, words = wordsOf(typed), asked = useSettled(typed.trim());
   // The registry is read on its own tab, and for a search of what's installed, which it may hold more of.
-  const registry = useRegistry(installPackage ? installPackage.replace("/", " ") : tab === "registry" || asked ? asked : null);
+  const registry = useRegistry(installPackage ?? (tab === "registry" || asked ? asked : null));
   /** The registry skill the person picked, as the registry listed it. */
   const [found, setFound] = useState<RegistrySkill>();
   if (!view && unread.skills) return <Unread title="Skills" error={unread.skills} cls="skills" />;
