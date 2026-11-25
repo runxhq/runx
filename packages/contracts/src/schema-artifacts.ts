@@ -17306,7 +17306,7 @@ export const runxSchemaArtifacts = {
     "description": "What `fs.read_bundle` returns: each file it read whole, and each it could not read when the call asked for the missing to be reported.",
     "properties": {
       "file_count": {
-        "maximum": 16,
+        "maximum": 5000,
         "minimum": 0,
         "type": "integer"
       },
@@ -17314,7 +17314,7 @@ export const runxSchemaArtifacts = {
         "items": {
           "$ref": "https://schemas.runx.ai/runx/fs/file-read/v1.json"
         },
-        "maxItems": 16,
+        "maxItems": 5000,
         "minItems": 0,
         "type": "array"
       },
@@ -17322,7 +17322,7 @@ export const runxSchemaArtifacts = {
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MissingFile"
         },
-        "maxItems": 16,
+        "maxItems": 5000,
         "minItems": 0,
         "type": "array"
       },

@@ -54,6 +54,30 @@ fn a_read_returns_the_lines_it_asks_for_with_the_whole_files_lines_and_digest() 
     Ok(())
 }
 
+/// A file of any size is read by its window, with the whole file's lines
+/// and digest: here one past the eight MiB a read was once refused at, its
+/// last line unended.
+#[test]
+fn a_large_file_is_read_by_its_window() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let mut text = numbered(1_000_000);
+    text.push_str("the end");
+    assert!(text.len() > 9 * 1024 * 1024);
+    fs::write(workspace.path().join("large.log"), &text)?;
+    let window = invoke::<FileReadInput, _>(
+        workspace.path(),
+        serde_json::json!({"path": "large.log", "start_line": 999_999, "line_count": 5}),
+        Reach::Workspace,
+        read,
+    )?;
+    assert_eq!(window.contents, "line 999999\nline 1000000\nthe end");
+    assert!(!window.truncated);
+    assert_eq!(window.total_lines, 1_000_001);
+    assert_eq!(window.bytes, text.len() as u64);
+    assert_eq!(window.content_digest, digest(&text));
+    Ok(())
+}
+
 #[test]
 fn a_read_over_its_byte_bound_returns_the_whole_lines_within_it_never_nothing() -> TestResult {
     let workspace = tempfile::tempdir()?;

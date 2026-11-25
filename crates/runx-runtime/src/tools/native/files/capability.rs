@@ -273,7 +273,7 @@ const READ_FIELDS: &[CapabilityField] = &[
 const READ_BUNDLE_FIELDS: &[CapabilityField] = &[
     CapabilityField {
         name: "paths",
-        description: "Up to sixteen distinct UTF-8 file paths, each from the workspace root, $package/<path>, or an absolute path the run's reach admits.",
+        description: "Distinct UTF-8 file paths, as many as one listing names, each from the workspace root, $package/<path>, or an absolute path the run's reach admits.",
     },
     CapabilityField {
         name: "max_bytes",
@@ -334,7 +334,7 @@ static READ: TypedNativeCapability<FileReadInput, FileRead> = TypedNativeCapabil
     CapabilityDefinition {
         id: "fs.read",
         source: "runx-runtime/filesystem",
-        summary: "Read lines of one UTF-8 file of up to eight MiB through native workspace and symlink containment: from start_line, at most line_count lines within max_bytes, with the file's total lines and whole-file digest.",
+        summary: "Read lines of one UTF-8 file of any size through native workspace and symlink containment: from start_line, at most line_count lines within max_bytes, with the file's total lines and whole-file digest.",
         effect: CapabilityEffect::Read,
         approval: CapabilityApproval::None,
         artifacts: CapabilityArtifacts::Wrapped {

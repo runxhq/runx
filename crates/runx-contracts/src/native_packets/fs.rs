@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::Digest;
 use crate::schema::{self, BoundedU64, BoundedVec, NonEmptyString, NonEmptyVec, RunxSchema};
 
-/// The most files one `fs.read_bundle` call reads.
-pub const FS_BUNDLE_MAX_FILES: usize = 16;
+/// The most files one `fs.read_bundle` call reads: as many as one `fs.list`
+/// returns, so the files any listing names can be read together. What bounds
+/// a bundle is its bytes, [`FS_BUNDLE_MAX_BYTES`].
+pub const FS_BUNDLE_MAX_FILES: usize = FS_LIST_MAX_ENTRIES;
 /// The most bytes one `fs.read_bundle` call reads across its files.
 pub const FS_BUNDLE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// The most entries one `fs.list` call returns.

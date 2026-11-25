@@ -89,37 +89,6 @@ impl LineRange {
     };
 }
 
-/// The lines of `text` a read returns within `max_bytes`, whether the file
-/// goes on past them, and how many lines it has. A read stops at the last
-/// whole line within its bound; a first line longer than the bound comes
-/// back cut at a character boundary, never as nothing.
-fn select_lines(text: &str, range: LineRange, max_bytes: usize) -> (String, bool, u64) {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let total = lines.len() as u64;
-    let first = usize::try_from(range.start_line.saturating_sub(1)).unwrap_or(usize::MAX);
-    let mut contents = String::new();
-    let mut taken = 0_u64;
-    for line in lines.iter().skip(first) {
-        if taken == range.line_count {
-            break;
-        }
-        if contents.len() + line.len() > max_bytes {
-            if taken == 0 {
-                let mut end = max_bytes;
-                while !line.is_char_boundary(end) {
-                    end -= 1;
-                }
-                contents.push_str(&line[..end]);
-            }
-            return (contents, true, total);
-        }
-        contents.push_str(line);
-        taken += 1;
-    }
-    let next = (first as u64).saturating_add(taken);
-    (contents, next < total, total)
-}
-
 fn read_bundle(
     invocation: &NativeInvocation<'_, FileReadBundleInput>,
 ) -> Result<FileReadBundle, RuntimeError> {
@@ -221,9 +190,9 @@ fn read_bundle_files(
     Ok((files, missing, total_bytes))
 }
 
-/// Read `range` of one file within `max_bytes`. The file is read whole,
-/// within the native bound, so its digest binds a later write and its line
-/// count is known; a larger file is refused, never returned empty.
+/// One file's lines, from `range`, as far as `max_bytes` holds them, with
+/// the whole file's digest, which binds a later write, and its line count:
+/// read in one pass, so a large file's window is read without holding it.
 fn read_one(
     tool: &str,
     root: &Path,
@@ -236,29 +205,17 @@ fn read_one(
     let file = crate::services::WorkspaceFile::resolve(root, Path::new(requested), reach)
         .map_err(|error| invalid_input(tool, error.to_string()))?;
     let file = file
-        .read_text(MAX_FILE_READ_BYTES as u64)
+        .read_lines(range.start_line, range.line_count, max_bytes)
         .map_err(|error| invalid_input(tool, error.to_string()))?;
-    if file.truncated {
-        return Err(invalid_input(
-            tool,
-            format!(
-                "{} is {} bytes, more than a read takes ({MAX_FILE_READ_BYTES}); search it with fs.search",
-                file.relative_path, file.bytes
-            ),
-        ));
-    }
-    let (contents, truncated, total_lines) = select_lines(&file.contents, range, max_bytes);
     Ok(FileRead {
         path: non_empty(tool, "path", named.path(&file.relative_path))?,
-        contents,
+        contents: file.contents,
         bytes: file.bytes,
-        truncated,
-        content_digest: file
-            .digest
-            .ok_or_else(|| invalid_input(tool, "a whole read returned no digest"))?,
+        truncated: file.truncated,
+        content_digest: file.digest,
         start_line: NonZeroU64::new(range.start_line)
             .ok_or_else(|| invalid_input(tool, "start_line counts from 1"))?,
-        total_lines,
+        total_lines: file.total_lines,
     })
 }
 
@@ -449,6 +406,17 @@ fn edited(invocation: &NativeInvocation<'_, FileEditInput>) -> Result<Edited, Ru
         MAX_FILE_READ_BYTES,
         invocation.reach,
     )?;
+    // An edit rewrites its file whole, so it holds the file in memory.
+    if file.truncated {
+        return Err(invalid_input(
+            EDIT_TOOL,
+            format!(
+                "{} is {} bytes, more than an edit holds ({MAX_FILE_READ_BYTES}); write it whole with fs.write",
+                file.path.as_str(),
+                file.bytes
+            ),
+        ));
+    }
     let names_lines = inputs.edits.iter().any(|edit| match edit {
         runx_contracts::TextEdit::Lines { .. } => true,
         runx_contracts::TextEdit::Replace(replacement) => replacement.line.is_some(),

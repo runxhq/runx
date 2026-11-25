@@ -195,13 +195,80 @@ pub(crate) struct WorkspaceFile {
     bytes: u64,
 }
 
-pub(crate) struct WorkspaceTextFile {
+/// A window of a text file's lines: the lines asked for, as far as a read's
+/// bytes hold them, with the whole file's size, line count and digest.
+#[derive(Debug)]
+pub(crate) struct WorkspaceTextWindow {
     pub(crate) relative_path: String,
     pub(crate) contents: String,
     pub(crate) bytes: u64,
+    /// More of the file follows what the window holds.
     pub(crate) truncated: bool,
-    /// The whole file's digest; none for a file too large to read.
-    pub(crate) digest: Option<Digest>,
+    pub(crate) total_lines: u64,
+    pub(crate) digest: Digest,
+}
+
+/// The lines a window keeps, taken as the file streams past: only the
+/// window and the line it's in are held, however large the file.
+struct LineWindow {
+    first: u64,
+    count: u64,
+    max_bytes: usize,
+    pending: Vec<u8>,
+    index: u64,
+    taken: u64,
+    contents: String,
+    cut: bool,
+    invalid: bool,
+}
+
+impl LineWindow {
+    fn line(&mut self, line: &[u8]) {
+        let Ok(text) = std::str::from_utf8(line) else {
+            self.invalid = true;
+            return;
+        };
+        if self.index >= self.first && !self.cut && self.taken < self.count {
+            if self.contents.len() + text.len() > self.max_bytes {
+                // A first line past the window's bytes is cut at a character.
+                if self.taken == 0 {
+                    let mut end = self.max_bytes.min(text.len());
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    self.contents.push_str(text.get(..end).unwrap_or_default());
+                }
+                self.cut = true;
+            } else {
+                self.contents.push_str(text);
+                self.taken += 1;
+            }
+        }
+        self.index += 1;
+    }
+}
+
+impl Write for LineWindow {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut rest = bytes;
+        while let Some(at) = memchr::memchr(b'\n', rest) {
+            let (head, tail) = rest.split_at(at + 1);
+            if self.pending.is_empty() {
+                self.line(head);
+            } else {
+                self.pending.extend_from_slice(head);
+                let line = std::mem::take(&mut self.pending);
+                self.line(&line);
+            }
+            rest = tail;
+        }
+        self.pending.extend_from_slice(rest);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Error)]
@@ -278,7 +345,7 @@ pub fn read_workspace_text(
             max_bytes,
         });
     }
-    Ok(source.read_text(max_bytes)?.contents)
+    source.read_text(max_bytes)
 }
 
 impl WorkspaceFile {
@@ -329,30 +396,53 @@ impl WorkspaceFile {
         self.bytes
     }
 
-    pub(crate) fn read_text(
-        &self,
-        max_bytes: u64,
-    ) -> Result<WorkspaceTextFile, WorkspaceFileError> {
-        if self.bytes > max_bytes {
-            return Ok(WorkspaceTextFile {
-                relative_path: self.relative_path.clone(),
-                contents: String::new(),
-                bytes: self.bytes,
-                truncated: true,
-                digest: None,
-            });
-        }
+    /// The whole file as text, within `max_bytes`.
+    pub(crate) fn read_text(&self, max_bytes: u64) -> Result<String, WorkspaceFileError> {
         let capacity = usize::try_from(self.bytes.min(max_bytes)).unwrap_or(0);
         let mut bytes = Vec::with_capacity(capacity);
-        let (bytes_read, digest) = self.copy_and_digest(&mut bytes, max_bytes)?;
-        let contents = String::from_utf8(bytes)
-            .map_err(|_| WorkspaceFileError::InvalidUtf8(self.relative_path.clone().into()))?;
-        Ok(WorkspaceTextFile {
+        self.copy_and_digest(&mut bytes, max_bytes)?;
+        String::from_utf8(bytes)
+            .map_err(|_| WorkspaceFileError::InvalidUtf8(self.relative_path.clone().into()))
+    }
+
+    /// The lines from `start_line`, at most `line_count` of them within
+    /// `max_bytes`, read in one pass that also digests and counts the whole
+    /// file, so a read of a large file holds only its window.
+    pub(crate) fn read_lines(
+        &self,
+        start_line: u64,
+        line_count: u64,
+        max_bytes: usize,
+    ) -> Result<WorkspaceTextWindow, WorkspaceFileError> {
+        let mut window = LineWindow {
+            first: start_line.saturating_sub(1),
+            count: line_count,
+            max_bytes,
+            pending: Vec::new(),
+            index: 0,
+            taken: 0,
+            contents: String::new(),
+            cut: false,
+            invalid: false,
+        };
+        let (bytes, digest) = self.copy_and_digest(&mut window, u64::MAX)?;
+        if !window.pending.is_empty() {
+            let last = std::mem::take(&mut window.pending);
+            window.line(&last);
+        }
+        if window.invalid {
+            return Err(WorkspaceFileError::InvalidUtf8(
+                self.relative_path.clone().into(),
+            ));
+        }
+        let truncated = window.cut || window.first.saturating_add(window.taken) < window.index;
+        Ok(WorkspaceTextWindow {
             relative_path: self.relative_path.clone(),
-            contents,
-            bytes: bytes_read,
-            truncated: false,
-            digest: Some(digest),
+            contents: window.contents,
+            bytes,
+            truncated,
+            total_lines: window.index,
+            digest,
         })
     }
 
