@@ -1886,7 +1886,7 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
         RunDriver::Attached => DrivePolicy::HostDriven,
     };
     if crate::commands::is_skill_submission(run)
-        && started.state == RunState::Running
+        && matches!(started.state, RunState::Running | RunState::Stopped)
         && started.driver == RunDriver::Managed
     {
         let result = orchestrator.run_skill_with_binding(

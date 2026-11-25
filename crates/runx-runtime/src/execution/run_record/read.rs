@@ -397,6 +397,8 @@ fn project_standing(
         .committed_at;
     let latest = standing_event(store, run_id)?.ok_or_else(unknown)?;
     let (state, outcome, receipt_id) = standing(&latest.event);
+    let driven = driven(paths, run_id)?;
+    let state = super::truthful(state, driven);
     let waiting = waiting_requests(store, run_id)?
         .into_iter()
         .map(|pending| {
@@ -423,8 +425,13 @@ fn project_standing(
         closure_digest: started.closure_digest.into(),
         driver: started.driver,
         receipt_id: receipt_id.map(Into::into),
-        why: stop(store, run_id, &latest.event)?.map(|stop| reason(stop.to_string())),
-        driven: driven(paths, run_id)?,
+        why: stop(store, run_id, &latest.event)?
+            .map(|stop| stop.to_string())
+            .or_else(|| {
+                (state == runx_contracts::RunState::Stopped).then(|| super::stopped_why(run_id))
+            })
+            .map(reason),
+        driven,
         created_at: started.created_at.into(),
         updated_at: updated_at.into(),
     };

@@ -942,9 +942,10 @@ methods:
     }
 
     let neighbor = submit(&mut session, loop_workspace, BACKLOG + 2, "neighbor")?;
+    // Accepted while every slot is taken: nothing drives it yet.
     assert_eq!(
         read_run(&loop_env, loop_root, &neighbor, None)?.run.state,
-        RunState::Running
+        RunState::Stopped
     );
 
     let queued = list_runs(&env, root, &filter)?;
@@ -960,7 +961,7 @@ methods:
         .iter()
         .filter(|run| accepted.contains_key(run.run_id.as_str()))
     {
-        assert_eq!(run.state, RunState::Running);
+        assert_eq!(run.state, RunState::Stopped);
     }
     assert_eq!(
         queued

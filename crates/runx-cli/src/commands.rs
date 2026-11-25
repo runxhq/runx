@@ -594,7 +594,9 @@ pub(crate) fn woken(
                     result: None,
                 });
             }
-            Ok(RunState::Running) | Err(runx_runtime::RunRecordError::UnknownRun { .. }) => {}
+            // A wake's run that nothing drives yet is about to be.
+            Ok(RunState::Running | RunState::Stopped)
+            | Err(runx_runtime::RunRecordError::UnknownRun { .. }) => {}
             Err(error) => return Err(error.to_string()),
         }
         if !waited() {

@@ -71,11 +71,17 @@ pub struct RunReadSummary {
     pub updated_at: NonEmptyString,
 }
 
-/// Where a run stands, from its latest event alone.
+/// Where a run stands: from its latest event, and, for a run that's mid-step,
+/// whether a process is driving it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
+    /// Mid-step, with a process driving it.
     Running,
+    /// Mid-run with nothing driving it: its driver ended before it did, or
+    /// none has taken it up yet. It goes on from its record when it's driven
+    /// again, under its run id.
+    Stopped,
     Paused,
     Sealed,
 }
@@ -86,6 +92,7 @@ impl RunState {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::Stopped => "stopped",
             Self::Paused => "paused",
             Self::Sealed => "sealed",
         }

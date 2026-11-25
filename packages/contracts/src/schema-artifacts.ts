@@ -12482,9 +12482,10 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "RunState": {
-        "description": "Where a run stands, from its latest event alone.",
+        "description": "Where a run stands: from its latest event, and, for a run that's mid-step, whether a process is driving it.",
         "enum": [
           "running",
+          "stopped",
           "paused",
           "sealed"
         ],

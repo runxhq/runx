@@ -2959,7 +2959,8 @@ pub(crate) fn call_input_digest(
 }
 
 /// Where a run stands from its latest event: its state, and a sealed run's
-/// outcome and receipt id.
+/// outcome and receipt id. A run mid-step reads running here; whether a
+/// process still drives it is [`truthful`]'s to say.
 fn standing(latest: &RunEvent) -> (RunState, Option<RunOutcome>, Option<String>) {
     match latest {
         RunEvent::Sealed(sealed) => (
@@ -2974,6 +2975,23 @@ fn standing(latest: &RunEvent) -> (RunState, Option<RunOutcome>, Option<String>)
         // is its step still running.
         _ => (RunState::Running, None, None),
     }
+}
+
+/// A run's state as a reader should see it: mid-run with nothing driving it
+/// is stopped, whatever its latest event says, since the OS releases a
+/// driver's lock however its process ends.
+pub(crate) const fn truthful(state: RunState, driven: bool) -> RunState {
+    match state {
+        RunState::Running if !driven => RunState::Stopped,
+        state => state,
+    }
+}
+
+/// Why a stopped run isn't moving, and how it goes on.
+pub(crate) fn stopped_why(run_id: &str) -> String {
+    format!(
+        "nothing is driving it: the command that started it, run again with --run-id {run_id}, goes on from its record"
+    )
 }
 
 /// The latest event that says where a stream stands: its last, stepping
@@ -3733,7 +3751,8 @@ pub fn list_runs(
     cwd: &std::path::Path,
     filter: &RunFilter,
 ) -> Result<RunListing, RunRecordError> {
-    let store = KernelStore::for_project(&crate::paths::RunxPaths::resolve(env, cwd))?;
+    let paths = crate::paths::RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
     let lower = |value: &Option<String>| {
         value
             .as_ref()
@@ -3789,7 +3808,7 @@ pub fn list_runs(
             if head.key.contains('/') {
                 continue;
             }
-            let summary = match summarize(&store, &head) {
+            let summary = match summarize(&store, &paths, &head) {
                 Ok(Some(summary)) => summary,
                 Ok(None) => continue,
                 Err(error) if unreadable_record(&error) => {
@@ -3922,7 +3941,11 @@ pub fn paused_run(
 // events, so a page costs the same however long its runs are; a failed run
 // that sealed with no failure of its own also reads back to its last step,
 // as `run.read` does, so its row says why.
-fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, RunRecordError> {
+fn summarize(
+    store: &KernelStore,
+    paths: &crate::paths::RunxPaths,
+    head: &Head,
+) -> Result<Option<RunListEntry>, RunRecordError> {
     let Some(first) = store.first::<RunEvent>(&head.key)? else {
         return Ok(None);
     };
@@ -3933,7 +3956,9 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
         return Ok(None);
     };
     let (state, outcome, receipt_id) = standing(&latest.event);
-    let why = read::stop(store, &head.key, &latest.event)?;
+    let state = truthful(state, driven(paths, &head.key)?);
+    let why = read::stop(store, &head.key, &latest.event)?.map(|stop| stop.to_string());
+    let why = why.or_else(|| (state == RunState::Stopped).then(|| stopped_why(&head.key)));
     let pending_request_id = match latest.event {
         RunEvent::Suspended(_) => held(store, &head.key)?.map(|held| held.request.id),
         _ => None,
@@ -3944,7 +3969,7 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
         method: started.method.into(),
         state,
         outcome,
-        why: why.map(|stop| read::reason(stop.to_string())),
+        why: why.map(read::reason),
         pending_request_id: pending_request_id.map(Into::into),
         receipt_id: receipt_id.map(Into::into),
         created_at: started.created_at.into(),

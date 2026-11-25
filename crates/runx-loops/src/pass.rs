@@ -1000,8 +1000,8 @@ impl Loops {
             )
         };
         match summary.state {
-            RunState::Running if summary.driven => Ok(Judged::Open(Waiting::Driving)),
-            RunState::Running => Ok(Judged::Open(if stranded()? {
+            RunState::Running => Ok(Judged::Open(Waiting::Driving)),
+            RunState::Stopped => Ok(Judged::Open(if stranded()? {
                 Waiting::Stranded
             } else {
                 Waiting::Orphaned

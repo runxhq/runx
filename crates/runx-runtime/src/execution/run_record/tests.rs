@@ -451,7 +451,8 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
         listing.runs[0].pending_request_id.as_deref(),
         Some("send.approval")
     );
-    assert_eq!(listing.runs[1].state, RunState::Running);
+    // Nothing drives it, so it reads as stopped, not running.
+    assert_eq!(listing.runs[1].state, RunState::Stopped);
 
     let paused_only = list_runs(
         &env,
@@ -1475,7 +1476,7 @@ fn a_read_after_its_cursor_returns_only_new_events_in_every_stream() {
     )
     .unwrap();
     assert!(third.events.is_empty(), "nothing is read twice");
-    assert_eq!(third.run.state, RunState::Running);
+    assert_eq!(third.run.state, RunState::Stopped);
 }
 
 #[test]

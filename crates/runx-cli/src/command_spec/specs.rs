@@ -42,12 +42,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "runx history <run-id> [--after cursor] [--json]",
         ],
         notes: &[
-            "Lists the workspace's runs, most recent first: running, paused (with the request each waits on and its resume command) or sealed (with its receipt).",
+            "Lists the workspace's runs, most recent first: running, stopped (nothing drives it, with how it goes on), paused (with the request each waits on and its resume command) or sealed (with its receipt).",
             "A run id of this workspace reads that run: its state, every request it waits on, whether a process drives it, and its events after --after, the cursor a previous read returned.",
         ],
         options: &[
             "--skill s",
-            "--state s          running, paused, sealed, or a sealed outcome",
+            "--state s          running, stopped, paused, sealed, or a sealed outcome",
             "--since iso        Runs started at or after this instant",
             "--until iso        Runs started at or before this instant",
             "--limit n",

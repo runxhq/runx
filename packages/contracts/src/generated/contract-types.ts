@@ -4032,8 +4032,8 @@ export type RunRoundContract = {
   readonly round: number;
 };
 
-/** Where a run stands, from its latest event alone. */
-export type RunStateContract = "running" | "paused" | "sealed";
+/** Where a run stands: from its latest event, and, for a run that's mid-step, whether a process is driving it. */
+export type RunStateContract = "running" | "stopped" | "paused" | "sealed";
 
 /** One attempt at one step, of the run or of a run a call of it started. */
 export type RunStepContract = {
