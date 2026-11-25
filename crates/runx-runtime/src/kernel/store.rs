@@ -264,6 +264,10 @@ pub enum KernelStoreError {
         "kernel store at {path} is kept by a later runx, which this one can't read; run that runx, or move the store aside"
     )]
     AfterThisRunx { path: PathBuf },
+    #[error(
+        "kernel store at {path} failed SQLite's check ({found}), so runx left it as an earlier runx kept it"
+    )]
+    Unsound { path: PathBuf, found: String },
     #[error("kernel store at {path} failed while {operation}: {source}")]
     Database {
         path: PathBuf,

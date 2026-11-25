@@ -24,6 +24,11 @@ const APPLICATION_ID: i64 = 0x5255_4e4b;
 /// A store from an earlier runx is never read.
 pub const STORE_VERSION: i64 = 7;
 
+/// The earliest version this runx carries forward when it opens a store:
+/// each version since adds only records a store of it never holds, so its
+/// rows read as they are. A store from before it is never read.
+const EARLIEST_CARRIED: i64 = 6;
+
 /// A busy run writes several WAL frames for each event and updates the same
 /// index pages repeatedly. Checkpointing at SQLite's default 1,000 frames
 /// backfills those pages repeatedly on the thread recording the call. At
@@ -105,8 +110,14 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(database("reading the store marks"))?;
-    if !marked(path, application_id, version)? {
-        initialize(&mut connection, path)?;
+    match marked(path, application_id, version)? {
+        Marks::Current => {}
+        Marks::Empty => {
+            if let Marks::Earlier(version) = initialize(&mut connection, path)? {
+                carry_forward(&mut connection, path, version)?;
+            }
+        }
+        Marks::Earlier(version) => carry_forward(&mut connection, path, version)?,
     }
     enable_wal(&connection).map_err(database("enabling WAL"))?;
     connection
@@ -169,21 +180,127 @@ pub(super) fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// Whether the database at `path` is this runx's store, by its marks: true
-/// for one it reads, false for an empty database it initializes, and why it
-/// refuses any other.
-fn marked(path: &Path, application_id: i64, version: i64) -> Result<bool, KernelStoreError> {
+/// What the database at `path` is, by its marks.
+#[derive(Debug)]
+enum Marks {
+    /// This runx's store, at its version.
+    Current,
+    /// An empty database, which this runx initializes.
+    Empty,
+    /// A store an earlier runx kept, at this version, which this runx
+    /// carries forward.
+    Earlier(i64),
+}
+
+/// The database at `path` by its marks, and why it's refused when it's no
+/// store this runx reads.
+fn marked(path: &Path, application_id: i64, version: i64) -> Result<Marks, KernelStoreError> {
     let path = path.to_path_buf();
     match (application_id, version) {
-        (APPLICATION_ID, STORE_VERSION) => Ok(true),
+        (APPLICATION_ID, STORE_VERSION) => Ok(Marks::Current),
+        (APPLICATION_ID, EARLIEST_CARRIED..STORE_VERSION) => Ok(Marks::Earlier(version)),
         (APPLICATION_ID, ..STORE_VERSION) => Err(KernelStoreError::BeforeThisRunx { path }),
         (APPLICATION_ID, _) => Err(KernelStoreError::AfterThisRunx { path }),
-        (0, 0) => Ok(false),
+        (0, 0) => Ok(Marks::Empty),
         _ => Err(KernelStoreError::Foreign { path }),
     }
 }
 
-fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStoreError> {
+/// Carry the store at `path`, which an earlier runx kept at `version`, to
+/// this runx's version. A copy of it as it stands is kept beside it first,
+/// `<file>.v<version>-<time>`, to go back to with that runx, and a store that
+/// fails SQLite's check is left as it is. Only the version mark changes,
+/// under the store's write lock: another opener that carried it first leaves
+/// nothing to do.
+fn carry_forward(
+    connection: &mut Connection,
+    path: &Path,
+    version: i64,
+) -> Result<(), KernelStoreError> {
+    let database = |operation: &'static str| {
+        move |source| KernelStoreError::Database {
+            path: path.to_path_buf(),
+            operation,
+            source,
+        }
+    };
+    let checked: String = connection
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(database("checking the earlier store"))?;
+    if checked != "ok" {
+        return Err(KernelStoreError::Unsound {
+            path: path.to_path_buf(),
+            found: checked,
+        });
+    }
+    keep_copy(connection, path, version)?;
+    let _open = crate::work_counts::OpenTransaction::begin();
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database("locking the store to carry it forward"))?;
+    let now: i64 = transaction
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(database("rechecking the schema version"))?;
+    if now < STORE_VERSION {
+        transaction
+            .pragma_update(None, "user_version", STORE_VERSION)
+            .map_err(database("marking the store's new version"))?;
+    }
+    transaction
+        .commit()
+        .map_err(database("carrying the store forward"))?;
+    crate::work_counts::count(crate::work_counts::Work::DurableWrite);
+    Ok(())
+}
+
+/// Keep a copy of the store at `path`, at `version`, beside it: its committed
+/// rows, the write-ahead log's included, written whole under a name of its
+/// own, then published without replacing a copy already kept. Its name says
+/// the version and when, so a later carry never takes an earlier copy's.
+fn keep_copy(connection: &Connection, path: &Path, version: i64) -> Result<(), KernelStoreError> {
+    let io = |source| KernelStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let at: String = crate::time::iso8601_from_unix_millis(crate::time::wall_millis())
+        .chars()
+        .take_while(|character| *character != '.')
+        .filter(|character| !matches!(character, '-' | ':'))
+        .collect();
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let kept = path.with_file_name(format!("{file}.v{version}-{at}Z"));
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    // Each opener writes its own copy: SQLite writes one into an empty file.
+    let staged = tempfile::Builder::new()
+        .prefix(&format!("{file}.v{version}-{at}Z."))
+        .suffix(".partial")
+        .tempfile_in(directory)
+        .map_err(io)?
+        .into_temp_path();
+    connection
+        .execute("VACUUM INTO ?1", [staged.to_string_lossy().as_ref()])
+        .map_err(|source| KernelStoreError::Database {
+            path: path.to_path_buf(),
+            operation: "keeping a copy of the earlier store",
+            source,
+        })?;
+    restrict(&staged)?;
+    match std::fs::hard_link(&staged, &kept) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(io(error)),
+    }
+    staged.close().map_err(io)?;
+    crate::durable::sync_directory(directory).map_err(io)?;
+    Ok(())
+}
+
+/// Initialize the empty database at `path`, or read the marks another opener
+/// that initialized it first left, as any opened store's are read.
+fn initialize(connection: &mut Connection, path: &Path) -> Result<Marks, KernelStoreError> {
     let database = |operation: &'static str| {
         move |source| KernelStoreError::Database {
             path: path.to_path_buf(),
@@ -211,10 +328,11 @@ fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStor
         let version: i64 = transaction
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(database("rechecking the schema version"))?;
-        marked(path, application_id, version)?;
-        return transaction
+        let marks = marked(path, application_id, version)?;
+        transaction
             .commit()
-            .map_err(database("closing initialization"));
+            .map_err(database("closing initialization"))?;
+        return Ok(marks);
     }
     if tables != 0 {
         return Err(KernelStoreError::Foreign {
@@ -239,7 +357,7 @@ fn initialize(connection: &mut Connection, path: &Path) -> Result<(), KernelStor
     crate::work_counts::count(crate::work_counts::Work::DurableWrite);
     #[cfg(feature = "crash-points")]
     crate::crash::store_synced(path);
-    Ok(())
+    Ok(Marks::Current)
 }
 
 #[cfg(unix)]

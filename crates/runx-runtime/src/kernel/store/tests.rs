@@ -652,6 +652,95 @@ fn a_tree_holds_its_root_and_descendants_only() {
     assert!(store.tree_heads::<Ledger>("missing").unwrap().is_empty());
 }
 
+/// A store a version 6 runx kept is carried forward when this runx opens it:
+/// a copy of it as it stood is kept beside it, still version 6 and whole, its
+/// rows read as they were, and opening it again keeps no second copy.
+#[test]
+fn a_store_an_earlier_runx_kept_is_carried_forward_with_a_copy_beside_it() {
+    let root = tempfile::tempdir().unwrap();
+    {
+        let store = KernelStore::open(root.path()).unwrap();
+        moves(&store, "a", 3);
+    }
+    let path = root.path().join(KERNEL_STORE_FILE);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 6)
+        .unwrap();
+    let version = |path: &std::path::Path| -> i64 {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    };
+    let copies = || {
+        let mut copies = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&format!("{KERNEL_STORE_FILE}.v")))
+            .collect::<Vec<_>>();
+        copies.sort();
+        copies
+    };
+
+    {
+        let store = KernelStore::open(root.path()).unwrap();
+        assert_eq!(store.version::<Ledger>("a").unwrap(), 3);
+        moves(&store, "b", 1);
+    }
+    assert_eq!(version(&path), STORE_VERSION);
+    let kept = copies();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0].starts_with(&format!("{KERNEL_STORE_FILE}.v6-")),
+        "{kept:?}"
+    );
+    let copy = root.path().join(&kept[0]);
+    assert_eq!(version(&copy), 6);
+    let rows: i64 = rusqlite::Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT count(*) FROM kernel_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 3, "the copy is the store as it stood");
+    KernelStore::open(root.path()).unwrap();
+    assert_eq!(
+        copies(),
+        kept,
+        "a store carried already keeps no second copy"
+    );
+}
+
+/// Several openers of one store a version 6 runx kept, as a busy
+/// workspace's are, all open it carried forward, each reading its rows.
+#[test]
+fn openers_of_one_earlier_store_all_open_it_carried_forward() {
+    let root = tempfile::tempdir().unwrap();
+    {
+        let store = KernelStore::open(root.path()).unwrap();
+        moves(&store, "a", 2);
+    }
+    let path = root.path().join(KERNEL_STORE_FILE);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 6)
+        .unwrap();
+    let together = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                together.wait();
+                let store = KernelStore::open(root.path()).unwrap();
+                assert_eq!(store.version::<Ledger>("a").unwrap(), 2);
+            });
+        }
+    });
+    let version: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, STORE_VERSION);
+}
+
 /// A store runx 0.11 wrote, version 2, is from before 0.12: it refuses to
 /// open, says to move it aside, and is left as it was, its rows unread.
 #[test]

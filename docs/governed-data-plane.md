@@ -165,30 +165,24 @@ holds, which a search matches the key by. An event that says none of the
 three digests as it always has. `store` refuses all three, so an event on
 Postgres or Redis is never standing, dated or searchable.
 
-## Upgrading the kernel store for setup
+## Upgrading the kernel store
 
-The runtime opens its own kernel store version. Version 7 adds records for
-setup waits and confirmed loop connections. An older executable rejects a
-version 7 store before decoding it.
+Each runx reads its own kernel store version. Version 7 adds records for
+setup waits and confirmed loop connections, and nothing a version 6 store
+holds reads differently under it.
 
-To carry a version 6 workspace forward, stop its runx host and back up the
-workspace, including `.runx`, and its runx home. Keep the same workspace
-path and runx home so its identity, memory and saved authority stay bound.
-From a source checkout, create the upgraded database alongside the stopped
-store using Python 3.
+runx carries a version 6 store forward the first time it opens it. It keeps
+a copy of the store as it stands beside it first, as
+`kernel-v2.sqlite.v6-<time>`, with every committed row the write-ahead log
+held, and refuses a store that fails SQLite's check, leaving it as it is.
+Then it marks the store version 7, under the store's write lock, so several
+openers at once carry it once. Nothing else needs doing.
 
-```sh
-python3 scripts/migrate-kernel-store-6-to-7.py \
-  /workspace/.runx/kernel-v2.sqlite /workspace/.runx/kernel-v2.sqlite.v7
-```
-
-The script includes committed WAL data, checks the copy, and refuses an
-existing destination. It preserves event, blob and receipt bytes. With the
-host still stopped, move the original SQLite file and any `-wal` and `-shm`
-sidecars to the backup. Rename the upgraded file to `kernel-v2.sqlite` and
-start the v7 executable at the same workspace path. For rollback, stop the
-host and restore its matching v6 database, sidecars and home at their
-original paths. That restores the state as of the backup.
+A version 6 runx refuses a version 7 store before reading it. To go back to
+one, stop the host, move `kernel-v2.sqlite` and its `-wal` and `-shm` files
+aside, and put the copy in its place as `kernel-v2.sqlite`. That restores
+the store as it stood when it was carried. A store from before version 6 is
+never read: move it aside to start a new one.
 
 ## Domain example
 
