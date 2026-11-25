@@ -139,6 +139,47 @@ impl Offered {
         Ok(Self { map, tools, load })
     }
 
+    /// Where the fields a call of `called` was given that it doesn't take
+    /// belong among what the model is offered: another call that takes them
+    /// all, or an object inside one, said so a refusal names the call that
+    /// does what they meant. None when it took every field, or when no call
+    /// takes them.
+    pub(crate) fn whose(&self, called: &str, input: &JsonObject) -> Option<String> {
+        let definitions = self.map.definitions();
+        let takes = definitions
+            .iter()
+            .find(|definition| definition.name == called)?
+            .input_schema
+            .as_object()
+            .and_then(|schema| schema.get("properties"))
+            .and_then(JsonValue::as_object);
+        let foreign = input
+            .keys()
+            .filter(|field| takes.is_none_or(|takes| !takes.contains_key(*field)))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if foreign.is_empty() {
+            return None;
+        }
+        let fields = match foreign.as_slice() {
+            [one] => format!("{one} is"),
+            [rest @ .., last] => format!("{} and {last} are", rest.join(", ")),
+            [] => return None,
+        };
+        definitions
+            .iter()
+            .filter(|definition| definition.name != called)
+            .find_map(|definition| {
+                let at = within(definition.input_schema.as_object()?, &foreign)?;
+                let name = &definition.name;
+                Some(if at.is_empty() {
+                    format!("{fields} {name}'s: call {name} with them")
+                } else {
+                    format!("{fields} {name}'s, inside {at}: give them there")
+                })
+            })
+    }
+
     /// The definitions a model is sent, and every spelling each is called by.
     pub(crate) fn map(&self) -> &AgentToolNameMap {
         &self.map
@@ -269,6 +310,33 @@ pub(crate) fn skill_call(
             "{tool} is a tool here, not a skill: call {tool} itself, with these inputs as its own."
         )));
     }
+    // And a skill this turn offers, named by its package without its
+    // publisher: it's called by the tool it's offered as.
+    let method = text("method");
+    let wanted = match (&method, skill.contains('#')) {
+        (Some(method), false) => format!("{skill}#{method}"),
+        _ => skill.clone(),
+    };
+    let offering = offered
+        .tools
+        .values()
+        .filter_map(|tool| {
+            let named = super::script_name(&tool.target)?;
+            let named_so = named == wanted
+                || named.ends_with(&format!("/{wanted}"))
+                || (!wanted.contains('#')
+                    && named
+                        .split_once('#')
+                        .is_some_and(|(package, _)| package.ends_with(&format!("/{wanted}"))));
+            named_so.then(|| format!("{} ({named})", tool.name.as_str()))
+        })
+        .collect::<Vec<_>>();
+    if !offering.is_empty() {
+        return Ok(SkillCalled::Unasked(format!(
+            "this turn offers it already: call {} itself, with these inputs as its own.",
+            offering.join(" or ")
+        )));
+    }
     // A method that takes nothing is called with no inputs at all.
     let inputs = match input.get("inputs") {
         None | Some(JsonValue::Null) => JsonObject::new(),
@@ -276,7 +344,7 @@ pub(crate) fn skill_call(
         Some(_) => return unasked("inputs is an object of the method's inputs, each by its name."),
     };
     let mut asked = JsonObject::from([("skill".to_owned(), JsonValue::String(skill.clone()))]);
-    if let Some(method) = text("method") {
+    if let Some(method) = method {
         asked.insert("method".to_owned(), JsonValue::String(method));
     }
     let loaded = caller.call(format!("{id}.load"), load, asked)?;
@@ -390,6 +458,40 @@ pub(crate) fn turn_read(
         Err(RuntimeError::ContinuationRejected { reason }) => Ok(Read::refused(reason)),
         Err(error) => Err(error),
     }
+}
+
+/// Where in `schema` an object takes every one of `fields`: "" for the
+/// schema itself, else its path, a list's items written `[]`.
+fn within(schema: &JsonObject, fields: &[&str]) -> Option<String> {
+    if let Some(properties) = schema.get("properties").and_then(JsonValue::as_object) {
+        if fields.iter().all(|field| properties.contains_key(*field)) {
+            return Some(String::new());
+        }
+        if let Some(at) = properties.iter().find_map(|(name, property)| {
+            let at = within(property.as_object()?, fields)?;
+            Some(if at.is_empty() || at.starts_with('[') {
+                format!("{name}{at}")
+            } else {
+                format!("{name}.{at}")
+            })
+        }) {
+            return Some(at);
+        }
+    }
+    if let Some(items) = schema.get("items").and_then(JsonValue::as_object)
+        && let Some(at) = within(items, fields)
+    {
+        return Some(if at.is_empty() {
+            "[]".to_owned()
+        } else {
+            format!("[].{at}")
+        });
+    }
+    ["anyOf", "oneOf", "allOf"]
+        .iter()
+        .filter_map(|key| schema.get(*key).and_then(JsonValue::as_array))
+        .flatten()
+        .find_map(|choice| within(choice.as_object()?, fields))
 }
 
 /// A call as its model reads it: its view, a page at most, with a load's
@@ -803,6 +905,49 @@ mod tests {
         Ok(())
     }
 
+    /// Fields a call doesn't take are said as the fields of the call that
+    /// takes them, or of the object inside one that does, as a turn's answer
+    /// takes a file it writes (surface.md, M7).
+    #[test]
+    fn fields_a_call_doesnt_take_are_said_as_whose_they_are()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tools: Vec<TurnTool> = serde_json::from_value(serde_json::json!([
+            {
+                "name": "script",
+                "description": "Run a script.",
+                "target": {"kind": "script"},
+                "input_schema": {"type": "object", "properties": {"source": {"type": "string"}}},
+            },
+            {
+                "name": "fs_write",
+                "description": "Write a file.",
+                "target": {"kind": "tool", "tool": "fs.write"},
+                "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "contents": {"type": "string"}}},
+            },
+        ]))?;
+        let complete: JsonValue = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {"draft": {"type": "object", "properties": {
+                "writes": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "contents": {"type": "string"}}}},
+            }}},
+        }))?;
+        let given: JsonObject =
+            serde_json::from_value(serde_json::json!({"path": "a.md", "contents": "# A"}))?;
+        let offered = Offered::new(&tools, Some(&complete), false, None)?;
+        assert_eq!(
+            offered.whose("script", &given).as_deref(),
+            Some("contents and path are fs_write's: call fs_write with them")
+        );
+        let answering = Offered::new(&tools[..1], Some(&complete), false, None)?;
+        assert_eq!(
+            answering.whose("script", &given).as_deref(),
+            Some("contents and path are turn_complete's, inside draft.writes[]: give them there")
+        );
+        let source: JsonObject = serde_json::from_value(serde_json::json!({"source": "x"}))?;
+        assert_eq!(offered.whose("script", &source), None);
+        Ok(())
+    }
+
     /// A caller no call reaches.
     struct Uncalled;
 
@@ -847,8 +992,34 @@ mod tests {
                 "target": {"kind": "load"},
                 "input_schema": {"type": "object"},
             },
+            {
+                "name": "skill__runx_skill-lab__build",
+                "description": "Build a skill.",
+                "target": {"kind": "skill", "skill": "runx/skill-lab", "method": "build"},
+                "input_schema": {"type": "object"},
+            },
         ]))?;
         let offered = Offered::new(&tools, None, false, None)?;
+        // A skill the turn offers, named without its publisher, is called by
+        // the tool it's offered as, never looked for anywhere else.
+        for named in [
+            serde_json::json!({"skill": "skill-lab#build"}),
+            serde_json::json!({"skill": "skill-lab", "method": "build"}),
+        ] {
+            let called = skill_call(
+                &offered,
+                &mut Uncalled,
+                "session-1",
+                &serde_json::from_value(named)?,
+            )?;
+            let SkillCalled::Unasked(why) = called else {
+                return Err("skill-lab#build was loaded".into());
+            };
+            assert_eq!(
+                why,
+                "this turn offers it already: call skill__runx_skill-lab__build (runx/skill-lab#build) itself, with these inputs as its own."
+            );
+        }
         for named in ["skill_search", "skill.search"] {
             let called = skill_call(
                 &offered,

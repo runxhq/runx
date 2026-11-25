@@ -38,7 +38,12 @@ pub(crate) fn answer_at_terminal(
         let answer = match &waited.request {
             ResolutionRequest::Setup { .. } => continue,
             ResolutionRequest::Approval { gate, .. } => Some(terminal.approve(gate, digest)?),
-            ResolutionRequest::Input { questions, .. } => {
+            ResolutionRequest::Input {
+                questions, reason, ..
+            } => {
+                if let Some(reason) = reason {
+                    terminal.say(&format!("  {reason}"))?;
+                }
                 Some(terminal.questions(questions, digest)?)
             }
             ResolutionRequest::Purchase { purchase, .. } => {

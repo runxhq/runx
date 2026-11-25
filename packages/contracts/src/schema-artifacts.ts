@@ -19776,6 +19776,10 @@ export const runxSchemaArtifacts = {
               "$ref": "https://schemas.runx.ai/runx/question/v1.json"
             },
             "type": "array"
+          },
+          "reason": {
+            "description": "Why they're asked, in the asker's words, when it said: shown above the questions.",
+            "type": "string"
           }
         },
         "required": [

@@ -13,6 +13,10 @@ use crate::pass::stamp;
 use crate::records::{Action, Proposal, RecordEvent, Writes};
 use crate::{LoopError, Loops};
 
+/// What a proposal without its reason is refused with: the field, and what
+/// goes in it.
+pub const GIVE_WHY: &str = "give why too: a sentence, in the person's terms, of why you propose it, which they read as they answer it";
+
 /// A method's `loop` output, `runx/loop.result.v1`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,11 +233,7 @@ pub(crate) fn checked(
     if let Some(done) = parsed.done {
         // A run says what it found; whether the loop's job is over is the
         // person's (§20). Its loop pauses on it, asking them.
-        let refused = done
-            .why
-            .trim()
-            .is_empty()
-            .then(|| "say why, in the person's terms".to_owned());
+        let refused = done.why.trim().is_empty().then(|| GIVE_WHY.to_owned());
         events.push(proposed("done", Proposal::Done { why: done.why }, refused));
     }
     Ok(Checked {
@@ -308,6 +308,19 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change<'_>) -> Result<(
     }
     if let Some(inputs) = change.inputs {
         let skill = loops.skill_path(&file.calls)?;
+        // A field of the edit itself, given among the method's inputs that
+        // don't declare it, goes beside them.
+        let declared = crate::pass::declared_inputs(&skill, &file.calls.method)?;
+        let edit = runx_contracts::control::Kind::LoopEdit.arguments();
+        if let Some(field) = inputs.keys().find(|field| {
+            !declared.contains(field.as_str())
+                && edit.pointer(&format!("/properties/{field}")).is_some()
+        }) {
+            return Err(format!(
+                "{field} is the edit's own field, not one of {}'s inputs: give it beside inputs",
+                file.calls.method
+            ));
+        }
         runx_runtime::check_method_inputs(&skill, &file.calls.method, inputs)
             .map_err(|why| format!("its inputs don't validate: {why}"))?;
     }
@@ -496,7 +509,7 @@ impl Loops {
             ));
         }
         if why.trim().is_empty() {
-            return Err(LoopError::at("/why", "say why, in the person's terms"));
+            return Err(LoopError::at("/why", GIVE_WHY));
         }
         check_change(self, &file, &Change { brief, inputs }).map_err(LoopError::Refused)?;
         // One change to a loop for each run: a second the run gives replaces
@@ -625,7 +638,7 @@ impl Loops {
         now: DateTime<Utc>,
     ) -> Result<String, LoopError> {
         if new.why.trim().is_empty() {
-            return Err(LoopError::at("/why", "say why, in the person's terms"));
+            return Err(LoopError::at("/why", GIVE_WHY));
         }
         check_new_loop(self, &mut new, true)?;
         let id = format!("{run}/new_loop/{}", new.name);

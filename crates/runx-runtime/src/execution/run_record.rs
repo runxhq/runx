@@ -105,7 +105,7 @@ pub fn browser_sealed_roots(
     crate::kernel::store::sealed_root_keys(path, &roots).map_err(|error| error.to_string())
 }
 pub(crate) use read::{not_decided_by, read_call_pinned, reproduction};
-pub use view::run_view;
+pub use view::{Returned, returned, run_view};
 
 /// A run this runx can't go on with: an earlier runx started it, and a run
 /// goes on only under the runx that started it. Only the person's close

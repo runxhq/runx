@@ -135,6 +135,7 @@ fn a_schema_response_repairs_an_invalid_answer_without_recording_a_tool_call()
         final_result_output: None,
         final_result_schema: Some(schema.clone()),
         window: None,
+        counted: None,
     };
     let mut executor = ReadExecutor(Cell::new(0), tools);
     let result = run_agent_loop(
@@ -232,6 +233,7 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
             json!({"type":"object","properties":{"status":{"type":"string","enum":["done"]}},"required":["status"],"additionalProperties":false}),
         )?),
         window: None,
+        counted: None,
     };
     let result = run_agent_loop(
         &config,
@@ -339,6 +341,7 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         },
         &model,
         &mut executor,
@@ -1883,6 +1886,122 @@ fn a_managed_turn_that_fails_still_names_the_calls_it_made()
         step.lineage.children.len(),
         1,
         "the failed turn's receipt names the call it made"
+    );
+    Ok(())
+}
+
+/// A stop that comes while a driven turn's call runs a child is the run's:
+/// the child admits no further step, and the run comes back stopped, open
+/// where it stood for its next driver, never sealed as a turn that failed.
+#[test]
+fn a_stop_during_a_driven_turns_call_leaves_the_run_where_it_stood()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let child_dir = temp.path().join("two-steps");
+    fs::create_dir_all(&child_dir)?;
+    fs::write(
+        child_dir.join("SKILL.md"),
+        "---\nname: two-steps\ndescription: Digests twice.\n---\n# Two steps\n\nDigests twice.\n",
+    )?;
+    fs::write(
+        child_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  twice:\n    steps:\n      - id: first\n        tool: data.digest\n        inputs: {value: one, encoding: utf8_text}\n      - id: second\n        tool: data.digest\n        inputs: {value: two, encoding: utf8_text}\n",
+    )?;
+    let parent_dir = temp.path().join("caller");
+    fs::create_dir_all(&parent_dir)?;
+    fs::write(
+        parent_dir.join("SKILL.md"),
+        "---\nname: caller\ndescription: Calls the child.\n---\n# Caller\n\n## Agent task: call\n\nRun two-steps, then finish.\n",
+    )?;
+    fs::write(
+        parent_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  call:\n    steps:\n      - id: call\n        agent: call\n        calls:\n          skills: [../two-steps#twice]\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    // The model calls the child, and the stop comes as it answers.
+    let server = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept()?;
+            let request = runx_runtime::scripted_model::read_chat_request(&mut stream)?;
+            let name = request["tools"]
+                .as_array()
+                .and_then(|tools| {
+                    tools.iter().find_map(|tool| {
+                        tool["function"]["name"]
+                            .as_str()
+                            .filter(|name| name.starts_with("skill__"))
+                    })
+                })
+                .unwrap_or_default()
+                .to_owned();
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            runx_runtime::scripted_model::write_chat_response(
+                &mut stream,
+                &json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"child","type":"function","function":{"name":name,"arguments":"{}"}}]}}]}),
+            )?;
+            Ok::<_, io::Error>(name)
+        })
+    };
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let drive = DrivePolicy::inline(Some(3))?;
+    let stopped = runx_runtime::interrupt::while_working(&stop, || {
+        LocalOrchestrator::default()
+            .run_skill_with_binding(
+                &SkillRunRequest {
+                    current_context: Vec::new(),
+                    historical_context: Vec::new(),
+                    run_authority: None,
+                    act: None,
+                    skill_path: parent_dir,
+                    receipt_dir: Some(temp.path().join("receipts")),
+                    run_id: Some("stopped_turn".to_owned()),
+                    answers: None,
+                    inputs: BTreeMap::new(),
+                    env: env.clone(),
+                    cwd: temp.path().to_path_buf(),
+                    drive,
+                },
+                None,
+                None,
+                None,
+            )
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+    });
+    let called = server
+        .join()
+        .map_err(|_| io::Error::other("model server thread failed"))??;
+    assert!(!called.is_empty(), "the turn offered the child");
+    let error = match stopped {
+        Err(error) => error,
+        Ok(result) => {
+            return Err(format!("a stopped run returns stopped, not {:?}", result.output).into());
+        }
+    };
+    assert!(error.to_string().contains("stopped"), "{error}");
+    let read = runx_runtime::run_record::read_run(&env, temp.path(), "stopped_turn", None)?;
+    assert!(
+        !read
+            .events
+            .iter()
+            .any(|record| matches!(record.event, runx_contracts::RunEventFact::Sealed { .. })),
+        "the stopped run sealed"
     );
     Ok(())
 }

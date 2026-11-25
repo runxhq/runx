@@ -1554,7 +1554,7 @@ fn input_outside_the_operation_schema_is_refused_before_anything_is_sent() {
         .expect_err("refused")
         .to_string();
     assert!(
-        error.contains("does not satisfy the operation's schema"),
+        error.contains("the input at \"/ids\" must hold at most 50 items"),
         "{error}"
     );
     assert!(

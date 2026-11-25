@@ -672,6 +672,10 @@ pub struct AgentLoopConfig {
     /// The window its model is served with, when that's known: a request
     /// past it is never sent.
     pub window: Option<super::window::ModelWindow>,
+    /// What the model's server counted of the turn's opening without its
+    /// context, with its bytes: the first request is sized from it, as each
+    /// later one is from the request before it.
+    pub counted: Option<(u64, u64)>,
     pub final_result_tool: String,
     /// The exact semantic output contract presented to the model and enforced
     /// before the loop accepts a final-result tool call. `None` is the canonical
@@ -1050,7 +1054,7 @@ where
     // Whether the model has been told its reply called nothing.
     let mut corrected = false;
     // The server's count of the last request it answered, and its bytes.
-    let mut counted: Option<(u64, u64)> = None;
+    let mut counted = config.counted;
 
     let mut round = 0_u32;
     while config.max_rounds.is_none_or(|most| round < most) {
@@ -1610,6 +1614,7 @@ mod tests {
                 .map_err(|error| error.to_string())?,
             ),
             window: None,
+            counted: None,
         };
         let error = validate_final_result(
             &config,
@@ -1774,6 +1779,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let cases = [
             vec![valid.clone(), valid.clone()],
@@ -1900,6 +1906,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let mut executor = Replaying {
             replies: [unmetered(vec![AgentToolUse {
@@ -1993,6 +2000,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         for batch in [
             vec![
@@ -2105,6 +2113,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2170,6 +2179,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2235,6 +2245,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let mut executor = Waits(0);
         let end = run_agent_loop(
@@ -2319,6 +2330,7 @@ mod tests {
             )])),
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let resolution = run_agent_loop(
             &config,
@@ -2436,6 +2448,7 @@ mod tests {
                     .then(|| runx_contracts::output_value_schema(Some(&output))),
                 final_result_output: Some(output.clone()),
                 window: None,
+                counted: None,
             };
             let end = run_agent_loop(
                 &config,
@@ -2536,6 +2549,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2689,6 +2703,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let end = run_agent_loop(
             &config,
@@ -2734,6 +2749,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2796,6 +2812,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2903,6 +2920,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -2970,6 +2988,7 @@ mod tests {
                 tokens,
                 from: super::super::window::WindowFrom::Ollama,
             }),
+            counted: None,
         };
         let conversation = || vec![AgentTurn::User("x".repeat(87_000))];
         let model = Counted(std::cell::Cell::new(0));
@@ -3072,6 +3091,7 @@ mod tests {
                     tokens,
                     from: super::super::window::WindowFrom::Setting,
                 }),
+                counted: None,
             };
             let result = run_agent_loop(
                 &config,
@@ -3144,6 +3164,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -3236,6 +3257,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let model = Replies::new([
             metered(Vec::new(), 100, 5),
@@ -3299,6 +3321,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let model = Replies::new([
             metered(vec![pay("t1")], 120, 8),
@@ -3381,6 +3404,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,
@@ -3437,6 +3461,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
 
         let result = run_agent_loop(
@@ -3491,6 +3516,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
 
         let result = run_agent_loop(
@@ -3590,6 +3616,7 @@ mod tests {
                 final_result_output: None,
                 final_result_schema: None,
                 window: None,
+                counted: None,
             },
             &UnknownToolModel,
             &mut PayOnlyExecutor,
@@ -3659,6 +3686,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let resolution = run_agent_loop(
             &config,
@@ -3740,6 +3768,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let resolution = run_agent_loop(
             &config,
@@ -3840,6 +3869,7 @@ mod tests {
             final_result_output: None,
             final_result_schema: None,
             window: None,
+            counted: None,
         };
         let result = run_agent_loop(
             &config,

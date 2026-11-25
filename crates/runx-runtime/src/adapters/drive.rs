@@ -281,6 +281,7 @@ impl Drive {
             prior_model_usage: (history.calls, history.usage),
             visible_results: BTreeMap::new(),
             asked: false,
+            fault: None,
         };
         for result in &earlier {
             calls.present(&TurnCallView::from(*result));
@@ -318,14 +319,17 @@ impl Drive {
             };
             Ok::<_, RuntimeError>((prompt, sent.total().saturating_add(policy_bytes), can_work))
         };
+        let mut counted = None;
         let (prompt, bytes, can_work) = match window {
             Some(window) => {
                 let empty = BTreeSet::new();
                 let base = opening(&mut calls, Some(&empty))?;
+                counted =
+                    opening_count(&config, window, &calls, &base.0, (single_round, max_rounds));
                 let inline = select_opening(
                     &calls.turn.invocation().envelope.current_context,
                     base.1,
-                    |bytes| fits_first_call(window, base.2, bytes),
+                    |bytes| fits_first_call(window, base.2, bytes, counted),
                 )
                 .map_err(&fail)?;
                 if inline.is_empty() {
@@ -337,7 +341,7 @@ impl Drive {
             None => opening(&mut calls, None)?,
         };
         if let Some(window) = window
-            && !fits_first_call(window, can_work, bytes)
+            && !fits_first_call(window, can_work, bytes, counted)
         {
             let needs = super::window::needs(bytes, None);
             let (reason, next) = if can_work {
@@ -359,21 +363,28 @@ impl Drive {
             final_result_schema,
             prompt: prompt.parts,
             window,
+            counted,
         };
         let prompt = prompt.turns;
         drop(recorded_calls);
-        let end =
-            run_agent_loop(&loop_config, model.as_ref(), &mut calls, prompt).map_err(|error| {
-                let failure = DriveError::bounded_failure(
-                    error.reason().seal_reason(),
-                    error.sanitized_message(),
-                    error.telemetry().clone(),
-                );
-                fail(match error.next_step() {
-                    Some(next) => failure.next(next),
-                    None => failure,
-                })
-            })?;
+        let end = run_agent_loop(&loop_config, model.as_ref(), &mut calls, prompt);
+        // A call's fault that is the run's, a stop or a record it couldn't
+        // keep, is the run's to meet as it is: the run stays where it stood
+        // for its next driver, never sealed as a turn that failed.
+        if let Some(fault) = calls.fault.take() {
+            return Err(fault);
+        }
+        let end = end.map_err(|error| {
+            let failure = DriveError::bounded_failure(
+                error.reason().seal_reason(),
+                error.sanitized_message(),
+                error.telemetry().clone(),
+            );
+            fail(match error.next_step() {
+                Some(next) => failure.next(next),
+                None => failure,
+            })
+        })?;
         // The model that answered: the one asked in this pass, else the one
         // whose recorded reply this pass took again, never today's in its
         // place.
@@ -449,6 +460,9 @@ struct TurnCalls<'a> {
     visible_results: BTreeMap<u32, bool>,
     /// Whether this pass asked its model, past the replies it took again.
     asked: bool,
+    /// The fault a call met that is the run's, not its model's: a stop, or
+    /// a record it couldn't keep. The turn raises it once its loop ends.
+    fault: Option<RuntimeError>,
 }
 
 impl TurnCalls<'_> {
@@ -626,6 +640,25 @@ impl ToolExecutor for TurnCalls<'_> {
         id: &str,
         input: &JsonValue,
     ) -> Result<ToolOutcome, RuntimeError> {
+        match self.make(tool, id, input) {
+            Err(error) if error.is_fatal_step_fault() => {
+                let failure = error.failure();
+                self.fault = Some(error);
+                Err(RuntimeError::Failed(Box::new(failure)))
+            }
+            made => made,
+        }
+    }
+}
+
+impl TurnCalls<'_> {
+    /// Make the model's call `id` of `tool` with `input`.
+    fn make(
+        &mut self,
+        tool: &str,
+        id: &str,
+        input: &JsonValue,
+    ) -> Result<ToolOutcome, RuntimeError> {
         let outcome = |read: projection::Read| ToolOutcome::Result {
             content: read.content,
             is_error: read.is_error,
@@ -671,7 +704,18 @@ impl ToolExecutor for TurnCalls<'_> {
             Some(&called.input_schema),
             input.as_object().cloned().unwrap_or_default(),
         );
-        let result = through.call(id.to_owned(), called, input)?;
+        let whose = self.offered.whose(tool, &input);
+        let mut result = through.call(id.to_owned(), called, input)?;
+        // A call refused for fields it doesn't take is told whose they are,
+        // which only the model's offer knows: the turn's controls among it.
+        if let (TurnCallOutcome::Refused { reason }, Some(whose)) = (&mut result.outcome, whose)
+            && let Some(told) = runx_contracts::schema::NonEmptyString::new(format!(
+                "{}. {whose}",
+                reason.as_str().trim_end_matches('.')
+            ))
+        {
+            *reason = told;
+        }
         self.present(&TurnCallView::from(&result));
         Ok(projection::presented(&result, &mut self.given)?.map_or(ToolOutcome::Paused, outcome))
     }
@@ -803,13 +847,98 @@ fn speak<T: crate::http::RuntimeHttpTransport + 'static>(
     })
 }
 
-fn fits_first_call(window: super::window::ModelWindow, can_work: bool, bytes: u64) -> bool {
-    let tokens = super::window::needs(bytes, None);
+fn fits_first_call(
+    window: super::window::ModelWindow,
+    can_work: bool,
+    bytes: u64,
+    counted: Option<(u64, u64)>,
+) -> bool {
+    let tokens = super::window::needs(bytes, counted);
     if can_work {
         window.fits_opening(tokens)
     } else {
         window.fits(tokens)
     }
+}
+
+/// What the turn's model's server counts of its opening before any context
+/// is given, with that request's bytes: the opening is sized from the
+/// server's own count, and only its context is counted as densely as any
+/// request runs. Asked once for each model and fixed part (its policy,
+/// instructions and tools), with nothing asked of the model, and kept while
+/// this runx runs; the server keeps what it counted, so the turn's own request
+/// reuses that work. A server that doesn't count leaves the bound in its place.
+fn opening_count(
+    config: &DriveConfig,
+    window: super::window::ModelWindow,
+    calls: &TurnCalls<'_>,
+    base: &Prompt,
+    (single_round, max_rounds): (bool, Option<u32>),
+) -> Option<(u64, u64)> {
+    use sha2::{Digest, Sha256};
+    use std::sync::{Mutex, OnceLock};
+    type Counts = BTreeMap<[u8; 32], (u64, u64)>;
+    static COUNTED: OnceLock<Mutex<Counts>> = OnceLock::new();
+    // As many as a long-running runx's methods open with; more starts over.
+    const KEPT: usize = 256;
+
+    let completion;
+    let tools = if single_round {
+        completion = calls
+            .offered
+            .map()
+            .filtered(|name| name == TURN_COMPLETE_TOOL || calls.forward_tool() == Some(name));
+        &completion
+    } else {
+        calls.offered.map()
+    };
+    let AgentTurn::System(system) = base.turns.first()? else {
+        return None;
+    };
+    let turns = [
+        AgentTurn::System(format!("{}\n\n{system}", opening_policy(max_rounds))),
+        AgentTurn::User(String::new()),
+    ];
+    let mut key = Sha256::new();
+    for part in [&config.model, &config.endpoint_url] {
+        key.update(part.as_bytes());
+        key.update([0]);
+    }
+    if let AgentTurn::System(system) = &turns[0] {
+        key.update(system.as_bytes());
+    }
+    for tool in tools.definitions() {
+        for part in [tool.name.as_bytes(), tool.description.as_bytes()] {
+            key.update(part);
+            key.update([0]);
+        }
+        key.update(serde_json::to_vec(&tool.input_schema).ok()?);
+    }
+    let key: [u8; 32] = key.finalize().into();
+    let kept = COUNTED.get_or_init(Mutex::default);
+    if let Some(found) = kept.lock().ok()?.get(&key) {
+        return Some(*found);
+    }
+    let bytes = base.parts.sent(tools, &turns).total();
+    let ask = super::agent_loop::ModelAsk {
+        output_tokens: 1,
+        required_tool: None,
+    };
+    let tokens = match caller(config, None).ok()?.reply(tools, &turns, &ask) {
+        Ok(reply) => reply.usage.map(|usage| usage.input_tokens),
+        Err(RuntimeError::ModelReplyCut { input_tokens, .. }) => input_tokens,
+        Err(_) => None,
+    }?;
+    // A count its server cut to the window counts what it kept, not this.
+    if window.cut(bytes, tokens) {
+        return None;
+    }
+    let mut kept = kept.lock().ok()?;
+    if kept.len() >= KEPT {
+        kept.clear();
+    }
+    kept.insert(key, (tokens, bytes));
+    Some((tokens, bytes))
 }
 
 const INLINE_CONTEXT_NOTE: &str = ". Entries with data contain their full contents";
@@ -1120,7 +1249,7 @@ mod tests {
         let (_, base_bytes) = opening(Some(&BTreeSet::new()))?;
         let select = |window| {
             select_opening(&envelope.current_context, base_bytes, |bytes| {
-                fits_first_call(window, true, bytes)
+                fits_first_call(window, true, bytes, None)
             })
         };
         let small = window(4096);
@@ -1138,6 +1267,27 @@ mod tests {
         assert!(bytes > legacy_bytes);
         assert!(wide.fits_opening(needs(bytes, None)));
         Ok(())
+    }
+
+    /// The conversation's opening on qwen3-8b at its 40,960 tokens, as walked
+    /// on 25 November: its instructions and 53 tools make 68 KB, which the
+    /// densest bound alone counts as filling the opening's two thirds, so its
+    /// context went unsaid; its server counted that fixed part at 16,067
+    /// tokens, which leaves the context room.
+    #[test]
+    fn an_opening_its_server_counted_gives_its_context_what_the_bound_alone_would_not() {
+        use super::super::window::{ModelWindow, WindowFrom};
+        let window = ModelWindow {
+            tokens: 40_960,
+            from: WindowFrom::Ollama,
+        };
+        let fixed = 68_159;
+        let counted = Some((16_067, fixed));
+        let context = 12_000;
+        assert!(!fits_first_call(window, true, fixed + context, None));
+        assert!(fits_first_call(window, true, fixed + context, counted));
+        // Context past what the count leaves is still kept out.
+        assert!(!fits_first_call(window, true, fixed + 40_000, counted));
     }
 
     #[test]

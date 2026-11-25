@@ -453,6 +453,7 @@ mod tests {
         ResolutionRequest::Input {
             id: address.into(),
             questions: Vec::new(),
+            reason: None,
         }
     }
 
@@ -569,6 +570,7 @@ mod tests {
                  "free_text": true}
             ]))
             .map_err(|error| error.to_string())?,
+            reason: None,
         };
         let answer = |lane: &str, value: serde_json::Value| {
             answers(

@@ -231,11 +231,21 @@ pub(crate) fn reject_unknown_inputs(
     declared_by: &'static str,
 ) -> Result<(), InputContractError> {
     if let Some(name) = supplied.keys().find(|name| !declared.contains_key(*name)) {
+        let takes = match declared
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [] => "it takes none".to_owned(),
+            [one] => format!("its one input is {one}"),
+            [rest @ .., last] => format!("its inputs are {} and {last}", rest.join(", ")),
+        };
         return Err(InputContractError::new(
             declared_by,
             name,
             format!("/{name}"),
-            format!("{declared_by} input '{name}' is not declared"),
+            format!("{declared_by} input '{name}' is not declared: {takes}"),
             JsonValue::Object(runx_contracts::input_contract_schema(declared)),
         ));
     }
@@ -576,6 +586,25 @@ mod tests {
             serde_json::json!({"company": {"name": "Chosen company", "site": "https://example.invalid"}})
         );
         Ok(())
+    }
+
+    /// An input a method doesn't declare is refused by the inputs it does.
+    #[test]
+    fn an_undeclared_input_is_refused_by_what_the_method_takes() {
+        let declared = BTreeMap::from([("feed".to_owned(), string_input(true))]);
+        let supplied: JsonObject =
+            serde_json::from_value(serde_json::json!({"daily_spending_limit": 5}))
+                .unwrap_or_default();
+        let refused = super::reject_unknown_inputs(&declared, &supplied, "method")
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            refused.contains(
+                "method input 'daily_spending_limit' is not declared: its one input is feed"
+            ),
+            "{refused}"
+        );
     }
 
     fn string_input(required: bool) -> InputDefinition {

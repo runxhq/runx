@@ -369,6 +369,8 @@ pub struct ConversationRoom {
     pub exchanges: usize,
     pub exchange_text: usize,
     pub workspace: usize,
+    /// What the latest run of a loop the person's message is about returned.
+    pub returned: usize,
 }
 
 impl ConversationRoom {
@@ -394,6 +396,7 @@ impl ConversationRoom {
             exchanges: exchange_share.max(1_200),
             exchange_text: (exchange_share / 3).max(480),
             workspace: (bytes / 8).max(1_600),
+            returned: (bytes / 8).max(1_600),
         }
     }
 }

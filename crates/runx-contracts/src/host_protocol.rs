@@ -86,6 +86,10 @@ pub enum ResolutionRequest {
     Input {
         id: NonEmptyString,
         questions: Vec<Question>,
+        /// Why they're asked, in the asker's words, when it said: shown
+        /// above the questions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Approval {
         id: NonEmptyString,

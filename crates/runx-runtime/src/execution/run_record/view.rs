@@ -23,6 +23,66 @@ const REPEATED_ROUNDS: u32 = 2;
 /// hundredths of a percent.
 const REPEATED_SHARE_BP: u32 = 2_500;
 
+/// What a sealed run returned, as its record keeps it: whole, or past the
+/// bytes its reader takes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Returned {
+    Whole(runx_contracts::JsonValue),
+    TooLarge,
+}
+
+/// What run `run_id` of the workspace at `cwd` returned, once it sealed a
+/// result: whole when it's at most `most` bytes. None while it runs, or
+/// when it sealed none.
+///
+/// # Errors
+///
+/// Returns why its record couldn't be read.
+pub fn returned(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+    most: usize,
+) -> Result<Option<Returned>, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    sealed_result(&store, super::validate_run_id(run_id)?, most)
+}
+
+/// The result run `run_id` sealed in `store`, read up to `most` bytes.
+pub(super) fn sealed_result(
+    store: &KernelStore,
+    run_id: &str,
+    most: usize,
+) -> Result<Option<Returned>, RunRecordError> {
+    let Some(latest) = super::standing_event(store, run_id)? else {
+        return Ok(None);
+    };
+    let RunEvent::Sealed(seal) = latest.event else {
+        return Ok(None);
+    };
+    seal.terminal_result
+        .as_deref()
+        .map(|digest| result_at(store, run_id, digest, most))
+        .transpose()
+}
+
+/// The result run `run_id` sealed as blob `digest`, read up to `most` bytes.
+pub(super) fn result_at(
+    store: &KernelStore,
+    run_id: &str,
+    digest: &str,
+    most: usize,
+) -> Result<Returned, RunRecordError> {
+    let most = i64::try_from(most).unwrap_or(i64::MAX);
+    Ok(match store.blob_up_to(digest, most)? {
+        Some(bytes) => Returned::Whole(serde_json::from_slice(&bytes).map_err(|error| {
+            super::read::invalid(run_id, format!("the sealed result: {error}"))
+        })?),
+        None => Returned::TooLarge,
+    })
+}
+
 /// Run `run_id` of the workspace at `cwd`, in full.
 ///
 /// # Errors
@@ -66,21 +126,14 @@ pub fn run_view(
     let findings = findings(&steps);
     // Inline the result independently of the trace. Keep a large result in
     // its sealed record instead of exceeding the control transport frame.
-    let mut result = None;
-    let mut result_too_large = false;
-    if run.state == runx_contracts::RunState::Sealed
-        && let Some(latest) = super::standing_event(&store, run_id)?
-        && let RunEvent::Sealed(seal) = latest.event
-        && let Some(digest) = &seal.terminal_result
-    {
-        if let Some(bytes) = store.blob_up_to(digest, 256 * 1024)? {
-            result = Some(serde_json::from_slice(&bytes).map_err(|error| {
-                super::read::invalid(run_id, format!("the sealed result: {error}"))
-            })?);
-        } else {
-            result_too_large = true;
-        }
-    }
+    let (result, result_too_large) = match run.state {
+        runx_contracts::RunState::Sealed => match sealed_result(&store, run_id, 256 * 1024)? {
+            Some(Returned::Whole(result)) => (Some(result), false),
+            Some(Returned::TooLarge) => (None, true),
+            None => (None, false),
+        },
+        _ => (None, false),
+    };
     Ok(RunView {
         schema: RunViewSchema::V1,
         at,

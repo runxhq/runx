@@ -597,6 +597,33 @@ impl Kind {
     }
 }
 
+/// What only the person sets of a loop, in `EditArgs`' order: what it may
+/// act and spend under, and what it's for and when it's over, so no run
+/// grades its own work. Any other giver is refused them, and told where the
+/// person sets each: a run is offered them, so a model finds what it was
+/// asked for and says whose it is.
+pub const PERSON_SETS: [&str; 4] = ["authority", "per_day_usd", "goal", "ends"];
+
+/// Why a giver other than the person is refused `field` of loop `name`,
+/// one of what only the person sets, saying where the person sets it: its
+/// file, which a start takes, and runx's app for what its editor sets.
+#[must_use]
+pub fn person_sets_why(field: &str, name: &str) -> String {
+    let (what, key, in_app) = match field {
+        "authority" => ("authority", "authority", true),
+        "per_day_usd" => ("daily spend", "policy.spend.per_day_usd", true),
+        "goal" => ("goal", "goal", false),
+        _ => ("end", "ends", false),
+    };
+    let file = format!("loops/{name}.yaml as `{key}`, which `runx start {name}` then takes");
+    let place = if in_app {
+        format!("in runx's app, or in {file}")
+    } else {
+        format!("in {file}")
+    };
+    format!("a loop's {what} is the person's to set, so tell them: they set it {place}")
+}
+
 /// How a run gives a command: the operation of runx's own connector it's
 /// given by, what a run is told of it beyond what it does, and whether each
 /// call waits for the person's approval of its exact intent.

@@ -2984,9 +2984,104 @@ fn input_conforms(operation: &ConnectorOperation, input: &JsonObject) -> Result<
             listed(&taken, "and")
         ));
     }
+    // Said as what to send: the field it lacks, or what the value it was
+    // given must be, with the words the schema gives that field.
+    let within = if at.is_empty() {
+        "the input".to_owned()
+    } else {
+        format!("the input at {at:?}")
+    };
+    let keyword = error.schema_path().as_str();
+    let place = keyword.rsplit_once('/').map_or("", |(place, _)| place);
+    let says = |pointer: String| {
+        schema
+            .pointer(&pointer)
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(String::new, |says| format!(": {says}"))
+    };
+    // A field whose schema words its own refusal says that.
+    if let Some(message) = schema
+        .pointer(&format!("{place}/errorMessage"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Err(format!("{within}: {message}"));
+    }
+    // Never the value it was given, which may be anything the caller holds.
+    use jsonschema::error::ValidationErrorKind as Kind;
+    let must = match error.kind() {
+        Kind::Required { property } => {
+            let name = property.as_str().unwrap_or_default();
+            return Err(format!(
+                "{within} lacks {name}, which this operation needs{}",
+                says(format!("{place}/properties/{name}/description"))
+            ));
+        }
+        Kind::Pattern { pattern } => format!("match {pattern}"),
+        Kind::Enum { options } => format!("be one of {options}"),
+        Kind::Constant { expected_value } => format!("be {expected_value}"),
+        Kind::Type { .. } => format!(
+            "be of type {}",
+            schema
+                .pointer(&format!("{place}/type"))
+                .map_or_else(String::new, ToString::to_string)
+        ),
+        // One of the shapes it lists: each by its words and the fields it
+        // needs, so a caller sees which it meant.
+        Kind::OneOfNotValid { .. } | Kind::AnyOf { .. } => {
+            let shapes = schema
+                .pointer(keyword)
+                .and_then(serde_json::Value::as_array)
+                .map(|shapes| {
+                    shapes
+                        .iter()
+                        .map(|shape| {
+                            let says = shape
+                                .get("description")
+                                .and_then(serde_json::Value::as_str)
+                                .map(|says| says.trim_end_matches('.'));
+                            let needs = shape
+                                .get("required")
+                                .and_then(serde_json::Value::as_array)
+                                .map(|needs| {
+                                    needs
+                                        .iter()
+                                        .filter_map(serde_json::Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" and ")
+                                })
+                                .filter(|needs| !needs.is_empty());
+                            match (says, needs) {
+                                (Some(says), Some(needs)) => format!("{says} ({needs})"),
+                                (Some(says), None) => says.to_owned(),
+                                (None, Some(needs)) => format!("an object with {needs}"),
+                                (None, None) => shape.get("type").map_or_else(
+                                    || "a shape it lists".to_owned(),
+                                    ToString::to_string,
+                                ),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; or ")
+                })
+                .unwrap_or_default();
+            format!("be one of: {shapes}")
+        }
+        Kind::MaxItems { limit } => format!("hold at most {limit} items"),
+        Kind::MinItems { limit } => format!("hold at least {limit} items"),
+        Kind::MaxLength { limit } => format!("be at most {limit} characters"),
+        Kind::MinLength { limit } => format!("be at least {limit} characters"),
+        Kind::Maximum { limit } => format!("be at most {limit}"),
+        Kind::Minimum { limit } => format!("be at least {limit}"),
+        _ => {
+            return Err(format!(
+                "{within} does not satisfy the operation's schema at {keyword:?}{}",
+                says(format!("{place}/description"))
+            ));
+        }
+    };
     Err(format!(
-        "the input at {at:?} does not satisfy the operation's schema at {:?}",
-        error.schema_path().as_str()
+        "{within} must {must}{}",
+        says(format!("{place}/description"))
     ))
 }
 
@@ -3257,6 +3352,38 @@ mod tests {
     use super::pins_current;
     use crate::ConnectorScope;
     use crate::kernel::instances::pinned;
+
+    /// An operation's schema refusal says what to send, never the value it
+    /// was given: the field it lacks with its words, and each shape a
+    /// one-of takes.
+    #[test]
+    fn a_schema_refusal_says_what_to_send() {
+        let manifest =
+            runx_parser::parse_connector_manifest(&runx_contracts::control::connector_manifest())
+                .unwrap();
+        let edit = manifest
+            .operations
+            .iter()
+            .find(|(name, _)| name.as_str() == "loop.edit")
+            .map(|(_, operation)| operation)
+            .unwrap();
+        let refused = |input: serde_json::Value| {
+            super::input_conforms(edit, &serde_json::from_value(input).unwrap()).unwrap_err()
+        };
+        let lacks = refused(serde_json::json!({"loop": "rates", "brief": "Read.", "why": "asked"}));
+        assert!(
+            lacks.starts_with("the input lacks revision, which this operation needs"),
+            "{lacks}"
+        );
+        let shapes = refused(serde_json::json!({
+            "loop": "rates", "revision": "sha256:00", "on": [{"weekly": "monday"}], "why": "asked",
+        }));
+        assert!(
+            shapes.starts_with("the input at \"/on/0\" must be one of: Every length of time (every); or At a time of day, on the days given (at and tz)"),
+            "{shapes}"
+        );
+        assert!(!shapes.contains("monday"), "{shapes}");
+    }
 
     /// Two plugins ship a connector of the same name and the same operations.
     /// Its process tool is each plugin's own code, so an account confirmed

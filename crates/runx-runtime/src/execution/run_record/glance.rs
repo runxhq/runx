@@ -29,6 +29,8 @@ pub struct RunGlance {
     pub answers: Vec<GivenAnswer>,
     /// What its model last wrote, in its first line.
     pub last_words: Option<String>,
+    /// What it returned as it sealed, in its first line.
+    pub returned: Option<String>,
     /// Why it stopped short of completing, as the deciding layer said it.
     pub stopped: Option<String>,
     /// When its host closed it where it stood, and who did.
@@ -37,6 +39,10 @@ pub struct RunGlance {
 
 /// The most characters a run's line holds.
 const LINE_MOST: usize = 120;
+
+/// The most bytes of a sealed result a run's line is said from: one larger
+/// says nothing in a line, and its run's view holds it.
+const RETURNED_MOST: usize = 16 * 1024;
 
 /// An answer the run admitted: when, who gave it, to what, and what it said.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,11 +74,15 @@ pub enum Said {
 
 impl RunGlance {
     /// The run in one line, from its own record: why it stopped short, else
-    /// what its model last wrote. A loop's run that told the person
-    /// something is said by that instead, which its loop keeps.
+    /// what its model last wrote, else what it returned. A loop's run that
+    /// told the person something is said by that instead, which its loop
+    /// keeps.
     #[must_use]
     pub fn line(&self) -> Option<String> {
-        self.stopped.clone().or_else(|| self.last_words.clone())
+        self.stopped
+            .clone()
+            .or_else(|| self.last_words.clone())
+            .or_else(|| self.returned.clone())
     }
 
     /// When it began waiting on the person, while it does.
@@ -245,6 +255,13 @@ pub(super) fn fold(store: &KernelStore, run_id: &str) -> Result<RunGlance, RunRe
                             .as_ref()
                             .and_then(|stop| first_line(&stop.reason));
                         glance.closed = sealed.closed_by.map(|by| (at, by));
+                        if glance.stopped.is_none()
+                            && let Some(digest) = &sealed.terminal_result
+                            && let super::view::Returned::Whole(result) =
+                                super::view::result_at(store, run_id, digest, RETURNED_MOST)?
+                        {
+                            glance.returned = first_line(&in_words(&result));
+                        }
                     }
                 }
                 _ => {}
@@ -348,6 +365,33 @@ fn said(value: &JsonValue) -> Said {
     }
 }
 
+/// A result as a line reads it, never as JSON: a text as it is, a list by
+/// how many it holds, and an object's fields as `name: value` in its order,
+/// each a text, a number or a yes or no as it is and a list by its count,
+/// an empty one or one that's an object left out, which its run's view
+/// holds whole.
+fn in_words(value: &JsonValue) -> String {
+    let counted = |items: &[JsonValue]| match items.len() {
+        1 => "1 item".to_owned(),
+        count => format!("{count} items"),
+    };
+    let scalar = |value: &JsonValue| match value {
+        JsonValue::String(text) => Some(text.clone()),
+        JsonValue::Bool(yes) => Some(yes.to_string()),
+        JsonValue::Number(_) => serde_json::to_string(value).ok(),
+        JsonValue::Array(items) => Some(counted(items)),
+        JsonValue::Null | JsonValue::Object(_) => None,
+    };
+    match value {
+        JsonValue::Object(fields) => fields
+            .iter()
+            .filter_map(|(name, value)| scalar(value).map(|said| format!("{name}: {said}")))
+            .collect::<Vec<_>>()
+            .join("; "),
+        value => scalar(value).unwrap_or_default(),
+    }
+}
+
 /// The first line of `text` with words in it, at most [`LINE_MOST`]
 /// characters, cut at a word with an ellipsis: a run's line.
 pub fn first_line(text: &str) -> Option<String> {
@@ -362,7 +406,26 @@ pub fn first_line(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_line;
+    use super::{first_line, in_words};
+
+    /// A run whose model wrote nothing is said by what it returned, never
+    /// as JSON: an object's fields by name, a list by its count, and its
+    /// empty and nested ones left out.
+    #[test]
+    fn a_result_reads_as_its_words() -> Result<(), Box<dyn std::error::Error>> {
+        let result = serde_json::from_value(serde_json::json!({
+            "note": "Sam wrote: invoice 1042 is overdue.",
+            "count": 2,
+            "findings": [{"id": "GHSA-1"}, {"id": "GHSA-2"}],
+            "gone": null,
+            "meta": {"at": "now"},
+        }))?;
+        assert_eq!(
+            in_words(&result),
+            "count: 2; findings: 2 items; note: Sam wrote: invoice 1042 is overdue."
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_line_is_the_first_with_words_cut_at_a_word() {

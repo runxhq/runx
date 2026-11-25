@@ -295,13 +295,14 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     ok(&ran)?;
     let output = String::from_utf8_lossy(&ran.stdout);
     assert!(output.contains("acme wakes now"), "{output}");
-    let refusal = "Only the operator can change a loop's authority, daily spend, goal and end.";
+    // What only the person sets is refused a run, saying where they set it.
+    let refusal = |field| runx_contracts::control::person_sets_why(field, "tidy");
     assert!(
-        output.contains("goal refused") && output.contains(refusal),
+        output.contains("goal refused") && output.contains(&refusal("goal")),
         "{output}"
     );
     assert!(
-        output.contains("end refused") && output.contains(&format!("{refusal} (at /ends)")),
+        output.contains("end refused") && output.contains(&refusal("ends")),
         "{output}"
     );
     assert!(

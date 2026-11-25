@@ -468,19 +468,15 @@ fn an_agent_turn_records_its_calls_and_seals_them_with_its_answer() -> TestResul
         "{digest:?}"
     );
 
-    // qwen3:8b gave both, which an ask never takes, and was refused saying
-    // only that it takes them alone, twice.
+    // A field an ask doesn't take is refused by the fields it does.
     let refused = turn.call(
         TURN,
         "ask_human",
         None,
-        input(serde_json::json!({
-            "reason": "I need to ask the user a question to proceed.",
-            "questions": [{"id": "question1", "prompt": "Do you want to continue?"}],
-        }))?,
+        input(serde_json::json!({"prompt": "Do you want to continue?"}))?,
     )?;
     assert!(
-        matches!(&refused.outcome, TurnCallOutcome::Refused { reason } if reason.as_str() == "an ask takes reason, for a yes or no, or questions, never both: send one of them alone"),
+        matches!(&refused.outcome, TurnCallOutcome::Refused { reason } if reason.as_str() == "this call takes questions and reason, not prompt"),
         "{refused:?}"
     );
 
@@ -2722,11 +2718,12 @@ fn an_agent_asks_the_person_questions_and_reads_their_answers() -> TestResult {
     let temp = tempdir()?;
     let paused = Paused::start(temp.path(), write_turn_skill(temp.path())?, TURN)?;
     let turn = paused.open()?;
+    // Questions come with why they're asked, as qwen3:8b sends them.
     let asked = turn.call(
         TURN,
         "ask_human",
         None,
-        input(serde_json::json!({"questions": [
+        input(serde_json::json!({"reason": "Where it lands decides the base.", "questions": [
             {"id": "base", "prompt": "Which base?", "options": [{"label": "main"}, {"label": "next", "detail": "the next release"}]},
             {"id": "note", "prompt": "Anything else?", "required": false}
         ]}))?,
@@ -2734,10 +2731,19 @@ fn an_agent_asks_the_person_questions_and_reads_their_answers() -> TestResult {
     let TurnCallOutcome::Pending { waiting, .. } = &asked.outcome else {
         return Err(format!("the ask waits on the person: {asked:?}").into());
     };
-    let [ResolutionRequest::Input { id, questions }] = waiting.as_slice() else {
+    let [
+        ResolutionRequest::Input {
+            id,
+            questions,
+            reason,
+        },
+    ] = waiting.as_slice()
+    else {
         return Err(format!("one input request: {waiting:?}").into());
     };
     assert_eq!(id.as_str(), "answer/0");
+    // Above the questions, why they're asked.
+    assert_eq!(reason.as_deref(), Some("Where it lands decides the base."));
     assert_eq!(questions[0].question_type.as_str(), "choice");
     assert!(
         questions[1].free_text,

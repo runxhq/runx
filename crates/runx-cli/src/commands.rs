@@ -119,7 +119,7 @@ fn ran_from(loops: &Loops, run: &str) -> Result<(LoopName, String), ControlRefus
 fn why_of(why: Option<&NonEmptyString>) -> Result<&str, ControlRefusal> {
     why.map(NonEmptyString::as_str)
         .ok_or_else(|| ControlRefusal {
-            why: "say why, in the person's terms: it waits for them with it".to_owned(),
+            why: runx_loops::GIVE_WHY.to_owned(),
             field: Some("/why".to_owned()),
         })
 }
@@ -229,19 +229,22 @@ pub(crate) fn execute(
             // What a loop is for, and what it may act and spend under, are
             // the person's: no run or agent changes them, so no run grades
             // its own work.
-            let control_field = authority
-                .as_ref()
-                .map(|_| "/authority")
-                .or_else(|| per_day_usd.map(|_| "/per_day_usd"))
-                .or_else(|| goal.as_ref().map(|_| "/goal"))
-                .or_else(|| ends.as_ref().map(|_| "/ends"));
+            let given = [
+                authority.is_some(),
+                per_day_usd.is_some(),
+                goal.is_some(),
+                ends.is_some(),
+            ];
+            let control_field = runx_contracts::control::PERSON_SETS
+                .iter()
+                .zip(given)
+                .find_map(|(field, given)| given.then_some(*field));
             if let Some(field) = control_field
                 && !matches!(&giver, Giver::Person(_))
             {
                 return Err(ControlRefusal {
-                    why: "Only the operator can change a loop's authority, daily spend, goal and end."
-                        .to_owned(),
-                    field: Some(field.to_owned()),
+                    why: runx_contracts::control::person_sets_why(field, name.as_str()),
+                    field: Some(format!("/{field}")),
                 });
             }
             if let Some(authority) = authority.as_deref().filter(|name| !name.is_empty()) {
@@ -266,9 +269,19 @@ pub(crate) fn execute(
                 Giver::Person(_) | Giver::Agent(_) => None,
             };
             if let Some((from, run)) = proposing {
-                if on.is_some() {
+                // What wakes the loop is the person's to change: the `on` a
+                // run gives as the file writes it already changes nothing.
+                let written = loops.written_file(&name).map_err(fail)?;
+                let unchanged = |on: &[runx_contracts::loops::WakeText]| {
+                    let given = on.iter().map(|wake| &wake.0).collect::<Vec<_>>();
+                    serde_json::to_value(given).ok().as_ref()
+                        == written.as_ref().and_then(|file| file.document.get("on"))
+                };
+                if on.as_deref().is_some_and(|on| !unchanged(on)) {
                     return Err(ControlRefusal {
-                        why: "a run proposes a loop's brief and inputs: what wakes it is the person's to change".to_owned(),
+                        why: format!(
+                            "a run proposes a loop's brief and inputs, and what wakes {name} is the person's to change, so tell them: they change its `on` in runx's app, or in loops/{name}.yaml, which `runx start {name}` then takes"
+                        ),
                         field: Some("/on".to_owned()),
                     });
                 }
@@ -369,8 +382,20 @@ pub(crate) fn execute(
         }
         Command::LoopRunNow(LoopArgs { name }) => {
             let name = loop_name(name)?;
+            // A wake of a stopped loop runs it once: it says so, and how the
+            // loop starts again.
+            let stopped = matches!(
+                loops.state(&name).map_err(fail)?.status,
+                runx_loops::Status::Stopped { .. }
+            );
             let woke = loops.run_now(&name, &giver.actor()).map_err(fail)?;
-            let said = format!("{name} wakes now");
+            let said = if stopped {
+                format!(
+                    "{name} wakes now, once: it stays stopped, and `runx start {name}` starts it again"
+                )
+            } else {
+                format!("{name} wakes now")
+            };
             wake = Some((name, woke));
             said
         }
@@ -495,6 +520,12 @@ pub(crate) fn execute(
                 Some(runx_loops::Proposal::Done { .. }) => {
                     format!("stopped {name}: its run said its job is done")
                 }
+                // A change names the loop it changes where that's another
+                // than the one whose run proposed it.
+                Some(runx_loops::Proposal::Change {
+                    target: Some(changed),
+                    ..
+                }) => format!("changed {changed} as {name}'s run proposed"),
                 _ => format!("changed {name} as it proposed"),
             }
         }

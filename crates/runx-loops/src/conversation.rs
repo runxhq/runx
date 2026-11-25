@@ -14,7 +14,7 @@ use runx_contracts::{Actor, ContextEntry, JsonObject};
 use serde_json::{Value, json};
 
 use crate::file::LoopName;
-use crate::pass::{fresh, stamp};
+use crate::pass::{fresh, instant, stamp};
 use crate::records::{Ending, InboxEvent, Proposal, RecordEvent};
 use crate::{LoopError, Loops, context};
 
@@ -204,20 +204,34 @@ impl Loops {
         };
         let workspace = self.workspace_id.as_deref();
         let mut entries = Vec::new();
+        let room = runx_runtime::ConversationRoom::for_model(&self.env, &self.cwd);
         // A view names its workspace by its id: one the home hasn't given
         // an id is read by its loops' lines alone.
         if let Some(workspace) = workspace {
             for loop_name in about {
                 let view = crate::view::loop_view(self, workspace, loop_name, &host, now)?;
+                // What the loop found is what a person asks of it most, so
+                // its last run's result comes with its view.
+                let returned = match view.summary.last.as_ref() {
+                    Some(last) => runx_runtime::run_record::returned(
+                        &self.env,
+                        &self.cwd,
+                        last.run.as_str(),
+                        room.returned,
+                    )
+                    .map_err(|error| LoopError::Runtime(error.to_string()))?
+                    .map(|returned| (last.run.as_str(), returned)),
+                    None => None,
+                };
                 entries.push(context::about(
                     loop_name.as_str(),
                     workspace,
                     &view,
+                    returned,
                     &now_text,
                 )?);
             }
         }
-        let room = runx_runtime::ConversationRoom::for_model(&self.env, &self.cwd);
         let (exchanges, earlier) = self.exchanges(name, from, &room)?;
         entries.push(context::exchanges(
             name.as_str(),
@@ -249,8 +263,9 @@ impl Loops {
                 .unwrap_or(about.len())
         };
         lines.sort_by_key(|(troubled, loop_name, _)| (place(loop_name), !troubled));
-        let (mut shown, mut also, mut size) = (Vec::new(), Vec::new(), 0);
+        let (mut shown, mut also, mut named, mut size) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for (_, loop_name, line) in lines {
+            named.push(loop_name.clone());
             if size + line.len() <= room.workspace {
                 size += line.len() + 8;
                 shown.push(line);
@@ -259,52 +274,105 @@ impl Loops {
             }
         }
         let at = at.values().max().copied().unwrap_or_default();
-        entries.push(context::workspace(workspace, shown, also, at, &now_text)?);
+        entries.push(context::workspace(
+            workspace,
+            (shown, also),
+            &named,
+            at,
+            &now_text,
+        )?);
         Ok(entries)
     }
 
-    /// The person's messages to loop `name` before inbox event `before` and
-    /// its runs' replies, oldest first: the newest that fit, and how many
-    /// earlier ones were left out. Each reply follows the last message its
-    /// run took, by the inbox's order, not by any clock's.
+    /// The person's messages to loop `name` before inbox event `before`, its
+    /// runs' replies and what else they proposed, and how the person
+    /// answered each proposal, oldest first: the newest that fit, and how
+    /// many earlier ones were left out. What a run said follows the last
+    /// message its run took, by the inbox's order, not by any clock's; an
+    /// answer comes before the first message sent after it, and a proposal
+    /// no answer settles yet says it waits on the person.
     fn exchanges(
         &self,
         name: &LoopName,
         before: u64,
         room: &runx_runtime::ConversationRoom,
     ) -> Result<(Vec<Value>, usize), LoopError> {
+        // Each exchange's place: the inbox event it goes with, then a
+        // person's answer before that event's message, the message, and
+        // what the run that took it said, each kept in its record's order
+        // by a stable sort.
+        const ANSWER: u8 = 0;
+        const MESSAGE: u8 = 1;
+        const RUN: u8 = 2;
         let mut all = Vec::new();
+        let mut sent = Vec::new();
         self.each_inbox(name, |version, at, event| {
             if let InboxEvent::Message { text, about, .. } = event
                 && version < before
             {
+                sent.push((version, instant(at)));
                 all.push((
-                    (version, 0),
+                    (version, MESSAGE),
                     json!({ "at": at, "from": "person", "text": text, "about": about }),
                 ));
             }
         })?;
         let mut took = std::collections::BTreeMap::new();
+        let mut answered = std::collections::BTreeSet::new();
         self.each_fact(name, |_, event| match event {
             RecordEvent::Woke { run, through, .. } => {
                 took.insert(run, through);
             }
             RecordEvent::Proposed {
                 run,
-                proposal: Proposal::Reply { text },
+                id,
+                proposal,
                 refused: None,
                 at,
                 ..
             } => {
                 // A reply is given only by a wake that took a message.
-                let place = took.get(&run).copied().unwrap_or(u64::MAX);
+                let place = (took.get(&run).copied().unwrap_or(u64::MAX), RUN);
+                let exchange = match proposal {
+                    Proposal::Reply { text } => {
+                        json!({ "at": at, "from": name.as_str(), "run": run, "text": text })
+                    }
+                    Proposal::Change { .. } | Proposal::NewLoop { .. } | Proposal::Done { .. } => {
+                        json!({ "at": at, "from": name.as_str(), "run": run, "proposed": id, "proposal": proposal })
+                    }
+                    Proposal::Wake { .. } | Proposal::Notice { .. } => return,
+                };
+                all.push((place, exchange));
+            }
+            RecordEvent::Answered {
+                id,
+                accepted,
+                words,
+                at,
+                ..
+            } => {
+                let answered_at = instant(&at);
+                let place = sent
+                    .iter()
+                    .find(|(_, sent_at)| *sent_at > answered_at)
+                    .map_or(u64::MAX, |(version, _)| *version);
                 all.push((
-                    (place, 1),
-                    json!({ "at": at, "from": name.as_str(), "run": run, "text": text }),
+                    (place, ANSWER),
+                    json!({ "at": at, "from": "person", "answered": id, "accepted": accepted, "words": words }),
                 ));
+                answered.insert(id);
             }
             _ => {}
         })?;
+        for (_, exchange) in &mut all {
+            if let Some(id) = exchange["proposed"].as_str()
+                && !answered.contains(id)
+            {
+                exchange["waits"] = Value::String(format!(
+                    "on the person: `runx loop accept {name} {id}` takes it"
+                ));
+            }
+        }
         all.sort_by_key(|(place, _)| *place);
         let mut all: Vec<Value> = all.into_iter().map(|(_, exchange)| exchange).collect();
         for exchange in &mut all {

@@ -609,16 +609,17 @@ impl RuntimeError {
                     "runx resume retries it under idempotency key {idempotency_key}"
                 ))
                 .at_step(step_id),
+            // What was refused and why, in the words of whoever refused it:
+            // the plan and its idempotency key are the receipt's, never a
+            // reader's to parse.
             Self::ProviderEffectRejected {
-                plan_digest,
-                idempotency_key,
                 provider_code,
-                http_status,
                 reason,
                 ..
-            } => provider(format!(
-                "it rejected the effect for plan {plan_digest} with idempotency key {idempotency_key} ({provider_code}, HTTP {http_status}): {reason}"
-            )),
+            } => provider(match provider_code.as_str() {
+                "refused" => format!("it refused the call: {reason}"),
+                code => format!("it refused the call ({code}): {reason}"),
+            }),
             Self::ProviderEffectContradicted {
                 plan_digest,
                 idempotency_key,
@@ -647,11 +648,12 @@ impl RuntimeError {
                 message,
                 ..
             } => {
+                // Said for an input it lacks, refuses or doesn't declare.
                 let failure = Failure::new(
                     format!("the {declared_by}'s input contract"),
                     format!("input {input} at {path}: {message}"),
                 )
-                .next(format!("pass {input} as the contract's schema accepts it"));
+                .next("give the inputs the contract declares, each as its schema accepts it");
                 match step_id {
                     Some(step_id) => failure.at_step(step_id),
                     None => failure,

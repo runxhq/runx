@@ -3598,6 +3598,8 @@ export type ResolutionRequestContract = {
   readonly id: string;
   readonly kind: "input";
   readonly questions: readonly QuestionContract[];
+  /** Why they're asked, in the asker's words, when it said: shown above the questions. */
+  readonly reason?: string;
 } | {
   readonly gate: ApprovalGateContract;
   readonly id: string;

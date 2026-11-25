@@ -3175,8 +3175,10 @@ where
                 projects: self.held_projects().map_err(|error| error.to_string())?,
             }),
             // An ask is a yes or no on its reason, or questions the person
-            // answers.
-            CallTarget::Ask if input.len() == 1 && input.contains_key("questions") => {
+            // answers, with why it asks them when it says, which their
+            // request carries above them.
+            CallTarget::Ask if input.contains_key("questions") => {
+                offered_fields(&ask_schema().map_err(|error| error.to_string())?, input)?;
                 let questions = super::step_handlers::ask_questions(&input["questions"])?;
                 StepKind::Ask(AskGate {
                     gate: step_id.clone(),
@@ -3191,12 +3193,8 @@ where
                 })
             }
             CallTarget::Ask => {
-                // Refused saying what to send: a field it doesn't offer, or
-                // both of the two it takes, where it takes one.
+                // Refused saying what to send: a field it doesn't offer.
                 offered_fields(&ask_schema().map_err(|error| error.to_string())?, input)?;
-                if input.contains_key("reason") && input.contains_key("questions") {
-                    return Err("an ask takes reason, for a yes or no, or questions, never both: send one of them alone".to_owned());
-                }
                 let reason = input
                     .get("reason")
                     .and_then(JsonValue::as_str)
@@ -4093,7 +4091,7 @@ where
         if allowance.asks {
             tools.push(offered(
                 "ask_human",
-                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows. The call stays pending until they answer."
+                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows, with your reason for asking them when you give one. The call stays pending until they answer."
                     .to_owned(),
                 ask_schema()?,
                 CallTarget::Ask,
@@ -4335,6 +4333,9 @@ fn offered_fields(schema: &JsonObject, input: &JsonObject) -> Result<(), String>
         [rest @ .., last] => format!("{} {joined} {last}", rest.join(", ")),
     };
     Err(match within.as_slice() {
+        [] if properties.is_empty() => {
+            format!("this call takes no fields: call it again with none, leaving out {field}")
+        }
         [] => format!(
             "this call takes {}, not {field}",
             listed(&properties.keys().cloned().collect::<Vec<_>>(), "and")
@@ -4834,7 +4835,7 @@ fn ask_schema() -> Result<JsonObject, RuntimeError> {
                 },
             },
         },
-        "oneOf": [{"required": ["reason"]}, {"required": ["questions"]}],
+        "anyOf": [{"required": ["reason"]}, {"required": ["questions"]}],
     }))
     .map_err(|source| RuntimeError::json("describing an ask", source))
 }
@@ -4966,5 +4967,23 @@ mod tests {
         assert_eq!(names[2], format!("{}_3", "x".repeat(62)));
         assert_eq!(&names[3..], ["a_b", "a_b_2", "turn_status_2"]);
         assert!(names.iter().all(|name| name.len() <= MCP_NAME_BYTES));
+    }
+
+    /// qwen3-8b called `loop.list`, which takes nothing, with `{"_":
+    /// "runx/loop.list"}` (walked 25 November); the refusal names that it
+    /// takes nothing and what to do, so the model calls it again.
+    #[test]
+    fn a_field_given_to_a_call_that_takes_none_is_refused_saying_so()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schema: JsonObject = serde_json::from_value(serde_json::json!(
+            {"type": "object", "properties": {}, "additionalProperties": false}
+        ))?;
+        let given: JsonObject = serde_json::from_value(serde_json::json!({"_": "runx/loop.list"}))?;
+        assert_eq!(
+            offered_fields(&schema, &given).err().as_deref(),
+            Some("this call takes no fields: call it again with none, leaving out _")
+        );
+        assert!(offered_fields(&schema, &JsonObject::new()).is_ok());
+        Ok(())
     }
 }

@@ -75,9 +75,14 @@ pub(crate) fn wake(
     if let Some(ends) = ends {
         data["ends"] = ends;
     }
+    let mut summary =
+        format!("Loop {name}: its brief, the time now, its day and when it last settled");
+    if !answers.is_empty() {
+        summary.push_str(", and how the person answered its latest proposals, in their words");
+    }
     entry(
         "runx.loop.wake",
-        &format!("Loop {name}: its brief, the time now, its day and when it last settled"),
+        &summary,
         data,
         ("mandate", "person_confirmed"),
         &format!("runx:loop:{name}@{revision}"),
@@ -202,19 +207,36 @@ pub(crate) fn exchanges(
 
 /// A loop the person's message is about, whole: its view, as the person's
 /// app draws it and `runx://loops/{workspace}/{loop}` reads, its latest runs
-/// among it. What runx folds of it now, never an instruction.
+/// among it, and what the last of them returned, which a run's read holds
+/// whole when it's past what fits. What runx folds of it now, never an
+/// instruction.
 pub(crate) fn about(
     name: &str,
     workspace: &str,
     view: &runx_contracts::views::LoopView,
+    returned: Option<(&str, runx_runtime::run_record::Returned)>,
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
     let view =
         serde_json::to_value(view).map_err(|error| LoopError::json("a loop's view", &error))?;
+    let mut data = json!({ "loop": name, "view": view });
+    let mut summary = format!("Loop {name}, which the person's message is about: its view, whole");
+    if let Some((run, returned)) = returned {
+        data["returned"] = match returned {
+            runx_runtime::run_record::Returned::Whole(result) => {
+                json!({ "run": run, "result": result })
+            }
+            runx_runtime::run_record::Returned::TooLarge => json!({
+                "run": run,
+                "result": format!("larger than fits here: run_read reads {run} whole"),
+            }),
+        };
+        summary.push_str(", and what its last run returned");
+    }
     entry(
         "runx.loop.about",
-        &format!("Loop {name}, which the person's message is about: its view, whole"),
-        json!({ "loop": name, "view": view }),
+        &summary,
+        data,
         ("observation", "untrusted_evidence"),
         &format!("runx://loops/{workspace}/{name}"),
         now,
@@ -224,15 +246,25 @@ pub(crate) fn about(
 /// The workspace's loops as runx folds them now, for a method that answers
 /// the person: each in one line, those that want the person first, with what
 /// it calls, how it stands and why, its last run, when it next wakes and
-/// what waits on the person; and, by name, any past what fits.
+/// what waits on the person; and, by name, any past what fits. The one
+/// answering isn't among them, and its summary names them all, so a turn
+/// given only the summary still knows which loops there are.
 pub(crate) fn workspace(
     id: Option<&str>,
-    loops: Vec<String>,
-    also: Vec<String>,
+    (loops, also): (Vec<String>, Vec<String>),
+    named: &[String],
     at: u64,
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
-    let count = loops.len() + also.len();
+    let summary = if named.is_empty() {
+        "This workspace has no loop besides this conversation".to_owned()
+    } else {
+        format!(
+            "This workspace's {} loop(s) besides this conversation, as runx folds them now: {}",
+            named.len(),
+            named.join(", ")
+        )
+    };
     let mut data = json!({ "loops": loops });
     if !also.is_empty() {
         data["also"] = json!(also);
@@ -243,7 +275,7 @@ pub(crate) fn workspace(
     }
     entry(
         "runx.loop.workspace",
-        &format!("This workspace's {count} loop(s), as runx folds them now"),
+        &summary,
         data,
         ("observation", "untrusted_evidence"),
         &format!("runx:loops@{at}"),

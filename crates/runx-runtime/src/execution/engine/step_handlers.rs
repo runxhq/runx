@@ -2560,6 +2560,12 @@ where
     let request = ResolutionRequest::Input {
         id: runtime.options.run.address(&ask.gate).into(),
         questions: questions.clone(),
+        reason: inputs
+            .get("reason")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
     };
     let Some(response) = host.resolve(request.clone())? else {
         return Err(RuntimeError::ResolutionPending {

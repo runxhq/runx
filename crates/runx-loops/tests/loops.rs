@@ -65,7 +65,7 @@ methods:
           kinds: {type: array, items: {type: string}}
           brief: {type: string}
           late: {type: object, optional: true}
-          first: {type: string, optional: true}
+          last: {type: string, optional: true}
           said: {type: array, items: {type: string}, optional: true}
   tick_then_fail:
     inputs:
@@ -83,7 +83,7 @@ methods:
           kinds: {type: array, items: {type: string}}
           brief: {type: string}
           late: {type: object, optional: true}
-          first: {type: string, optional: true}
+          last: {type: string, optional: true}
           said: {type: array, items: {type: string}, optional: true}
       - id: fail
         script: {module: tick.mjs, export: tick}
@@ -124,7 +124,7 @@ methods:
     kinds: batch.events.map((event) => event.kind),
     brief: wake.brief,
     ...(wake.late ? { late: wake.late } : {}),
-    first: entries[0].type,
+    last: entries[entries.length - 1].type,
     said: (entries.find((entry) => entry.type === "runx.loop.message")?.data.messages ?? []).map((message) => message.text),
   };
 }
@@ -440,11 +440,11 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
 
 /// A wake that asks the person stays the loop's live wake, and says it waits
 /// on them, so a listing tells them to answer it rather than that it works.
-/// The person's message is the first thing its wake's run reads, as their
+/// The person's message is the last thing its wake's run reads, as their
 /// own mandate in their words, and never evidence in the batch beside a
-/// feed's events.
+/// feed's events: a model answers what it read last.
 #[test]
-fn a_persons_message_leads_what_the_run_it_wakes_reads() -> TestResult {
+fn a_persons_message_closes_what_the_run_it_wakes_reads() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     write_skill(root)?;
@@ -466,7 +466,7 @@ fn a_persons_message_leads_what_the_run_it_wakes_reads() -> TestResult {
         .clone()
         .ok_or_else(|| format!("no wake: {woke:?}"))?;
     let told = result(root, &run)?;
-    assert_eq!(told["first"], "runx.loop.message", "{told}");
+    assert_eq!(told["last"], "runx.loop.message", "{told}");
     assert_eq!(told["said"], serde_json::json!(["tell me a story"]));
     assert_eq!(told["kinds"], serde_json::json!([]), "{told}");
     Ok(())
@@ -528,10 +528,15 @@ methods:
   // Each loop what they said is about, as its view: given whole.
   const given = entries
     .filter((entry) => entry.type === "runx.loop.about")
-    .map((entry) => ({ loop: entry.data.loop, calls: entry.data.view.summary.calls, runs: (entry.data.view.wakes ?? []).length }));
+    .map((entry) => ({ loop: entry.data.loop, calls: entry.data.view.summary.calls, runs: (entry.data.view.wakes ?? []).length, counted: entry.data.returned?.result?.count ?? null }));
+  const said_before = (exchange) => {
+    if (exchange.proposed) return `${exchange.from} proposed a ${exchange.proposal.kind} to ${exchange.proposal.loop}${exchange.waits ? ", waiting" : ""}`;
+    if (exchange.answered) return `${exchange.from} ${exchange.accepted ? "accepted" : "declined"} it: ${exchange.words}`;
+    return `${exchange.from}: ${exchange.text}`;
+  };
   return {
     loop: { reply: `you said: ${text}` },
-    before: before.map((exchange) => `${exchange.from}: ${exchange.text}`),
+    before: before.map(said_before),
     loops: [...loops].sort(),
     about: said.map((message) => message.about ?? null),
     given,
@@ -721,7 +726,7 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     // its line leads the workspace's.
     assert_eq!(
         said["given"],
-        serde_json::json!([{"loop": "tidy", "calls": "./skills/quiet#count", "runs": 0}])
+        serde_json::json!([{"loop": "tidy", "calls": "./skills/quiet#count", "runs": 0, "counted": null}])
     );
     assert_eq!(said["order"][0], "tidy", "{said}");
 
@@ -736,11 +741,63 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         .ok_or("the conversation didn't wake a third time")?;
     let said = sealed(root, &third, "skills/talker", "converse")?;
     assert_eq!(said["about"], serde_json::json!([null]));
+    // With what its last run returned: what it found.
     assert_eq!(
         said["given"],
-        serde_json::json!([{"loop": "acme", "calls": "./skills/ticker#tick", "runs": 1}])
+        serde_json::json!([{"loop": "acme", "calls": "./skills/ticker#tick", "runs": 1, "counted": 1}])
     );
     assert_eq!(said["order"][0], "acme", "{said}");
+
+    // What the conversation proposed is in what it reads next, waiting on
+    // the person until they answer it, and then with their words, in the
+    // order it all happened.
+    let revision = loops.state(&acme)?.active.ok_or("acme runs no revision")?;
+    let proposed = loops.propose_change(
+        (&runx, &third),
+        &acme,
+        &revision,
+        Some("Count Acme's ticks twice."),
+        None,
+        "they asked for two counts",
+        start + Duration::seconds(5),
+    )?;
+    loops.message(&runx, &kam(), "Did you change it?")?;
+    let fourth = loops
+        .pass(&runx, start + Duration::seconds(6))?
+        .woke
+        .ok_or("the conversation didn't wake a fourth time")?;
+    let said = sealed(root, &fourth, "skills/talker", "converse")?;
+    assert_eq!(
+        said["before"].as_array().and_then(|before| before.last()),
+        Some(&serde_json::json!(
+            "runx proposed a change to acme, waiting"
+        )),
+        "{said}"
+    );
+    loops.decline(
+        &runx,
+        &proposed,
+        &kam(),
+        Some("Keep it to one count"),
+        start + Duration::seconds(7),
+    )?;
+    loops.message(&runx, &kam(), "What would you change instead?")?;
+    let fifth = loops
+        .pass(&runx, start + Duration::seconds(8))?
+        .woke
+        .ok_or("the conversation didn't wake a fifth time")?;
+    let said = sealed(root, &fifth, "skills/talker", "converse")?;
+    let before = said["before"].as_array().ok_or("no before")?;
+    assert_eq!(
+        before[before.len() - 4..],
+        [
+            serde_json::json!("runx proposed a change to acme"),
+            serde_json::json!("person: Did you change it?"),
+            serde_json::json!("runx: you said: Did you change it?"),
+            serde_json::json!("person declined it: Keep it to one count"),
+        ],
+        "{said}"
+    );
 
     let range = Range {
         from: start - Duration::days(1),
@@ -772,6 +829,8 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         BTreeSet::from([
             ("acme", "acme counted 1"),
             ("runx", "Replied to “And how is Acme doing? Not the acmes.”"),
+            ("runx", "Replied to “Did you change it?”"),
+            ("runx", "Replied to “What would you change instead?”"),
             ("runx", "Replied to “hello”"),
             ("runx", "Replied to “why so quiet?”")
         ])
@@ -1144,6 +1203,27 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
         .err()
         .ok_or("the brief it proposes is the file's")?;
     assert!(same.to_string().contains("changes nothing"), "{same}");
+    // A field of the edit given among the method's inputs goes beside them.
+    let misplaced = loops
+        .propose_change(
+            (&acme, &run),
+            &acme,
+            &revision,
+            None,
+            Some(&serde_json::from_value(
+                serde_json::json!({"label": "acme", "per_day_usd": 5}),
+            )?),
+            "they asked for a limit",
+            now,
+        )
+        .err()
+        .ok_or("a daily spend given as an input")?;
+    assert!(
+        misplaced.to_string().contains(
+            "per_day_usd is the edit's own field, not one of tick's inputs: give it beside inputs"
+        ),
+        "{misplaced}"
+    );
     assert!(loops.state(&acme)?.proposals.is_empty());
     propose("Count acme's ticks, 2 so far.")?;
     assert_eq!(loops.state(&acme)?.proposals.len(), 1);

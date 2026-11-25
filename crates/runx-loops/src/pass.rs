@@ -98,7 +98,7 @@ pub fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn instant(text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn instant(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|at| at.with_timezone(&Utc))
@@ -652,9 +652,9 @@ impl Loops {
                 .collect::<Result<Vec<_>, LoopError>>()
         };
         let (said, batch) = (entries(said)?, entries(others)?);
-        // A method that answers the person reads, after what they said now,
-        // each loop it's about, the conversation so far and the workspace's
-        // loops.
+        // A method that answers the person reads each loop it's about, the
+        // conversation so far and the workspace's loops, and closes on what
+        // they said now: the last thing a model reads is what it answers.
         let answering = if crate::conversation::method_answers(&bound.skill_path, &bound.method)
             .map_err(LoopError::Runtime)?
         {
@@ -665,14 +665,6 @@ impl Loops {
         };
         let now_text = stamp(now);
         let mut current_context = Vec::with_capacity(5 + answering.len());
-        if !said.is_empty() {
-            current_context.push(context::said(
-                name.as_str(),
-                said,
-                (from, through),
-                &now_text,
-            )?);
-        }
         current_context.extend(answering);
         current_context.push(context::wake(
             name.as_str(),
@@ -694,6 +686,14 @@ impl Loops {
             (from, through),
             &now_text,
         )?);
+        if !said.is_empty() {
+            current_context.push(context::said(
+                name.as_str(),
+                said,
+                (from, through),
+                &now_text,
+            )?);
+        }
         // A wake runs with nobody watching: each turn only on a model that
         // costs nothing, read at that turn.
         let request = self.request(

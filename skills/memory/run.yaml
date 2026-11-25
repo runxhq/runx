@@ -90,7 +90,7 @@ shared_inputs:
     type: string
     format: date
     optional: true
-    description: The last date the entry is true. Once it has passed, the index leaves it out, and history, search and read keep it.
+    description: The last date the entry is true, only when the person or its source says when it ends; what holds until it changes has none. Once it has passed, the index leaves it out, and history, search and read keep it.
   date:
     type: string
     format: date
