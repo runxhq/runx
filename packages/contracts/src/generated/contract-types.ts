@@ -473,11 +473,12 @@ export type CallTargetContract = {
   readonly kind: "read";
 };
 
-/** What a run told the person. */
+/** What a run, or runx, told the person. */
 export type ChangedContract = {
   readonly at: string;
   readonly loop: string;
-  readonly run: string;
+  /** The run that told it; absent for an ending runx tells (loop §20). */
+  readonly run?: string;
   readonly text: string;
   readonly workspace: string;
 };
@@ -1908,6 +1909,12 @@ export type LocalPlacementContract = {
 /** What a person may do with a loop now. */
 export type LoopActionContract = "start" | "stop" | "run_now" | "message" | "retry" | "skip";
 
+/** When a loop's job is over: its `ends` as its file writes it, a date it runs through or a time, and the instant that comes. */
+export type LoopEndsContract = {
+  readonly at: string;
+  readonly written: string;
+};
+
 /** A loop's file as it runs: what it calls, its brief, what wakes it and how far each is taken, and its inputs. */
 export type LoopFileViewContract = {
   /** The saved authority its runs act under, when it names one. */
@@ -1985,7 +1992,8 @@ export type LoopNoticeContract = {
   readonly action?: ActionContract;
   readonly at: string;
   readonly id: string;
-  readonly run: string;
+  /** The run that told it; absent for an ending runx tells (§20). */
+  readonly run?: string;
   readonly text: string;
 };
 
@@ -2012,6 +2020,8 @@ export type LoopSummaryContract = {
   readonly calls?: string;
   /** What may be done with it now. */
   readonly can: readonly LoopActionContract[];
+  /** When its job is over (§20). Absent, it runs until the person stops it. */
+  readonly ends?: LoopEndsContract;
   /** What it can't do now, each with since when and why. */
   readonly failing?: readonly FailingContract[];
   /** What it's for, as checks a run apart from the work answers (§19). Absent, it repeats its method: a playbook on a trigger. */

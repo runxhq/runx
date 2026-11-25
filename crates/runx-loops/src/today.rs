@@ -77,10 +77,13 @@ pub fn today_part(
             proposal: proposal.clone(),
         }));
         // A loop runx paused waits on the person as much as a failing one.
+        // One paused on its run's done waits among the proposals: it isn't
+        // failing (§20).
         if matches!(
             summary.state,
             LoopStateName::Failing | LoopStateName::CouldntRun | LoopStateName::Paused
-        ) {
+        ) && state.asks().is_none()
+        {
             let since = state
                 .troubled_since
                 .clone()
@@ -96,7 +99,11 @@ pub fn today_part(
                     .unwrap_or_else(|| "it failed".to_owned())
                     .into(),
                 since: since.into(),
-                in_a_row: state.failures.max(state.couldnts).max(state.outages),
+                in_a_row: state
+                    .failures
+                    .max(state.couldnts)
+                    .max(state.outages)
+                    .max(state.goal.missed_in_a_row),
                 retry_at: summary.retry_at.clone(),
                 paused: summary.state == LoopStateName::Paused,
             });
@@ -137,7 +144,7 @@ pub fn today_part(
                 changed.push(Changed {
                     workspace: workspace.into(),
                     loop_name: loop_name.clone(),
-                    run: notice.run.clone().into(),
+                    run: notice.run.clone().map(Into::into),
                     at: notice.at.clone().into(),
                     text: notice.text.clone(),
                 });
@@ -162,7 +169,7 @@ pub fn today_part(
                     changed.push(Changed {
                         workspace: workspace.into(),
                         loop_name: loop_name.clone(),
-                        run,
+                        run: Some(run),
                         at,
                         text: format!(
                             "Replied to “{}”",

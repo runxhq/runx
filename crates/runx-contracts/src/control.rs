@@ -177,6 +177,11 @@ pub struct EditArgs {
     /// person sets it.
     #[serde(default)]
     pub goal: Option<GoalArgs>,
+    /// When its job is over: a date it runs through, such as 2027-03-31,
+    /// or a time with its offset. Empty, it runs until the person stops it.
+    /// Only the person sets it.
+    #[serde(default)]
+    pub ends: Option<String>,
     /// Why, in the person's terms: a run's change waits for them with it.
     #[serde(default)]
     pub why: Option<NonEmptyString>,
@@ -394,7 +399,7 @@ impl Kind {
         match self {
             Self::LoopNew => "Make a loop: its file written, not started.",
             Self::LoopEdit => {
-                "Edit a loop as its file was read. Only the person sets authority and daily spend."
+                "Edit a loop as its file was read. Only the person sets authority, daily spend, goal and end."
             }
             Self::LoopRemove => "Remove a loop: stopped, and its file deleted. Its record stays.",
             Self::LoopStart => "Start a loop, on its file as written now.",
@@ -409,8 +414,12 @@ impl Kind {
             Self::LoopCheck => {
                 "Check a loop's goal now: a run apart from its work judges it, and changes nothing."
             }
-            Self::ProposalAccept => "Accept a change or a new loop a run proposed.",
-            Self::ProposalDecline => "Decline a change or a new loop a run proposed.",
+            Self::ProposalAccept => {
+                "Accept what a run proposed: a change, a new loop, or that its loop's job is done, which stops the loop."
+            }
+            Self::ProposalDecline => {
+                "Decline what a run proposed: a change, a new loop, or that its loop's job is done, which lets the loop go on."
+            }
             Self::Answer => {
                 "Answer what a paused run waits on: approvals and questions are a person's, turns an agent's."
             }

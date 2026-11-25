@@ -112,6 +112,40 @@ pub(crate) fn fresh(kind: &str) -> Result<String, LoopError> {
 }
 
 /// How long since `began`, on the real clock.
+/// When loop `file`'s job is over, as a wake is told it (§20): its `ends`
+/// as written and the instant that comes.
+fn ends_words(file: &LoopFile) -> Result<Option<Value>, LoopError> {
+    Ok(file
+        .ends
+        .as_ref()
+        .zip(file.end()?)
+        .map(|(written, at)| json!({"written": written.to_string(), "at": stamp(at)})))
+}
+
+/// The pause through which a run's `done` asks the person whether its loop's
+/// job is over (§20): only a running loop pauses on it. One already paused
+/// keeps its own pause, the done waiting beside it.
+fn asks_done(state: &LoopState, events: &[RecordEvent], at: &str) -> Option<RecordEvent> {
+    if state.status != Status::Running {
+        return None;
+    }
+    events.iter().find_map(|event| match event {
+        RecordEvent::Proposed {
+            run,
+            id,
+            proposal: crate::records::Proposal::Done { why },
+            refused: None,
+            ..
+        } => Some(RecordEvent::Paused {
+            why: format!("its run says it's done: {why}"),
+            at: at.to_owned(),
+            run: Some(run.clone()),
+            asks: Some(id.clone()),
+        }),
+        _ => None,
+    })
+}
+
 fn since(began: std::time::Instant) -> chrono::Duration {
     chrono::Duration::from_std(began.elapsed()).unwrap_or(chrono::Duration::zero())
 }
@@ -162,6 +196,15 @@ impl Loops {
             return Ok(passed);
         }
         if let Some(file) = state.active_file().transpose()? {
+            // A loop whose end came stops before anything else runs, a late
+            // clock time among it (§20).
+            let end = file.end()?;
+            if let Some(end) = end
+                && end <= now
+                && matches!(state.status, Status::Running | Status::Paused { .. })
+            {
+                self.reach_end(name, &mut state, &file, end)?;
+            }
             let running = state.status == Status::Running;
             if running {
                 self.fire(name, &mut state, &file, now)?;
@@ -192,6 +235,12 @@ impl Loops {
                     (wake, check) => wake.or(check),
                 };
             }
+            // And for its end, paused or running.
+            if let Some(end) = end
+                && matches!(state.status, Status::Running | Status::Paused { .. })
+            {
+                passed.next = Some(passed.next.map_or(end, |next| next.min(end)));
+            }
         }
         if let Some(Waiting::Until(at)) = passed.waiting {
             passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
@@ -200,6 +249,66 @@ impl Loops {
             passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
         }
         Ok(passed)
+    }
+
+    /// Stop loop `name`, whose job was over at `end`, by its file's `ends`,
+    /// and tell the person once, with its goal's last check when it has one
+    /// (§20). A wake under way goes on to its end, as on any stop.
+    fn reach_end(
+        &self,
+        name: &LoopName,
+        state: &mut LoopState,
+        file: &LoopFile,
+        end: DateTime<Utc>,
+    ) -> Result<(), LoopError> {
+        let ends = file
+            .ends
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let standing = file
+            .goal
+            .as_ref()
+            .zip(state.goal.last.as_ref())
+            .filter(|_| state.goal.of == file.goal.as_ref().map(crate::file::Goal::digest))
+            .map(|(goal, last)| {
+                let answer = match last.answer() {
+                    "met" => "met",
+                    "not_met" => "not met",
+                    "inconclusive" => "couldn't be told",
+                    _ => "couldn't be checked",
+                };
+                format!(". Its goal, “{}”, was last {answer}", goal.says)
+            })
+            .unwrap_or_default();
+        self.commit(
+            name,
+            state,
+            &[RecordEvent::Stopped {
+                by: Actor::Runx,
+                why: format!("it reached its end, {ends}"),
+                at: stamp(end),
+                told: Some(format!("{name} reached its end, {ends}{standing}.")),
+            }],
+            None,
+        )?;
+        *state = self.read(name)?;
+        Ok(())
+    }
+
+    /// Why loop `name`, whose file is `file`, can't run again at `now`: its
+    /// end came (§20).
+    pub(crate) fn ended(
+        name: &LoopName,
+        file: &LoopFile,
+        now: DateTime<Utc>,
+    ) -> Result<(), LoopError> {
+        match (file.end()?, &file.ends) {
+            (Some(end), Some(ends)) if end <= now => Err(LoopError::Refused(format!(
+                "loop {name} reached its end, {ends}: move or remove its `ends` to run it again"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// The loop's file as written, taken as its revision when it validates
@@ -400,7 +509,9 @@ impl Loops {
         if state.live.is_none() && self.inbox_version(name)? > state.position {
             consider(state.retry_at.unwrap_or(now).max(now));
         }
-        Ok(next)
+        // Nothing wakes a loop past its end, which stops it (§20).
+        let end = file.end()?;
+        Ok(next.filter(|next| end.is_none_or(|end| *next < end)))
     }
 
     /// Claim the inbox's events past the loop's position and start the run
@@ -558,7 +669,11 @@ impl Loops {
             &revision,
             &now_text,
             (state.last_answered_at.as_deref(), late),
-            (&state.answers, crate::goal::goal_words(file)),
+            (
+                &state.answers,
+                crate::goal::goal_words(file),
+                ends_words(file)?,
+            ),
             (&day, &stamp(start), &stamp(end)),
         )?);
         current_context.extend(crate::goal::last_checked(name, state, file, &now_text)?);
@@ -757,7 +872,10 @@ impl Loops {
                         why,
                         at: stamp(ended),
                         run: Some(live.run.clone()),
+                        asks: None,
                     });
+                } else {
+                    record.extend(asks_done(state, &proposals.events, &stamp(ended)));
                 }
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
@@ -840,6 +958,7 @@ impl Loops {
                     retry_at: None,
                     at: stamp(ended),
                 }];
+                record.extend(asks_done(state, &proposals.events, &stamp(ended)));
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
                 *state = self.read(name)?;
@@ -1309,6 +1428,7 @@ impl Loops {
             return Err(LoopError::Unknown(name.to_string()));
         };
         let file = parsed?;
+        Self::ended(name, &file, now)?;
         let bound = self.bind(&file.calls).map_err(LoopError::Refused)?;
         runx_runtime::check_method_launch(
             &bound.skill_path,
@@ -1388,6 +1508,8 @@ impl Loops {
                     by: by.clone(),
                     why: why.to_owned(),
                     at: stamp(now),
+                    // An ending the person didn't make is told them (§20).
+                    told: (!by.is_person()).then(|| format!("{name} was stopped by {by}: {why}")),
                 }],
                 None,
             ) {
@@ -1435,6 +1557,9 @@ impl Loops {
                 "loop {name} isn't paused: nothing to retry"
             )));
         };
+        if let Some(file) = state.active_file().transpose()? {
+            Self::ended(name, &file, now)?;
+        }
         self.commit(
             name,
             &state,
@@ -1466,6 +1591,9 @@ impl Loops {
                 "loop {name} isn't paused: nothing to skip"
             )));
         };
+        if let Some(file) = state.active_file().transpose()? {
+            Self::ended(name, &file, now)?;
+        }
         let through = state.retry_through.unwrap_or(state.position);
         self.commit(
             name,
@@ -1706,7 +1834,11 @@ impl Loops {
             state.active.as_deref().unwrap_or_default(),
             &now_text,
             (state.last_answered_at.as_deref(), None),
-            (&state.answers, crate::goal::goal_words(&file)),
+            (
+                &state.answers,
+                crate::goal::goal_words(&file),
+                ends_words(&file)?,
+            ),
             (&day, &stamp(start), &stamp(end)),
         )?];
         if told.is_empty() {

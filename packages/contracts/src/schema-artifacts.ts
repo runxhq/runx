@@ -2493,7 +2493,7 @@ export const runxSchemaArtifacts = {
       },
       "Changed": {
         "additionalProperties": false,
-        "description": "What a run told the person.",
+        "description": "What a run, or runx, told the person.",
         "properties": {
           "at": {
             "minLength": 1,
@@ -2504,6 +2504,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "run": {
+            "description": "The run that told it; absent for an ending runx tells (loop §20).",
             "minLength": 1,
             "type": "string"
           },
@@ -2518,7 +2519,6 @@ export const runxSchemaArtifacts = {
         "required": [
           "workspace",
           "loop",
-          "run",
           "at",
           "text"
         ],
@@ -6492,6 +6492,26 @@ export const runxSchemaArtifacts = {
         "title": "LoopAction",
         "type": "string"
       },
+      "LoopEnds": {
+        "additionalProperties": false,
+        "description": "When a loop's job is over: its `ends` as its file writes it, a date it runs through or a time, and the instant that comes.",
+        "properties": {
+          "at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "written": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "written",
+          "at"
+        ],
+        "title": "LoopEnds",
+        "type": "object"
+      },
       "LoopFileView": {
         "additionalProperties": false,
         "description": "A loop's file as it runs: what it calls, its brief, what wakes it and how far each is taken, and its inputs.",
@@ -6707,6 +6727,7 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "run": {
+            "description": "The run that told it; absent for an ending runx tells (§20).",
             "minLength": 1,
             "type": "string"
           },
@@ -6716,7 +6737,6 @@ export const runxSchemaArtifacts = {
         },
         "required": [
           "id",
-          "run",
           "text",
           "at"
         ],
@@ -6796,6 +6816,10 @@ export const runxSchemaArtifacts = {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopAction"
             },
             "type": "array"
+          },
+          "ends": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopEnds",
+            "description": "When its job is over (§20). Absent, it runs until the person stops it."
           },
           "failing": {
             "description": "What it can't do now, each with since when and why.",

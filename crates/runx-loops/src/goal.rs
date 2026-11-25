@@ -540,12 +540,34 @@ impl Loops {
             Ok((verdict, decided)) => (Some(verdict), Some(decided), None),
             Err(why) => (None, None, Some(why)),
         };
+        // A met goal stops a loop that runs on it; one never started, or the
+        // person stopped, stays as it is.
+        let stops = decided == Some(VerdictAnswer::Met)
+            && goal.met == Met::Stop
+            && matches!(state.status, Status::Running | Status::Paused { .. });
         // That it couldn't check is told once, until a check answers: its
-        // view says why each time.
-        let told = couldnt
-            .as_ref()
-            .filter(|_| state.goal.couldnts == 0)
-            .map(|why| format!("{name} couldn't check its goal: {why}"));
+        // view says why each time. A goal met is told when it's news: the
+        // first met of this goal, or the first since a miss.
+        let told =
+            match &couldnt {
+                Some(why) => (state.goal.couldnts == 0)
+                    .then(|| format!("{name} couldn't check its goal: {why}")),
+                None if decided == Some(VerdictAnswer::Met) && !stops => met_news(state, &goal)
+                    .map(|again| {
+                        if again {
+                            format!(
+                                "{name} meets its goal again, after missing it: {}",
+                                goal.says
+                            )
+                        } else {
+                            format!(
+                                "{name} met its goal: {}. It keeps working: stop it if it's done.",
+                                goal.says.trim_end_matches('.')
+                            )
+                        }
+                    }),
+                None => None,
+            };
         let checked = RecordEvent::Checked {
             run: checking.run.clone(),
             revision: checking.revision.clone(),
@@ -574,17 +596,38 @@ impl Loops {
         // A check counts at the end of the window it judged, however long it
         // took to finish.
         let counts_at = instant(&checking.window.until).unwrap_or(ended);
-        record.extend(over_window(name, &goal, &after, &checking.run, counts_at));
-        // A met goal stops a loop that runs on it; one never started, or the
-        // person stopped, stays as it is.
-        if decided == Some(VerdictAnswer::Met)
-            && goal.met == Met::Stop
-            && matches!(state.status, Status::Running | Status::Paused { .. })
+        let mut over = over_window(name, &goal, &after, &checking.run, counts_at);
+        // Missed again, as `on_miss` counts: a running loop pauses and asks
+        // the person, rather than revising its plan once more.
+        let in_a_row = after.goal.missed_in_a_row.saturating_add(1);
+        if let Some(RecordEvent::Missed { revises, told, .. }) = &mut over
+            && state.status == Status::Running
+            && file
+                .policy
+                .on_miss
+                .pause_after
+                .is_some_and(|after| in_a_row >= after)
         {
+            *revises = false;
+            let ask = "keep it going, change the goal, or stop it";
+            told.push_str(&format!(
+                " That's {in_a_row} windows in a row, so runx paused it: {ask}."
+            ));
+            record.extend(over.take());
+            record.push(RecordEvent::Paused {
+                why: format!("it missed its goal over {in_a_row} windows in a row: {ask}"),
+                at: at.clone(),
+                run: Some(checking.run.clone()),
+                asks: None,
+            });
+        }
+        record.extend(over);
+        if stops {
             record.push(RecordEvent::Stopped {
                 by: Actor::Runx,
                 why: format!("its goal is met: {}", goal.says),
                 at: at.clone(),
+                told: Some(format!("{name} met its goal and stopped: {}", goal.says)),
             });
         }
         self.commit(name, state, &record, None)?;
@@ -801,6 +844,26 @@ fn over_window(
         ),
         at: stamp(at),
     })
+}
+
+/// Whether a check of `goal` that says met is news, as `state` stood before
+/// it (§19.3): `Some(false)` for the goal's first met, `Some(true)` for its
+/// first since a miss, none for a met like the last.
+fn met_news(state: &LoopState, goal: &Goal) -> Option<bool> {
+    // A goal edited since its last check is judged afresh.
+    if state.goal.of.as_deref() != Some(goal.digest().as_str()) {
+        return Some(false);
+    }
+    let Some(last_met) = state.goal.last_met.as_deref().and_then(instant) else {
+        return Some(false);
+    };
+    state
+        .goal
+        .missed
+        .as_ref()
+        .and_then(|missed| instant(&missed.until))
+        .is_some_and(|missed| missed > last_met)
+        .then_some(true)
 }
 
 /// The first failures in a line, what was expected and what happened, and

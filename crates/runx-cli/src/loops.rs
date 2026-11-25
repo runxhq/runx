@@ -583,6 +583,21 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
         }
         None => {}
     }
+    // When its job is over; with no end, it runs until the person stops it.
+    if let Some(ends) = &summary.ends
+        && summary.state != LoopStateName::Stopped
+    {
+        // An end may be months off: its whole date, in local time.
+        let at = DateTime::parse_from_rfc3339(ends.at.as_str()).map_or_else(
+            |_| ends.at.to_string(),
+            |at| {
+                at.with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            },
+        );
+        lines.push(format!("ends: {}, at {at}", ends.written));
+    }
     for failing in &summary.failing {
         lines.push(match (&failing.what, &failing.feed) {
             (FailingWhat::Feed, Some(feed)) => format!(
@@ -622,6 +637,11 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
             format!(
                 "made against a revision the loop no longer runs: `runx loop decline {name} {}`",
                 pending.id
+            )
+        } else if matches!(pending.proposal, Proposal::Done { .. }) {
+            format!(
+                "`runx loop accept {name} {}` stops it, `runx loop decline {name} {}` lets it go on",
+                pending.id, pending.id
             )
         } else {
             format!("`runx loop accept {name} {}`", pending.id)
@@ -727,7 +747,7 @@ fn proposal_line(proposal: &Proposal) -> String {
         Proposal::Wake { why, .. } => format!("a wake: {why}"),
         Proposal::Notice { text, .. } => text.clone(),
         Proposal::Reply { text } => format!("replied: {text}"),
-        Proposal::Done { why } => format!("done: {why}"),
+        Proposal::Done { why } => format!("its job is done: {why}"),
     }
 }
 

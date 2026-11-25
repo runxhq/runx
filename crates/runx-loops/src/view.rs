@@ -11,7 +11,7 @@ use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Wai
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{
     EndedCount, Failing, FailingWhat, FeedRead, GoalStanding, GoalWindow, Holding, HostStatus,
-    LastRun, LiveRun, LoopAction, LoopFileView, LoopGoal, LoopGoalFailure, LoopNotice,
+    LastRun, LiveRun, LoopAction, LoopEnds, LoopFileView, LoopGoal, LoopGoalFailure, LoopNotice,
     LoopProposal, LoopStateName, LoopSummary, LoopView, LoopViewSchema, LoopsView, LoopsViewSchema,
     OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
 };
@@ -276,7 +276,21 @@ fn summary(
         waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
         can: can(state, startable),
         goal: runs.and_then(|file| goal(state, file)),
+        ends: runs.map(ends).transpose()?.flatten(),
     })
+}
+
+/// When the loop's job is over, as its file writes it and the instant that
+/// comes (§20).
+fn ends(file: &LoopFile) -> Result<Option<LoopEnds>, LoopError> {
+    Ok(file
+        .ends
+        .as_ref()
+        .zip(file.end()?)
+        .map(|(written, at)| LoopEnds {
+            written: written.to_string().into(),
+            at: stamp(at).into(),
+        }))
 }
 
 /// The loop's goal, when its file has one: its words, and how its last
@@ -347,7 +361,7 @@ pub(crate) fn state_name(
 ) -> (LoopStateName, Option<String>) {
     match &state.status {
         Status::Stopped { why, .. } => (LoopStateName::Stopped, Some(why.clone())),
-        Status::Paused { why } => (LoopStateName::Paused, Some(why.clone())),
+        Status::Paused { why, .. } => (LoopStateName::Paused, Some(why.clone())),
         _ if invalid.is_some() => (LoopStateName::NotReady, invalid.map(str::to_owned)),
         _ if state.invalid_file => (LoopStateName::NotReady, state.couldnt.clone()),
         Status::New => (LoopStateName::New, None),
@@ -480,7 +494,7 @@ fn can(state: &LoopState, startable: bool) -> Vec<LoopAction> {
 fn notice(notice: &Notice) -> LoopNotice {
     LoopNotice {
         id: notice.id.clone().into(),
-        run: notice.run.clone().into(),
+        run: notice.run.clone().map(Into::into),
         text: notice.text.clone(),
         at: notice.at.clone(),
         action: notice.action.clone(),
@@ -551,7 +565,12 @@ pub(crate) fn run_line(
     state: &LoopState,
     run: &str,
 ) -> Result<Option<String>, LoopError> {
-    if let Some(told) = state.notices.iter().rev().find(|notice| notice.run == run) {
+    if let Some(told) = state
+        .notices
+        .iter()
+        .rev()
+        .find(|notice| notice.run.as_deref() == Some(run))
+    {
         return Ok(runx_runtime::run_record::first_line(&told.text));
     }
     Ok(

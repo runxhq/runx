@@ -32,6 +32,9 @@ pub struct Edit<'a> {
     pub per_day_usd: Option<f64>,
     /// The goal, as its file writes it; `Some(None)` takes it away.
     pub goal: Option<Option<serde_json::Map<String, Value>>>,
+    /// When its job is over, a date or a time with its offset (§20);
+    /// `Some(None)` lets it run until the person stops it.
+    pub ends: Option<Option<&'a str>>,
 }
 
 impl Loops {
@@ -164,6 +167,16 @@ impl Loops {
             }
             Some(None) => {
                 map.remove("goal");
+            }
+            None => {}
+        }
+        match edit.ends {
+            Some(Some(ends)) => {
+                crate::file::Ends::parse(ends)?;
+                map.insert("ends".to_owned(), Value::String(ends.to_owned()));
+            }
+            Some(None) => {
+                map.remove("ends");
             }
             None => {}
         }

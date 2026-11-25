@@ -128,6 +128,19 @@ pub struct LoopSummary {
     /// Absent, it repeats its method: a playbook on a trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<LoopGoal>,
+    /// When its job is over (§20). Absent, it runs until the person stops
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<LoopEnds>,
+}
+
+/// When a loop's job is over: its `ends` as its file writes it, a date it
+/// runs through or a time, and the instant that comes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopEnds {
+    pub written: NonEmptyString,
+    pub at: NonEmptyString,
 }
 
 /// A loop's goal as its listing shows it: its words, and how its last check
@@ -334,7 +347,9 @@ pub enum FailingWhat {
 #[serde(deny_unknown_fields)]
 pub struct LoopNotice {
     pub id: NonEmptyString,
-    pub run: NonEmptyString,
+    /// The run that told it; absent for an ending runx tells (§20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<NonEmptyString>,
     pub text: String,
     pub at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

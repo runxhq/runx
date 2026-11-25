@@ -202,6 +202,7 @@ pub(crate) fn execute(
             authority,
             per_day_usd,
             goal,
+            ends,
             why,
         }) => {
             let name = loop_name(name)?;
@@ -212,12 +213,13 @@ pub(crate) fn execute(
                 .as_ref()
                 .map(|_| "/authority")
                 .or_else(|| per_day_usd.map(|_| "/per_day_usd"))
-                .or_else(|| goal.as_ref().map(|_| "/goal"));
+                .or_else(|| goal.as_ref().map(|_| "/goal"))
+                .or_else(|| ends.as_ref().map(|_| "/ends"));
             if let Some(field) = control_field
                 && !matches!(&giver, Giver::Person(_))
             {
                 return Err(ControlRefusal {
-                    why: "Only the operator can change a loop's authority, daily spend and goal."
+                    why: "Only the operator can change a loop's authority, daily spend, goal and end."
                         .to_owned(),
                     field: Some(field.to_owned()),
                 });
@@ -276,6 +278,9 @@ pub(crate) fn execute(
                             authority: authority.as_deref(),
                             per_day_usd: *per_day_usd,
                             goal: goal.as_ref().map(goal_written),
+                            ends: ends
+                                .as_deref()
+                                .map(|ends| Some(ends.trim()).filter(|ends| !ends.is_empty())),
                         },
                     )
                     .map_err(fail)?;
@@ -295,9 +300,11 @@ pub(crate) fn execute(
         }
         Command::LoopStop(StopArgs { name, why }) => {
             let name = loop_name(name)?;
+            // Who stopped it is the record's `by`, and what they're told
+            // names it: the why is their reason.
             let stopped = match &giver {
-                Giver::Run(run) => format!("run {run} stopped it"),
-                Giver::Person(_) | Giver::Agent(_) => "the person stopped it".to_owned(),
+                Giver::Person(_) => "the person stopped it".to_owned(),
+                Giver::Run(_) | Giver::Agent(_) => "it gave no reason".to_owned(),
             };
             loops
                 .stop(
@@ -428,6 +435,9 @@ pub(crate) fn execute(
                 Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
                     format!("made {made}, not started")
                 }
+                Some(runx_loops::Proposal::Done { .. }) => {
+                    format!("stopped {name}: its run said its job is done")
+                }
                 _ => format!("changed {name} as it proposed"),
             }
         }
@@ -450,6 +460,9 @@ pub(crate) fn execute(
             match proposed {
                 Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
                     format!("declined the new loop {made}")
+                }
+                Some(runx_loops::Proposal::Done { .. }) => {
+                    format!("{name} goes on: its job isn't done")
                 }
                 _ => format!("declined {name}'s change"),
             }

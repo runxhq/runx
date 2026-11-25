@@ -152,30 +152,31 @@ pub enum RecordEvent {
         revision: String,
         at: String,
     },
+    /// The loop stopped. `told` is what the person is told of an ending
+    /// they didn't make (§20).
     Stopped {
         by: Actor,
         why: String,
         at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told: Option<String>,
     },
     /// The person removed the loop, deleting its file. Its record stays, so
     /// its runs still read, and it leaves the loops listing until a file of
     /// that name is written again.
-    Removed {
-        by: Actor,
-        at: String,
-    },
+    Removed { by: Actor, at: String },
     /// The person resumed a paused loop on its revision: a retry of its
     /// batch, or after a skip. A pending revision still waits for a start.
-    Resumed {
-        by: Actor,
-        at: String,
-    },
-    /// The loop paused itself, saying why.
+    Resumed { by: Actor, at: String },
+    /// The loop paused itself, saying why. `asks` is the proposal whose
+    /// answer ends the pause: a run's `done` (§20).
     Paused {
         why: String,
         at: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asks: Option<String>,
     },
     /// A wake claimed the inbox's events `from` to `through` for `run`, on
     /// `revision`, reserving its share of the day's budget. Its commit
@@ -307,15 +308,9 @@ pub enum RecordEvent {
         skipped: u32,
     },
     /// The person moved the loop past a failed batch, to `through`.
-    Skipped {
-        through: u64,
-        by: Actor,
-        at: String,
-    },
+    Skipped { through: u64, by: Actor, at: String },
     /// A proposed wake's time came: its clock event is in the inbox.
-    Fired {
-        identity: String,
-    },
+    Fired { identity: String },
     /// Where a feed's events have been taken up to.
     Cursor {
         feed: String,
@@ -330,10 +325,7 @@ pub enum RecordEvent {
         at: String,
     },
     /// A feed that couldn't be read reads again.
-    FeedReads {
-        feed: String,
-        at: String,
-    },
+    FeedReads { feed: String, at: String },
     /// The loop couldn't run: no run started. Tried again at `retry_at`.
     Couldnt {
         why: String,

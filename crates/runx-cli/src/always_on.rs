@@ -1536,7 +1536,7 @@ fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
             if state.live.is_none()
                 && state.people.is_empty()
                 && state.notices.iter().any(|notice| {
-                    notice.run == last.run
+                    notice.run.as_deref() == Some(last.run.as_str())
                         && notice
                             .action
                             .as_ref()

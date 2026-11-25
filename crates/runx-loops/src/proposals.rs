@@ -145,12 +145,24 @@ pub(crate) fn checked(
         // The loop's min_interval paces its wakes: one asked for sooner is
         // the soonest it allows. Only one past its horizon is refused.
         let earliest = now + file.policy.min_interval.0;
+        let end = file.end()?;
         let parsed_at = DateTime::parse_from_rfc3339(&wake.at).map(|at| at.with_timezone(&Utc));
         let (at, refused) = match parsed_at {
             Err(_) => {
                 let refused = format!("{} isn't a time with its offset", wake.at);
                 (wake.at, Some(refused))
             }
+            // A loop whose job is over wakes no more (§20).
+            Ok(at) if end.is_some_and(|end| at.max(earliest) >= end) => (
+                wake.at,
+                Some(format!(
+                    "the loop ends first, at {}",
+                    file.ends
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                )),
+            ),
             Ok(at) if at > now + file.policy.horizon.0 => (
                 wake.at,
                 Some(format!(
@@ -196,19 +208,14 @@ pub(crate) fn checked(
         events.push(proposed("reply", Proposal::Reply { text }, refused));
     }
     if let Some(done) = parsed.done {
-        // Stopping only narrows, so it takes effect at once.
-        events.push(proposed(
-            "done",
-            Proposal::Done {
-                why: done.why.clone(),
-            },
-            None,
-        ));
-        events.push(RecordEvent::Stopped {
-            by: Actor::run(run),
-            why: done.why,
-            at: stamp(now),
-        });
+        // A run says what it found; whether the loop's job is over is the
+        // person's (§20). Its loop pauses on it, asking them.
+        let refused = done
+            .why
+            .trim()
+            .is_empty()
+            .then(|| "say why, in the person's terms".to_owned());
+        events.push(proposed("done", Proposal::Done { why: done.why }, refused));
     }
     Ok(Checked {
         changed: parsed.changed,
@@ -635,6 +642,32 @@ impl Loops {
                     None,
                 )
             }
+            // A run's done, accepted: the person ends the loop, with the run's
+            // reason (§20).
+            Proposal::Done { why } => {
+                self.commit(
+                    name,
+                    &state,
+                    &[
+                        RecordEvent::Answered {
+                            id: id.to_owned(),
+                            accepted: true,
+                            by: by.clone(),
+                            words: None,
+                            writes: None,
+                            at: stamp(now),
+                        },
+                        RecordEvent::Stopped {
+                            by: by.clone(),
+                            why,
+                            at: stamp(now),
+                            told: None,
+                        },
+                    ],
+                    None,
+                )?;
+                return Ok(());
+            }
             _ => {
                 return Err(LoopError::Refused(format!("proposal {id} takes no answer")));
             }
@@ -717,19 +750,23 @@ impl Loops {
                 "loop {name} has no open proposal {id}"
             )));
         }
-        self.commit(
-            name,
-            &state,
-            &[RecordEvent::Answered {
-                id: id.to_owned(),
-                accepted: false,
+        let mut record = vec![RecordEvent::Answered {
+            id: id.to_owned(),
+            accepted: false,
+            by: by.clone(),
+            words: words.map(str::to_owned),
+            writes: None,
+            at: stamp(now),
+        }];
+        // A done declined lets the loop go on: the pause it asked through
+        // ends. One beside a pause of the loop's own leaves that pause.
+        if state.asks().is_some_and(|asks| asks.id == id) {
+            record.push(RecordEvent::Resumed {
                 by: by.clone(),
-                words: words.map(str::to_owned),
-                writes: None,
                 at: stamp(now),
-            }],
-            None,
-        )?;
+            });
+        }
+        self.commit(name, &state, &record, None)?;
         Ok(())
     }
 }

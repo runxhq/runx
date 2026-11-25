@@ -249,6 +249,13 @@ pub(crate) fn lane(
     }
     answers.sort_by(|left, right| left.at.cmp(&right.at));
     let running = state.status == Status::Running;
+    // Nothing comes past the loop's end, which stops it (§20).
+    let end = file
+        .as_ref()
+        .map(crate::LoopFile::end)
+        .transpose()?
+        .flatten()
+        .unwrap_or(range.until);
     let mut coming = Vec::new();
     if running && let Some(file) = &file {
         for trigger in file.on.iter().filter(|trigger| trigger.is_clock()) {
@@ -257,13 +264,17 @@ pub(crate) fn lane(
                     trigger,
                     frontier.anchor,
                     frontier.covered_until.max(range.from),
-                    range.until,
+                    range.until.min(end),
                 ));
             }
         }
     }
     if running {
-        for wake in state.wakes.values().filter(|wake| range.holds(wake.at)) {
+        for wake in state
+            .wakes
+            .values()
+            .filter(|wake| range.holds(wake.at) && wake.at < end)
+        {
             coming.push(ComingWake {
                 at: stamp(wake.at).into(),
                 kind: WakeKind::Proposed,

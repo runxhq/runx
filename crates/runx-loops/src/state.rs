@@ -19,6 +19,8 @@ pub enum Status {
     Running,
     Paused {
         why: String,
+        /// The proposal whose answer ends the pause: a run's `done` (§20).
+        asks: Option<String>,
     },
     Stopped {
         why: String,
@@ -79,11 +81,12 @@ pub struct ProposedWake {
     pub run: String,
 }
 
-/// Something a run told the person.
+/// Something a run, or runx, told the person.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub id: String,
-    pub run: String,
+    /// The run that told it; none for an ending runx tells (§20).
+    pub run: Option<String>,
     pub text: String,
     pub action: Option<crate::records::Action>,
     pub at: String,
@@ -197,6 +200,9 @@ pub struct GoalState {
     pub last_judged: Option<String>,
     /// The latest window it was missed over.
     pub missed: Option<Window>,
+    /// Its misses in a row (`on_miss`): a met check, the person's start or
+    /// resume, and an edit of the goal start them again.
+    pub missed_in_a_row: u32,
     /// The revision a miss owes, until it starts or can't.
     pub revise_owed: Option<OwedRevise>,
 }
@@ -299,17 +305,44 @@ impl LoopState {
         }
     }
 
-    /// Keep what run `run` told the person, the latest `NOTICES` of them.
-    fn notice(&mut self, id: &str, run: &str, text: &str, action: Option<Action>, at: &str) {
+    /// Keep what run `run`, or runx, told the person, the latest `NOTICES`
+    /// of them.
+    fn notice(
+        &mut self,
+        id: &str,
+        run: Option<&str>,
+        text: &str,
+        action: Option<Action>,
+        at: &str,
+    ) {
         self.notices.push(Notice {
             id: id.to_owned(),
-            run: run.to_owned(),
+            run: run.map(str::to_owned),
             text: text.to_owned(),
             action,
             at: at.to_owned(),
         });
         let excess = self.notices.len().saturating_sub(NOTICES);
         self.notices.drain(..excess);
+    }
+
+    /// Close each run's `done` still waiting on the person: the loop's start,
+    /// stop or resume answers it (§20).
+    fn close_dones(&mut self) {
+        self.proposals
+            .retain(|_, pending| !matches!(pending.proposal, Proposal::Done { .. }));
+    }
+
+    /// The run's `done` the loop is paused on, waiting on the person's
+    /// answer (§20).
+    #[must_use]
+    pub fn asks(&self) -> Option<&Pending> {
+        match &self.status {
+            Status::Paused {
+                asks: Some(asks), ..
+            } => self.proposals.get(asks),
+            _ => None,
+        }
     }
 
     fn fold(&mut self, version: u64, event: &RecordEvent) {
@@ -343,12 +376,22 @@ impl LoopState {
                 self.retry_at = None;
                 self.couldnt = None;
                 self.couldnts = 0;
+                self.goal.missed_in_a_row = 0;
+                self.close_dones();
             }
-            RecordEvent::Stopped { why, by, .. } => {
+            RecordEvent::Stopped { why, by, at, told } => {
                 self.status = Status::Stopped {
                     why: why.clone(),
                     by: by.clone(),
                 };
+                self.close_dones();
+                if let Some(told) = told {
+                    let run = match by {
+                        Actor::Run { id } => Some(id.as_str()),
+                        _ => None,
+                    };
+                    self.notice(&format!("{at}/stopped"), run, told, None, at);
+                }
             }
             RecordEvent::Removed { .. } => {
                 self.removed = true;
@@ -360,9 +403,14 @@ impl LoopState {
                 self.retry_at = None;
                 self.couldnt = None;
                 self.couldnts = 0;
+                self.goal.missed_in_a_row = 0;
+                self.close_dones();
             }
-            RecordEvent::Paused { why, .. } => {
-                self.status = Status::Paused { why: why.clone() };
+            RecordEvent::Paused { why, asks, .. } => {
+                self.status = Status::Paused {
+                    why: why.clone(),
+                    asks: asks.clone(),
+                };
             }
             RecordEvent::Woke {
                 run,
@@ -527,14 +575,19 @@ impl LoopState {
                         }
                     }
                     Proposal::Notice { text, action } => {
-                        self.notice(id, run, text, action.clone(), at);
+                        self.notice(id, Some(run), text, action.clone(), at);
                     }
                     // A reply is the conversation's answer, in its thread
                     // with what it answered: no notice, which would say it
                     // twice.
                     Proposal::Reply { .. } => {}
-                    Proposal::Done { .. } => {}
-                    Proposal::Change { .. } | Proposal::NewLoop { .. } => {
+                    // A done asks the person whether the loop's job is over
+                    // (§20): only of a loop that runs, or that waits on them
+                    // already. One stopped or never started has nothing to
+                    // end.
+                    Proposal::Done { .. }
+                        if !matches!(self.status, Status::Running | Status::Paused { .. }) => {}
+                    Proposal::Done { .. } | Proposal::Change { .. } | Proposal::NewLoop { .. } => {
                         self.proposals.insert(
                             id.clone(),
                             Pending {
@@ -720,6 +773,7 @@ impl LoopState {
                     .get_or_insert_with(|| counts_at.clone());
                 match decided {
                     Some(VerdictAnswer::Met) => {
+                        self.goal.missed_in_a_row = 0;
                         self.goal.last_met = Some(counts_at.clone());
                         self.goal.last_judged = Some(counts_at);
                     }
@@ -731,7 +785,7 @@ impl LoopState {
                 }
                 self.goal.last = Some(last);
                 if let Some(told) = told {
-                    self.notice(&format!("{run}/checked"), run, told, None, at);
+                    self.notice(&format!("{run}/checked"), Some(run), told, None, at);
                 }
             }
             RecordEvent::Missed {
@@ -743,6 +797,7 @@ impl LoopState {
             } => {
                 self.goal.counting_from = None;
                 self.goal.missed = Some(window.clone());
+                self.goal.missed_in_a_row = self.goal.missed_in_a_row.saturating_add(1);
                 if *revises && let Some(goal) = self.goal.of.clone() {
                     self.goal.revise_owed = Some(OwedRevise {
                         run: run.clone(),
@@ -750,15 +805,15 @@ impl LoopState {
                         goal,
                     });
                 }
-                self.notice(&format!("{run}/missed"), run, told, None, at);
+                self.notice(&format!("{run}/missed"), Some(run), told, None, at);
             }
             RecordEvent::Unjudged { run, told, at, .. } => {
                 self.goal.counting_from = None;
-                self.notice(&format!("{run}/unjudged"), run, told, None, at);
+                self.notice(&format!("{run}/unjudged"), Some(run), told, None, at);
             }
             RecordEvent::Unrevised { run, told, at, .. } => {
                 self.goal.revise_owed = None;
-                self.notice(&format!("{run}/unrevised"), run, told, None, at);
+                self.notice(&format!("{run}/unrevised"), Some(run), told, None, at);
             }
         }
     }

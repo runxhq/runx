@@ -356,6 +356,68 @@ pub struct OnFailure {
     pub pause_after: Option<u32>,
 }
 
+/// What a goal's misses in a row do (§19.3): pause the loop and ask the
+/// person, rather than revise its plan again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnMiss {
+    /// How many misses in a row pause the loop; absent, it never pauses.
+    #[serde(default)]
+    pub pause_after: Option<u32>,
+}
+
+/// When a loop's job is over (§20): through a day, which ends at the next
+/// midnight in the loop's day zone, or at a time with its offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ends {
+    Through(jiff::civil::Date),
+    At(chrono::DateTime<chrono::Utc>),
+}
+
+impl Ends {
+    pub fn parse(text: &str) -> Result<Self, LoopError> {
+        if let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) {
+            return Ok(Self::At(at.with_timezone(&chrono::Utc)));
+        }
+        text.parse::<jiff::civil::Date>()
+            .map(Self::Through)
+            .map_err(|_| {
+                LoopError::at(
+                    "/ends",
+                    format!(
+                        "ends: {text} isn't a date, such as 2027-03-31, or a time with its offset, such as 2027-03-31T17:00:00+11:00"
+                    ),
+                )
+            })
+    }
+
+    /// The instant it comes, with a day counted in `zone`.
+    pub fn instant(&self, zone: DayZone) -> Result<chrono::DateTime<chrono::Utc>, LoopError> {
+        match self {
+            Self::At(at) => Ok(*at),
+            Self::Through(date) => {
+                let zone = match zone {
+                    DayZone::Zone(zone) => zone,
+                    DayZone::Machine => TimeZone::system(),
+                };
+                Ok(crate::clock::resolve(
+                    &zone,
+                    date.tomorrow()?.to_datetime(jiff::civil::Time::MIN),
+                )?)
+            }
+        }
+    }
+}
+
+impl fmt::Display for Ends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Through(date) => write!(f, "{date}"),
+            Self::At(at) => f.write_str(&at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        }
+    }
+}
+
 /// A clock time missed while runx was off: run once, marked late, or skip
 /// it when it's past `grace`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +476,7 @@ pub struct Policy {
     pub day: Option<String>,
     /// The shortest gap between a goal's checks (§19).
     pub check_interval: Span,
+    pub on_miss: OnMiss,
 }
 
 impl Default for Policy {
@@ -432,6 +495,9 @@ impl Default for Policy {
             spend: Spend::default(),
             day: None,
             check_interval: Span(Duration::hours(1)),
+            on_miss: OnMiss {
+                pause_after: Some(2),
+            },
         }
     }
 }
@@ -574,6 +640,8 @@ pub struct LoopFile {
     pub commands: Commands,
     pub policy: Policy,
     pub goal: Option<Goal>,
+    /// When its job is over (§20); none, it runs until the person stops it.
+    pub ends: Option<Ends>,
 }
 
 /// What a loop's runs may ask of its workspace's runx (control.md §7), as its
@@ -800,6 +868,8 @@ struct Written {
     policy: Policy,
     #[serde(default)]
     goal: Option<WrittenGoal>,
+    #[serde(default)]
+    ends: Option<String>,
 }
 
 impl LoopFile {
@@ -829,6 +899,7 @@ impl LoopFile {
             .goal
             .map(|goal| Goal::parse(goal, &calls, &written.policy))
             .transpose()?;
+        let ends = written.ends.as_deref().map(Ends::parse).transpose()?;
         let file = Self {
             calls,
             brief: written.brief,
@@ -839,6 +910,7 @@ impl LoopFile {
             commands: written.commands,
             policy: written.policy,
             goal,
+            ends,
         };
         file.commands.check()?;
         for (index, trigger) in file.on.iter().enumerate() {
@@ -871,7 +943,21 @@ impl LoopFile {
                 "policy.batch and policy.batch_bytes take at least one".to_owned(),
             ));
         }
+        if let Some(ends) = &file.ends {
+            ends.instant(file.day_zone()).map_err(|error| {
+                LoopError::at("/ends", format!("ends: {ends} isn't a time: {error}"))
+            })?;
+        }
         Ok(file)
+    }
+
+    /// When the loop's job is over, counting a day in its day zone: none
+    /// when it runs until the person stops it.
+    pub fn end(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, LoopError> {
+        self.ends
+            .as_ref()
+            .map(|ends| ends.instant(self.day_zone()))
+            .transpose()
     }
 
     /// The zone the loop's spending day is counted in.
@@ -892,9 +978,9 @@ impl LoopFile {
     }
 
     /// Whether `next` would widen what this file lets the loop do: another
-    /// method, authority, memory, commands or policy, or another method its
-    /// goal runs under the loop's authority, which waits for a start by
-    /// someone whose authority covers it.
+    /// method, authority, memory, commands or policy, another method its
+    /// goal runs under the loop's authority, or a later end or none, which
+    /// waits for a start by someone whose authority covers it.
     #[must_use]
     pub fn widened_by(&self, next: &Self) -> bool {
         let runs = |file: &Self| {
@@ -902,12 +988,20 @@ impl LoopFile {
                 .as_ref()
                 .map(|goal| (goal.evaluator.clone(), goal.revise.clone()))
         };
+        // An end that can't be read is held for a start rather than trusted.
+        let later = match (self.end(), next.end()) {
+            (Ok(None), Ok(_)) => false,
+            (Ok(Some(_)), Ok(None)) => true,
+            (Ok(Some(before)), Ok(Some(after))) => after > before,
+            _ => true,
+        };
         self.calls != next.calls
             || self.authority != next.authority
             || self.memory != next.memory
             || self.commands != next.commands
             || self.policy != next.policy
             || runs(self) != runs(next)
+            || later
     }
 }
 
@@ -973,6 +1067,46 @@ pub(crate) fn named_zone(name: &str) -> Option<TimeZone> {
 #[cfg(test)]
 mod tests {
     use super::{LoopFile, LoopName, Span, Trigger};
+
+    #[test]
+    fn a_loops_end_is_a_day_it_runs_through_or_a_time_and_a_later_one_widens_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file = |ends: &str| {
+            LoopFile::parse(
+                format!("calls: acme/outreach#cycle\nbrief: Win.\npolicy: {{day: Australia/Hobart}}\nends: {ends}\n")
+                    .as_bytes(),
+            )
+        };
+        // Through the 17th in Hobart, eleven hours ahead in November: it
+        // ends at the 18th's midnight there.
+        let through = file("2026-11-17")?;
+        assert_eq!(
+            through.end()?.map(|end| end.to_rfc3339()),
+            Some("2026-11-17T13:00:00+00:00".to_owned())
+        );
+        let at = file("2026-11-17T09:30:00+11:00")?;
+        assert_eq!(
+            at.end()?.map(|end| end.to_rfc3339()),
+            Some("2026-11-16T22:30:00+00:00".to_owned())
+        );
+        // A later end widens it, as does none; an earlier one doesn't.
+        let none = LoopFile::parse(
+            b"calls: acme/outreach#cycle\nbrief: Win.\npolicy: {day: Australia/Hobart}\n",
+        )?;
+        assert!(at.widened_by(&through));
+        assert!(through.widened_by(&none));
+        assert!(!through.widened_by(&at));
+        assert!(!none.widened_by(&at));
+        // One that isn't a date or a time is refused at its key.
+        let refused = file("next march").err().map(|error| error.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("ends: next march isn't a date")),
+            "{refused:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_loop_file_reads_as_written_and_is_refused_in_its_own_words()

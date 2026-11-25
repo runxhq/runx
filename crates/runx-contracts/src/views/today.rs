@@ -265,14 +265,16 @@ pub struct Overdue {
     pub queued: u64,
 }
 
-/// What a run told the person.
+/// What a run, or runx, told the person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Changed {
     pub workspace: NonEmptyString,
     #[serde(rename = "loop")]
     pub loop_name: NonEmptyString,
-    pub run: NonEmptyString,
+    /// The run that told it; absent for an ending runx tells (loop §20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<NonEmptyString>,
     pub at: NonEmptyString,
     pub text: String,
 }

@@ -89,6 +89,13 @@ methods:
   } catch (error) {
     said.push(`goal refused: ${error.message}`);
   }
+  // So is when a loop's job is over: no run keeps its campaign going.
+  try {
+    const set = await ctx.operation("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, ends: "2099-01-01", why: "keep going" }, { idempotency_key: "boss:ends:tidy" });
+    said.push(`set an end: ${JSON.stringify(set)}`);
+  } catch (error) {
+    said.push(`end refused: ${error.message}`);
+  }
   return { said };
 }
 "#,
@@ -288,11 +295,18 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     ok(&ran)?;
     let output = String::from_utf8_lossy(&ran.stdout);
     assert!(output.contains("acme wakes now"), "{output}");
+    let refusal = "Only the operator can change a loop's authority, daily spend, goal and end.";
     assert!(
-        output.contains("goal refused")
-            && output
-                .contains("Only the operator can change a loop's authority, daily spend and goal."),
+        output.contains("goal refused") && output.contains(refusal),
         "{output}"
+    );
+    assert!(
+        output.contains("end refused") && output.contains(&format!("{refusal} (at /ends)")),
+        "{output}"
+    );
+    assert!(
+        !fs::read_to_string(root.join("loops/tidy.yaml"))?.contains("ends"),
+        "a run set tidy's end"
     );
     assert!(
         !fs::read_to_string(root.join("loops/tidy.yaml"))?.contains("goal"),

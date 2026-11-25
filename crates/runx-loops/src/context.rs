@@ -53,7 +53,7 @@ pub(crate) fn wake(
     revision: &str,
     now: &str,
     (last_settled_at, late): (Option<&str>, Option<Value>),
-    (answers, goal): (&[crate::state::Answer], Option<Value>),
+    (answers, goal, ends): (&[crate::state::Answer], Option<Value>, Option<Value>),
     (date, start, end): (&str, &str, &str),
 ) -> Result<ContextEntry, LoopError> {
     let mut data = json!({
@@ -70,6 +70,10 @@ pub(crate) fn wake(
     });
     if let Some(goal) = goal {
         data["goal"] = goal;
+    }
+    // When its job is over (§20), so a campaign plans for its end.
+    if let Some(ends) = ends {
+        data["ends"] = ends;
     }
     entry(
         "runx.loop.wake",

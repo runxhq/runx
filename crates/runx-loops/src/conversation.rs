@@ -628,6 +628,15 @@ fn loop_line(summary: &Value, now: DateTime<Utc>) -> (bool, String, String) {
         _ if text(&summary["calls"]).is_some() => line.push_str(". It has no goal"),
         _ => {}
     }
+    // When its job is over; one with no end runs until the person stops it.
+    if state != "stopped"
+        && let (Some(written), Some(at)) = (
+            text(&summary["ends"]["written"]),
+            text(&summary["ends"]["at"]),
+        )
+    {
+        line.push_str(&format!(". It ends {}, {written}", ago(&at, now)));
+    }
     if let Some(next) = text(&summary["next_wake"]) {
         line.push_str(&format!(". Next wakes {}", ago(&next, now)));
     }

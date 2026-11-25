@@ -1315,7 +1315,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         .ok_or("the ladder tried it again")?;
     let state = loops.state(&acme)?;
     assert!(
-        matches!(&state.status, Status::Paused { why } if why.starts_with("3 failures in a row")),
+        matches!(&state.status, Status::Paused { why, .. } if why.starts_with("3 failures in a row")),
         "{:?}",
         state.status
     );
@@ -2282,6 +2282,17 @@ methods:
         outputs:
           loop: {{type: object}}
           missed: {{type: object, optional: true}}
+  propose:
+    inputs:
+      label: {{type: string}}
+      done: {{type: string, optional: true}}
+      wake_at: {{type: string, optional: true}}
+    steps:
+      - id: propose
+        tool: {{module: counter.mjs, export: propose}}
+        inputs: {{done: $input.done, wake_at: $input.wake_at}}
+        outputs:
+          loop: {{type: object}}
 "#
         ),
     )?;
@@ -2326,6 +2337,16 @@ export function verdict({ count, criteria, target, subject, wrong_subject }) {
           ? { id: "ticked", verdict: "met", evidence: [] }
           : { id: "ticked", verdict: "not_met", evidence: [], failure: { expected: `${target} ticks`, actual: `${count} ticks`, where: "ticks" } },
       ],
+    },
+  };
+}
+
+export function propose({ done, wake_at }) {
+  return {
+    loop: {
+      changed: false,
+      ...(done ? { done: { why: done } } : {}),
+      ...(wake_at ? { wake: { at: wake_at, why: "later" } } : {}),
     },
   };
 }
@@ -2492,6 +2513,24 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     let state = loops.state(&acme)?;
     assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
     assert_eq!(state.status, Status::Running);
+    // Its first met is news, told once; the next met isn't.
+    let met = |state: &runx_loops::LoopState| {
+        state
+            .notices
+            .iter()
+            .filter(|notice| notice.text.starts_with("acme met its goal"))
+            .map(|notice| notice.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        met(&state),
+        ["acme met its goal: Three ticks a day. It keeps working: stop it if it's done."]
+    );
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, missed_at + Duration::hours(4))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
+    assert_eq!(met(&state).len(), 1, "{:?}", state.notices);
     let view = loop_view(&loops, "ws", &acme, &off(), missed_at + Duration::hours(2))?;
     assert_eq!(
         view.summary.goal.ok_or("goal")?.standing,
@@ -2532,6 +2571,13 @@ fn a_goal_met_stops_a_loop_that_stops_on_it_and_the_person_checks_it_now() -> Te
             by: runx_contracts::Actor::Runx,
         }
     );
+    // An ending the person didn't make is told them once, as runx's own.
+    let told = state.notices.last().ok_or("its stop wasn't told")?;
+    assert_eq!(
+        told.text,
+        "acme met its goal and stopped: Three ticks a day."
+    );
+    assert_eq!(told.run, None);
     Ok(())
 }
 
@@ -2862,5 +2908,365 @@ fn a_met_check_of_a_loop_never_started_leaves_it_as_it_is() -> TestResult {
     let checked = loops.check_now(&acme, &kam(), start + Duration::minutes(1))?;
     assert_eq!(checked.as_ref().map(LastCheck::answer), Some("met"));
     assert_eq!(loops.state(&acme)?.status, Status::New);
+    Ok(())
+}
+
+/// A loop on the counter's `propose`, which says what its inputs tell it to.
+fn propose_loop(inputs: &str, rest: &str) -> String {
+    format!(
+        "calls: ./skills/counter#propose\nbrief: Propose for Acme.\ninputs: {{label: acme{inputs}}}\n{rest}"
+    )
+}
+
+#[test]
+fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(
+        root,
+        "acme",
+        &propose_loop(", done: nothing left to tick", ""),
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+
+    // A run that says its loop's job is done pauses the loop and asks the
+    // person: it doesn't stop it.
+    loops.run_now(&acme, &kam())?;
+    let woke = loops
+        .pass(&acme, start + Duration::seconds(5))?
+        .woke
+        .ok_or("no wake")?;
+    let id = format!("{woke}/done");
+    let state = loops.state(&acme)?;
+    assert_eq!(
+        state.status,
+        Status::Paused {
+            why: "its run says it's done: nothing left to tick".to_owned(),
+            asks: Some(id.clone()),
+        }
+    );
+    assert!(state.proposals.contains_key(&id), "{:?}", state.proposals);
+    // Today has it among what waits on the person, never as failing.
+    let now = start + Duration::seconds(10);
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let today = today_part(&loops, "ws", &off(), day, None, now)?;
+    assert_eq!(today.proposals.len(), 1);
+    assert_eq!(today.proposals[0].proposal.id.as_str(), id);
+    assert!(today.failing.is_empty(), "{:?}", today.failing);
+    // It wakes no more by itself while it asks.
+    assert!(
+        loops
+            .pass(&acme, start + Duration::hours(1))?
+            .woke
+            .is_none()
+    );
+
+    // A person's run that says done too waits beside the pause: declining
+    // it leaves the loop paused on the first.
+    loops.person_run(&acme, "propose", serde_json::Map::new(), &kam(), now)?;
+    loops.pass(&acme, now)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.proposals.len(), 2, "{:?}", state.proposals);
+    let second = state
+        .proposals
+        .keys()
+        .find(|key| **key != id)
+        .cloned()
+        .ok_or("the second done")?;
+    loops.decline(&acme, &second, &kam(), None, now)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.asks().map(|asks| asks.id.clone()), Some(id.clone()));
+
+    // Declined, the loop goes on.
+    loops.decline(&acme, &id, &kam(), Some("there's more to do"), now)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.status, Status::Running);
+    assert!(state.proposals.is_empty());
+
+    // Asked again and accepted, the person stops it with the run's reason,
+    // and isn't told what they did themselves.
+    loops.run_now(&acme, &kam())?;
+    let later = start + Duration::hours(2);
+    let woke = loops.pass(&acme, later)?.woke.ok_or("no second wake")?;
+    loops.accept(&acme, &format!("{woke}/done"), &kam(), None, later)?;
+    let state = loops.state(&acme)?;
+    assert_eq!(
+        state.status,
+        Status::Stopped {
+            why: "nothing left to tick".to_owned(),
+            by: kam(),
+        }
+    );
+    assert!(state.notices.is_empty(), "{:?}", state.notices);
+
+    // On a stopped loop, the person's run now still runs, and its done
+    // changes nothing.
+    loops.run_now(&acme, &kam())?;
+    assert!(
+        loops
+            .pass(&acme, start + Duration::hours(3))?
+            .woke
+            .is_some()
+    );
+    let state = loops.state(&acme)?;
+    assert!(matches!(state.status, Status::Stopped { .. }));
+    assert!(state.proposals.is_empty(), "{:?}", state.proposals);
+
+    // The person's own stop answers a done that waits.
+    let again = start + Duration::hours(4);
+    loops.start(&acme, &kam(), again)?;
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, again + Duration::seconds(5))?;
+    assert!(loops.state(&acme)?.asks().is_some());
+    loops.stop(
+        &acme,
+        &kam(),
+        "the person stopped it",
+        again + Duration::minutes(1),
+    )?;
+    assert!(loops.state(&acme)?.proposals.is_empty());
+
+    // A stop the person didn't make is told them once, naming who made it.
+    loops.start(&acme, &kam(), again + Duration::minutes(2))?;
+    loops.stop(
+        &acme,
+        &runx_contracts::Actor::run("run_other"),
+        "it gave no reason",
+        again + Duration::minutes(3),
+    )?;
+    let state = loops.state(&acme)?;
+    let told = state.notices.last().ok_or("no stop told")?;
+    assert_eq!(
+        told.text,
+        "acme was stopped by run run_other: it gave no reason"
+    );
+    assert_eq!(told.run.as_deref(), Some("run_other"));
+    Ok(())
+}
+
+#[test]
+fn a_loop_stops_at_its_end_tells_the_person_once_and_runs_no_more() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    let body = |ends: &str| {
+        propose_loop(
+            ", wake_at: \"2026-11-17T13:00:00Z\"",
+            &format!("on: [{{every: 1h}}]\nends: {ends}\n"),
+        )
+    };
+    write_loop(root, "acme", &body("2026-11-17T12:00:00Z"))?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    let end = at("2026-11-17T12:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    let passed = loops.pass(&acme, start)?;
+    assert!(passed.next.is_some_and(|next| next <= end), "{passed:?}");
+    let view = loop_view(&loops, "ws", &acme, &off(), start)?;
+    let ends = view.summary.ends.ok_or("its view shows its end")?;
+    assert_eq!(ends.written.as_str(), "2026-11-17T12:00:00Z");
+    assert_eq!(ends.at.as_str(), "2026-11-17T12:00:00.000Z");
+    // Nothing is shown coming past its end.
+    let (_, lanes) = schedule_lanes(
+        &loops,
+        "ws",
+        Range {
+            from: start,
+            until: start + Duration::days(1),
+        },
+    )?;
+    let coming = lanes
+        .iter()
+        .flat_map(|lane| &lane.coming)
+        .filter_map(|wake| at(wake.at.as_str()).ok())
+        .collect::<Vec<_>>();
+    assert!(!coming.is_empty());
+    assert!(coming.iter().all(|wake| *wake < end), "{coming:?}");
+
+    // A wake its run proposes for after its end is refused.
+    loops.run_now(&acme, &kam())?;
+    assert!(
+        loops
+            .pass(&acme, start + Duration::seconds(5))?
+            .woke
+            .is_some()
+    );
+    assert!(loops.state(&acme)?.wakes.is_empty());
+
+    // runx off past its end: the first pass back stops it before any late
+    // clock time runs, and tells the person once, no run named.
+    let back = at("2026-11-17T18:00:00Z")?;
+    assert!(loops.pass(&acme, back)?.woke.is_none());
+    loops.pass(&acme, back + Duration::hours(1))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(
+        state.status,
+        Status::Stopped {
+            why: "it reached its end, 2026-11-17T12:00:00Z".to_owned(),
+            by: runx_contracts::Actor::Runx,
+        }
+    );
+    let told = state
+        .notices
+        .iter()
+        .filter(|notice| notice.text.starts_with("acme reached its end"))
+        .collect::<Vec<_>>();
+    assert_eq!(told.len(), 1, "{:?}", state.notices);
+    assert_eq!(told[0].text, "acme reached its end, 2026-11-17T12:00:00Z.");
+    assert_eq!(told[0].run, None);
+    let today = today_part(
+        &loops,
+        "ws",
+        &off(),
+        Range {
+            from: start,
+            until: start + Duration::days(1),
+        },
+        None,
+        back,
+    )?;
+    assert!(
+        today
+            .changed
+            .iter()
+            .any(|changed| changed.text == told[0].text && changed.run.is_none()),
+        "{:?}",
+        today.changed
+    );
+
+    // It won't start past its end; moved later, a start takes it.
+    let refused = loops
+        .start(&acme, &kam(), back)
+        .err()
+        .ok_or("started past its end")?;
+    assert!(
+        refused.to_string().contains("move or remove its `ends`"),
+        "{refused}"
+    );
+    // The person moves it, by an edit that refuses an end it can't read.
+    let revision = loops.written_file(&acme)?.ok_or("acme's file")?.revision;
+    let unread = loops.edit(
+        &acme,
+        &revision,
+        runx_loops::Edit {
+            ends: Some(Some("next march")),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        unread
+            .err()
+            .and_then(|error| error.field().map(str::to_owned))
+            .as_deref(),
+        Some("/ends")
+    );
+    loops.edit(
+        &acme,
+        &revision,
+        runx_loops::Edit {
+            ends: Some(Some("2026-11-18T12:00:00Z")),
+            ..Default::default()
+        },
+    )?;
+    loops.pass(&acme, back)?;
+    assert!(
+        loops.state(&acme)?.pending.is_some(),
+        "a later end widens it"
+    );
+    loops.start(&acme, &kam(), back)?;
+    assert_eq!(loops.state(&acme)?.status, Status::Running);
+    Ok(())
+}
+
+#[test]
+fn a_goal_missed_two_windows_in_a_row_pauses_its_loop_and_asks() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    let hours =
+        |hours: i64, minutes: i64| start + Duration::hours(hours) + Duration::minutes(minutes);
+
+    // The first window is missed, and its plan revised.
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, start + Duration::seconds(5))?;
+    loops.run_now(&acme, &kam())?;
+    loops.pass(&acme, hours(2, 0))?;
+    loops.pass(&acme, hours(26, 1))?;
+    loops.pass(&acme, hours(26, 1) + Duration::seconds(5))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.missed_in_a_row, 1, "{:?}", state.goal);
+    assert_eq!(state.status, Status::Running);
+    let revised = |state: &runx_loops::LoopState| {
+        state
+            .notices
+            .iter()
+            .filter(|notice| notice.text.starts_with("acme revised after a miss"))
+            .count()
+    };
+    assert_eq!(revised(&state), 1);
+
+    // Missed again over the next window: the loop pauses and asks, and its
+    // plan isn't revised a second time.
+    loops.pass(&acme, hours(27, 2))?;
+    loops.pass(&acme, hours(51, 3))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.goal.missed_in_a_row, 2, "{:?}", state.goal);
+    assert_eq!(
+        state.status,
+        Status::Paused {
+            why: "it missed its goal over 2 windows in a row: keep it going, change the goal, or stop it"
+                .to_owned(),
+            asks: None,
+        }
+    );
+    assert!(state.people.is_empty(), "{:?}", state.people);
+    loops.pass(&acme, hours(51, 4))?;
+    assert_eq!(revised(&loops.state(&acme)?), 1);
+    let missed = state
+        .notices
+        .iter()
+        .rev()
+        .find(|notice| notice.text.starts_with("acme missed its goal"))
+        .ok_or("no miss told")?;
+    assert!(
+        missed
+            .text
+            .ends_with("That's 2 windows in a row, so runx paused it: keep it going, change the goal, or stop it."),
+        "{}",
+        missed.text
+    );
+    let today = today_part(
+        &loops,
+        "ws",
+        &off(),
+        Range {
+            from: hours(48, 0),
+            until: hours(72, 0),
+        },
+        None,
+        hours(51, 4),
+    )?;
+    let failing = today.failing.first().ok_or("not on Today")?;
+    assert!(failing.paused);
+    assert_eq!(failing.in_a_row, 2);
+
+    // The person resumes it: the count starts again.
+    loops.retry(&acme, &kam(), hours(51, 5))?;
+    let state = loops.state(&acme)?;
+    assert_eq!(state.status, Status::Running);
+    assert_eq!(state.goal.missed_in_a_row, 0);
     Ok(())
 }
