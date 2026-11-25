@@ -3,55 +3,34 @@
 // (crates/runx-contracts/src/connector/template.rs and
 // crates/runx-runtime/src/drivers/http.rs). fixtures/contracts/connector-request
 // holds both renderers to the same answers. Manifests are validated in Rust;
-// this module reads them, it never validates them.
+// this module reads them, it never validates them. Every shape it reads is
+// Rust's, generated into ./generated/contract-types.ts.
 
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 
 import { generatedSchema, validateContractSchema } from "./internal.js";
-import type { ConnectorFeedContract, HttpPagesContract, OperationCostContract, PresentsContract } from "./generated/contract-types.js";
+import type {
+  ConnectorBindingContract,
+  ConnectorManifestContract,
+  ConnectorOperationContract,
+  ExternalReferenceKindContract,
+  HttpImplementationContract,
+  HttpMethodContract,
+  JsonObject,
+  JsonValue,
+  PlacementContract,
+  ReferenceDeclarationContract,
+} from "./generated/contract-types.js";
 import { runtimeCapabilityConnectors } from "./generated/runtime-capabilities.js";
 
-/** Exact revision identity, validated by the Rust-owned binding schema. */
-export interface ConnectorBinding {
-  readonly connector: string;
-  readonly manifest_digest: string;
-  readonly connector_digest: string;
-}
+export const connectorBindingSchema = generatedSchema<ConnectorBindingContract>("connector-binding.schema.json");
 
-export const connectorBindingSchema = generatedSchema<ConnectorBinding>("connector-binding.schema.json");
-
-export function validateConnectorBinding(value: unknown, label = "connector_binding"): ConnectorBinding {
+export function validateConnectorBinding(value: unknown, label = "connector_binding"): ConnectorBindingContract {
   return validateContractSchema(connectorBindingSchema, value, label);
 }
 
-export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly JsonValue[]
-  | { readonly [key: string]: JsonValue };
-
-export type JsonObject = { readonly [key: string]: JsonValue };
-
-export type Template = JsonValue;
-
-/** The authority's own verbs: `read` is a read, and the rest mutate. `delete` stays its own verb because a grant serving a delete or a revoke is a destructive one. What kind of write it is lives in the operation's `scopes`. */
-export type OperationVerb = "read" | "write" | "delete" | "execute" | "revoke";
-
-export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-
-export type HttpAuth =
-  | { readonly type: "bearer"; readonly field?: string }
-  | { readonly type: "header"; readonly name: string; readonly field: string }
-  | { readonly type: "oauth2_client_credentials"; readonly token_url: Template; readonly client_id: string; readonly client_secret: string; readonly scope?: string }
-  | { readonly type: "oauth1" }
-  | { readonly type: "url"; readonly field: string }
-  /** A credential field placed in the JSON body at an RFC 6901 pointer; local placement only. */
-  | { readonly type: "body"; readonly field: string; readonly pointer: string };
-
 /** Public endpoint rendering only; app secrets and tokens stay in credential custody. */
-export function renderOAuth2TokenEndpoint(template: Template, inputs: TemplateInputs, allowedHosts: readonly string[]): string {
+export function renderOAuth2TokenEndpoint(template: JsonValue, inputs: TemplateInputs, allowedHosts: readonly string[]): string {
   const value = renderTemplate(template, inputs);
   if (typeof value !== "string") throw new TemplateError("OAuth2 token endpoint must render a string");
   let url: URL;
@@ -62,182 +41,9 @@ export function renderOAuth2TokenEndpoint(template: Template, inputs: TemplateIn
   return url.href;
 }
 
-export interface CredentialField {
-  readonly name: string;
-  readonly label?: string;
-  readonly secret?: boolean;
-  readonly required?: boolean;
-  readonly prefixes?: readonly string[];
-}
-
-export interface CredentialDeclaration {
-  /** `api_key`, `oauth1_user`, ... or `lease`: taken from a provider's answer, held by runx Connect. */
-  readonly kind: string;
-  readonly fields: readonly CredentialField[];
-  /** How the local placement delivers it; a lease has none. */
-  readonly delivery?: { readonly env: string };
-  readonly audience?: readonly string[];
-}
-
-/**
- * What a hosted call does to a lease: runx Connect takes the credential's
- * fields from the provider's answer, renews its expiry, or releases it, and
- * the kernel sees only the lease's evidence. A renew or a release acts on the
- * operation's own target.
- */
-export type OperationLease =
-  | {
-      /** The connector's `kind: lease` credential. */
-      readonly take: string;
-      /** The new resource, rendered from the call's result. */
-      readonly target: Template;
-      /** One `$result` binding. */
-      readonly expires_at: Template;
-      /** Each credential field and the `$response` binding on the write that fills it. */
-      readonly fields: { readonly [field: string]: Template };
-    }
-  | { readonly renew: string; readonly expires_at: Template }
-  | { readonly release: string };
-
-export interface HttpRequest {
-  readonly id: string;
-  readonly each?: Template;
-  readonly http_method: HttpMethod;
-  readonly url: Template;
-  readonly query?: { readonly [name: string]: Template };
-  readonly headers?: { readonly [name: string]: Template };
-  readonly body?: Template;
-  readonly body_encoding?: "json" | "form";
-  /** A local read answered in pages; runx Connect never pages. */
-  readonly pages?: Omit<HttpPagesContract, "limit"> & {
-    readonly limit?: Template;
-  };
-}
-
-export interface HttpReadback {
-  readonly request: HttpRequest;
-  readonly matches: readonly JsonValue[];
-  readonly expected_status?: number;
-  readonly decode?: readonly DecodeStep[];
-}
-
-export type DecodeStep =
-  | { readonly op: "auto_json" | "text" | "status" | "parse_json" }
-  | { readonly op: "field" | "reject_true" | "reject_present"; readonly path: string }
-  | { readonly op: "project"; readonly fields: { readonly [field: string]: string } };
-
-export interface HttpImplementation {
-  readonly allowed_hosts: readonly string[];
-  /** How each credential authenticates a request, by credential name. */
-  readonly auth?: {
-    readonly [credential: string]: HttpAuth;
-  };
-  readonly requests: readonly HttpRequest[];
-  readonly preconditions?: readonly HttpReadback[];
-  readonly readbacks?: readonly HttpReadback[];
-  readonly decode: readonly DecodeStep[];
-  readonly operation_id_path?: string;
-  readonly result_paths: { readonly [field: string]: string };
-  readonly rate_limit?: { readonly reset_header: string };
-}
-
-export interface ConnectorOperation {
-  readonly description: string;
-  readonly verb: OperationVerb;
-  readonly scopes: readonly string[];
-  readonly credentials?: readonly string[];
-  readonly target: { readonly template: Template; readonly pattern?: string };
-  readonly approval?: "none" | "required";
-  readonly idempotency_key_format?: "runx" | "uuid";
-  readonly guarantees?: JsonObject;
-  readonly amount?: "none" | { readonly units: Template; readonly currency: Template };
-  /** What a call costs at the provider, per request or per success, and where that's stated. */
-  readonly cost?: OperationCostContract;
-  readonly input_schema?: JsonObject;
-  readonly result_fields?: readonly string[];
-  /**
-   * What a successful write produced: a locator rendered from the call's
-   * arguments and result, one per element of the `each` result array.
-   */
-  readonly effect?: OperationEffect;
-  /** What the call does to a lease. */
-  readonly lease?: OperationLease;
-  /** The provider's own permissions, needed under delegated auth. */
-  readonly provider_scopes?: readonly string[];
-  /** What the person approves, drawn from the call's arguments. */
-  readonly presents?: PresentsContract;
-  /** The presented fields the person may revise before approving. */
-  readonly revisable?: readonly string[];
-  readonly implementation?: {
-    readonly http?: HttpImplementation;
-    readonly mcp?: JsonObject;
-    readonly process?: {
-      readonly tool: string;
-      readonly requires?: readonly string[];
-      readonly readback?: { readonly matches: readonly JsonValue[] };
-      readonly result_from?: "acknowledgement" | "readback";
-    };
-    readonly web?: JsonObject;
-    readonly store?: JsonObject;
-    readonly artifact?: JsonObject;
-  };
-}
-
-/** The request that names whose authority a session or a delegated grant holds. */
-export interface PrincipalRequest {
-  /** An https URL the authority may be sent to. */
-  readonly url: string;
-  /** Where the answer carries the account's stable id. */
-  readonly id: string;
-  /** Where the answer carries the account's name. */
-  readonly login: string;
-}
-
-export interface ConnectorManifest {
-  readonly schema: "runx.connector.v1";
-  /** The connector's whole name: `stripe`, `google/calendar`. */
-  readonly name: string;
-  /** Its display name, such as "GitHub". */
-  readonly title: string;
-  readonly description: string;
-  /** A connector category of the registry taxonomy; absent means uncategorized. */
-  readonly category?: string;
-  readonly auth: {
-    readonly credentials?: { readonly [name: string]: CredentialDeclaration };
-    /** A grant runx Connect brokers, naming its account by its principal request. */
-    readonly delegated?: { readonly principal: PrincipalRequest };
-    readonly session?: JsonObject;
-    readonly none?: JsonObject;
-  };
-  /** The JSON Schema of the parameters an instance pins. */
-  readonly parameters?: JsonObject;
-  readonly placements: {
-    readonly hosted?: {
-      readonly auth: "delegated" | "credential";
-      readonly credential?: string;
-      /** Absent means public. */
-      readonly callers?: "public" | "runtime";
-    };
-    readonly local?: JsonObject;
-  };
-  readonly operations: { readonly [name: string]: ConnectorOperation };
-  /** Events a host reads after a cursor through one of the connector's reads. */
-  readonly feeds?: { readonly [name: string]: ConnectorFeedContract };
-  readonly references?: readonly ReferenceDeclaration[];
-  /** What a payment connector pays in, so a purchase offers it only for a quote it can pay. */
-  readonly payment?: { readonly [family: string]: PaymentCompatibility };
-}
-
-/** Rust-owned connector payment compatibility, projected without provider names. */
-export interface PaymentCompatibility {
-  readonly payment_methods?: readonly string[];
-  readonly networks?: readonly string[];
-  readonly currencies?: readonly string[];
-}
-
 /** Discovery only: the selected operation still admits the exact payment/account. */
 export function connectorPays(
-  connector: Pick<ConnectorManifest, "payment">,
+  connector: Pick<ConnectorManifestContract, "payment">,
   terms: { readonly family: string; readonly method?: string; readonly network?: string; readonly currency?: string },
 ): boolean {
   if (connector.payment === undefined || !Object.hasOwn(connector.payment, terms.family)) return false;
@@ -248,38 +54,20 @@ export function connectorPays(
     && (compatibility.currencies === undefined || (terms.currency !== undefined && compatibility.currencies.includes(terms.currency)));
 }
 
-/** The external reference kinds a connector's locators may name. */
-export type ReferenceKind =
-  | "thread"
-  | "comment"
-  | "event"
-  | "tracking_item"
-  | "change_request"
-  | "repository"
-  | "external_url";
-
-/** The reference a write leaves for what it produced. */
-export interface OperationEffect {
-  readonly kind: ReferenceKind;
-  readonly locator: Template;
-  readonly each?: Template;
-}
-
-/** One kind of thing a connector's locators name. */
-export interface ReferenceDeclaration {
-  readonly kind: ReferenceKind;
-  /** A regular expression the whole locator matches. */
-  readonly locator: string;
-}
-
-const referencePatterns = new WeakMap<readonly ReferenceDeclaration[], readonly (readonly [ReferenceKind, RegExp])[]>();
+const referencePatterns = new WeakMap<
+  readonly ReferenceDeclarationContract[],
+  readonly (readonly [ExternalReferenceKindContract, RegExp])[]
+>();
 
 /**
  * What `locator` names, from the reference kinds `connector` declares, as the
  * kernel classifies it: the first declaration whose locator pattern matches
  * the whole locator, and an external URL when none does.
  */
-export function referenceKind(connector: Pick<ConnectorManifest, "references">, locator: string): ReferenceKind {
+export function referenceKind(
+  connector: Pick<ConnectorManifestContract, "references">,
+  locator: string,
+): ExternalReferenceKindContract {
   const declarations = connector.references ?? [];
   let patterns = referencePatterns.get(declarations);
   if (!patterns) {
@@ -290,7 +78,7 @@ export function referenceKind(connector: Pick<ConnectorManifest, "references">, 
 }
 
 /** Read versus mutate, derived from the verb. */
-export function operationAccess(operation: ConnectorOperation): "read" | "mutate" {
+export function operationAccess(operation: ConnectorOperationContract): "read" | "mutate" {
   return operation.verb === "read" ? "read" : "mutate";
 }
 
@@ -307,9 +95,6 @@ export function isRuntimeCapabilityConnector(name: string): boolean {
   return RUNTIME_CAPABILITY_CONNECTORS.includes(name);
 }
 
-/** Where a connector's operation runs: on the caller's machine, or hosted by runx. */
-export type ConnectorPlacementName = "local" | "hosted";
-
 /**
  * Whether a placement implements an operation, as runx-contracts'
  * `ConnectorManifest::implements` decides it, against the same shared cases
@@ -322,15 +107,15 @@ export type ConnectorPlacementName = "local" | "hosted";
  * needs can run, since the grant asks for them.
  */
 export function connectorImplements(
-  connector: Pick<ConnectorManifest, "placements">,
-  operation: ConnectorOperation,
-  placement: ConnectorPlacementName,
+  connector: Pick<ConnectorManifestContract, "placements">,
+  operation: ConnectorOperationContract,
+  placement: PlacementContract,
 ): boolean {
   const implementation = operation.implementation;
   if (placement === "local") return implementation !== undefined;
   const hosted = connector.placements.hosted;
   if (!hosted) return false;
-  const gatewayOrDriver = implementation === undefined || implementation.http !== undefined;
+  const gatewayOrDriver = implementation === undefined || "http" in implementation;
   return gatewayOrDriver && (hosted.auth !== "delegated" || (operation.provider_scopes?.length ?? 0) > 0);
 }
 
@@ -339,10 +124,13 @@ export function connectorImplements(
  * gateway, when it runs the operation and the implementation is `http`.
  */
 export function hostedHttp(
-  connector: Pick<ConnectorManifest, "placements">,
-  operation: ConnectorOperation,
-): HttpImplementation | undefined {
-  return connectorImplements(connector, operation, "hosted") ? operation.implementation?.http : undefined;
+  connector: Pick<ConnectorManifestContract, "placements">,
+  operation: ConnectorOperationContract,
+): HttpImplementationContract | undefined {
+  const implementation = operation.implementation;
+  return implementation !== undefined && "http" in implementation && connectorImplements(connector, operation, "hosted")
+    ? implementation.http
+    : undefined;
 }
 
 const inputValidators = new WeakMap<JsonObject, ValidateFunction>();
@@ -352,7 +140,7 @@ const inputValidators = new WeakMap<JsonObject, ValidateFunction>();
  * checks it at admission (draft 2020-12, formats as annotations), or
  * undefined when it conforms. Never names the value.
  */
-export function operationInputError(operation: ConnectorOperation, input: unknown): string | undefined {
+export function operationInputError(operation: ConnectorOperationContract, input: unknown): string | undefined {
   const schema = operation.input_schema;
   if (!schema) return undefined;
   let validate = inputValidators.get(schema);
@@ -399,11 +187,11 @@ const MAX_DEPTH = 32;
 const MAX_CONCAT_BYTES = 512;
 const BINDINGS = new Set(["$argument", "$parameter", "$response", "$item", "$result", "$runx", "$concat", "$minor_units"]);
 
-export function renderTemplate(template: Template, inputs: TemplateInputs): JsonValue {
+export function renderTemplate(template: JsonValue, inputs: TemplateInputs): JsonValue {
   return render(template, inputs, 0);
 }
 
-function render(value: Template, inputs: TemplateInputs, depth: number): JsonValue {
+function render(value: JsonValue, inputs: TemplateInputs, depth: number): JsonValue {
   if (depth > MAX_DEPTH) throw new TemplateError(`template nests deeper than ${MAX_DEPTH} levels`);
   if (Array.isArray(value)) return value.map((entry) => render(entry, inputs, depth + 1));
   if (value === null || typeof value !== "object") return value;
@@ -427,7 +215,7 @@ function render(value: Template, inputs: TemplateInputs, depth: number): JsonVal
   return rendered;
 }
 
-function isArgument(value: Template): boolean {
+function isArgument(value: JsonValue): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).length === 1 && Object.hasOwn(value, "$argument");
 }
@@ -521,7 +309,7 @@ function child(value: JsonValue | undefined, token: string): JsonValue | undefin
 
 /** A declared request, rendered: what runx Connect sends, credential aside. */
 export interface RenderedRequest {
-  readonly method: HttpMethod;
+  readonly method: HttpMethodContract;
   readonly url: string;
   readonly headers: { readonly [name: string]: string };
   /** Serialized wire bytes, whether JSON or form encoded. */
@@ -543,12 +331,12 @@ export interface DeclaredRequestCall {
 }
 
 /** Whether a declared request is a checking read (precondition or readback). */
-export function isCheckingRead(http: HttpImplementation, id: string): boolean {
+export function isCheckingRead(http: HttpImplementationContract, id: string): boolean {
   return [...(http.preconditions ?? []), ...(http.readbacks ?? [])].some((check) => check.request.id === id);
 }
 
 /** Render one declared request of an implementation for a call. */
-export function renderDeclaredRequest(http: HttpImplementation, call: DeclaredRequestCall): RenderedRequest {
+export function renderDeclaredRequest(http: HttpImplementationContract, call: DeclaredRequestCall): RenderedRequest {
   const request = [
     ...http.requests,
     ...(http.preconditions ?? []).map((check) => check.request),
@@ -565,8 +353,8 @@ export function renderDeclaredRequest(http: HttpImplementation, call: DeclaredRe
   if (call.item !== undefined) {
     // A checking read of a repeated write binds the write's item.
     const each = request.each
-      ?? (isCheckingRead(http, request.id) ? http.requests.find((write) => write.each)?.each : undefined);
-    if (each === undefined) throw new TemplateError(`request ${request.id} does not repeat`);
+      ?? (isCheckingRead(http, call.request) ? http.requests.find((write) => write.each)?.each : undefined);
+    if (each === undefined) throw new TemplateError(`request ${call.request} does not repeat`);
     const items = renderTemplate(each, base);
     if (!Array.isArray(items)) throw new TemplateError("each must render to an array");
     item = items[call.item];
@@ -583,21 +371,21 @@ export function renderDeclaredRequest(http: HttpImplementation, call: DeclaredRe
   try {
     url = new URL(rendered);
   } catch {
-    throw new TemplateError(`request ${request.id} has an invalid URL`);
+    throw new TemplateError(`request ${call.request} has an invalid URL`);
   }
   // As the kernel does: what is sent is what admission checked. Parsing may
   // percent-encode the path, but a dot segment it resolves or a backslash it
   // reads as a slash would send the request to another resource.
   const written = writtenPath(rendered);
   if (written === undefined || !samePath(written, url.pathname)) {
-    throw new TemplateError(`request ${request.id} has a URL whose path changes when parsed`);
+    throw new TemplateError(`request ${call.request} has a URL whose path changes when parsed`);
   }
   // As the kernel does: a fragment never reaches the server, so a URL
   // carrying one names a request other than the one sent.
-  if (url.href.includes("#")) throw new TemplateError(`request ${request.id} has a URL fragment`);
+  if (url.href.includes("#")) throw new TemplateError(`request ${call.request} has a URL fragment`);
   const host = url.hostname.toLowerCase();
   if (url.protocol !== "https:" || !http.allowed_hosts.some((allowed) => hostAllowed(allowed, host))) {
-    throw new TemplateError(`request ${request.id} targets a host the implementation does not allow`);
+    throw new TemplateError(`request ${call.request} targets a host the implementation does not allow`);
   }
   let href = url.href;
   const queryNames = Object.keys(request.query ?? {}).sort();

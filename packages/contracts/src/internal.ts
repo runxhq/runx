@@ -1,4 +1,5 @@
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
+import type { JsonObject } from "./generated/contract-types.js";
 import {
   runxSchemaArtifacts,
   type RunxSchemaArtifactName,
@@ -12,7 +13,7 @@ export type DeepReadonly<T> =
         : T extends object ? { readonly [TKey in keyof T]: DeepReadonly<T[TKey]> }
           : T;
 
-export type JsonSchema<TStatic = unknown> = Record<string, unknown> & { readonly __runxStatic?: TStatic };
+export type JsonSchema<TStatic = unknown> = JsonObject & { readonly __runxStatic?: TStatic };
 export type Static<TSchemaValue> = TSchemaValue extends JsonSchema<infer TValue> ? TValue : unknown;
 
 export function generatedSchema<TStatic>(fileName: RunxSchemaArtifactName): JsonSchema<TStatic> {

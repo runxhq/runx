@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
-  type HttpImplementation,
-  type ConnectorManifest,
+  type HttpImplementationContract,
+  type ConnectorManifestContract,
   type JsonObject,
   type JsonValue,
   referenceKind,
@@ -21,7 +21,7 @@ import {
 const payments = JSON.parse(
   readFileSync(new URL("../../../fixtures/contracts/connector-payments.json", import.meta.url), "utf8"),
 ) as {
-  readonly payment: ConnectorManifest["payment"];
+  readonly payment: ConnectorManifestContract["payment"];
   readonly cases: readonly {
     readonly name: string;
     readonly terms: Parameters<typeof connectorPays>[1];
@@ -54,8 +54,8 @@ describe("where an operation runs", () => {
   const placements = JSON.parse(readFileSync(new URL("../../../fixtures/contracts/connector-placement.json", import.meta.url), "utf8")) as {
     cases: Array<{
       name: string;
-      placements: ConnectorManifest["placements"];
-      operation: ConnectorManifest["operations"][string];
+      placements: ConnectorManifestContract["placements"];
+      operation: ConnectorManifestContract["operations"][string];
       expected: { hosted: boolean; local: boolean };
     }>;
   };
@@ -63,7 +63,9 @@ describe("where an operation runs", () => {
     const connector = { placements: entry.placements };
     expect(connectorImplements(connector, entry.operation, "local")).toBe(entry.expected.local);
     expect(connectorImplements(connector, entry.operation, "hosted")).toBe(entry.expected.hosted);
-    expect(hostedHttp(connector, entry.operation)).toBe(entry.expected.hosted ? entry.operation.implementation?.http : undefined);
+    const implementation = entry.operation.implementation;
+    const http = implementation !== undefined && "http" in implementation ? implementation.http : undefined;
+    expect(hostedHttp(connector, entry.operation)).toBe(entry.expected.hosted ? http : undefined);
   });
 });
 
@@ -81,7 +83,7 @@ interface Case {
 
 const corpus = JSON.parse(
   readFileSync(new URL("../../../fixtures/contracts/connector-request/cases.json", import.meta.url), "utf8"),
-) as { readonly idempotency_key: string; readonly http: HttpImplementation; readonly cases: readonly Case[] };
+) as { readonly idempotency_key: string; readonly http: HttpImplementationContract; readonly cases: readonly Case[] };
 
 // The kernel's http driver answers the same cases
 // (crates/runx-runtime/src/drivers/http.rs).

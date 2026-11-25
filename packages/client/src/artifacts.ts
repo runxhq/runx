@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
-import { validateSpineArtifactContract } from "@runxhq/contracts";
+import { validateSpineArtifactContract, type JsonValue } from "@runxhq/contracts";
 import { RunxClientError } from "./process.js";
 
-export async function readBoundedJson(file: string, root: string, maximum: number): Promise<{ bytes: Buffer; value: unknown }> {
+export async function readBoundedJson(file: string, root: string, maximum: number): Promise<{ bytes: Buffer; value: JsonValue }> {
   const canonicalRoot = await realpath(root);
   const canonicalFile = await realpath(file);
   const relative = path.relative(canonicalRoot, canonicalFile);
@@ -37,7 +37,7 @@ export async function readBoundedJson(file: string, root: string, maximum: numbe
 
 // JSON.parse rounds an integer past 2^53, which would change what a recomputed
 // id or digest covers; such a value is refused rather than read wrong.
-function parseExactJson(text: string): unknown {
+function parseExactJson(text: string): JsonValue {
   return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
     if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value) && /^-?\d+$/u.test(context?.source ?? "")) {
       throw new RunxClientError("artifact", `Native artifact holds an integer this client cannot read exactly: ${context?.source}.`);
@@ -46,7 +46,7 @@ function parseExactJson(text: string): unknown {
   });
 }
 
-export async function readProjectArtifact(reference: unknown, projectDir: string, maximum: number): Promise<unknown> {
+export async function readProjectArtifact(reference: unknown, projectDir: string, maximum: number): Promise<JsonValue> {
   try {
     const artifact = validateSpineArtifactContract(reference, "project artifact");
     if (!Number.isSafeInteger(artifact.size_bytes) || artifact.size_bytes <= 0 || !/^sha256:[0-9a-f]{64}$/u.test(artifact.digest) || artifact.ref !== `runx:project-artifact:${artifact.digest}` || artifact.media_type !== "application/json" || !artifact.path) {

@@ -1,6 +1,7 @@
 import { canonicalJsonStringify } from "./canonical-json.js";
-import { renderTemplate, type JsonValue } from "./connector.js";
+import { renderTemplate } from "./connector.js";
 import type {
+  JsonValue,
   PaidSkillPriceCaseContract,
   PaidSkillPriceContract,
   RequiredLeaseContract,
