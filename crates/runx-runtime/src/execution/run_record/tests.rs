@@ -2442,3 +2442,139 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
         "nothing was delivered to the run that ended"
     );
 }
+
+/// A call a script made to its own package replays as a package test with
+/// what a model gave its child's turns: an agent host's answers, or runx's
+/// own drive's of its model, which runx records as its own and keeps a model
+/// call beside. An answer recorded as runx's with no model call beside it is
+/// no model's, and the call isn't replayed.
+#[test]
+fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
+    for (by, modelled, replays) in [
+        (runx_contracts::Actor::mcp_agent(), false, true),
+        (runx_contracts::Actor::Runx, true, true),
+        (runx_contracts::Actor::Runx, false, false),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([(
+            crate::paths::RUNX_PROJECT_DIR_ENV.to_owned(),
+            workspace.path().join(".runx").display().to_string(),
+        )]);
+        let paths = crate::paths::RunxPaths::resolve(&env, workspace.path());
+        let store = KernelStore::for_project(&paths).unwrap();
+        let root = RunLog::open(Arc::clone(&store), "run_relay").unwrap();
+        start(&root, &JsonObject::new());
+        let inputs = JsonObject::from([("reply".to_owned(), JsonValue::String("Yes.".to_owned()))]);
+        let child = root.child("relay/1").unwrap();
+        child
+            .start_child(ChildStart {
+                existing: false,
+                parent: "run_relay",
+                step_id: "relay/1",
+                skill: "triage",
+                method: "read",
+                inputs: &inputs,
+                input_paths: &crate::services::InputPaths::default(),
+                act: None,
+                implementation: &implementation(),
+                must_match: true,
+                reach: runx_contracts::Reach::default(),
+                created_at: "2026-10-09T00:00:00.000Z",
+            })
+            .unwrap();
+        if modelled {
+            let call: runx_contracts::ModelCall = serde_json::from_value(serde_json::json!({
+                "round": 1,
+                "model": "fixture-model",
+                "started_at": "2026-11-21T00:00:00Z",
+                "ended_at": "2026-11-21T00:00:01Z",
+                "outcome": {"as": "replied"},
+            }))
+            .unwrap();
+            child.record_model_call("extract", 1, &call, None).unwrap();
+        }
+        let said: JsonValue = serde_json::from_value(
+            serde_json::json!({"interpretation": {"disposition": "interest"}}),
+        )
+        .unwrap();
+        let extract = step(child.run_id(), "extract");
+        child
+            .record_step(
+                &extract,
+                &[Answer {
+                    request_id: "relay/1#extract".to_owned(),
+                    request_digest: "sha256:request".to_owned(),
+                    value: said.clone(),
+                    by: by.clone(),
+                    input_digest: Some("sha256:input".to_owned()),
+                    gate: None,
+                }],
+            )
+            .unwrap();
+        let sealed = workflow_receipt(
+            RunScope {
+                run_id: child.run_id(),
+                workflow_name: "triage",
+            },
+            &[extract],
+            "2026-10-09T00:00:00.000Z",
+            signature().signature_policy(),
+        )
+        .unwrap();
+        child
+            .record_sealed(&sealed, None, None, None, None)
+            .unwrap();
+        let mut called = step("run_relay", "relay");
+        called.nested_receipts = vec![sealed];
+        let pinned = called.receipt.id.to_string();
+        root.record_call(&CallRecord {
+            step_id: "relay",
+            attempt: 1,
+            turn: None,
+            index: 1,
+            call_id: None,
+            target: &CallTarget::Skill {
+                skill: ".#read".into(),
+                method: None,
+                bound: None,
+            },
+            context: &[],
+            input: &inputs,
+            outcome: &CallOutcome::Completed(Box::new(called)),
+            outputs: &[],
+            standing: None,
+            answers: &[],
+            cancelled: false,
+            inline_bound: None,
+            reuse: None,
+            reuse_identity: None,
+            durability: crate::kernel::store::Durability::Ordered,
+            effect: Leaves::World,
+            links: false,
+            given: runx_contracts::ArtifactLabels::CONFIGURED_MODEL,
+        })
+        .unwrap();
+
+        let replayed = reproduction(
+            &paths,
+            "run_relay",
+            &pinned,
+            "skills/triage",
+            Some("relay/1"),
+        );
+        if replays {
+            let (reproduced, host) = replayed.unwrap_or_else(|error| panic!("{by:?}: {error}"));
+            assert_eq!(reproduced.method, "read", "{by:?}");
+            assert_eq!(host.answers.get("extract"), Some(&said), "{by:?}");
+        } else {
+            let Err(refused) = replayed else {
+                panic!("an answer no model gave is refused");
+            };
+            let refused = refused.to_string();
+            assert!(
+                refused.contains("an answer other than a model's output"),
+                "{refused}"
+            );
+        }
+    }
+}

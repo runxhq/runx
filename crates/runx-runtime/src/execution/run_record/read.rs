@@ -190,7 +190,24 @@ fn call_reproduction(
     let mut host = runx_contracts::test_fixture::TestHost::default();
     let prefix = format!("{child}/");
     let heads = store.heads_from::<RunEvent>(&prefix)?;
-    for key in std::iter::once(child.as_str()).chain(heads.iter().map(|head| head.key.as_str())) {
+    let keys = std::iter::once(child.as_str())
+        .chain(heads.iter().map(|head| head.key.as_str()))
+        .collect::<Vec<_>>();
+    // The turns runx's own drive answered from its model, each by the run that
+    // holds it: a model call is kept under `<run>/<step>@<attempt>`. Their
+    // answers are recorded as runx's, since runx drove them, and are as much
+    // a model's output as an agent host's.
+    let mut driven = std::collections::BTreeSet::new();
+    for key in &keys {
+        for recorded in store.read::<RunEvent>(key)? {
+            if let RunEvent::ModelCall(called) = recorded.event
+                && let Some((run, _)) = key.rsplit_once('/')
+            {
+                driven.insert((run.to_owned(), called.step_id));
+            }
+        }
+    }
+    for key in keys {
         for recorded in store.read::<RunEvent>(key)? {
             let step = match recorded.event {
                 RunEvent::Step(step) => step,
@@ -205,10 +222,15 @@ fn call_reproduction(
             if value.labels.is_local_only() {
                 return Err(fail("local_only step outputs cannot become a package test"));
             }
+            let modelled = driven.contains(&(key.to_owned(), step.step_id.clone()));
             for answer in step.answers {
-                let agent = matches!(answer.by, runx_contracts::Actor::Agent { .. });
-                if !agent || answer.input_digest.is_none() || answer.gate.is_some() {
-                    return Err(fail("the child used an answer other than an agent output"));
+                let model = match &answer.by {
+                    runx_contracts::Actor::Agent { .. } => true,
+                    runx_contracts::Actor::Runx => modelled,
+                    _ => false,
+                };
+                if !model || answer.input_digest.is_none() || answer.gate.is_some() {
+                    return Err(fail("the child used an answer other than a model's output"));
                 }
                 let relative = answer
                     .request_id
