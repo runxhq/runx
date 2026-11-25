@@ -306,16 +306,17 @@ pub fn load_drive_config(
 /// of the person's own: as a workspace's environment is filled when it
 /// loads, so a caller that hands the drive an environment of its own reads
 /// the same settings.
-fn with_home_settings(
-    env: &BTreeMap<String, String>,
+fn with_home_settings<'a>(
+    env: &'a BTreeMap<String, String>,
     paths: &RunxPaths,
     config: &RunxConfigFile,
-) -> BTreeMap<String, String> {
-    let mut settings = env.clone();
-    if !paths.home_fell_back() {
-        crate::settings::fill(&mut settings, &config.settings);
+) -> std::borrow::Cow<'a, BTreeMap<String, String>> {
+    if crate::settings::filled(env) || paths.home_fell_back() {
+        return std::borrow::Cow::Borrowed(env);
     }
-    settings
+    let mut settings = env.clone();
+    crate::settings::fill(&mut settings, &config.settings);
+    std::borrow::Cow::Owned(settings)
 }
 
 /// The rounds a driven turn may have when its run names none: the

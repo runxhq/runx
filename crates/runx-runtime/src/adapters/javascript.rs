@@ -276,11 +276,12 @@ impl JavaScriptAdapter {
 
     /// Prepare the one module a turn's script call gives, `source`, by the
     /// name `module`: no package holds it, it imports nothing, and its
-    /// default export runs within the kernel's ceiling on a script's calls.
+    /// default export makes at most `max_calls`, its step's.
     pub(crate) fn prepare_source(
         &self,
         module: &str,
         source: &str,
+        max_calls: u32,
         env: &std::collections::BTreeMap<String, String>,
     ) -> PreparedScript {
         PreparedScript {
@@ -289,7 +290,7 @@ impl JavaScriptAdapter {
             modules: std::collections::BTreeMap::from([(module.to_owned(), source.to_owned())]),
             worker_path: env.get(WORKER_PATH_ENV).cloned(),
             limits: runx_contracts::javascript_worker::InvocationLimits::default(),
-            max_calls: runx_contracts::javascript_worker::MAX_SCRIPT_CALLS,
+            max_calls,
         }
     }
 

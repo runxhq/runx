@@ -561,9 +561,8 @@ loop work stay in their existing stores and are picked up when a slot
 opens or the service restarts. Independently launched commands and MCP
 servers have their own execution lifetimes.
 
-A host may also hold a run to fewer receipts than the bound every verifier
-holds a tree to (see Receipts): the operator's `max.receipts`, narrowed to
-that bound.
+A host may also hold a run to some number of receipts (see Receipts): the
+operator's `max.receipts`, with no limit unless they set one.
 
 The operator's settings for this machine are each a key `runx config set`
 writes to the home's config, and a variable that overrides it, named for the
@@ -582,8 +581,11 @@ through. `runx config unset <key>` returns a setting to runx's default.
 - `max.concurrency` (16): the most calls a run's tree has executing at once,
   where its authority states no fewer;
 - `max.active_runs` (4): the most runs the always-on service has going at once;
-- `max.receipts` (the verifier's bound): the most receipts one run's tree may
-  seal;
+- `max.receipts` (no limit by default): the most receipts one run's tree may
+  seal, when the operator holds runs to some;
+- `max.script_calls` (10,000): the calls a script a turn runs may make, since
+  no step states its `max_calls`; a script step's own `max_calls` is any
+  count;
 - `max.web_read_mb` (64): the most of one page the web driver reads, in MiB; a
   longer page is refused, never clipped;
 - `max.http_response_mb` (32): the most of one response body runx reads whole
@@ -1590,18 +1592,18 @@ Workflow receipt lineage is an immutable one-way tree. The parent commits each
 child receipt ID and exact signed-body digest; a child never names its parent,
 so receipt identity stays content-addressed. Every verifier applies one rule to
 a tree: each receipt is committed once by its parent, and a tree holds at most
-30,002 receipts and 64 levels below its root. The bound follows the kernel's
-ceiling of 10,000 calls a script step may make: three receipts for each such
-skill call (its own, its child run's and that run's step), plus the root and
-its script step. A verifier reads a tree's receipts as it walks it, keeping
-only the path it is on. A receipt two parents commit is refused, and two
-different signed bodies under the same receipt ID are ambiguous and fail
-verification.
+64 levels below its root. A verifier reads a tree's receipts as it walks it,
+keeping only the path it is on, so a tree of any size verifies anywhere: a
+script step's `max_calls` is the script's to set, and each skill call it makes
+adds three receipts (its own, its child run's and that run's step). A receipt
+two parents commit is refused, and two different signed bodies under the same
+receipt ID are ambiguous and fail verification.
 
-A run holds its tree to that bound as a budget, as a script holds its calls to
+An operator who holds runs to some number of receipts sets `max.receipts`, and
+a run holds its tree to it as a budget, as a script holds its calls to
 `max_calls`: each step and call counts its receipt as it is admitted, at every
-depth, and one that would take the tree past the bound is refused before it
-runs (`receipt_budget_exceeded`), so a run that did its work always seals.
+depth, and one that would take the tree past it is refused before it runs
+(`receipt_budget_exceeded`), so a run that did its work always seals.
 
 Native `receipt.prove` and `receipt.query` expose redacted metadata and tree
 verification. `receipt.read` additionally requires `receipt.claim.read` and

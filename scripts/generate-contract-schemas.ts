@@ -19,7 +19,6 @@ const declared = JSON.parse(runArtifacts(["--types"], "pipe")) as {
   readonly artifacts: Record<string, string>;
   readonly types: Record<string, Record<string, unknown>>;
   readonly receiptTree: {
-    readonly maxReceipts: number;
     readonly maxDepth: number;
   };
   readonly x402: {

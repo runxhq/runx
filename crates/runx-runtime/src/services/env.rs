@@ -324,17 +324,24 @@ pub enum WorkspaceEnvError {
 
 /// Fill `env` with the settings its home's config sets that its variables
 /// don't: from a home of the person's own only, since one that fell back to
-/// the workspace is one a repository can ship.
+/// the workspace is one a repository can ship. An environment a workspace
+/// was loaded with holds them already, so a run's later loads of it never
+/// read the config again.
 fn fill_settings(
     env: &mut BTreeMap<String, String>,
     paths: &RunxPaths,
 ) -> Result<(), WorkspaceEnvError> {
-    if paths.home_fell_back() {
+    if crate::settings::filled(env) {
         return Ok(());
     }
-    let config = crate::config::load_runx_config_file(&paths.config_file())
-        .map_err(|error| WorkspaceEnvError::Config(Box::new(error)))?;
-    crate::settings::fill(env, &config.settings);
+    let settings = if paths.home_fell_back() {
+        crate::settings::Settings::default()
+    } else {
+        crate::config::load_runx_config_file(&paths.config_file())
+            .map_err(|error| WorkspaceEnvError::Config(Box::new(error)))?
+            .settings
+    };
+    crate::settings::fill(env, &settings);
     Ok(())
 }
 
@@ -727,10 +734,21 @@ mod tests {
             Ok(16)
         );
 
+        // A run's later loads of a loaded environment never read the config
+        // again: here one that no longer reads.
+        let loaded = WorkspaceEnv::load(process.clone(), temp.path().to_path_buf())?;
         fs::write(
             home.join("config.json"),
             r#"{"settings": {"max.concurrency": 0}}"#,
         )?;
+        let again = WorkspaceEnv::new(loaded.env().clone(), temp.path().to_path_buf())?;
+        assert_eq!(
+            Count::Concurrency
+                .read(again.env())
+                .map(|count| count.get()),
+            Ok(8)
+        );
+
         let refused = WorkspaceEnv::load(process, temp.path().to_path_buf())
             .err()
             .ok_or("a config that doesn't read loaded")?;

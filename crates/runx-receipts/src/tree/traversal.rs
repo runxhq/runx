@@ -96,7 +96,11 @@ impl<R: ReceiptResolver, P: ReceiptProofContextProvider> TreeTraversal<'_, R, P>
             return findings;
         }
         // The root and every receipt reached so far, and this one.
-        if self.reached.len() + 2 > self.config.max_receipts {
+        if self
+            .config
+            .max_receipts
+            .is_some_and(|most| self.reached.len() + 2 > most)
+        {
             return vec![ReceiptFinding {
                 code: ReceiptFindingCode::ChildReceiptCountLimit,
                 path: path.to_owned(),

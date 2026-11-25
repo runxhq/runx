@@ -337,7 +337,7 @@ pub(crate) struct BoundRun {
     /// The host's ceiling on the calls the run may have executing at once.
     max_concurrency: crate::MaxConcurrency,
     /// The host's budget of receipts the run's tree may hold.
-    max_receipts: usize,
+    max_receipts: Option<usize>,
     /// The run's log, which every pass of this driver reads and writes
     /// through, so a pass reads only what the run committed since the last.
     log: std::sync::OnceLock<crate::execution::run_record::RunLog>,

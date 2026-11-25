@@ -19,9 +19,11 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-/// The names of the settings a workspace's environment was filled with from
-/// its home's config, comma-separated, so `runx config` can say where each
-/// value came from. Recomputed when a workspace is loaded.
+/// Marks an environment as holding its home's settings, naming those it was
+/// filled with from the config, comma-separated, so `runx config` can say
+/// where each value came from. Set however few it filled, so a run's later
+/// loads of the environment never read the config again; recomputed when a
+/// workspace is loaded.
 pub(crate) const RUNX_CONFIG_FILLED_ENV: &str = "RUNX_CONFIG_FILLED";
 
 /// A size, set in MiB and read in bytes.
@@ -94,20 +96,20 @@ pub enum Count {
     Concurrency,
     /// `max.active_runs`: the most runs the always-on runx has going at once.
     ActiveRuns,
-    /// `max.receipts`: the most receipts one run's tree may seal, narrowed
-    /// to the bound every verifier holds a tree to.
-    Receipts,
+    /// `max.script_calls`: the calls a script a turn runs may make, since no
+    /// step states its `max_calls`.
+    ScriptCalls,
 }
 
 impl Count {
-    pub const ALL: [Self; 3] = [Self::Concurrency, Self::ActiveRuns, Self::Receipts];
+    pub const ALL: [Self; 3] = [Self::Concurrency, Self::ActiveRuns, Self::ScriptCalls];
 
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::Concurrency => "max.concurrency",
             Self::ActiveRuns => "max.active_runs",
-            Self::Receipts => "max.receipts",
+            Self::ScriptCalls => "max.script_calls",
         }
     }
 
@@ -117,9 +119,7 @@ impl Count {
         let count = match self {
             Self::Concurrency => 16,
             Self::ActiveRuns => 4,
-            Self::Receipts => {
-                u32::try_from(runx_contracts::MAX_RECEIPT_TREE_RECEIPTS).unwrap_or(u32::MAX)
-            }
+            Self::ScriptCalls => 10_000,
         };
         NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN)
     }
@@ -138,9 +138,9 @@ impl Count {
     }
 }
 
-/// How a driven turn holds up against its model (contracts/driver.md): a
-/// whole number from its least, and, where it has no default, no limit
-/// unless the operator sets one.
+/// A whole number from its least: how a driven turn holds up against its
+/// model (contracts/driver.md), and a run's receipt budget. Where it has no
+/// default, there's no limit unless the operator sets one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Number {
     /// `agent.retries`: how many more times a request the provider may
@@ -160,16 +160,20 @@ pub enum Number {
     /// `agent.context_tokens`: the tokens a request may take, where the
     /// model's server doesn't say.
     ContextTokens,
+    /// `max.receipts`: the most receipts one run's tree may seal, when the
+    /// operator holds runs to some.
+    Receipts,
 }
 
 impl Number {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Retries,
         Self::OutputTokens,
         Self::MaxOutputTokens,
         Self::RequestTimeoutSeconds,
         Self::Rounds,
         Self::ContextTokens,
+        Self::Receipts,
     ];
 
     #[must_use]
@@ -181,6 +185,7 @@ impl Number {
             Self::RequestTimeoutSeconds => "agent.request_timeout_seconds",
             Self::Rounds => "agent.rounds",
             Self::ContextTokens => "agent.context_tokens",
+            Self::Receipts => "max.receipts",
         }
     }
 
@@ -188,7 +193,7 @@ impl Number {
         match self {
             Self::Retries => 0,
             Self::OutputTokens | Self::MaxOutputTokens => 256,
-            Self::RequestTimeoutSeconds | Self::Rounds => 1,
+            Self::RequestTimeoutSeconds | Self::Rounds | Self::Receipts => 1,
             Self::ContextTokens => 1024,
         }
     }
@@ -200,7 +205,9 @@ impl Number {
             Self::Retries => Some(4),
             Self::OutputTokens => Some(8192),
             Self::MaxOutputTokens => Some(32_768),
-            Self::RequestTimeoutSeconds | Self::Rounds | Self::ContextTokens => None,
+            Self::RequestTimeoutSeconds | Self::Rounds | Self::ContextTokens | Self::Receipts => {
+                None
+            }
         }
     }
 
@@ -345,10 +352,28 @@ impl Setting {
     }
 
     /// The variable that overrides it: `RUNX_`, then its key in capitals
-    /// with its dot an underscore.
+    /// with its dot an underscore, as `each_setting_is_named_for_its_key`
+    /// holds every row to. Written out, so a read allocates nothing.
     #[must_use]
-    pub fn variable(self) -> String {
-        format!("RUNX_{}", self.key().to_ascii_uppercase().replace('.', "_"))
+    pub const fn variable(self) -> &'static str {
+        match self {
+            Self::Size(Size::WebRead) => "RUNX_MAX_WEB_READ_MB",
+            Self::Size(Size::Edit) => "RUNX_MAX_EDIT_MB",
+            Self::Size(Size::ProcessOutput) => "RUNX_MAX_PROCESS_OUTPUT_MB",
+            Self::Size(Size::HttpResponse) => "RUNX_MAX_HTTP_RESPONSE_MB",
+            Self::Count(Count::Concurrency) => "RUNX_MAX_CONCURRENCY",
+            Self::Count(Count::ActiveRuns) => "RUNX_MAX_ACTIVE_RUNS",
+            Self::Count(Count::ScriptCalls) => "RUNX_MAX_SCRIPT_CALLS",
+            Self::Number(Number::Retries) => "RUNX_AGENT_RETRIES",
+            Self::Number(Number::OutputTokens) => "RUNX_AGENT_OUTPUT_TOKENS",
+            Self::Number(Number::MaxOutputTokens) => "RUNX_AGENT_MAX_OUTPUT_TOKENS",
+            Self::Number(Number::RequestTimeoutSeconds) => "RUNX_AGENT_REQUEST_TIMEOUT_SECONDS",
+            Self::Number(Number::Rounds) => "RUNX_AGENT_ROUNDS",
+            Self::Number(Number::ContextTokens) => "RUNX_AGENT_CONTEXT_TOKENS",
+            Self::Number(Number::Receipts) => "RUNX_MAX_RECEIPTS",
+            Self::Wait(Wait::Purchase) => "RUNX_PURCHASE_WAIT_SECONDS",
+            Self::Choice(Choice::ProfileSharing) => "RUNX_PROFILE_SHARING",
+        }
     }
 
     /// The value runx takes when nothing sets it, if it takes one: a drive
@@ -424,8 +449,8 @@ impl Setting {
     /// What its variable sets in `env`, if anything.
     fn read(self, env: &BTreeMap<String, String>) -> Result<Option<SettingValue>, SettingError> {
         let variable = self.variable();
-        env.get(&variable)
-            .map(|text| self.parse_as(&variable, text))
+        env.get(variable)
+            .map(|text| self.parse_as(variable, text))
             .transpose()
     }
 }
@@ -543,7 +568,7 @@ pub enum SettingSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EffectiveSetting {
     pub key: &'static str,
-    pub variable: String,
+    pub variable: &'static str,
     /// None for a drive setting nothing set that has no default: no limit.
     pub value: Option<String>,
     pub source: SettingSource,
@@ -560,8 +585,8 @@ pub fn effective(env: &BTreeMap<String, String>) -> Vec<EffectiveSetting> {
     Setting::all()
         .map(|setting| {
             let variable = setting.variable();
-            let (value, source) = match env.get(&variable) {
-                Some(value) if filled.contains(&variable.as_str()) => {
+            let (value, source) = match env.get(variable) {
+                Some(value) if filled.contains(&variable) => {
                     (Some(value.clone()), SettingSource::Config)
                 }
                 Some(value) => (Some(value.clone()), SettingSource::Environment),
@@ -593,30 +618,33 @@ pub(crate) fn check(env: &BTreeMap<String, String>) -> Result<(), SettingError> 
 
 fn filled_names(env: &BTreeMap<String, String>) -> Vec<&str> {
     env.get(RUNX_CONFIG_FILLED_ENV)
-        .map(|names| names.split(',').collect())
+        .map(|names| names.split(',').filter(|name| !name.is_empty()).collect())
         .unwrap_or_default()
 }
 
+/// Whether `env` already holds its home's settings.
+pub(crate) fn filled(env: &BTreeMap<String, String>) -> bool {
+    env.contains_key(RUNX_CONFIG_FILLED_ENV)
+}
+
 /// Fill `env` with each setting `settings` sets that `env`'s variables
-/// don't, marking it as filled from the config.
+/// don't, and mark it as holding them.
 pub(crate) fn fill(env: &mut BTreeMap<String, String>, settings: &Settings) {
-    let mut filled = filled_names(env)
+    let mut names = filled_names(env)
         .into_iter()
         .map(str::to_owned)
         .collect::<std::collections::BTreeSet<_>>();
     for (setting, value) in &settings.0 {
         let variable = setting.variable();
-        if !env.contains_key(&variable) {
-            env.insert(variable.clone(), value.to_string());
-            filled.insert(variable);
+        if !env.contains_key(variable) {
+            env.insert(variable.to_owned(), value.to_string());
+            names.insert(variable.to_owned());
         }
     }
-    if !filled.is_empty() {
-        env.insert(
-            RUNX_CONFIG_FILLED_ENV.to_owned(),
-            filled.into_iter().collect::<Vec<_>>().join(","),
-        );
-    }
+    env.insert(
+        RUNX_CONFIG_FILLED_ENV.to_owned(),
+        names.into_iter().collect::<Vec<_>>().join(","),
+    );
 }
 
 /// Why a setting's value was refused, naming where it was given.
@@ -653,6 +681,15 @@ mod tests {
         for setting in Setting::all() {
             assert_eq!(Setting::named(setting.key()), Some(setting));
             assert!(variables.insert(setting.variable()), "{}", setting.key());
+            assert_eq!(
+                setting.variable(),
+                format!(
+                    "RUNX_{}",
+                    setting.key().to_ascii_uppercase().replace('.', "_")
+                ),
+                "{}'s variable is named for its key",
+                setting.key()
+            );
             if let Some(default) = setting.default_value() {
                 assert!(
                     setting.parse(&default.to_string()).is_ok(),

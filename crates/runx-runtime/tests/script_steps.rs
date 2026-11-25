@@ -589,7 +589,7 @@ methods:
     options.env.extend(env(temp.path()));
     // The root, its script step, and two skill calls.
     let budget = 2 + 2 * runx_contracts::RECEIPTS_PER_SKILL_CALL;
-    options.max_receipts = budget;
+    options.max_receipts = Some(budget);
     let runtime = runx_runtime::Runtime::new(
         runx_runtime::adapters::javascript::JavaScriptAdapter::default(),
         options,

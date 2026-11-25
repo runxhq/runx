@@ -12,8 +12,7 @@ export const runxX402Metadata = {
 
 /** The receipt tree bounds runx-contracts states. */
 export const runxReceiptTreeLimits = {
-  "maxDepth": 64,
-  "maxReceipts": 30002
+  "maxDepth": 64
 } as const;
 
 export const runxSchemaArtifacts = {

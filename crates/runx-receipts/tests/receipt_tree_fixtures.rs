@@ -32,7 +32,9 @@ struct TreeCase {
 #[derive(Clone, Copy, Debug, Deserialize)]
 struct FixtureTreeConfig {
     max_depth: usize,
-    max_receipts: usize,
+    /// A verifier's own bound on a tree it takes, when it holds one.
+    #[serde(default)]
+    max_receipts: Option<usize>,
 }
 
 impl FixtureTreeConfig {

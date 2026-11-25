@@ -87,9 +87,12 @@ where
     // the source its call gives, over the turn's own calls.
     let (prepared, mut ledger) = match turn_script {
         Some(turn_script) => (
-            runtime
-                .javascript
-                .prepare_source(SCRIPT_MODULE, &turn_script.source, env),
+            runtime.javascript.prepare_source(
+                SCRIPT_MODULE,
+                &turn_script.source,
+                script.max_calls,
+                env,
+            ),
             CallLedger::of_turn_script(scope, turn_script),
         ),
         None => {

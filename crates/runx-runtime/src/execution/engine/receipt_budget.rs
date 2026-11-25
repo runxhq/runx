@@ -1,8 +1,8 @@
-//! A root run's receipt tree as a budget, checked as `max_calls` is: each
-//! receipt the run will seal is counted when what seals it is admitted, at
-//! every depth, and what would take the tree past its bound is refused
-//! before it runs. A run that did its work therefore always seals, and the
-//! bound a verifier holds a tree to is never reached at the seal.
+//! A root run's receipt tree as a budget, when the host holds runs to one
+//! (`max.receipts`), checked as `max_calls` is: each receipt the run will seal
+//! is counted when what seals it is admitted, at every depth, and what would
+//! take the tree past its bound is refused before it runs. A run that did its
+//! work therefore always seals.
 //!
 //! What a run's record already holds is counted as a fact, never refused:
 //! a run's own receipt and its recorded steps when the run is first read, a
@@ -49,21 +49,26 @@ impl ReceiptTally {
         }
     }
 
-    /// Take `receipts` under `key` within `bound`; false, taking none, when
-    /// they don't fit. What `key` already counts is not taken again.
-    pub(crate) fn take(&self, key: String, receipts: usize, bound: usize) -> bool {
+    /// Take `receipts` under `key`, within `bound` when there is one; the
+    /// bound they don't fit, taking none, when they don't. What `key` already
+    /// counts is not taken again.
+    pub(crate) fn take(
+        &self,
+        key: String,
+        receipts: usize,
+        bound: Option<usize>,
+    ) -> Result<(), usize> {
         let mut counted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if counted.keys.contains(&key) {
-            return true;
+            return Ok(());
         }
-        match counted.receipts.checked_add(receipts) {
-            Some(total) if total <= bound => {
-                counted.receipts = total;
-                counted.keys.insert(key);
-                true
-            }
-            _ => false,
+        let total = counted.receipts.saturating_add(receipts);
+        if let Some(bound) = bound.filter(|bound| total > *bound) {
+            return Err(bound);
         }
+        counted.receipts = total;
+        counted.keys.insert(key);
+        Ok(())
     }
 
     /// Give back the `receipts` `key` counts, for something that sealed none.

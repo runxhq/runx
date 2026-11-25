@@ -9,7 +9,7 @@
 //!   it stands, which is how a step runs now.
 //! - **Recovered:** one pass replaying the whole record, which is what a
 //!   crash costs and what bounds a step's `max_calls`. It is measured at a
-//!   thousand calls and at the kernel's ceiling, `MAX_SCRIPT_CALLS`.
+//!   thousand calls and at ten thousand, the default `max.script_calls`.
 //!
 //! Each is reported per call. The kernel's own cost per call (admission,
 //! custody, the record) is the same whichever way the script is driven, so it
@@ -188,7 +188,7 @@ fn unmeasured(error: &dyn std::error::Error) -> Duration {
 fn script_replay(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("script_replay");
     group.sample_size(10);
-    let ceiling = runx_contracts::javascript_worker::MAX_SCRIPT_CALLS;
+    let ceiling = 10_000_u32;
     let drives: [(&str, Drive, u32); 4] = [
         ("replayed", replayed, BATCH),
         ("live", live, BATCH),

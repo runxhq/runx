@@ -29,8 +29,8 @@ export function receiptCommitments(receipt: ReceiptContract): { readonly id: str
  * the root, then every receipt its `lineage.children` commit, in signed
  * order. Each child is the receipt its parent names by id, with the digest
  * its parent signed as the reference's locator, and every receipt's id and
- * digest are recomputed from its body. The tree is bounded in depth,
- * members and bytes, and holds no receipt twice. Signatures are the host's to
+ * digest are recomputed from its body. The tree is bounded in depth and
+ * bytes, and holds no receipt twice. Signatures are the host's to
  * verify under its own trust.
  */
 export async function readReceiptTree(rootId: string, receiptDir: string, budget: number): Promise<ReceiptTree> {
@@ -39,7 +39,6 @@ export async function readReceiptTree(rootId: string, receiptDir: string, budget
   const read = async (id: string): Promise<ReceiptContract> => {
     if (!CONTENT_ADDRESS.test(id)) throw new Error(`Receipt id ${id} is not a content address.`);
     if (seen.has(id)) throw new Error(`Receipt ${id} appears twice in its tree.`);
-    if (seen.size >= RECEIPT_TREE_LIMITS.maxReceipts) throw new Error(`Receipt tree exceeds ${RECEIPT_TREE_LIMITS.maxReceipts} receipts.`);
     seen.add(id);
     const stored = await readBoundedJson(path.join(receiptDir, `${id.replace(":", "-")}.json`), receiptDir, Math.min(remaining, MAX_RECEIPT_BYTES));
     remaining -= stored.bytes.byteLength;

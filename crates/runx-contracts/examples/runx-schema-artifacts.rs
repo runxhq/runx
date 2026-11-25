@@ -56,7 +56,6 @@ fn print_types() -> Result<(), std::io::Error> {
         "artifacts": artifacts,
         "types": types,
         "receiptTree": {
-            "maxReceipts": runx_contracts::MAX_RECEIPT_TREE_RECEIPTS,
             "maxDepth": runx_contracts::MAX_RECEIPT_TREE_DEPTH,
         },
         "x402": {

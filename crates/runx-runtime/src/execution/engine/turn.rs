@@ -3149,7 +3149,12 @@ where
                     memory_mb: None,
                     allowance: self.scope.allowance.clone(),
                     connectors: self.scope.connectors.clone(),
-                    max_calls: runx_contracts::javascript_worker::MAX_SCRIPT_CALLS,
+                    // No step states a turn's script's calls: the operator's
+                    // max.script_calls does.
+                    max_calls: crate::settings::Count::ScriptCalls
+                        .read(&self.scope.runtime.options.env)
+                        .map_err(|error| error.to_string())?
+                        .get(),
                     concurrency: 1,
                 })
             }

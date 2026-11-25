@@ -60,11 +60,9 @@ export function validateReceiptContract(value: unknown, label = "receipt"): Rece
 /**
  * The one rule every verifier of a runx receipt tree applies, as
  * runx-contracts states it: a root and its descendants, each committed once
- * by its parent's signed lineage, at most this many receipts (the root
- * included) and this many levels below the root. The receipt bound follows
- * the kernel's script call ceiling.
+ * by its parent's signed lineage, at most this many levels below the root,
+ * and as many as the run sealed.
  */
 export const RECEIPT_TREE_LIMITS = Object.freeze({
-  maxReceipts: runxReceiptTreeLimits.maxReceipts,
   maxDepth: runxReceiptTreeLimits.maxDepth,
 });

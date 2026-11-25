@@ -21,7 +21,6 @@ use super::types::{
 use crate::ValidationError;
 use crate::skill::OutputArtifacts;
 use runx_contracts::connector::{OperationName, is_connector_name, is_operation_name};
-use runx_contracts::javascript_worker::MAX_SCRIPT_CALLS;
 
 /// The six step kinds; a step declares exactly one.
 const KIND_FIELDS: &[&str] = &["agent", "tool", "operation", "ask", "skill", "script"];
@@ -495,7 +494,8 @@ fn script_step(
                 "{field}.max_calls is required: it is the script's hard stop."
             )));
         }
-        Some(value) => bounded_count(value, &format!("{field}.max_calls"), MAX_SCRIPT_CALLS)?,
+        // The script's own budget, of any count: it's the script's to set.
+        Some(value) => bounded_count(value, &format!("{field}.max_calls"), u32::MAX)?,
     };
     let concurrency = match raw_step.get("concurrency") {
         None => 1,
