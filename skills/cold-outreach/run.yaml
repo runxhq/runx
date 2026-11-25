@@ -36,7 +36,7 @@ shared_inputs:
     maxLength: 2000
   offer:
     type: string
-    description: Proposed value, to be substantiated from approved evidence rather than treated as a fact.
+    description: What the sender offers, in their own words. The writer makes the offer in these terms; whether it fits the prospect rests on the evidence.
     minLength: 1
     maxLength: 2000
   required_footer:

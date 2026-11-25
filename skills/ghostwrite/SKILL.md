@@ -105,6 +105,11 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   sending policy requires. It's appended unchanged after the writer's last
   line, a sign-off the writer added that it repeats goes, and the numbers it
   holds count as admitted.
+- `quoted`, optional, is the sender's own words the draft may state that
+  aren't evidence, such as the offer it makes. The writer and its reader
+  take them as the sender's to give, so the draft may make that offer in
+  its own terms, and the numbers they hold count as admitted. They say
+  nothing of the reader, so a claim about the reader still rests on evidence.
 - `verify` takes the evidence context `admit` returned and the candidate draft
   written from it. The admitted context, not the candidate, is the authority
   for source digests and context rules.
@@ -188,7 +193,13 @@ they're in a position to do, what the sender can actually bring, and why it
 fits their work. Eligibility, a job title or company news can identify a
 person, and the offer still has to make sense for them. Return
 `needs_more_evidence` for a message that would rest on a guessed need, an
-invented commitment or an offer the evidence doesn't hold.
+invented commitment or an offer the sender doesn't make.
+
+When `quoted` is given, it's the sender's own words, such as the offer they
+make. They're the sender's to give, so make that offer in its own terms, as
+the sender's, though no evidence holds it: "a free two-week review" stays
+free and two weeks. It says nothing of the reader or their work, and it
+isn't a claim, so leave it out of the claim list.
 
 Put the work, the answer or the opportunity in the first sentence, and give
 the detail the reader needs to decide. If their past work explains why you
@@ -255,12 +266,13 @@ Only `evidence_context.writing_contexts` supplies admitted writing packets for
 
 Read `draft` as its reader would, and decide whether it's ready for the
 sender to review. Read the actual words against the objective, the admitted
-evidence in `evidence_context` and, when given, `follows`. The footer and the
+evidence in `evidence_context` and, when given, `follows` and `quoted`, the
+sender's own words, such as the offer they make. The footer and the
 thread's subject are added after this read.
 
 Hold for a real problem that would matter to the reader: a subject that
 names something else, a statement the sender can't vouch for from the
-evidence, a recap of the reader followed by a generic pitch, an ask that
+evidence or their own words, a recap of the reader followed by a generic pitch, an ask that
 doesn't say what the reader should do, or, for a follow-up, a note that
 repeats the earlier messages or implies an answer, a call or a meeting the
 history doesn't hold. A supported offer of a specific job, a proof or an

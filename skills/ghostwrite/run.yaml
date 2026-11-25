@@ -99,6 +99,12 @@ shared_inputs:
     minLength: 1
     maxLength: 3000
     optional: true
+  quoted:
+    type: array
+    description: The sender's own words the draft may state that aren't evidence, such as the offer it makes. The writer and its reader take them as the sender's own, and the numbers they hold count as admitted.
+    maxItems: 10
+    items: {type: string, maxLength: 3000}
+    optional: true
 methods:
   draft:
     description: Write one draft from admitted evidence and check its claim and writing-context bindings.
@@ -114,12 +120,7 @@ methods:
         type: string
         description: Additional project-specific voice constraints.
         optional: true
-      quoted:
-        type: array
-        description: The sender's own text the draft may state that isn't evidence, such as a required footer or the offer it makes, so the numbers it holds count as admitted.
-        maxItems: 10
-        items: {type: string, maxLength: 3000}
-        optional: true
+      quoted: {}
       brand_context: {}
       taste_context: {}
       memory:
@@ -199,6 +200,7 @@ methods:
           memory_recall: $steps.recall-plan.memory_recall
           profile_schema: $steps.admit.profile_schema
           follows: $input.follows
+          quoted: $input.quoted
         outputs:
           content_draft: {type: object}
       - id: finalize
@@ -230,6 +232,7 @@ methods:
           memory_recall: $steps.recall-plan.memory_recall
           profile_schema: $steps.admit.profile_schema
           follows: $input.follows
+          quoted: $input.quoted
           revision:
             candidate: $steps.author.content_draft
             findings: $steps.review-draft.findings
@@ -261,6 +264,7 @@ methods:
       revision: {type: object, optional: true}
       profile_schema: {}
       follows: {}
+      quoted: {}
     result_from: [withheld, read]
     steps:
       - id: recall
@@ -278,6 +282,7 @@ methods:
           evidence_context: $input.evidence_context
           voice_guide: $input.voice_guide
           follows: $input.follows
+          quoted: $input.quoted
           revision: $input.revision
         outputs:
           content_draft:
@@ -344,6 +349,7 @@ methods:
           evidence_context: $input.evidence_context
           voice_guide: $input.voice_guide
           follows: $input.follows
+          quoted: $input.quoted
         outputs:
           reading:
             type: object
@@ -441,12 +447,7 @@ methods:
       content_draft:
         description: Candidate draft written from that evidence context; absent when admission withheld the draft.
         optional: true
-      quoted:
-        type: array
-        description: The sender's own text the draft may state that isn't evidence, such as a required footer or the offer it makes, so the numbers it holds count as admitted.
-        maxItems: 10
-        items: {type: string, maxLength: 3000}
-        optional: true
+      quoted: {}
       footer: {}
       follows: {}
     result_from:
