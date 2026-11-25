@@ -240,13 +240,16 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     assert_eq!(first.woke, None);
     assert_eq!(first.next, Some(at("2026-11-17T01:00:00Z")?));
 
-    // The person's "run now" wakes it once.
-    loops.run_now(&acme, &kam())?;
+    // The person's "run now" wakes it once, and the wake it put is found
+    // taken by the run that took it.
+    let wake = loops.run_now(&acme, &kam())?;
+    assert_eq!(loops.woken(&acme, wake)?, None, "nothing has taken it yet");
     let manual = loops.pass(&acme, start + Duration::seconds(5))?;
     let run = manual
         .woke
         .clone()
         .ok_or_else(|| format!("no wake: {manual:?}"))?;
+    assert_eq!(loops.woken(&acme, wake)?.as_deref(), Some(run.as_str()));
     assert!(
         matches!(manual.settled.as_slice(), [(settled, Ending::Answered { .. })] if *settled == run)
     );

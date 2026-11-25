@@ -141,10 +141,32 @@ impl ControlHost for RunHost {
     ) -> Result<Value, ControlRefusal> {
         let workspace = self.workspace()?;
         let command = runx_contracts::control::from_tool(tool, arguments)?;
-        let executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
+        let mut executed = commands::execute(&command, &workspace, by, runx_loops::now())?;
+        // A run's wake answers with the run it started, once that settles
+        // within the call's wait; while runx is off nothing takes it.
+        let woken = match executed.wake.take().filter(|_| executed.not_on.is_none()) {
+            Some((name, wake)) => Some(
+                commands::woken(
+                    &workspace,
+                    by,
+                    &name,
+                    wake,
+                    runx_runtime::control::CALL_ANSWER_WITHIN,
+                )
+                .map_err(|why| ControlRefusal { why, field: None })?,
+            ),
+            None => None,
+        };
+        if let Some(woken) = &woken {
+            executed.said.clone_from(&woken.said);
+            executed.run.clone_from(&woken.run);
+        }
         let mut answer = serde_json::json!({ "said": executed.answer(), "at": executed.at });
         if let Some(run) = &executed.run {
             answer["run"] = Value::String(run.clone());
+        }
+        if let Some(result) = woken.and_then(|woken| woken.result) {
+            answer["result"] = result;
         }
         // A run its host drives on apart is a standalone submission's: the
         // always-on is rung for it. A loop's is its loop's pass's, which

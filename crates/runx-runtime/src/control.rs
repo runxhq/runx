@@ -7,6 +7,12 @@
 use runx_contracts::Answerers;
 use serde_json::{Map, Value};
 
+/// How long a call is waited on before its caller is answered with how to
+/// read it: inside Codex's documented default tool deadline of 60 seconds.
+/// A session answers its host within it, and a run's wake answers once the
+/// run it woke settles within it.
+pub const CALL_ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(45);
+
 /// What a host serves through its control server: each view read and each
 /// command given, as whom a session's channel vouches for. Both block; the
 /// server runs them apart from its own runtime.

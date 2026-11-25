@@ -19,7 +19,8 @@ const INBOX_TRIES: usize = 8;
 /// What a commit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Committed {
-    Done,
+    /// Appended: with the inbox event's version, where it put one.
+    Done { inbox: Option<u64> },
     /// An event's identity was in the inbox already: nothing was appended.
     Duplicate,
 }
@@ -45,10 +46,20 @@ impl Loops {
     pub(crate) fn each_fact(
         &self,
         name: &LoopName,
+        each: impl FnMut(u64, RecordEvent),
+    ) -> Result<(), LoopError> {
+        self.each_fact_after(name, 0, each)
+    }
+
+    /// Each fact of loop `name`'s record committed after version `after`, in
+    /// order, with the version of the entry that holds it.
+    pub(crate) fn each_fact_after(
+        &self,
+        name: &LoopName,
+        mut after: u64,
         mut each: impl FnMut(u64, RecordEvent),
     ) -> Result<(), LoopError> {
         let keys = Keys::of(name);
-        let mut after = 0;
         loop {
             let page = self.streams.read_after(&keys.record, after, PAGE)?;
             let Some(last) = page.last() else {
@@ -196,10 +207,16 @@ impl Loops {
                 });
             }
             if appends.is_empty() {
-                return Ok(Committed::Done);
+                return Ok(Committed::Done { inbox: None });
             }
+            // The inbox's append follows the record's, when there is one.
+            let at = usize::from(!record.is_empty());
             match self.streams.append(appends) {
-                Ok(_) => return Ok(Committed::Done),
+                Ok(versions) => {
+                    return Ok(Committed::Done {
+                        inbox: inbox.and_then(|_| versions.get(at).copied()),
+                    });
+                }
                 Err(HostStreamError::Conflict { key, .. }) if key.contains("/seen/") => {
                     return Ok(Committed::Duplicate);
                 }

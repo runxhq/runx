@@ -170,7 +170,8 @@ loop.
     loops. `runx/loop.read` with a loop's name is that loop whole, its
     file's `written.revision` among it. `runx/today.read` is their day.
     One run is `run.read` by its id.
-  - `runx/loop.run_now` wakes a loop now. `runx/loop.message` tells a loop
+  - `runx/loop.run_now` wakes a loop now, and answers with the run it woke
+    and what it returned once that settles. `runx/loop.message` tells a loop
     that answers messages. `runx/loop.stop` stops one. Wake, tell or stop a
     loop only when they ask for that: a loop's view says how it's doing
     without a wake.

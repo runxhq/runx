@@ -94,7 +94,7 @@ operations:
     implementation:
       control: {command: loop_stop}
   loop.run_now:
-    description: "Wake a loop now."
+    description: "Wake a loop now. From a run it answers once the run it wakes settles, within 45 seconds, with that run and what it returned; past that, it names the run to read."
     verb: write
     scopes: [runx.loop.run_now]
     # Runs in runx itself, so nothing charges for it.

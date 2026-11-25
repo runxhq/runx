@@ -1166,6 +1166,82 @@ fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std
     Ok(())
 }
 
+/// A session's wake answers once the run it woke settles, with that run and
+/// what it returned, so its host needn't wake the loop again or poll for it
+/// (surface.md, T5).
+#[test]
+fn a_wake_answers_with_the_run_it_woke_once_that_settles() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = crate::support::temp_root("runx-mcp-session-wakes");
+    let workspace = root.join("workspace");
+    let ticker = workspace.join("skills/ticker");
+    fs::create_dir_all(&ticker)?;
+    fs::write(
+        ticker.join("SKILL.md"),
+        "---\nname: ticker\ndescription: Digests a word.\n---\n\nTicks.\n",
+    )?;
+    fs::write(
+        ticker.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  tick:\n    steps:\n      - id: tick\n        tool: data.digest\n        inputs: {value: tick, encoding: utf8_text}\n",
+    )?;
+    fs::create_dir_all(workspace.join("loops"))?;
+    fs::write(
+        workspace.join("loops/hourly.yaml"),
+        "calls: ./skills/ticker#tick\nbrief: Tick.\non: [{every: 1h}]\n",
+    )?;
+    let runx = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+        let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+        let ran = command
+            .current_dir(&workspace)
+            .env("RUNX_CWD", &workspace)
+            .env("RUNX_HOME", root.join("home"))
+            .env("RUNX_PROJECT_DIR", root.join("project"))
+            .args(args)
+            .output()?;
+        if ran.status.success() {
+            Ok(())
+        } else {
+            Err(format!("runx {args:?}: {}", String::from_utf8_lossy(&ran.stderr)).into())
+        }
+    };
+    let _on = crate::support::AlwaysOn::of(&root);
+    runx(&["start", "hourly"])?;
+    runx(&["on", "--not-at-login"])?;
+    let mut server = spawn_session_in(&workspace, &root)?;
+    write_frame(server.stdin_mut()?, &initialize_request(1))?;
+    server.read_response("initialize")?;
+    write_frame(server.stdin_mut()?, &initialized_notification())?;
+    write_frame(
+        server.stdin_mut()?,
+        &request(
+            2,
+            "tools/call",
+            json!({"name": "runx__loop_run_now", "arguments": {"loop": "hourly"}}),
+        ),
+    )?;
+    let answer = server.read_response("runx__loop_run_now")?;
+    let text = path_text(&answer, &["result", "content", "0", "text"])?;
+    let call: Value = serde_json::from_str(text).map_err(|error| format!("{error}: {text}"))?;
+    let woke = &call["outcome"]["output"]["provider_operation"]["result"];
+    let said = woke["said"].as_str().unwrap_or_default();
+    assert!(
+        said.starts_with("hourly woke as run_") && said.ends_with("which completed"),
+        "{call}"
+    );
+    assert_eq!(
+        woke["run"].as_str().map(|run| said.contains(run)),
+        Some(true),
+        "{call}"
+    );
+    assert!(
+        woke["result"].to_string().contains("sha256:"),
+        "what the run returned: {call}"
+    );
+    server.close_stdin();
+    assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);
+    Ok(())
+}
+
 /// `runx mcp` serving the session of `root`'s workspace, with its home and
 /// project state beside it.
 fn spawn_session(root: &Path) -> Result<McpProcess, Box<dyn std::error::Error>> {

@@ -47,7 +47,8 @@ fixed for the session:
 - `runx__loop_list`, `runx__loop_read` and `runx__today_read` read the
   workspace's loops and the person's day, and `runx__loop_run_now`,
   `runx__loop_run`, `runx__loop_message`, `runx__loop_retry`,
-  `runx__loop_skip` and `runx__loop_stop` act on a loop;
+  `runx__loop_skip` and `runx__loop_stop` act on a loop; a wake answers with
+  the run it woke and what that returned, once it settles within the call;
 - `runx__skill_install` and `runx__skill_remove` add and remove a skill, each
   waiting on the person;
 - `turn_read` reads the rest of a long result.

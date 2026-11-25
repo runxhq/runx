@@ -155,7 +155,7 @@ impl Loops {
             name: webhook.to_owned(),
             payload,
         };
-        Ok(self.put(name, &event)? == Committed::Done)
+        Ok(matches!(self.put(name, &event)?, Committed::Done { .. }))
     }
 }
 

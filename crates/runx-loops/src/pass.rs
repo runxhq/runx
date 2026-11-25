@@ -172,6 +172,15 @@ fn names_absolute_path(value: &Value) -> bool {
     }
 }
 
+/// A wake the person asked for, as it waits in a loop's inbox: its place
+/// there, and the record's version when it was put, after which the wake
+/// that takes it is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wake {
+    position: u64,
+    after: u64,
+}
+
 impl Loops {
     /// One pass over loop `name` at `now`.
     pub fn pass(&self, name: &LoopName, now: DateTime<Utc>) -> Result<Passed, LoopError> {
@@ -1523,18 +1532,49 @@ impl Loops {
         Err(LoopError::Moved(name.to_string()))
     }
 
-    /// The person's "run now": one wake, whether the loop runs or not.
-    pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<(), LoopError> {
+    /// The person's "run now": one wake, whether the loop runs or not, and
+    /// where it waits to be taken, which [`Loops::woken`] follows.
+    pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<Wake, LoopError> {
         self.require(name)?;
         let identity = fresh("manual")?;
-        self.put(
-            name,
-            &InboxEvent::Manual {
-                identity,
-                by: by.clone(),
-            },
-        )
-        .map(|_| ())
+        let state = self.read(name)?;
+        let event = InboxEvent::Manual {
+            identity,
+            by: by.clone(),
+        };
+        match self.commit(name, &state, &[], Some(&event))? {
+            Committed::Done {
+                inbox: Some(position),
+            } => Ok(Wake {
+                position,
+                after: state.version,
+            }),
+            // A fresh identity is never in the inbox already.
+            _ => Err(LoopError::Runtime(format!(
+                "loop {name}'s wake went into no place in its inbox"
+            ))),
+        }
+    }
+
+    /// The run that took `wake` of loop `name` up, once one did: the wake
+    /// whose batch holds it. Only what was recorded since it was put is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the loop's record couldn't be read.
+    pub fn woken(&self, name: &LoopName, wake: Wake) -> Result<Option<String>, LoopError> {
+        let mut took = None;
+        self.each_fact_after(name, wake.after, |_, event| {
+            if let RecordEvent::Woke {
+                run, from, through, ..
+            } = event
+                && took.is_none()
+                && (from..=through).contains(&wake.position)
+            {
+                took = Some(run);
+            }
+        })?;
+        Ok(took)
     }
 
     /// Put `event` in loop `name`'s inbox, once for its identity.

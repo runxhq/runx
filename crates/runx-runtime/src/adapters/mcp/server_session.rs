@@ -31,10 +31,6 @@ use crate::execution::engine::turn::projection::{
 use crate::execution::orchestrator::RunResult;
 use crate::execution::skill_front::{SkillRunError, TurnSession};
 
-/// How long a call is waited on before its host is answered with how to read
-/// it: inside Codex's documented default tool deadline of 60 seconds.
-pub const SESSION_ANSWER_WITHIN: Duration = Duration::from_secs(45);
-
 pub struct McpSession {
     session: TurnSession,
     /// The session's one turn, by its address.

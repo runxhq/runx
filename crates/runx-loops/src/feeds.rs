@@ -157,7 +157,7 @@ impl Loops {
                 event_id: event.id,
                 data,
             };
-            if self.put(name, &event)? == Committed::Done {
+            if matches!(self.put(name, &event)?, Committed::Done { .. }) {
                 taken += 1;
             }
         }
@@ -169,7 +169,7 @@ impl Loops {
                 feed: feed.feed.clone(),
                 cursor: from.clone(),
             };
-            if self.put(name, &event)? == Committed::Done {
+            if matches!(self.put(name, &event)?, Committed::Done { .. }) {
                 taken += 1;
             }
         }

@@ -385,11 +385,8 @@ async fn execute_rmcp_tool_call(
             });
             let result = off_runtime(move || {
                 tool.session.note_host(host);
-                tool.session.call(
-                    &name,
-                    arguments,
-                    super::server_session::SESSION_ANSWER_WITHIN,
-                )
+                tool.session
+                    .call(&name, arguments, crate::control::CALL_ANSWER_WITHIN)
             })
             .await?;
             rmcp_call_tool_result(result).map(Into::into)
