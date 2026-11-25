@@ -921,6 +921,7 @@ impl Host for FixtureHost<'_> {
         request: ResolutionRequest,
     ) -> Result<Option<ResolutionResponse>, RuntimeError> {
         match request {
+            ResolutionRequest::Setup { .. } => Ok(None),
             // A case decides an approval by the address of the request it
             // names: the step that asks at the root, `<child>#<step>` below.
             ResolutionRequest::Approval { id, .. } => {

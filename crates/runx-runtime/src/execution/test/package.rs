@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -383,7 +382,7 @@ fn finalize_report(report: &mut PackageTestReport) {
 struct PackageTestEnvironment {
     env: BTreeMap<String, String>,
     receipt_dir: PathBuf,
-    scratch_root: PathBuf,
+    scratch_root: tempfile::TempDir,
     workspace: PathBuf,
 }
 
@@ -405,8 +404,13 @@ impl PackageTestEnvironment {
         if let Some(roots) = roots {
             env.insert(SKILL_ROOTS_ENV.to_owned(), roots);
         }
-        let scratch_root = unique_scratch_root();
-        let workspace = scratch_root.join("workspace");
+        // The production file guard protects .runx. Stage fixture workspaces
+        // outside it so their ordinary files can be read under the same guard.
+        let scratch_root = tempfile::Builder::new()
+            .prefix("runx-package-test-")
+            .tempdir()
+            .map_err(|source| RuntimeError::io("creating isolated package test state", source))?;
+        let workspace = scratch_root.path().join("workspace");
         fs::create_dir_all(&workspace).map_err(|source| {
             RuntimeError::io(
                 format!("creating isolated test workspace {}", workspace.display()),
@@ -422,7 +426,7 @@ impl PackageTestEnvironment {
             RUNX_CWD_ENV.to_owned(),
             workspace.to_string_lossy().into_owned(),
         );
-        crate::paths::isolate(&mut env, &scratch_root);
+        crate::paths::isolate(&mut env, scratch_root.path());
         Ok(Self {
             env,
             receipt_dir,
@@ -575,6 +579,7 @@ impl PackageTestEnvironment {
 
     fn fixture_receipt_dir(&self, index: usize) -> PathBuf {
         self.scratch_root
+            .path()
             .join("fixture-receipts")
             .join(index.to_string())
     }
@@ -649,23 +654,6 @@ fn is_declared_test_executable(relative: &str) -> bool {
     matches!(segments.next(), Some("fixtures"))
         && matches!(segments.next(), Some("bin"))
         && segments.next().is_some()
-}
-
-/// A case's disposable workspace and home, in the system's temp directory.
-/// Never under the operator's workspace: there it would sit inside runx's own
-/// state, which no run reads, and inside the operator's git work tree, which
-/// a case's git calls would then find.
-fn unique_scratch_root() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    std::env::temp_dir().join(format!("runx-test-{}-{nanos}", std::process::id()))
-}
-
-impl Drop for PackageTestEnvironment {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.scratch_root);
-    }
 }
 
 /// A package's tests, `tests/*.yaml`, in name order.
@@ -828,7 +816,7 @@ expect:
                 .get(RUNX_CWD_ENV)
                 .ok_or("missing isolated RUNX_CWD")?,
         );
-        let scratch_root = test.scratch_root.clone();
+        let scratch_root = test.scratch_root.path().to_path_buf();
 
         assert!(workspace.starts_with(std::env::temp_dir()));
         assert!(!workspace.starts_with(&operator_workspace));
@@ -872,7 +860,7 @@ expect:
         let skill_dir = operator_workspace.join("skills/demo");
         let test =
             PackageTestEnvironment::prepare(env, &operator(&operator_workspace), &skill_dir, None)?;
-        let scratch_root = test.scratch_root.clone();
+        let scratch_root = test.scratch_root.path().to_path_buf();
 
         assert!(scratch_root.starts_with(std::env::temp_dir()));
         assert!(!scratch_root.starts_with(&operator_workspace));

@@ -42,6 +42,9 @@
       "description": "The skill requirement key.",
       "minLength": 1,
       "type": "string"
+    },
+    "setup": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorSetupRequirement"
     }
   },
   "required": [

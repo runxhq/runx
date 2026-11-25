@@ -138,6 +138,17 @@ pub(super) fn fold(store: &KernelStore, run_id: &str) -> Result<RunGlance, RunRe
             let at = event.recorded.committed_at;
             let run = event.key;
             match event.recorded.event {
+                RunEvent::Started(started) if started.setup.is_some() => {
+                    open.insert(
+                        super::SETUP_REQUEST_ID.to_owned(),
+                        (at, (run, String::new(), 0)),
+                    );
+                }
+                RunEvent::SetupCompleted(_) => {
+                    if let Some((since, _)) = open.remove(super::SETUP_REQUEST_ID) {
+                        glance.waited.push((since, at));
+                    }
+                }
                 RunEvent::ModelCall(call) => {
                     glance.model_calls += 1;
                     if let Some(words) = call.call.text.as_deref().and_then(first_line) {
@@ -320,6 +331,7 @@ fn persons(store: &KernelStore, request: &str) -> Result<bool, RunRecordError> {
         } => true,
         ResolutionRequest::Turn { .. }
         | ResolutionRequest::Retry { .. }
+        | ResolutionRequest::Setup { .. }
         | ResolutionRequest::Wait { .. } => false,
     })
 }

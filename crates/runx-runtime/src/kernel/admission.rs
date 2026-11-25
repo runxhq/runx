@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use runx_contracts::admission::ConnectorSetupReason;
 use runx_contracts::connector::{
     ApprovalFloor, ConnectorOperation, Digest, OperationAccess, OperationName, Placement,
     TemplateInputs, credential_declaration_digest, stable_digest,
@@ -253,6 +254,7 @@ pub(crate) struct Refusal {
     pub reasons: Vec<AdmissionReason>,
     /// The verb of the operation refused, once the requirement named one.
     pub verb: Option<runx_contracts::AuthorityVerb>,
+    pub setup: Option<Box<Readiness>>,
 }
 
 impl Refusal {
@@ -294,6 +296,7 @@ impl Reasons {
             check,
             reasons: self.0,
             verb: self.1,
+            setup: None,
         })
     }
 }
@@ -411,9 +414,28 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
     let instance = match leased_resource(evaluation, &connector, operation_spec) {
         Some(Ok(instance)) => instance,
         Some(Err(detail)) => return Err(reasons.refuse(AdmissionCheck::Instance, detail)),
-        None => match standing_instance(evaluation.context, &connector, evaluation.run_authority) {
+        None => match standing_instance(
+            evaluation.context,
+            &connector,
+            evaluation.run_authority,
+            Some((evaluation.run_id, &evaluation.step.requirement)),
+        ) {
             Ok(instance) => instance,
-            Err(error) => return Err(reasons.refuse(AdmissionCheck::Instance, error.to_string())),
+            Err(error) => {
+                let kind = setup_reason(&error);
+                let mut refusal = reasons.refuse(AdmissionCheck::Instance, error.to_string());
+                if let (Some(kind), AdmitError::Refused(refusal)) = (kind, &mut refusal) {
+                    refusal.setup = exact_setup(
+                        &connector,
+                        operation_spec,
+                        operation_name,
+                        evaluation,
+                        kind,
+                        refusal,
+                    );
+                }
+                return Err(refusal);
+            }
         },
     };
     if let Err(detail) = pins_current(&connector, &operation_name, &operation_digest, &instance) {
@@ -481,7 +503,20 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
             .and_then(|authority| authority.actor_ref.as_ref()),
     }) {
         Ok(capability) => capability,
-        Err(detail) => return Err(reasons.refuse(AdmissionCheck::Capability, detail)),
+        Err(fault) => {
+            let mut unavailable = reasons.refuse(AdmissionCheck::Capability, fault.reason);
+            if let (Some(kind), AdmitError::Refused(refusal)) = (fault.setup, &mut unavailable) {
+                refusal.setup = exact_setup(
+                    &connector,
+                    operation_spec,
+                    operation_name,
+                    evaluation,
+                    kind,
+                    refusal,
+                );
+            }
+            return Err(unavailable);
+        }
     };
     let actor_ref = evaluation
         .run_authority
@@ -1185,10 +1220,121 @@ pub(crate) fn skill_readiness(
     chain: &[crate::identity::ChainLink],
     env: &BTreeMap<String, String>,
     cwd: &Path,
+    run_id: &str,
 ) -> Result<Vec<Readiness>, String> {
     let scope = ConnectorScope::in_project(skill_dir, &crate::paths::RunxPaths::resolve(env, cwd))
         .map_err(|error| error.to_string())?;
-    project(&scope, requirements, calls, authority, chain, env, cwd)
+    project(
+        &scope,
+        requirements,
+        calls,
+        authority,
+        chain,
+        env,
+        (cwd, run_id),
+    )
+}
+
+/// The one store key a method's declared prerequisite names. Admission's
+/// scope and authority checks still apply, and only the head's version and
+/// validation result leave the driver.
+pub(crate) fn observe_setup_record(
+    context: Context<'_>,
+    store: &Arc<KernelStore>,
+    chain: &[crate::identity::ChainLink],
+    authority: Option<&RunAuthority>,
+    stream: &str,
+    key: &str,
+    record: (&str, &jsonschema::Validator),
+) -> Result<(u64, bool), String> {
+    let caller = chain.last().ok_or("setup record has no owning package")?;
+    let connector = context
+        .scope
+        .named("store")
+        .map_err(|error| error.to_string())?;
+    let operation =
+        OperationName::new("key.inspect").ok_or("store inspection has no operation name")?;
+    let step = OperationStepTarget {
+        requirement: "store".to_owned(),
+        operation: Some(operation.clone()),
+        from: Vec::new(),
+        declared: Some(ConnectorRequirement {
+            manifest_digest: Some(connector.manifest_digest.clone()),
+            operations: vec![operation],
+            choose: None,
+            from: Vec::new(),
+        }),
+        loaded: None,
+        claims: None,
+    };
+    let call = OperationCall {
+        inputs: JsonObject::from([
+            ("stream".to_owned(), JsonValue::String(stream.to_owned())),
+            ("key".to_owned(), JsonValue::String(key.to_owned())),
+        ]),
+        ..OperationCall::default()
+    };
+    let authorized = authorize(&Evaluation {
+        step: &step,
+        call: &call,
+        retry_unknown_outcomes: false,
+        fixture_stand_in: false,
+        run_authority: authority,
+        held_by_effects: false,
+        store,
+        run_id: INSPECTION,
+        chain,
+        context,
+        clock: &INSPECTION_CLOCK,
+        reconciliation: None,
+        claim: None,
+        lost_by_store: Vec::new(),
+    })
+    .map_err(|error| match error {
+        AdmitError::Refused(refusal) => refusal.message(),
+        _ => "could not authorize the setup record read".to_owned(),
+    })?;
+    if authorized.approval.is_some()
+        || !use_limits(&authorized.capability, &authorized.delegations.terms).is_empty()
+    {
+        return Err("the setup record read needs a separately admitted use".to_owned());
+    }
+    let instance = &authorized.instance;
+    let credentials = match &instance.authority {
+        InstanceAuthority::Secret { .. } => Some(super::operation::credentials::from_secret(
+            context.env,
+            context.cwd,
+            &connector,
+            instance,
+        )?),
+        InstanceAuthority::Environment {
+            credential,
+            variable,
+            ..
+        } => Some(super::operation::credentials::from_environment(
+            context.env,
+            &connector,
+            credential,
+            variable,
+        )?),
+        InstanceAuthority::Public => None,
+        _ => return Err("record setup requires the workspace's store connection".to_owned()),
+    };
+    let password = credentials
+        .as_ref()
+        .map(|secret| secret.field("password"))
+        .transpose()?;
+    crate::drivers::store::observe_setup_record(
+        caller.package.as_str(),
+        &caller.owner,
+        stream,
+        key,
+        record,
+        &instance.parameters,
+        context.env,
+        password,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Admit the operations a step declares it may call, `allowed` on the
@@ -1265,6 +1411,7 @@ pub(crate) fn admit_declared(
                         .map_or(AdmissionCheck::Requirement, |reason| reason.check),
                     reasons: projected.reasons,
                     verb,
+                    setup: None,
                 },
             ));
         }
@@ -1303,6 +1450,7 @@ fn every_choice_refused(
         check: first.check,
         reasons: reasons.0,
         verb: first.verb,
+        setup: None,
     })
 }
 
@@ -1313,8 +1461,18 @@ pub fn connector_readiness(
     env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<Vec<Readiness>, String> {
-    let scope = ConnectorScope::in_project(cwd, &crate::paths::RunxPaths::resolve(env, cwd))
-        .map_err(|error| error.to_string())?;
+    connector_readiness_at(connector, env, cwd, cwd)
+}
+
+pub fn connector_readiness_at(
+    connector: &LoadedConnector,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    scope_directory: &Path,
+) -> Result<Vec<Readiness>, String> {
+    let scope =
+        ConnectorScope::in_project(scope_directory, &crate::paths::RunxPaths::resolve(env, cwd))
+            .map_err(|error| error.to_string())?;
     let requirement = ConnectorRequirement {
         operations: connector.manifest.operations.keys().cloned().collect(),
         manifest_digest: Some(connector.manifest_digest.clone()),
@@ -1328,7 +1486,7 @@ pub fn connector_readiness(
         None,
         &[],
         env,
-        cwd,
+        (cwd, INSPECTION),
     )
 }
 
@@ -1339,7 +1497,7 @@ fn project(
     authority: Option<&RunAuthority>,
     chain: &[crate::identity::ChainLink],
     env: &BTreeMap<String, String>,
-    cwd: &Path,
+    (cwd, run_id): (&Path, &str),
 ) -> Result<Vec<Readiness>, String> {
     let store = super::store::KernelStore::for_project(&crate::paths::RunxPaths::resolve(env, cwd))
         .map_err(|error| error.to_string())?;
@@ -1395,7 +1553,7 @@ fn project(
                         Caller {
                             authority,
                             chain,
-                            run_id: INSPECTION,
+                            run_id,
                             clock: &INSPECTION_CLOCK,
                             starting: false,
                         },
@@ -1416,8 +1574,14 @@ fn standing_instance(
     context: Context<'_>,
     connector: &LoadedConnector,
     authority: Option<&RunAuthority>,
+    use_at: Option<(&str, &str)>,
 ) -> Result<ConnectorInstance, super::instances::InstanceError> {
-    match authority.and_then(|authority| authority.grants.get(&connector.name)) {
+    let selected = use_at.and_then(|(run, requirement)| {
+        authority?
+            .connections
+            .get(&connection_use(run, requirement, connector))
+    });
+    let instance = match authority.and_then(|authority| authority.grants.get(&connector.name)) {
         Some(grant_id) => super::instances::stated(
             context.instances,
             connector,
@@ -1426,7 +1590,209 @@ fn standing_instance(
             context.env,
             context.cwd,
         ),
-        None => context.instances.resolve(connector, context.env),
+        None => match selected {
+            Some(selection) => context
+                .instances
+                .resolve_confirmed(connector, &selection.instance_id),
+            None => context.instances.resolve(connector, context.env),
+        },
+    }?;
+    if selected.is_some_and(|selection| {
+        selection.instance_id != instance.instance_id
+            || selection.principal != instance.principal_uri
+            || instance.binding_digest().as_ref().ok() != Some(&selection.binding_digest)
+    }) {
+        return Err(super::instances::InstanceError::SelectionChanged {
+            instance_id: instance.instance_id.to_string(),
+        });
+    }
+    Ok(instance)
+}
+
+fn connection_use(run_id: &str, requirement: &str, connector: &LoadedConnector) -> NonEmptyString {
+    connection_address(run_id, requirement, &connector.name)
+}
+
+fn connection_address(
+    run_id: &str,
+    requirement: &str,
+    connector: &runx_contracts::connector::ConnectorName,
+) -> NonEmptyString {
+    crate::execution::run_record::request_address(run_id, &format!("{requirement}={connector}"))
+        .into()
+}
+
+pub(crate) fn confirmed_choices(
+    rows: &[Readiness],
+    run_id: &str,
+    paths: &crate::paths::RunxPaths,
+) -> Result<runx_contracts::admission::ConnectionSelections, String> {
+    let mut choices = runx_contracts::admission::ConnectionSelections::new();
+    let instances =
+        Instances::new(KernelStore::for_project(paths).map_err(|error| error.to_string())?);
+    for row in rows.iter().filter(|row| row.ready) {
+        let (Some(id), Some(connector)) = (&row.instance_id, &row.connector) else {
+            continue;
+        };
+        let Some(record) = instances
+            .get(id.as_str())
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        if !record.revoked && record.instance.connector == *connector {
+            choices.insert(
+                connection_address(run_id, row.requirement.as_str(), connector),
+                runx_contracts::admission::ConnectionSelection::of(&record.instance)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+    }
+    Ok(choices)
+}
+
+fn setup_reason(error: &super::instances::InstanceError) -> Option<ConnectorSetupReason> {
+    use super::instances::InstanceError;
+    match error {
+        InstanceError::NotSelected { .. } | InstanceError::Missing { .. } => {
+            Some(ConnectorSetupReason::MissingInstance)
+        }
+        InstanceError::SeveralVariables { .. } => Some(ConnectorSetupReason::AmbiguousCredential),
+        InstanceError::EnvironmentUnusable { .. } => Some(ConnectorSetupReason::UnusableCredential),
+        InstanceError::Revoked { .. } => Some(ConnectorSetupReason::RevokedInstance),
+        InstanceError::SelectionChanged { .. } => Some(ConnectorSetupReason::StaleBinding),
+        _ => None,
+    }
+}
+
+fn exact_setup(
+    connector: &LoadedConnector,
+    operation: &ConnectorOperation,
+    name: OperationName,
+    evaluation: &Evaluation<'_>,
+    reason: ConnectorSetupReason,
+    refusal: &Refusal,
+) -> Option<Box<Readiness>> {
+    if evaluation.reconciliation.is_some()
+        || evaluation.call.confirms.is_some()
+        || input_conforms(operation, &evaluation.call.inputs).is_err()
+    {
+        return None;
+    }
+    let mut setup = super::connector_setup::operation_setup(connector, operation, reason)?;
+    if !limit_to_stated_grant(&mut setup, evaluation.run_authority, reason) {
+        return None;
+    }
+    let (cwd, env) = (evaluation.context.cwd, evaluation.context.env);
+    let paths = crate::paths::RunxPaths::resolve(env, cwd);
+    setup.skill_scope = evaluation.chain.last().map(|link| paths.named(&link.root));
+    let requirement = &evaluation.step.requirement;
+    setup
+        .uses
+        .push(connection_use(evaluation.run_id, requirement, connector));
+    let arguments = JsonValue::Object(evaluation.call.inputs.clone());
+    setup.target = operation.target.as_ref().and_then(|target| {
+        target
+            .template
+            .render_string(&TemplateInputs {
+                arguments: Some(&arguments),
+                ..TemplateInputs::default()
+            })
+            .ok()
+            .and_then(NonEmptyString::new)
+    });
+    setup_candidates(
+        &mut setup,
+        evaluation.context,
+        connector,
+        name.clone(),
+        evaluation.run_authority,
+    );
+    Some(Box::new(Readiness {
+        requirement: requirement.as_str().into(),
+        connector: Some(connector.name.clone()),
+        operation: name,
+        instance_id: None,
+        placement: None,
+        ready: false,
+        reasons: refusal.reasons.clone(),
+        setup: Some(setup),
+        cost: operation.cost.clone(),
+    }))
+}
+
+/// A host's grant is an upper bound. Only its known missing credential has
+/// an in-place repair, and that repair can never select a replacement grant.
+fn limit_to_stated_grant(
+    setup: &mut runx_contracts::admission::ConnectorSetupRequirement,
+    authority: Option<&RunAuthority>,
+    reason: ConnectorSetupReason,
+) -> bool {
+    use runx_contracts::admission::ConnectorSetupChoice;
+    let Some(grant_id) =
+        authority.and_then(|authority| authority.grants.get(&setup.binding.connector))
+    else {
+        return true;
+    };
+    if reason != ConnectorSetupReason::UnusableCredential
+        || !setup
+            .choices
+            .iter()
+            .any(|choice| matches!(choice, ConnectorSetupChoice::BeginConnect { .. }))
+    {
+        return false;
+    }
+    setup.choices = vec![ConnectorSetupChoice::RestoreHostedGrant {
+        grant_id: grant_id.clone(),
+    }];
+    true
+}
+
+fn setup_candidates(
+    setup: &mut runx_contracts::admission::ConnectorSetupRequirement,
+    context: Context<'_>,
+    connector: &LoadedConnector,
+    operation: OperationName,
+    authority: Option<&RunAuthority>,
+) {
+    use super::connector_setup::{UseOptions, verify_for_setup};
+    let Some((name, spec, digest)) = connector.operation(operation.as_str()) else {
+        return;
+    };
+    let pinned = setup
+        .uses
+        .first()
+        .and_then(|key| authority?.connections.get(key));
+    setup.pinned = pinned.cloned();
+    if setup.choices.iter().any(|choice| {
+        matches!(
+            choice,
+            runx_contracts::admission::ConnectorSetupChoice::RestoreHostedGrant { .. }
+        )
+    }) {
+        return;
+    }
+    let options = UseOptions {
+        scopes: setup.scopes.iter().map(ToString::to_string).collect(),
+        target: setup.target.clone(),
+        ..UseOptions::default()
+    };
+    if let Ok(records) = context.instances.list() {
+        setup.instances = records
+            .into_iter()
+            .filter_map(|record| {
+                let instance = record.instance;
+                let selection =
+                    runx_contracts::admission::ConnectionSelection::of(&instance).ok()?;
+                (!record.revoked
+                    && instance.connector == connector.name
+                    && pinned.is_none_or(|pinned| pinned.same_account(&selection))
+                    && pins_current(connector, name, digest, &instance).is_ok()
+                    && connector.manifest.implements(spec, instance.placement)
+                    && verify_for_setup(context, connector, &instance, &options).is_ok())
+                .then_some(selection)
+            })
+            .collect();
     }
 }
 
@@ -1441,6 +1807,7 @@ fn standing_instance(
 /// that credential's audience. A hosted grant's account is runx Connect's to
 /// read, and a public instance acts as nobody, so each refuses by name.
 pub(crate) fn principal(
+    run_id: &str,
     reference: &str,
     requirement: &ConnectorRequirement,
     authority: Option<&RunAuthority>,
@@ -1453,8 +1820,8 @@ pub(crate) fn principal(
         .scope
         .requirement(reference, requirement)
         .map_err(|error| error.to_string())?;
-    let instance =
-        standing_instance(context, &connector, authority).map_err(|error| error.to_string())?;
+    let instance = standing_instance(context, &connector, authority, Some((run_id, reference)))
+        .map_err(|error| error.to_string())?;
     let name = connector.manifest.name.as_str();
     let secret = match &instance.authority {
         InstanceAuthority::Session { .. } => {
@@ -1524,6 +1891,40 @@ struct Caller<'a> {
 const INSPECTION: &str = "inspection";
 static INSPECTION_CLOCK: crate::RunClock = crate::RunClock::System;
 
+fn setup_call_arguments<'a>(
+    calls: &'a [runx_parser::WorkflowStep],
+    requirement_key: &str,
+    operation: &OperationName,
+) -> Vec<(Option<&'a JsonValue>, bool)> {
+    let arguments = calls
+        .iter()
+        .filter(|step| {
+            step.operation().is_some_and(|target| {
+                target.requirement == requirement_key
+                    && target
+                        .operation
+                        .as_ref()
+                        .is_none_or(|name| name == operation)
+            })
+        })
+        .filter_map(|step| {
+            step.inputs.get("inputs").map(|inputs| {
+                (
+                    Some(inputs),
+                    step.bindings
+                        .iter()
+                        .any(|binding| binding.at.first().is_none_or(|key| key == "inputs")),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    if arguments.is_empty() {
+        vec![(None, false)]
+    } else {
+        arguments
+    }
+}
+
 fn readiness(
     requirement_key: &str,
     reference: &str,
@@ -1556,6 +1957,7 @@ fn readiness(
         placement: None,
         ready: false,
         reasons: Vec::new(),
+        setup: None,
         cost: None,
     };
     let finish = |mut readiness: Readiness, reasons: Reasons| {
@@ -1596,9 +1998,50 @@ fn readiness(
     );
     reasons.1 = Some(spec.verb.authority_verb());
     readiness.cost.clone_from(&spec.cost);
-    let instance = match standing_instance(context, &connector, authority) {
+    let setup_for = |reason| {
+        let mut setup = super::connector_setup::operation_setup(&connector, spec, reason)?;
+        if !limit_to_stated_grant(&mut setup, authority, reason) {
+            return None;
+        }
+        setup
+            .uses
+            .push(connection_use(run_id, requirement_key, &connector));
+        if let Some(template) = spec.target.as_ref().map(|target| &target.template) {
+            let mut known = setup_call_arguments(calls, requirement_key, operation)
+                .into_iter()
+                .map(|(arguments, _)| {
+                    template.render_string(&TemplateInputs {
+                        arguments,
+                        ..TemplateInputs::default()
+                    })
+                });
+            if let Some(Ok(first)) = known.next()
+                && known.all(|other| other.is_ok_and(|value| value == first))
+            {
+                setup.target = NonEmptyString::new(first);
+            }
+        }
+        setup_candidates(
+            &mut setup,
+            context,
+            &connector,
+            operation.clone(),
+            authority,
+        );
+        Some(setup)
+    };
+    let instance = match standing_instance(
+        context,
+        &connector,
+        authority,
+        Some((run_id, requirement_key)),
+    ) {
         Ok(instance) => instance,
         Err(error) => {
+            let reason = setup_reason(&error);
+            if authority.is_none_or(|authority| !authority.grants.contains_key(&connector.name)) {
+                readiness.setup = reason.and_then(setup_for);
+            }
             reasons.push(
                 AdmissionCheck::Instance,
                 CheckOutcome::Fail,
@@ -1610,6 +2053,9 @@ fn readiness(
     readiness.instance_id = Some(instance.instance_id.clone());
     readiness.placement = Some(instance.placement);
     if let Err(detail) = pins_current(&connector, operation_name, operation_digest, &instance) {
+        if authority.is_none_or(|authority| !authority.grants.contains_key(&connector.name)) {
+            readiness.setup = setup_for(ConnectorSetupReason::StaleBinding);
+        }
         reasons.push(AdmissionCheck::Instance, CheckOutcome::Fail, detail);
         return finish(readiness, reasons);
     }
@@ -1688,33 +2134,7 @@ fn readiness(
             // Render only what inspection knows. Dynamic values from a later
             // provider response remain required and are checked at execution.
             // All concrete targets use the same subset comparator as admission.
-            let arguments = calls
-                .iter()
-                .filter(|step| {
-                    step.operation().is_some_and(|target| {
-                        target.requirement == requirement_key
-                            && target
-                                .operation
-                                .as_ref()
-                                .is_none_or(|name| name == operation)
-                    })
-                })
-                .filter_map(|step| {
-                    step.inputs.get("inputs").map(|inputs| {
-                        (
-                            Some(inputs),
-                            step.bindings.iter().any(|binding| {
-                                binding.at.first().is_none_or(|key| key == "inputs")
-                            }),
-                        )
-                    })
-                })
-                .collect::<Vec<_>>();
-            let arguments = if arguments.is_empty() {
-                vec![(None, false)]
-            } else {
-                arguments
-            };
+            let arguments = setup_call_arguments(calls, requirement_key, operation);
             // A store operation's stream is rendered under the calling
             // package when the call is made.
             let template = spec.target.as_ref().map(|target| &target.template);
@@ -1778,6 +2198,10 @@ fn readiness(
                     format!("{} covers the operation's scopes", capability.source),
                 );
             } else {
+                if authority.is_none_or(|authority| !authority.grants.contains_key(&connector.name))
+                {
+                    readiness.setup = setup_for(ConnectorSetupReason::MissingScopes);
+                }
                 reasons.push(
                     AdmissionCheck::Capability,
                     CheckOutcome::Fail,
@@ -1785,7 +2209,10 @@ fn readiness(
                 );
             }
         }
-        Err(detail) => reasons.push(AdmissionCheck::Capability, CheckOutcome::Fail, detail),
+        Err(fault) => {
+            readiness.setup = fault.setup.and_then(setup_for);
+            reasons.push(AdmissionCheck::Capability, CheckOutcome::Fail, fault.reason);
+        }
     }
     if spec.approval == ApprovalFloor::Required || usage_approval {
         reasons.push(
@@ -2130,12 +2557,13 @@ fn resolve(authority: &mut RunAuthority, context: Context<'_>) -> Result<(), Str
                     delegation.connector
                 )
             })?;
-        let instance = standing_instance(context, &connector, Some(&stated)).map_err(|error| {
-            format!(
-                "the run's delegation on {} resolves to no instance: {error}",
-                delegation.connector
-            )
-        })?;
+        let instance =
+            standing_instance(context, &connector, Some(&stated), None).map_err(|error| {
+                format!(
+                    "the run's delegation on {} resolves to no instance: {error}",
+                    delegation.connector
+                )
+            })?;
         delegation.resource_ref = Some(capability::instance_reference(&instance));
     }
     Ok(())
@@ -3001,6 +3429,7 @@ operations:
                 check,
                 reasons: reasons.0,
                 verb: None,
+                setup: None,
             }
         };
         let send = runx_contracts::connector::OperationName::new("message.send").unwrap();

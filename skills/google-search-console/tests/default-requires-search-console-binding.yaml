@@ -7,4 +7,5 @@ inputs:
   search_type: web
   data_state: final
 expect:
-  status: policy_denied
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

@@ -63,7 +63,7 @@ fn top_level_help_and_version_are_native() {
     );
     assert_help_line(
         &help,
-        "runx connector list|inspect|use|revoke|import-mcp ... [-j|--json]",
+        "runx connector list|inspect|use|setup|revoke|import-mcp ... [-j|--json]",
     );
     assert_help_line(
         &help,

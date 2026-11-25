@@ -1,0 +1,140 @@
+/* Talk to runx, as the person uses it: one conversation with runx, each thing said answered by a run, with what that run
+   did and what it asks drawn where it is; and one box for it, from anywhere. */
+import { expect, test } from "./app.js";
+
+test("the thread is what was said and, under each, the run that answered: how it worked, what it woke, what it said", async ({ page, open }) => {
+  await open("mixed", "#talk");
+  const turns = page.locator(".thread .t-turn");
+  await expect(turns).toHaveCount(7);
+  // A turn that woke a loop shows that loop's run, as its history has it, and the run opens.
+  const ran = turns.filter({ hasText: "run inbox-brief now" });
+  await expect(ran.locator(".t-woke .wake")).toContainText("runx ran");
+  await expect(ran.locator(".t-woke .wake code")).toHaveCount(0);
+  // One that ran another of a loop's methods names the method its run ran, there and in that loop's history.
+  const method = turns.filter({ hasText: "draft one for Priya Shah" }).locator(".t-woke .wake");
+  await expect(method).toContainText("runx ran");
+  await expect(method.locator("code")).toHaveText("prepare");
+  await expect(ran.locator(".t-says li")).toHaveCount(2);
+  // How it worked opens to its calls, as its run's page lists them.
+  await ran.locator(".t-work").click();
+  await expect(ran.locator(".trail li").first()).toBeVisible();
+  // A skill call's own run is drawn under it: memory's index, with what it read.
+  await expect(ran.locator(".trail li.nested li")).toHaveCount(2);
+  await expect(ran.locator(".trail li.nested").first()).toContainText("private/key.list");
+  // What was said about a loop names the loop, and the last thing said is still being answered.
+  await expect(turns.filter({ hasText: "cut 2.4.0 from main" }).locator(".t-about")).toContainText("releases");
+  await expect(turns.last().locator(".t-live")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop the run answering" })).toBeVisible();
+});
+
+test("what's said while the turn before it is open waits for the next run, and says what that turn waits on", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const queued = page.locator(".thread .t-turn").filter({ hasText: "which of them can wait" });
+  await expect(queued.locator(".t-none")).toHaveText("No run has taken it yet: the turn before it is still at work.");
+  await expect(queued.locator(".t-none")).not.toHaveClass(/\bbad\b/);
+});
+
+test("a turn that retried a loop shows the run its retry started, and the run names who retried it", async ({ page, open }) => {
+  await open("quiet", "#talk");
+  const retried = page.locator(".thread .t-turn").filter({ hasText: "try deps-audit again" }).locator(".t-woke .wake");
+  await expect(retried.locator(".who")).toHaveText("retried");
+  await expect(retried.locator(".who")).toHaveAttribute("title", "retried by runx");
+  await retried.locator("a").click();
+  await expect(page.locator("section.page.run")).toContainText("its clock, retried by runx");
+});
+
+test("what's told is in the thread at once; said about a loop with @, it's in that loop's history too", async ({ page, open }) => {
+  await open("mixed", "#talk");
+  const box = page.getByPlaceholder("Talk to runx"), turns = page.locator(".thread .t-turn");
+  await box.fill("@out");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".composer .t-about")).toContainText("outreach");
+  await box.fill("why did you hold Marcus?");
+  await page.keyboard.press("Enter");
+  await expect(turns).toHaveCount(8);
+  await expect(turns.last()).toContainText("why did you hold Marcus?");
+  await expect(turns.last().locator(".t-about")).toContainText("outreach");
+  await expect(page.locator("#toast")).toContainText("told runx, about outreach");
+  // What it was about went with it: the next thing said is to runx itself.
+  await expect(page.locator(".composer .t-about")).toHaveCount(0);
+  await turns.last().locator(".t-about").click();
+  await expect(page.locator("section.page.loop .log li.told").first()).toContainText("why did you hold Marcus?");
+});
+
+test("a turn that asks for an approval is answered where it asks, and leaves what waits", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const turn = page.locator(".thread .t-turn").filter({ hasText: "pay Harbor the October haulage invoice" });
+  await expect(turn.locator(".t-live")).toHaveText("Waiting on you");
+  await expect(turn.locator(".asked")).toContainText("Harbor Logistics Pty Ltd");
+  await turn.locator(".asked").getByRole("button", { name: /^Pay AUD 1,240.00/ }).click();
+  await expect(page.locator("#toast")).toContainText("Approved");
+  await expect(turn.locator(".asked")).toHaveCount(0);
+});
+
+test("a change runx makes to a loop is a proposal of its turn, accepted in the thread and the same in what waits", async ({ page, open }) => {
+  await open("mixed", "#talk");
+  const turn = page.locator(".thread .t-turn").filter({ hasText: "refunds over AUD 500" });
+  await expect(turn.locator(".t-about")).toContainText("support");
+  await expect(turn.locator(".asked .propose")).toContainText("Change support");
+  await turn.locator(".asked").getByRole("button", { name: /^Accept the change/ }).click();
+  await expect(page.locator("#toast")).toContainText("Accepted");
+  await expect(turn.locator(".asked")).toHaveCount(0);
+  // The decision stays where it was asked, a line saying what it was and what the person said.
+  await expect(turn.locator(".t-dec")).toHaveCount(1);
+  await expect(turn.locator(".t-dec")).toContainText("Change support");
+  await expect(turn.locator(".t-dec")).toContainText("Accepted");
+  await page.evaluate(() => { location.hash = "#today"; });
+  await expect(page.locator(".list .row", { hasText: "Change support" })).toHaveCount(0);
+});
+
+test("a skill runx makes for itself is saved on the person's approval, its files shown as they'll be written", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const turn = page.locator(".thread .t-turn").filter({ hasText: "rate card" });
+  await expect(turn.locator(".t-live")).toHaveText("Waiting on you");
+  await expect(turn.locator(".t-says")).toContainText("4 of 4 cases");
+  await expect(turn.locator(".asked .files li")).toHaveCount(3);
+  await expect(turn.locator(".asked .ln.add").first()).toHaveCSS("display", "block");
+  // A skill from the registry is installed the same way: the command's approval says what it does and what it's given.
+  const install = page.locator(".thread .t-turn").filter({ hasText: "install the redact-pii skill" });
+  await expect(install.locator(".asked .gate .what")).toHaveText("Install a registry skill in a workspace, verified as it's written.");
+  await expect(install.locator(".asked .gate .facts")).toContainText("proof/redact-pii");
+  await install.locator(".asked").getByRole("button", { name: /^Decline/ }).click();
+  await expect(install.locator(".asked")).toHaveCount(0);
+});
+
+test("Stop ends the turn answering, which then says it was stopped; a turn the model failed says why", async ({ page, open }) => {
+  await open("mixed", "#talk");
+  const turns = page.locator(".thread .t-turn");
+  await page.getByRole("button", { name: "Stop the run answering" }).click();
+  await expect(turns.last()).toContainText("You stopped it before it replied.");
+  await expect(page.getByRole("button", { name: "Stop the run answering" })).toHaveCount(0);
+  await open("trouble", "#talk");
+  await expect(turns.filter({ hasText: "October summary" })).toContainText("Its model couldn't answer before it replied: the model at 127.0.0.1:8080 refused the connection.");
+  await expect(turns.last()).toContainText("No run has taken it yet: the model can't be reached.");
+  await expect(turns.filter({ hasText: "what's overdue" })).toHaveCount(0);
+});
+
+test("the conversation is Talk to runx's, never one of the person's loops, and its runs are on the day under that name", async ({ page, open }) => {
+  await open("mixed", "#today");
+  await expect(page.locator(".chart .lane .ll", { hasText: "Talk to runx" })).toHaveCount(1);
+  await expect(page.locator(".sloops a > span")).not.toHaveCount(0);
+  await expect(page.locator(".sloops a > span", { hasText: /^runx$/ })).toHaveCount(0);
+  await page.evaluate(() => { location.hash = "#loops"; });
+  await expect(page.locator("section.page.loops .tr .lname b.nm")).not.toHaveCount(0);
+  await expect(page.locator("section.page.loops .tr .lname b.nm", { hasText: /^runx/ })).toHaveCount(0);
+  // Its runs open from its lane on the day, and lead back to the conversation.
+  await page.evaluate(() => { location.hash = "#today"; });
+  await page.locator(".chart .lane a.ll", { hasText: "Talk to runx" }).click();
+  await expect(page.locator(".lline .crumb").first()).toHaveText("Talk to runx");
+  await page.locator(".lline .crumb").first().click();
+  await expect(page.locator("section.page.talk")).toBeVisible();
+});
+
+test("⌘K goes to Talk to runx from anywhere, and Esc goes back where the person was", async ({ page, open }) => {
+  await open("mixed", "#memory");
+  await expect(page.locator("section.page.memory")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByPlaceholder("Talk to runx")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("section.page.memory")).toBeVisible();
+});

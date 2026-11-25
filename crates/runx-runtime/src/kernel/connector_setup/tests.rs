@@ -159,9 +159,11 @@ impl Project {
 
 fn options(wait: Duration) -> UseOptions {
     UseOptions {
+        target: None,
         scopes: Vec::new(),
         parameters: JsonObject::new(),
         wait,
+        new_account: false,
     }
 }
 
@@ -185,6 +187,41 @@ fn grant_of(outcome: UseOutcome) -> Result<String, String> {
         },
         UseOutcome::Pending { finish, .. } => Err(format!("still pending: {finish}")),
     }
+}
+
+#[test]
+fn scoped_finish_returns_the_resume_link_and_terminal_consent_result() {
+    use super::{ConnectEnd, FinishConnect};
+
+    let chat = fixture_scope().connector("fixture/chat").unwrap();
+    let mut awaiting = awaiting_authorization();
+    awaiting["expires_at"] = json!("2026-11-24T00:10:00Z");
+    let connect = Connect::new(
+        awaiting.clone(),
+        &[
+            awaiting,
+            json!({"status": "failed", "failure_code": "cancelled"}),
+            json!({"status": "failed", "failure_code": "expired"}),
+        ],
+    );
+    let project = Project::new();
+    let setup = project.setup(&connect);
+    let options = options(Duration::ZERO);
+    let pending = setup.finish_connect(&chat, "sess_1", &options).unwrap();
+    assert!(
+        matches!(pending, FinishConnect::Outcome(UseOutcome::Pending {
+        authorization_url: Some(url), expires_at: Some(expiry), ..
+    }) if url == "https://connect.runx.invalid/authorize/sess_1" && expiry == "2026-11-24T00:10:00Z")
+    );
+    assert!(matches!(
+        setup.finish_connect(&chat, "sess_1", &options).unwrap(),
+        FinishConnect::Ended(ConnectEnd::Cancelled)
+    ));
+    assert!(matches!(
+        setup.finish_connect(&chat, "sess_1", &options).unwrap(),
+        FinishConnect::Ended(ConnectEnd::Expired)
+    ));
+    assert!(project.instances.list().unwrap().is_empty());
 }
 
 #[test]
@@ -254,6 +291,7 @@ fn an_unauthorized_grant_names_the_command_that_finishes_it() -> Result<(), Stri
         session_id,
         authorization_url,
         finish,
+        ..
     } = outcome
     else {
         return Err("a grant not yet authorized must be pending".to_owned());

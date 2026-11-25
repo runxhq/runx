@@ -103,6 +103,16 @@ impl Host {
         if let Some(run) = &executed.run {
             answer["run"] = Value::String(run.clone());
         }
+        if let Some(connection) = &executed.connection {
+            answer["connection"] = connection.clone();
+        }
+        if let Some(revision) = &executed.setup_revision {
+            answer["setup_revision"] = Value::String(revision.clone());
+        }
+        if !executed.setup.is_empty() {
+            answer["setup"] =
+                serde_json::to_value(&executed.setup).map_err(|error| error.to_string())?;
+        }
         (self.drive)(&workspace, executed);
         Ok(answer)
     }
@@ -167,6 +177,16 @@ impl ControlHost for RunHost {
         }
         if let Some(result) = woken.and_then(|woken| woken.result) {
             answer["result"] = result;
+        }
+        if let Some(connection) = &executed.connection {
+            answer["connection"] = connection.clone();
+        }
+        if let Some(revision) = &executed.setup_revision {
+            answer["setup_revision"] = Value::String(revision.clone());
+        }
+        if !executed.setup.is_empty() {
+            answer["setup"] =
+                serde_json::to_value(&executed.setup).map_err(|error| error.to_string())?;
         }
         // A run its host drives on apart is a standalone submission's: the
         // always-on is rung for it. A loop's is its loop's pass's, which

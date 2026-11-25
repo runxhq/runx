@@ -144,12 +144,9 @@ The skill contains no sleeping process, scheduler or personal memory service.
 
 ### Direct CLI use
 
-Use the installed CLI's inspection for exact input contracts. Select the
-workspace and connector once, then use the same workspace for continuation:
+Use the installed CLI's inspection for exact input contracts. Use the same workspace for each run and its continuation.
 
 ```sh
-runx connector use twitter --credential user
-runx connector use store
 runx skill ./skills/twitter read -i query=snapshot --json
 runx skill ./skills/twitter recent --json
 runx skill ./skills/twitter status -i plan_digest=<native-plan-digest> --json
@@ -296,8 +293,7 @@ For the `plan` method, build `twitter_plan` this way:
 - **Partially posted thread:** resume from the ledger's `active_thread` cursor;
   never restart the thread from its first confirmed segment.
 - **Approval missing or denied:** the execute workflow stops at the gate.
-- **No bound account:** admission refuses before any provider call; bind one
-  with `runx connector use twitter --credential user`.
+- **No bound account:** use the connector setup request to bind the intended account before continuing.
 - **Fully autonomous live posting requested:** `reject`; the gate is the
   contract.
 
@@ -363,11 +359,9 @@ inputs or receipt material.
 
 - `user`: one JSON object holding `consumer_key`, `consumer_secret`,
   `access_token`, `access_secret` (OAuth 1.0a user context). Required for
-  every mutation and for the authenticated account's own reads. Bind it with
-  `runx connector use twitter --credential user`, the JSON on stdin.
+  every mutation and for the authenticated account's own reads.
 - `app`: the app-context bearer token, enough for `search` and reads that name
-  another account by `user_id`. Bind it with `runx connector use twitter
-  --credential app`, the token on stdin.
+  another account by `user_id`.
 
 The X API bills per request on current plans and a post containing a link
 costs a large multiple of a plain one, so prefer archive exports for bulk

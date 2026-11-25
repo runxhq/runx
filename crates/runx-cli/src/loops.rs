@@ -207,22 +207,54 @@ pub(crate) fn converse(
     to: &LoopName,
     by: &runx_contracts::Actor,
     now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), String> {
+) -> Result<Option<runx_contracts::views::LoopSetup>, String> {
     if loops.conversation() != Some(to) || to.path(workspace.cwd()).exists() {
-        return Ok(());
+        return Ok(None);
     }
     loops
         .from_template(CONVERSATION_SKILL, to)
         .map_err(|error| error.to_string())?;
-    loops
-        .start(to, by, now)
-        .map_err(|error| error.to_string())?;
-    crate::always_on::serve_workspace(workspace)
+    match loops.start(to, by, now) {
+        Ok(_) => {
+            crate::always_on::serve_workspace(workspace)?;
+            Ok(None)
+        }
+        Err(runx_loops::LoopError::NeedsSetup(plan)) => Ok(Some(plan)),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 pub fn run_native_loops(plan: LoopsPlan, workspace: &WorkspaceEnv) -> ExitCode {
     match execute(&plan, workspace) {
         Ok(Done::Text(output)) => crate::cli_io::write_stdout_code(&output, 0),
+        Ok(Done::Setup {
+            said,
+            name,
+            revision,
+            requirements,
+            message_queued,
+        }) => {
+            let status = if message_queued { 0 } else { 2 };
+            if plan.json {
+                let output = serde_json::json!({
+                    "status": "needs_setup", "message": said, "loop": name, "revision": revision,
+                    "message_queued": message_queued, "requirements": requirements,
+                });
+                crate::cli_io::write_stdout_code(&format!("{output}\n"), status)
+            } else {
+                let scope = serde_json::json!({"subject": {"kind": "loop", "loop": name, "revision": revision}});
+                let rows = requirements
+                    .iter()
+                    .map(|row| crate::skill::setup_line(row, &scope, None))
+                    .collect::<String>();
+                let output = format!("{said}\n{rows}");
+                if message_queued {
+                    crate::cli_io::write_stdout_code(&output, status)
+                } else {
+                    crate::cli_io::write_stderr_code(&output, status)
+                }
+            }
+        }
         Ok(Done::Run(result)) => crate::skill::write_run_result(
             &result,
             crate::skill::RunOutput {
@@ -243,6 +275,13 @@ pub fn run_native_loops(plan: LoopsPlan, workspace: &WorkspaceEnv) -> ExitCode {
 
 enum Done {
     Text(String),
+    Setup {
+        said: String,
+        name: String,
+        revision: Option<String>,
+        requirements: Vec<runx_contracts::SetupRequirement>,
+        message_queued: bool,
+    },
     Run(Box<runx_runtime::RunResult>),
 }
 
@@ -252,7 +291,7 @@ fn name(text: &str) -> Result<LoopName, String> {
 
 fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     use runx_contracts::control::{
-        AcceptArgs, Command, DeclineArgs, LoopArgs, MessageArgs, StopArgs,
+        AcceptArgs, Command, DeclineArgs, LoopArgs, LoopStartArgs, MessageArgs, StopArgs,
     };
     let loops = open(workspace)?;
     let now = runx_loops::now();
@@ -308,8 +347,9 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             crate::always_on::ring(workspace);
             return Ok(Done::Run(Box::new(result)));
         }
-        LoopAction::Start { name } => Some(Command::LoopStart(LoopArgs {
+        LoopAction::Start { name } => Some(Command::LoopStart(LoopStartArgs {
             name: LoopNameText(name.clone()),
+            expected_revision: None,
         })),
         LoopAction::Stop { name, why } => Some(Command::LoopStop(StopArgs {
             name: LoopNameText(name.clone()),
@@ -358,11 +398,23 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     let said = match command {
         Some(command) => {
             let by = crate::person::answerers(workspace)?;
-            Some(
-                crate::commands::execute(&command, workspace, &by, now)
-                    .map_err(|refused| refused.why)?
-                    .said,
-            )
+            let executed = crate::commands::execute(&command, workspace, &by, now)
+                .map_err(|refused| refused.why)?;
+            if !executed.setup.is_empty() {
+                let name = match &command {
+                    Command::LoopStart(args) => args.name.0.clone(),
+                    Command::LoopMessage(args) => args.name.0.clone(),
+                    _ => return Err("the loop command returned setup without a loop".to_owned()),
+                };
+                return Ok(Done::Setup {
+                    said: executed.said,
+                    name,
+                    revision: executed.setup_revision.map(|revision| revision.to_string()),
+                    requirements: executed.setup,
+                    message_queued: matches!(command, Command::LoopMessage(_)),
+                });
+            }
+            Some(executed.said)
         }
         None => None,
     };

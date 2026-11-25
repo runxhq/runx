@@ -10,6 +10,31 @@
           "type": "string"
         },
         "kind": {
+          "const": "setup",
+          "type": "string"
+        },
+        "requirements": {
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SetupRequirement"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "requirements"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
           "const": "input",
           "type": "string"
         },

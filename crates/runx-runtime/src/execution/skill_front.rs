@@ -287,6 +287,8 @@ pub(crate) struct ResolvedSkillRun<'a> {
 /// another, however the run was started or named.
 pub(crate) struct BoundRun {
     driver: crate::execution::run_record::DriverLock,
+    setup: Vec<runx_contracts::SetupRequirement>,
+    connections: runx_contracts::admission::ConnectionSelections,
     /// The request, naming the run the binding drives.
     request: SkillRunRequest,
     overrides: SkillRunOverrides,
@@ -585,7 +587,8 @@ pub(crate) fn submitted_run(
     if inputs != record.inputs {
         return Err(invalid("this submission already named different inputs"));
     }
-    Ok(Some(RunResult::accepted(run_id)))
+    // A setup wait is rechecked under the driver, even on a submission retry.
+    Ok(record.setup.is_none().then(|| RunResult::accepted(run_id)))
 }
 
 /// The package and closure digests run `run_id`'s record says it started
@@ -944,9 +947,60 @@ fn bind_resolved(
     };
     let driver = crate::execution::run_record::DriverLock::acquire(workspace.paths(), &run_id)?;
     request.run_id = Some(run_id);
+    let can_need_setup = overrides.purchase.is_none() && packages.may_need_launch_setup;
+    let prior_setup = if can_need_setup && let Some(log) = &run_log {
+        log.with_record(|record| {
+            let waiting = record.setup.is_some();
+            let recovery = (waiting && record.sealed.is_none()).then(|| {
+                let (authority, stream_scope) = match &record.origin {
+                    crate::execution::run_record::Origin::Run(started) => {
+                        (started.run_authority.clone(), started.stream_scope.clone())
+                    }
+                    _ => (request.run_authority.clone(), None),
+                };
+                (
+                    crate::RunAuthority::with_connections(authority, &record.connections),
+                    stream_scope,
+                )
+            });
+            (waiting, recovery)
+        })?
+    } else {
+        None
+    };
+    // A started run keeps its admitted authority. Only a new submission or a
+    // run waiting at its original prerequisites projects launch setup.
+    let setup_context = match &prior_setup {
+        None if can_need_setup => Some((request.run_authority.as_ref(), None)),
+        Some((_, Some((authority, stream_scope)))) => {
+            Some((authority.as_ref(), stream_scope.as_ref()))
+        }
+        _ => None,
+    };
+    let setup = if let Some((authority, recorded_scope)) = setup_context {
+        crate::skill_package::project_launch_setup(
+            loaded,
+            &method.name,
+            &request.inputs,
+            authority,
+            workspace.env(),
+            workspace.cwd(),
+            (
+                Some(&packages),
+                overrides.stream_scope.as_ref().or(recorded_scope),
+                false,
+            ),
+        )
+        .map_err(|error| invalid(error.to_string()))?
+    } else {
+        crate::skill_package::LaunchSetup::default()
+    };
     // A delegation names its connector, and the run holds the instance it
     // resolves to here, at the root's admission.
-    if let Some(authority) = request.run_authority.take() {
+    if setup.requirements.is_empty()
+        && prior_setup.as_ref().is_none_or(|(waiting, _)| !waiting)
+        && let Some(authority) = request.run_authority.take()
+    {
         request.run_authority = Some(
             crate::kernel::admission::resolved_authority(
                 authority,
@@ -976,13 +1030,17 @@ fn bind_resolved(
         )
         .map_err(|blocked| blocked.error)?;
     }
-    crate::execution_environment::resolve_environment(
-        &method.environment(),
-        &skill_env,
-        skill_dir,
-    )?;
+    if setup.requirements.is_empty() {
+        crate::execution_environment::resolve_environment(
+            &method.environment(),
+            &skill_env,
+            skill_dir,
+        )?;
+    }
     Ok(BoundRun {
         driver,
+        setup: setup.requirements,
+        connections: setup.connections,
         request,
         overrides: overrides.clone(),
         skill_dir: skill_dir.to_path_buf(),
@@ -1132,7 +1190,7 @@ pub(crate) fn restore_continuation_inputs(
             crate::execution::run_record::validate_run_id(run_id)?,
         )?,
     };
-    let inputs = log.load()?.map(|record| record.inputs);
+    let inputs = log.with_record(|record| record.inputs.clone())?;
     // A run not yet recorded starts through the same log.
     let Some(inputs) = inputs else {
         return if answered {
@@ -1150,7 +1208,7 @@ pub(crate) fn restore_continuation_inputs(
             "workflow run identity cannot replace its original inputs",
         ));
     }
-    request.inputs = inputs.into_iter().collect();
+    request.inputs = inputs;
     Ok(Some(log))
 }
 
@@ -1167,7 +1225,10 @@ fn paused_output(
         .collect::<Vec<_>>();
     // A run that waits only on approvals and purchases needs a person, not
     // an agent.
-    let status = if requests_need_approval(requests.iter()) {
+    let setup = requests_need_setup(requests.iter());
+    let status = if setup {
+        "needs_setup"
+    } else if requests_need_approval(requests.iter()) {
         "needs_approval"
     } else {
         "needs_agent"
@@ -1191,7 +1252,11 @@ fn paused_output(
         ("requests".to_owned(), JsonValue::Array(requests.clone())),
     ]);
     RunResult {
-        status: RunStatus::NeedsAgent,
+        status: if setup {
+            RunStatus::NeedsSetup
+        } else {
+            RunStatus::NeedsAgent
+        },
         outcome: None,
         output: JsonValue::Object(output),
         receipt_ids: Vec::new(),
@@ -1199,6 +1264,17 @@ fn paused_output(
         pending_requests: requests,
         diagnostics: Vec::new(),
     }
+}
+
+/// A pending setup request makes the run actionable by a person or host.
+pub(crate) fn requests_need_setup<'a>(requests: impl IntoIterator<Item = &'a JsonValue>) -> bool {
+    requests.into_iter().any(|request| {
+        request
+            .as_object()
+            .and_then(|object| object.get("kind"))
+            .and_then(JsonValue::as_str)
+            == Some("setup")
+    })
 }
 
 /// The public status shared by the live front and fixture replay: a nonempty

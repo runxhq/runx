@@ -1,0 +1,49 @@
+/* The runx design tokens: one source for runx.ai, the app and the docs.
+   Values are the approved composition's (mockups/homepage-composition):
+   neutral paper, charcoal ink, one restrained orange, Geist and Geist Mono. */
+/* The neutral scale also feeds documentation components that consume a ramp. */
+:root {
+  --neutral-50: oklch(97% .001 75);
+  --neutral-100: oklch(95% .002 75);
+  --neutral-200: oklch(89% .002 75);
+  --neutral-300: oklch(80% .003 75);
+  --neutral-400: oklch(68% .003 75);
+  --neutral-500: oklch(52% .003 75);
+  --neutral-600: oklch(47% .003 75);
+  --neutral-700: oklch(39% .003 75);
+  --neutral-800: oklch(32% .003 75);
+  --neutral-900: oklch(24% .003 75);
+  --neutral-950: oklch(18% .003 75);
+
+  --paper: oklch(99% 0 0);
+  --ink: var(--neutral-900);
+  --secondary: var(--neutral-600);
+  --muted: var(--neutral-500);
+  --rule: var(--neutral-200);
+  --inner-rule: color-mix(in oklch, var(--rule) 60%, var(--paper));
+  --ink-hover: var(--neutral-800);
+  --orange: oklch(67% .2 43);
+  --orange-ink: oklch(50% .16 43);
+  --surface: #fff;
+  --wash: var(--neutral-50);
+  --selected: var(--neutral-100);
+  --mono: 'Geist Mono', ui-monospace, monospace;
+  --sans: Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --page-max: 1440px;
+  --gutter: 5.2%;
+}
+
+/* Sourcey's theme toggle uses this class. All semantic roles stay shared. */
+:root.dark {
+  --paper: var(--neutral-950);
+  --ink: var(--neutral-100);
+  --secondary: var(--neutral-300);
+  --muted: var(--neutral-400);
+  --rule: var(--neutral-700);
+  --surface: var(--neutral-900);
+  --wash: var(--neutral-800);
+  --selected: var(--neutral-800);
+  --ink-hover: var(--neutral-200);
+  --orange-ink: var(--orange);
+}

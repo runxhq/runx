@@ -439,6 +439,10 @@ pub(crate) fn waited(result: &TurnCallResult) -> Option<Read> {
     let mut theirs = false;
     for request in waiting {
         on.insert(match request {
+            ResolutionRequest::Setup { .. } => {
+                theirs = true;
+                "the person to complete setup"
+            }
             ResolutionRequest::Approval { .. } => {
                 theirs = true;
                 "the person's approval"

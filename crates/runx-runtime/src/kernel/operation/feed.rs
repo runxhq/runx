@@ -91,6 +91,53 @@ fn offered(
     Ok((connector, name))
 }
 
+/// The operation backing a trigger, before reading the feed.
+pub fn feed_connector_setup(
+    env: &BTreeMap<String, String>,
+    workspace: &Path,
+    connector: &str,
+    feed: &str,
+    authority: Option<&crate::RunAuthority>,
+) -> Result<
+    (
+        Vec<runx_contracts::Readiness>,
+        runx_contracts::admission::ConnectionSelections,
+    ),
+    String,
+> {
+    let (connector, name) = offered(env, workspace, connector, feed)?;
+    let operation = connector.manifest.feeds[&name].operation.clone();
+    let requirements = BTreeMap::from([(
+        connector.name.to_string(),
+        ConnectorRequirement {
+            operations: vec![operation],
+            manifest_digest: Some(connector.manifest_digest.clone()),
+            choose: None,
+            from: Vec::new(),
+        },
+    )]);
+    let run_id = format!("{FEED}/feed.{name}");
+    let rows = super::super::admission::skill_readiness(
+        workspace,
+        &requirements,
+        &[],
+        authority,
+        &[],
+        env,
+        workspace,
+        &run_id,
+    )?;
+    let choices = super::super::admission::confirmed_choices(
+        &rows,
+        &run_id,
+        &crate::paths::RunxPaths::resolve(env, workspace),
+    )?;
+    Ok((
+        rows.into_iter().filter(|row| row.setup.is_some()).collect(),
+        choices,
+    ))
+}
+
 /// Read one page of `read`'s feed through the kernel's one path.
 pub(crate) fn read(
     effects: &RuntimeEffectRegistry,
@@ -152,7 +199,7 @@ pub(crate) fn read(
             inputs: &step.inputs,
             env: read.env,
             workflow_dir: read.workspace,
-            run_id: FEED,
+            run_id: &format!("{FEED}/feed.{name}"),
             run_authority: authority.as_ref(),
             held_by_effects: false,
             chain: &[],

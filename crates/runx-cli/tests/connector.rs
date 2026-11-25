@@ -820,3 +820,253 @@ fn a_variable_holding_a_reference_is_refused_not_sent() -> TestResult {
     fs::remove_dir_all(&root)?;
     result
 }
+
+#[test]
+fn a_skill_local_connector_offers_setup_before_execution_and_loop_start() -> TestResult {
+    let root = temp_root("runx-skill-local-setup");
+    fs::create_dir_all(&root)?;
+    let result = (|| -> TestResult {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/google-calendar")
+            .canonicalize()?;
+        let reference = format!("{}#events", package.display());
+        let inputs = serde_json::json!({
+            "time_min": "2026-11-24T00:00:00Z",
+            "time_max": "2026-11-25T00:00:00Z",
+        });
+        let (ok, waited) = runx(
+            &root,
+            &[
+                "skill",
+                &reference,
+                "--run-id",
+                "setup-calendar",
+                "--inputs",
+                "-",
+                "--diagnostics",
+            ],
+            Some(&inputs.to_string()),
+        )?;
+        assert!(!ok, "{waited}");
+        assert_eq!(waited["status"], "needs_setup", "{waited}");
+        assert_eq!(waited["outcome"], "deferred");
+        assert!(waited["receipt_id"].is_null());
+        assert_eq!(waited["run_id"], "setup-calendar");
+        let (ok, resumed) = runx(&root, &["resume", "setup-calendar", "--diagnostics"], None)?;
+        assert!(!ok, "{resumed}");
+        assert_eq!(resumed["status"], "needs_setup");
+        assert_eq!(resumed["requests"], waited["requests"]);
+        let changed = serde_json::json!({"time_min": "2026-11-26T00:00:00Z", "time_max": "2026-11-27T00:00:00Z"});
+        let (ok, changed) = runx(
+            &root,
+            &[
+                "skill",
+                &reference,
+                "--run-id",
+                "setup-calendar",
+                "--inputs",
+                "-",
+            ],
+            Some(&changed.to_string()),
+        )?;
+        assert!(!ok, "{changed}");
+        assert!(
+            changed
+                .to_string()
+                .contains("cannot replace its original inputs"),
+            "{changed}"
+        );
+        let needed = &waited["requests"][0]["requirements"][0]["readiness"]["setup"];
+        assert_eq!(needed["binding"]["connector"], "google/calendar");
+        assert_eq!(needed["scopes"], serde_json::json!(["events.read"]));
+        assert_eq!(
+            needed["choices"],
+            serde_json::json!([{"kind": "begin_connect"}])
+        );
+        let package = package.to_str().ok_or("non-UTF-8 fixture directory")?;
+        let (ok, inspected) =
+            connector(&root, &["inspect", "google/calendar", "--skill", package])?;
+        assert!(ok, "{inspected}");
+        assert_eq!(inspected["connector_binding"], needed["binding"]);
+        let (ok, refused) = connector(
+            &root,
+            &[
+                "use",
+                "google/calendar",
+                "--skill",
+                package,
+                "--connector-digest",
+                "wrong",
+                "--hosted",
+            ],
+        )?;
+        assert!(!ok, "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("pinned connector digest"))
+        );
+
+        fs::create_dir_all(root.join("loops"))?;
+        fs::write(
+            root.join("loops/calendar.yaml"),
+            format!(
+                "calls: {reference}\nbrief: Read the calendar.\ninputs: {inputs}\non: [{{every: 1d}}]\n"
+            ),
+        )?;
+        let start = unsigned_runx_command_at(&root)
+            .args(["start", "calendar"])
+            .output()?;
+        assert!(!start.status.success());
+        assert!(
+            String::from_utf8_lossy(&start.stderr).contains("complete setup"),
+            "{}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let (ok, read) = runx(&root, &["loop", "show", "calendar"], None)?;
+        assert!(ok, "{read}");
+        assert_eq!(read["summary"]["state"], "new");
+        assert_eq!(read["setup"]["revision"], read["written"]["revision"]);
+        assert_eq!(
+            read["setup"]["requirements"],
+            waited["requests"][0]["requirements"]
+        );
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn a_composed_launch_recovers_a_child_file_requirement_on_the_same_run() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let child = root.path().join("parent/child");
+    fs::create_dir_all(&child)?;
+    fs::write(
+        root.path().join("parent/SKILL.md"),
+        "---\nname: parent\ndescription: Run the child.\n---\n# Parent\n",
+    )?;
+    fs::write(
+        root.path().join("parent/run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  check:
+    inputs:
+      file: {type: string}
+    steps:
+      - id: child
+        skill: ./child
+        inputs: $input
+"#,
+    )?;
+    fs::write(
+        child.join("SKILL.md"),
+        "---\nname: child\ndescription: Check a workspace file.\n---\n# Child\n",
+    )?;
+    fs::write(
+        child.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+methods:
+  check:
+    inputs:
+      file: {type: string}
+    prerequisites:
+      - kind: workspace_file
+        input: file
+        guidance: Create the workspace file before running.
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: $input.file}
+"#,
+    )?;
+
+    let (ok, paused) = runx(
+        root.path(),
+        &[
+            "skill",
+            "./parent#check",
+            "--run-id",
+            "child-setup",
+            "--inputs",
+            "-",
+            "--diagnostics",
+        ],
+        Some(r#"{"file":"expected.txt"}"#),
+    )?;
+    assert!(!ok, "{paused}");
+    assert_eq!(paused["status"], "needs_setup", "{paused}");
+    let requirement = &paused["requests"][0]["requirements"][0];
+    assert_eq!(requirement["skill"], "child", "{paused}");
+    assert_eq!(requirement["path"], "expected.txt", "{paused}");
+    assert!(paused["receipt_id"].is_null());
+
+    fs::write(root.path().join("expected.txt"), "ready")?;
+    let (ok, resumed) = runx(
+        root.path(),
+        &["resume", "child-setup", "--diagnostics"],
+        None,
+    )?;
+    assert!(ok, "{resumed}");
+    assert_eq!(resumed["run_id"], "child-setup");
+    assert!(resumed["receipt_id"].is_string(), "{resumed}");
+    Ok(())
+}
+
+#[test]
+fn reddit_setup_uses_the_named_accounts_record_version() -> TestResult {
+    let root = temp_root("runx-reddit-record-setup");
+    fs::create_dir_all(&root)?;
+    let result = (|| -> TestResult {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/reddit")
+            .canonicalize()?;
+        let reference = format!("{}#reddit", package.display());
+        let configure = format!("{}#configure", package.display());
+        let task =
+            r#"{"account_id":"setup_example","objective":"Read one thread and draft a reply."}"#;
+        let (ok, pending) = runx(
+            &root,
+            &[
+                "skill",
+                &reference,
+                "--run-id",
+                "reddit-setup",
+                "--inputs",
+                "-",
+                "--diagnostics",
+            ],
+            Some(task),
+        )?;
+        assert!(!ok, "{pending}");
+        assert_eq!(pending["status"], "needs_setup", "{pending}");
+        let needed = pending["requests"][0]["requirements"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["kind"] == "skill_record"))
+            .ok_or("missing account setup")?;
+        assert_eq!(needed["key"], "setup_example");
+        assert_eq!(
+            needed["configure"]["inputs"],
+            serde_json::json!({"account_id": "setup_example", "expected_version": 0})
+        );
+        let configuration = serde_json::json!({"account_id":"setup_example", "expected_version":0, "config":{"voice":{"casing":"lowercase","principles":[],"examples":[]}}});
+        let (ok, configured) = runx(
+            &root,
+            &["skill", &configure, "--inputs", "-", "--diagnostics"],
+            Some(&configuration.to_string()),
+        )?;
+        assert!(ok, "{configured}");
+        let (ok, after) = runx(&root, &["resume", "reddit-setup", "--diagnostics"], None)?;
+        assert!(!ok, "{after}");
+        assert_eq!(after["run_id"], "reddit-setup");
+        // Browsing is optional for this turn. Its connector is checked when
+        // the agent selects an operation, not during account configuration.
+        assert_eq!(after["status"], "needs_agent", "{}", after["status"]);
+        let account = &after["requests"][0]["invocation"]["envelope"]["inputs"]["account"];
+        assert_eq!(account["account_id"], "setup_example");
+        assert_eq!(account["version"], 1);
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)?;
+    result
+}

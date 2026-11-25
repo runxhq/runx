@@ -241,6 +241,7 @@ fn provider_grant_listing_returns_only_bounded_authority_metadata() {
                 status: "active".to_owned(),
                 credential_material_bound: true,
                 target_locator: None,
+                binding_id: None,
             },
             // A grant Connect executes under no connector still lists; only
             // confirming or using it is refused.
@@ -252,6 +253,7 @@ fn provider_grant_listing_returns_only_bounded_authority_metadata() {
                 status: "active".to_owned(),
                 credential_material_bound: false,
                 target_locator: None,
+                binding_id: None,
             },
         ]
     );

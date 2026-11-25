@@ -54,7 +54,7 @@ export async function decodeSkill(result: ProcessResult, config: { projectDir: s
     const expectedExit = compact.status === "sealed"
       ? (compact.outcome === "completed" ? 0 : compact.outcome === "deferred" ? 2 : 1)
       : compact.status === "accepted" ? 0
-      : ["needs_agent", "needs_approval", "payment_required"].includes(compact.status) ? 2 : 1;
+      : ["needs_agent", "needs_approval", "needs_setup", "payment_required"].includes(compact.status) ? 2 : 1;
     if (result.exitCode !== expectedExit) throw new Error("Native exit code disagrees with its execution outcome.");
     let budget = config.maxArtifactBytes;
     const artifact = async (ref: unknown) => {
@@ -97,7 +97,7 @@ export async function decodeSkill(result: ProcessResult, config: { projectDir: s
       if (!record(full) || full.id !== summary.id || full.kind !== summary.kind) throw new Error("Resolution request artifact identity differs from its summary.");
       waiting.push({ address: summary.id, request_digest: summary.request_digest, request: validateResolutionRequestContract(full) });
     }
-    if (["needs_agent", "needs_approval"].includes(output.status) && !waiting.length) throw new Error("Pending run has no resolution requests.");
+    if (["needs_agent", "needs_approval", "needs_setup"].includes(output.status) && !waiting.length) throw new Error("Pending run has no resolution requests.");
     let value = output.result;
     // A result's own data may hold an `artifact` field. Only the CLI's compact
     // wrapper, exactly `schema` and a project artifact, is hydrated; a

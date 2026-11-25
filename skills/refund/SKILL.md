@@ -17,6 +17,9 @@ also requires an explicit API host, canonical decimal precision and the original
 refundable capture status. Its sandbox host requires a matching sandbox app.
 Never put provider keys, wallet keys, card data or tokens in these inputs.
 
+If the selected rail needs a connection, complete the setup request for that rail, then continue the original run.
+
+
 ## Confirm the original relationship
 
 Native admission derives the outgoing amount from the exact provider request

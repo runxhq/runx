@@ -85,6 +85,52 @@ impl Loops {
         Ok(())
     }
 
+    pub(crate) fn feed_setup(
+        &self,
+        file: &LoopFile,
+        connections: Option<&runx_contracts::admission::ConnectionSelections>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<
+        (
+            Vec<runx_contracts::Readiness>,
+            runx_contracts::admission::ConnectionSelections,
+        ),
+        LoopError,
+    > {
+        let mut requirements = Vec::new();
+        let mut chosen = runx_contracts::admission::ConnectionSelections::new();
+        if file
+            .on
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::Feed { .. }))
+        {
+            let authority = self
+                .authority(file, None, 0, now)
+                .map_err(LoopError::Refused)?;
+            let authority = connections.map_or_else(
+                || authority.clone(),
+                |connections| {
+                    runx_runtime::RunAuthority::with_connections(authority.clone(), connections)
+                },
+            );
+            for trigger in &file.on {
+                if let Trigger::Feed { connector, feed } = trigger {
+                    let (rows, choices) = runx_runtime::feed_connector_setup(
+                        &self.env,
+                        &self.cwd,
+                        connector,
+                        feed,
+                        authority.as_ref(),
+                    )
+                    .map_err(LoopError::Refused)?;
+                    requirements.extend(rows);
+                    chosen.extend(choices);
+                }
+            }
+        }
+        Ok((requirements, chosen))
+    }
+
     /// Read one page of loop `name`'s `feed` after its cursor, held open as
     /// long as `wait` while nothing has arrived, under the loop's authority,
     /// and take it into the inbox. A read that fails is on the loop's record,
@@ -134,6 +180,16 @@ impl Loops {
         let authority = self
             .authority(&file, None, 0, crate::now())
             .map_err(LoopError::Refused)?;
+        let authority = state
+            .active
+            .as_ref()
+            .and_then(|revision| state.connections.get(revision))
+            .map_or_else(
+                || authority.clone(),
+                |connections| {
+                    runx_runtime::RunAuthority::with_connections(authority.clone(), connections)
+                },
+            );
         let page = self
             .orchestrator
             .read_feed(&FeedRead {

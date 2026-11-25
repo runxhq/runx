@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"], "tsBuildInfoFile": "../../node_modules/.cache/tsc/app-flows.tsbuildinfo" },
+  "include": ["flows/**/*.ts", "playwright.config.ts"],
+  "exclude": []
+}

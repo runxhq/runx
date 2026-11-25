@@ -21,6 +21,72 @@ An unrelated valid receipt is insufficient. Claim access still requires
 it does not expose raw inputs or transport diagnostics. Membership and signatures
 do not themselves establish provider truth or successful payment.
 
+## Setup requirements
+
+Use the normal operation, input, and environment declarations. Runx
+derives connector setup from the operations it can identify when the
+method starts, including known child calls. It reports the connector
+binding, required scopes and target when the inputs determine one.
+An agent tool allowance alone does not require a connection at launch.
+
+Use `methods.<name>.prerequisites` for required workspace state that
+cannot be derived from those declarations. A `workspace_file` names a
+required or defaulted string input whose value is a workspace path.
+Runx holds a launch when the file is missing. The method still validates
+the file's contents.
+
+```yaml
+prerequisites:
+  - kind: workspace_file
+    input: profile_file
+    guidance: Add the project's release profile at the selected path.
+```
+
+A `skill_record` names an exact key through an input, its stream and the
+event type and an owned packet schema for the record head. Runx checks
+the writing package and validates the recorded event data. Name the separate method that
+configures it and the integer input that takes the observed record
+version. That method's input must also accept the string key.
+
+```yaml
+prerequisites:
+  - kind: skill_record
+    input: account
+    stream: account
+    event_type: configured
+    schema: publisher/package.account.v1
+    configure: configure
+    version_input: expected_version
+    guidance: Configure the named account.
+```
+
+A loop method can require a person-started action to be ready before
+activation. Provide the action's required inputs through the loop or the
+action's defaults. Runx derives its prerequisites from that method.
+For example, an Outreach loop can require Send to be ready before it starts.
+
+```yaml
+prerequisites:
+  - kind: loop_action
+    method: send
+```
+
+Use guidance for domain choices the operator needs to make. Keep provider
+sign-in and secrets in the connector's setup path. A `needs_setup` result holds the exact run at launch or at the first
+operation that needs a connection. Completed steps and their results are
+kept. Complete the pending request and continue the same run ID. Connection
+choices apply to the uses in that request or loop revision. Give accounts
+that need separate choices distinct connector requirements or child calls.
+A connection confirmed during a loop wake applies to future wakes of that
+active revision after the wake settles. An existing
+account pin must be restored if its connection stops working. Any operation
+approval still applies.
+
+Paired apps and agents use the same native requests and setup actions. In
+the CLI, use `runx connector setup --json` with a pending request digest or
+loop revision and the chosen use IDs. Enter credentials in the host's
+secure prompt and pass only the stored secret name to the setup action.
+
 ## JavaScript module boundary
 
 A pure package module needs no manifest, wrapper, environment parsing, stdout

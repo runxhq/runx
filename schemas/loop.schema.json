@@ -40,6 +40,10 @@
     "schema": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopViewSchema"
     },
+    "setup": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSetup",
+      "description": "Prerequisites for the currently written revision, or the running one."
+    },
     "summary": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
       "description": "The loop as its listing shows it."

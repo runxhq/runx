@@ -165,13 +165,30 @@ holds, which a search matches the key by. An event that says none of the
 three digests as it always has. `store` refuses all three, so an event on
 Postgres or Redis is never standing, dated or searchable.
 
-## Stores from before streams had owners
+## Upgrading the kernel store for setup
 
-runx 0.12 opens only its own store version. A store an earlier runx wrote
-refuses to open, on every backend, and says so: 0.12 doesn't read it, and
-moving the file or database aside starts a new store. Its rows are never read
-or moved. An older runx refuses a 0.12 store the same way, rather than misread
-it.
+The runtime opens its own kernel store version. Version 7 adds records for
+setup waits and confirmed loop connections. An older executable rejects a
+version 7 store before decoding it.
+
+To carry a version 6 workspace forward, stop its Runx host and back up the
+workspace, including `.runx`, and its Runx home. Keep the same workspace
+path and Runx home so its identity, memory and saved authority stay bound.
+From a source checkout, create the upgraded database alongside the stopped
+store using Python 3.
+
+```sh
+python3 scripts/migrate-kernel-store-6-to-7.py \
+  /workspace/.runx/kernel-v2.sqlite /workspace/.runx/kernel-v2.sqlite.v7
+```
+
+The script includes committed WAL data, checks the copy, and refuses an
+existing destination. It preserves event, blob and receipt bytes. With the
+host still stopped, move the original SQLite file and any `-wal` and `-shm`
+sidecars to the backup. Rename the upgraded file to `kernel-v2.sqlite` and
+start the v7 executable at the same workspace path. For rollback, stop the
+host and restore its matching v6 database, sidecars and home at their
+original paths. That restores the state as of the backup.
 
 ## Domain example
 

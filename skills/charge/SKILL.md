@@ -18,6 +18,9 @@ arguments stay with their owning connector, rather than becoming another payment
 API in the skill. Never supply card data, SPTs, wallet keys, API keys or bearer
 credentials. Credentials belong to the connector's configured custody.
 
+If the selected rail needs a connection, complete the setup request for that rail, then continue the original run.
+
+
 ## Collect and confirm
 
 Supply the exact account, amount, currency, reference and existing payment

@@ -1,0 +1,29 @@
+{
+  "name": "@runx/app",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite --port 47881 --host",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.sw.json && tsc --noEmit -p tsconfig.flows.json",
+    "flows": "playwright test"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "4.1.6",
+    "@preact/signals": "2.11.3",
+    "@runx/tokens": "workspace:*",
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.10.1",
+    "@playwright/test": "1.63.0",
+    "playwright-core": "1.63.0",
+    "@preact/preset-vite": "2.10.6",
+    "@runxhq/contracts": "workspace:*",
+    "preact-render-to-string": "6.7.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.3.4"
+  }
+}

@@ -190,15 +190,14 @@ pub(crate) fn bind_known_inputs(
     mut workflow: Workflow,
     inputs: &JsonObject,
 ) -> Result<Workflow, RuntimeError> {
-    let input = JsonValue::Object(inputs.clone());
     for step in &mut workflow.steps {
-        bind_output_schemas(step, &input)?;
+        bind_output_schemas(step, inputs)?;
         step.bindings = bind_invoked(
             &step.id,
             &mut step.inputs,
             std::mem::take(&mut step.bindings),
             &|source| match source {
-                Source::Input { path } => value_at(&input, path).cloned().map(Some),
+                Source::Input { path } => owned_input_at(inputs, path).map(Some),
                 _ => None,
             },
         )?;
@@ -228,7 +227,6 @@ pub(crate) fn bind_run_inputs(
     run_id: &str,
     workspace: Option<&crate::paths::RunxPaths>,
 ) -> Result<Workflow, RuntimeError> {
-    let run_input = JsonValue::Object(workflow_inputs.clone());
     let workspace_id = run_workspace_id(&workflow, workspace)?;
     let run_act = act
         .map(JsonValue::from_serialize)
@@ -238,7 +236,7 @@ pub(crate) fn bind_run_inputs(
             message: error.to_string(),
         })?;
     let invoked = |source: &Source| match source {
-        Source::Input { path } => Some(value_at(&run_input, path).cloned()),
+        Source::Input { path } => Some(owned_input_at(workflow_inputs, path)),
         Source::Act { path } => Some(
             run_act
                 .as_ref()
@@ -252,7 +250,7 @@ pub(crate) fn bind_run_inputs(
         Source::Step { .. } | Source::Principal { .. } => None,
     };
     for step in &mut workflow.steps {
-        bind_output_schemas(step, &run_input)?;
+        bind_output_schemas(step, workflow_inputs)?;
         step.bindings = bind_invoked(
             &step.id,
             &mut step.inputs,
@@ -276,10 +274,10 @@ pub(crate) fn bind_run_inputs(
             }
         }
         if let Some(when) = &mut step.when {
-            bind_operand(&mut when.value, &run_input, &workspace_id);
+            bind_operand(&mut when.value, workflow_inputs, &workspace_id);
         }
         for condition in &mut step.guard {
-            bind_operand(&mut condition.value, &run_input, &workspace_id);
+            bind_operand(&mut condition.value, workflow_inputs, &workspace_id);
         }
     }
     Ok(workflow)
@@ -287,10 +285,10 @@ pub(crate) fn bind_run_inputs(
 
 /// Bind a supplied schema as schema data, never as an output declaration:
 /// caller annotations named optional or packet cannot alter runx's contract.
-fn bind_output_schemas(step: &mut WorkflowStep, input: &JsonValue) -> Result<(), RuntimeError> {
+fn bind_output_schemas(step: &mut WorkflowStep, input: &JsonObject) -> Result<(), RuntimeError> {
     bind_available_schemas(step, |binding| {
         Ok(match &binding.source {
-            Source::Input { path } => value_at(input, path).cloned(),
+            Source::Input { path } => owned_input_at(input, path),
             _ => None,
         })
     })
@@ -539,11 +537,11 @@ fn move_up_past(at: &mut [String], list: &[String], removed: usize) {
 
 /// Bind the input field a condition or a guard reads. An absent field is not
 /// `null`: it stays unbound, resolves to nothing, and decides nothing.
-fn bind_operand(operand: &mut Operand, run_input: &JsonValue, workspace_id: &JsonValue) {
+fn bind_operand(operand: &mut Operand, run_input: &JsonObject, workspace_id: &JsonValue) {
     match operand {
         Operand::Reference(Source::Input { path }) => {
-            if let Some(value) = value_at(run_input, path) {
-                *operand = Operand::Literal(value.clone());
+            if let Some(value) = owned_input_at(run_input, path) {
+                *operand = Operand::Literal(value);
             }
         }
         Operand::Reference(Source::WorkspaceId) => {
@@ -551,6 +549,19 @@ fn bind_operand(operand: &mut Operand, run_input: &JsonValue, workspace_id: &Jso
         }
         _ => {}
     }
+}
+
+/// Borrow a field of the input object without wrapping a copy of the root.
+pub(crate) fn input_at<'a>(inputs: &'a JsonObject, path: &[String]) -> Option<&'a JsonValue> {
+    let (key, rest) = path.split_first()?;
+    value_at(inputs.get(key)?, rest)
+}
+
+fn owned_input_at(inputs: &JsonObject, path: &[String]) -> Option<JsonValue> {
+    if path.is_empty() {
+        return Some(JsonValue::Object(inputs.clone()));
+    }
+    input_at(inputs, path).cloned()
 }
 
 /// The value at `path` inside `value`: object keys, and list indexes.

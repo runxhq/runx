@@ -10,7 +10,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Reference;
-use crate::connector::{ConnectorName, Digest, InstanceId, OperationName, Placement};
+use crate::connector::{
+    ConnectorBinding, ConnectorName, CredentialName, Digest, EnvName, InstanceId, OperationName,
+    Placement,
+};
 use crate::schema::{NonEmptyString, RunxSchema};
 
 /// An operation call before admission: everything a grant, a delegation or
@@ -121,7 +124,225 @@ pub struct Readiness {
     /// True when no check failed. Approval may still be owed at call time.
     pub ready: bool,
     pub reasons: Vec<AdmissionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<ConnectorSetupRequirement>,
     /// What the provider charges per call, when the operation declares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<crate::connector::OperationCost>,
+}
+
+/// A prerequisite the host can help the operator satisfy before execution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SetupRequirement {
+    Connector {
+        readiness: Box<Readiness>,
+    },
+    WorkspaceFile {
+        skill: String,
+        method: String,
+        input: NonEmptyString,
+        path: String,
+        guidance: NonEmptyString,
+    },
+    SkillRecord {
+        skill: String,
+        method: String,
+        key: String,
+        guidance: NonEmptyString,
+        configure: SetupConfiguration,
+    },
+    Model {
+        guidance: NonEmptyString,
+    },
+    Environment {
+        skill: String,
+        method: String,
+        variables: Vec<String>,
+    },
+}
+
+impl SetupRequirement {
+    pub fn connector(&self) -> Option<&ConnectorSetupRequirement> {
+        match self {
+            Self::Connector { readiness } => readiness.setup.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+/// One consent can cover compatible uses with the same connector, target,
+/// and setup choice. Keep each operation visible while offering that consent once.
+pub fn group_setup_requirements(requirements: &mut [SetupRequirement]) {
+    let mut groups = Vec::<ConnectorSetupRequirement>::new();
+    let compatible = |a: &ConnectorSetupRequirement, b: &ConnectorSetupRequirement| {
+        a.binding == b.binding
+            && a.target == b.target
+            && a.parameters == b.parameters
+            && a.choices == b.choices
+            && a.pinned == b.pinned
+            && a.reason == b.reason
+    };
+    for setup in requirements.iter().filter_map(SetupRequirement::connector) {
+        if let Some(group) = groups.iter_mut().find(|group| compatible(group, setup)) {
+            group.scopes.extend(setup.scopes.iter().cloned());
+            group.scopes.sort();
+            group.scopes.dedup();
+            group.uses.extend(setup.uses.iter().cloned());
+            group.uses.sort();
+            group.uses.dedup();
+            group
+                .instances
+                .retain(|candidate| setup.instances.contains(candidate));
+        } else {
+            groups.push(setup.clone());
+        }
+    }
+    for requirement in requirements {
+        if let SetupRequirement::Connector { readiness } = requirement
+            && let Some(setup) = &mut readiness.setup
+            && let Some(group) = groups.iter().find(|group| compatible(group, setup))
+        {
+            setup.clone_from(group);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupConfiguration {
+    pub package_digest: String,
+    pub skill_scope: String,
+    pub method: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_name: Option<String>,
+    pub inputs: crate::JsonObject,
+    /// Input schema of the exact configuration method, including its
+    /// cross-field constraints. Older waits may carry only the input seeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<crate::JsonObject>,
+}
+
+/// A prerequisite explicitly declared by a method when its operations and
+/// inputs do not describe the required workspace state by themselves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MethodPrerequisite {
+    /// Another method whose setup is required before the loop starts.
+    LoopAction { method: NonEmptyString },
+    WorkspaceFile {
+        input: NonEmptyString,
+        guidance: NonEmptyString,
+    },
+    SkillRecord {
+        input: NonEmptyString,
+        stream: NonEmptyString,
+        event_type: NonEmptyString,
+        schema: crate::PacketId,
+        configure: NonEmptyString,
+        version_input: NonEmptyString,
+        guidance: NonEmptyString,
+    },
+}
+
+/// The repair a caller can offer for an unavailable connector instance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorSetupRequirement {
+    pub binding: ConnectorBinding,
+    /// Stable requirement addresses under the subject's pinned method or feed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<NonEmptyString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<ConnectionSelection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<ConnectionSelection>,
+    /// The package scope in which this connector resolved, when acting from a skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_scope: Option<String>,
+    pub reason: ConnectorSetupReason,
+    /// The operation's exact rendered target, when it is known at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NonEmptyString>,
+    /// The connector's declared schema for ordinary instance parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<crate::JsonObject>,
+    pub scopes: Vec<NonEmptyString>,
+    pub choices: Vec<ConnectorSetupChoice>,
+}
+
+/// One confirmed instance pinned to a declared use. Admission still checks
+/// the instance, its authority and the exact operation before acting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionSelection {
+    pub instance_id: crate::connector::InstanceId,
+    pub principal: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<NonEmptyString>,
+    pub binding_digest: crate::Digest,
+}
+
+impl ConnectionSelection {
+    pub fn of(
+        instance: &crate::ConnectorInstance,
+    ) -> Result<Self, crate::connector::ConnectorDigestError> {
+        Ok(Self {
+            instance_id: instance.instance_id.clone(),
+            principal: instance.principal_uri.clone(),
+            account: instance.account_id.clone(),
+            binding_digest: instance.binding_digest()?,
+        })
+    }
+
+    /// A verified provider account may be reconnected under a new grant.
+    /// A stored credential's principal names the same secret in the Runx
+    /// home even when a new connector revision needs its own instance.
+    /// Other unverified selections must keep their exact instance.
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.principal == other.principal
+            && match (&self.account, &other.account) {
+                (Some(left), Some(right)) => left == right,
+                (None, None) => {
+                    self.instance_id == other.instance_id
+                        || self
+                            .principal
+                            .as_str()
+                            .starts_with(crate::connector_instance::LOCAL_SECRET_PRINCIPAL_PREFIX)
+                }
+                _ => false,
+            }
+    }
+}
+
+pub type ConnectionSelections = std::collections::BTreeMap<NonEmptyString, ConnectionSelection>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorSetupReason {
+    MissingInstance,
+    AmbiguousCredential,
+    UnusableCredential,
+    RevokedInstance,
+    StaleBinding,
+    MissingScopes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConnectorSetupChoice {
+    /// Recheck the grant the host committed after its credential is restored.
+    RestoreHostedGrant {
+        grant_id: NonEmptyString,
+    },
+    ConfirmLocalSession,
+    BindCredential {
+        credential: CredentialName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variable: Option<EnvName>,
+    },
+    BeginConnect {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<CredentialName>,
+    },
 }

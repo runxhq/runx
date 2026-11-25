@@ -583,6 +583,14 @@ export type ConnectionContract = {
   readonly workspace: string;
 };
 
+/** One confirmed instance pinned to a declared use. Admission still checks the instance, its authority and the exact operation before acting. */
+export type ConnectionSelectionContract = {
+  readonly account?: string;
+  readonly binding_digest: string;
+  readonly instance_id: string;
+  readonly principal: string;
+};
+
 /** How a principal's authority over the provider is held. Every key is an alternative; placements say which ones they accept. */
 export type ConnectorAuthContract = {
   /** Named keys the principal supplies. */
@@ -721,6 +729,42 @@ export type ConnectorPlacementsContract = {
 };
 
 export type ConnectorSchemaContract = "runx.connector.v1";
+
+export type ConnectorSetupChoiceContract = {
+  readonly grant_id: string;
+  readonly kind: "restore_hosted_grant";
+} | {
+  readonly kind: "confirm_local_session";
+} | {
+  readonly credential: string;
+  readonly kind: "bind_credential";
+  readonly variable?: string;
+} | {
+  readonly credential?: string;
+  readonly kind: "begin_connect";
+};
+
+export type ConnectorSetupReasonContract = "missing_instance" | "ambiguous_credential" | "unusable_credential" | "revoked_instance" | "stale_binding" | "missing_scopes";
+
+/** The repair a caller can offer for an unavailable connector instance. */
+export type ConnectorSetupRequirementContract = {
+  readonly binding: ConnectorBindingContract;
+  readonly choices: readonly ConnectorSetupChoiceContract[];
+  readonly instances?: readonly ConnectionSelectionContract[];
+  /** The connector's declared schema for ordinary instance parameters. */
+  readonly parameters?: {
+    readonly [key: string]: unknown;
+  };
+  readonly pinned?: ConnectionSelectionContract;
+  readonly reason: ConnectorSetupReasonContract;
+  readonly scopes: readonly string[];
+  /** The package scope in which this connector resolved, when acting from a skill. */
+  readonly skill_scope?: string;
+  /** The operation's exact rendered target, when it is known at launch. */
+  readonly target?: string;
+  /** Stable requirement addresses under the subject's pinned method or feed. */
+  readonly uses?: readonly string[];
+};
 
 /** What a payload is, as a person reads it. */
 export type ContentContract = {
@@ -2009,6 +2053,12 @@ export type LoopProposalContract = {
   readonly wakes_on?: readonly string[];
 };
 
+export type LoopSetupContract = {
+  readonly requirements: readonly SetupRequirementContract[];
+  /** The exact written revision of this loop as it now exists. */
+  readonly revision: string;
+};
+
 /** Whether a loop runs, as a person reads it. */
 export type LoopStateNameContract = "new" | "running" | "paused" | "stopped" | "failing" | "couldnt_run" | "not_ready";
 
@@ -2118,6 +2168,8 @@ export type LoopViewContract = {
   /** A revision of its file that widens what it may do, waiting for a start. */
   readonly pending_revision?: string;
   readonly schema: LoopViewSchemaContract;
+  /** Prerequisites for the currently written revision, or the running one. */
+  readonly setup?: LoopSetupContract;
   /** The loop as its listing shows it. */
   readonly summary: LoopSummaryContract;
   /** Its latest runs, as its schedule's lane has them, oldest first: the runs its summary's `runs` counts, and any open or started since, a method's run among them. Absent when it has run nothing. */
@@ -3330,6 +3382,7 @@ export type ReadinessContract = {
   readonly reasons: readonly AdmissionReasonContract[];
   /** The skill requirement key. */
   readonly requirement: string;
+  readonly setup?: ConnectorSetupRequirementContract;
 };
 
 /**
@@ -3602,6 +3655,10 @@ export type RequiredLeaseContract = {
 };
 
 export type ResolutionRequestContract = {
+  readonly id: string;
+  readonly kind: "setup";
+  readonly requirements: readonly SetupRequirementContract[];
+} | {
   readonly id: string;
   readonly kind: "input";
   readonly questions: readonly QuestionContract[];
@@ -4340,6 +4397,48 @@ export type SettingsViewContract = {
 
 export type SettingsViewSchemaContract = "runx.settings.v1";
 
+export type SetupConfigurationContract = {
+  /** Input schema of the exact configuration method, including its cross-field constraints. Older waits may carry only the input seeds. */
+  readonly input_schema?: {
+    readonly [key: string]: unknown;
+  };
+  readonly inputs: {
+    readonly [key: string]: unknown;
+  };
+  readonly loop_name?: string;
+  readonly method: string;
+  readonly package_digest: string;
+  readonly skill_scope: string;
+};
+
+/** A prerequisite the host can help the operator satisfy before execution. */
+export type SetupRequirementContract = {
+  readonly kind: "connector";
+  readonly readiness: ReadinessContract;
+} | {
+  readonly guidance: string;
+  readonly input: string;
+  readonly kind: "workspace_file";
+  readonly method: string;
+  readonly path: string;
+  readonly skill: string;
+} | {
+  readonly configure: SetupConfigurationContract;
+  readonly guidance: string;
+  readonly key: string;
+  readonly kind: "skill_record";
+  readonly method: string;
+  readonly skill: string;
+} | {
+  readonly guidance: string;
+  readonly kind: "model";
+} | {
+  readonly kind: "environment";
+  readonly method: string;
+  readonly skill: string;
+  readonly variables: readonly string[];
+};
+
 /** Who vouches for a source's arrival, and on what evidence. */
 export type SignalAuthenticityContract = {
   readonly evidence_refs?: readonly ReferenceContract[];
@@ -4630,7 +4729,7 @@ export type SkillOutputContract = {
 
 export type SkillOutputSchemaContract = "runx.skill_run.v1";
 
-export type SkillOutputStatusContract = "sealed" | "needs_agent" | "needs_approval" | "payment_required" | "policy_denied" | "failure" | "accepted";
+export type SkillOutputStatusContract = "sealed" | "needs_agent" | "needs_approval" | "needs_setup" | "payment_required" | "policy_denied" | "failure" | "accepted";
 
 export type SkillPackageDeltaContract = {
   readonly bytes: number;
@@ -5087,7 +5186,7 @@ export type TestExpectationContract = {
   readonly steps?: readonly string[];
 };
 
-export type TestExpectedStatusContract = "sealed" | "failure" | "needs_agent" | "needs_approval" | "policy_denied" | "declined" | "escalated";
+export type TestExpectedStatusContract = "sealed" | "failure" | "needs_agent" | "needs_approval" | "needs_setup" | "policy_denied" | "declined" | "escalated";
 
 /** One test: the method it runs, in this package or a fixture package, what answers it, what it reaches, and what it expects. */
 export type TestFixtureContract = {
@@ -5846,7 +5945,7 @@ export type WrittenLoopFileContract = {
     readonly webhook: string;
   })[];
   readonly per_day_usd?: number;
-  /** The digest of its bytes: an edit names it, and is refused once the file has changed. */
+  /** Revision token for this file and the lifetime of its loop. Edits are refused once the file changes or the loop is removed. */
   readonly revision: string;
 };
 

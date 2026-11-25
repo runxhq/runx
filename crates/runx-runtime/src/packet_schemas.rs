@@ -365,31 +365,10 @@ pub(crate) struct PublishedSchemaRetriever {
 }
 
 impl PublishedSchemaRetriever {
-    /// The published schemas, built once for the process.
     pub(crate) fn shared() -> Result<&'static Self, PacketSchemasError> {
-        static SHARED: std::sync::OnceLock<PublishedSchemaRetriever> = std::sync::OnceLock::new();
-        if let Some(retriever) = SHARED.get() {
-            return Ok(retriever);
-        }
-        let artifacts = runx_contracts::generated_schema_artifacts();
-        let published = runx_contracts::publish_schema_artifacts(&artifacts).map_err(|error| {
-            PacketSchemasError::Native {
-                file_name: runx_contracts::DEFINITIONS_FILE.to_owned(),
-                message: error.to_string(),
-            }
-        })?;
-        let documents = published
-            .documents()
-            .filter_map(|(_, document)| {
-                let id = document.get("$id")?.as_str()?;
-                Some((id.to_owned(), document.clone()))
-            })
-            .collect();
-        Ok(SHARED.get_or_init(|| Self { documents }))
+        Ok(&NativeSchemas::shared()?.retriever)
     }
-}
 
-impl PublishedSchemaRetriever {
     /// The published schema whose `$id` is `id`.
     pub(crate) fn document(&self, id: &str) -> Option<&serde_json::Value> {
         self.documents.get(id)
@@ -411,25 +390,23 @@ impl jsonschema::Retrieve for &'static PublishedSchemaRetriever {
     }
 }
 
-impl PacketSchemas {
-    /// The core packets: the reusable contracts runx's own contracts
-    /// define. A core packet's bytes are exactly its published
-    /// `schemas/` document, and no package carries a copy. What a value is
-    /// validated against is that document with its references to the other
-    /// published definitions expanded: the inline schema its type emits.
-    pub(crate) fn native_public() -> Result<Self, PacketSchemasError> {
-        // The contracts are compiled in, so the schemas are the same for the
-        // whole process. Package additions copy only the index on first write.
-        static NATIVE: std::sync::OnceLock<PacketSchemas> = std::sync::OnceLock::new();
+/// Both validation views come from one publication of the native contracts.
+struct NativeSchemas {
+    packets: PacketSchemas,
+    retriever: PublishedSchemaRetriever,
+}
+
+impl NativeSchemas {
+    fn shared() -> Result<&'static Self, PacketSchemasError> {
+        static NATIVE: std::sync::OnceLock<NativeSchemas> = std::sync::OnceLock::new();
         if let Some(schemas) = NATIVE.get() {
-            return Ok(schemas.clone());
+            return Ok(schemas);
         }
-        let schemas = Self::build_native_public()?;
-        Ok(NATIVE.get_or_init(|| schemas).clone())
+        let schemas = Self::build()?;
+        Ok(NATIVE.get_or_init(|| schemas))
     }
 
-    fn build_native_public() -> Result<Self, PacketSchemasError> {
-        let mut schemas = Self::default();
+    fn build() -> Result<Self, PacketSchemasError> {
         let artifacts = runx_contracts::generated_schema_artifacts();
         let published = runx_contracts::publish_schema_artifacts(&artifacts).map_err(|error| {
             PacketSchemasError::Native {
@@ -437,6 +414,7 @@ impl PacketSchemas {
                 message: error.to_string(),
             }
         })?;
+        let mut packets = PacketSchemas::default();
         for artifact in artifacts {
             let Some(packet_id) = artifact.packet_id() else {
                 continue;
@@ -449,10 +427,10 @@ impl PacketSchemas {
                 .text(artifact.file_name)
                 .ok_or_else(|| native_error("is not published".to_owned()))?
                 .map_err(|error| native_error(error.to_string()))?;
-            let value = serde_json::from_value(artifact.schema.clone())
+            let value = serde_json::from_value(artifact.schema)
                 .map_err(|error| native_error(error.to_string()))?;
             let digest = runx_contracts::sha256_prefixed(source.as_bytes());
-            schemas.insert(PacketSchemaEntry {
+            packets.insert(PacketSchemaEntry {
                 path: PathBuf::from("[runx-native-packets]").join(artifact.file_name),
                 source,
                 schema: ValidatedPacketSchema {
@@ -462,7 +440,29 @@ impl PacketSchemas {
                 },
             })?;
         }
-        Ok(schemas)
+        let documents = published
+            .documents()
+            .filter_map(|(_, document)| {
+                let id = document.get("$id")?.as_str()?;
+                Some((id.to_owned(), document.clone()))
+            })
+            .collect();
+        Ok(Self {
+            packets,
+            retriever: PublishedSchemaRetriever { documents },
+        })
+    }
+}
+
+impl PacketSchemas {
+    /// The core packets: the reusable contracts runx's own contracts
+    /// define. A core packet's bytes are exactly its published
+    /// `schemas/` document, and no package carries a copy. What a value is
+    /// validated against is that document with its references to the other
+    /// published definitions expanded: the inline schema its type emits.
+    pub(crate) fn native_public() -> Result<Self, PacketSchemasError> {
+        // Package additions copy only the shared index on first write.
+        Ok(NativeSchemas::shared()?.packets.clone())
     }
 
     /// The packets the package at `package_root` resolves for `packet_ids`:

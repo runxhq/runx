@@ -25,6 +25,17 @@ pub struct WorkflowWhen {
     pub not_equals: Option<JsonValue>,
 }
 
+impl WorkflowWhen {
+    #[must_use]
+    pub fn matches(&self, value: Option<&JsonValue>) -> bool {
+        match (&self.equals, &self.not_equals) {
+            (Some(expected), _) => value == Some(expected),
+            (_, Some(disallowed)) => value != Some(disallowed),
+            _ => true,
+        }
+    }
+}
+
 /// What one step does: exactly one of the five step kinds a method declares,
 /// or a load, which only an agent's call makes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -14,6 +14,23 @@ use std::path::{Path, PathBuf};
 /// name, flushed, and renamed into place, so a reader, or whatever reads it
 /// after a crash, finds the bytes it held or these, never part of either.
 pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_file(path, contents, |staged, path| std::fs::rename(staged, path))
+}
+
+/// Publish a whole new file without overwriting a file another writer created.
+pub fn create_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_file(path, contents, |staged, path| {
+        std::fs::hard_link(staged, path)?;
+        let _ = std::fs::remove_file(staged);
+        Ok(())
+    })
+}
+
+fn write_file(
+    path: &Path,
+    contents: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let staged = staged_path(path)?;
     let written = OpenOptions::new()
         .write(true)
@@ -23,7 +40,7 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
             file.write_all(contents)?;
             sync_file(&file)
         })
-        .and_then(|()| std::fs::rename(&staged, path));
+        .and_then(|()| publish(&staged, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&staged);
     }

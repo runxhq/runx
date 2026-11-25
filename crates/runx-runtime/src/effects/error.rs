@@ -1,7 +1,7 @@
 use runx_contracts::AuthorityVerb;
 use thiserror::Error;
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq)]
 pub enum RuntimeEffectError {
     #[error("effect family {family} is already configured")]
     DuplicateFamily { family: String },
@@ -14,6 +14,10 @@ pub enum RuntimeEffectError {
         family: String,
         verb: AuthorityVerb,
         message: String,
+    },
+    #[error("a connection needs setup before this call")]
+    Setup {
+        readiness: Box<runx_contracts::Readiness>,
     },
     /// A person declined the approval the call waited on.
     #[error("effect family {family}: a person declined: {message}")]

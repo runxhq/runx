@@ -4,4 +4,5 @@ inputs:
   time_min: "2026-10-04T00:00:00Z"
   time_max: "2026-10-05T00:00:00Z"
 expect:
-  status: policy_denied
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

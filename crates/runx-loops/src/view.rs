@@ -142,6 +142,25 @@ pub fn loop_view(
         return Err(LoopError::Unknown(name.to_string()));
     }
     let (file, invalid) = runs(loops, name, &state)?;
+    let written = match loops.read_written_file(name) {
+        Ok(written) => written,
+        Err(LoopError::Invalid(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let setup = written
+        .as_ref()
+        .map(|file| file.revision.as_str())
+        .into_iter()
+        .chain(state.active.as_deref())
+        .find_map(|revision| {
+            state
+                .setup
+                .get(revision)
+                .map(|requirements| runx_contracts::views::LoopSetup {
+                    revision: state.revision_token(revision),
+                    requirements: requirements.clone(),
+                })
+        });
     Ok(LoopView {
         schema: LoopViewSchema::V1,
         workspace: workspace.into(),
@@ -158,13 +177,11 @@ pub fn loop_view(
             .as_ref()
             .map(|file| file_view(file, &state))
             .transpose()?,
-        // A file that isn't a document isn't edited here: the loop's why
-        // says what's wrong with it.
-        written: match loops.written_file(name) {
-            Ok(written) => written.map(written_view),
-            Err(LoopError::Invalid(_)) => None,
-            Err(error) => return Err(error),
-        },
+        written: written.map(|mut file| {
+            file.revision = state.revision_token(&file.revision);
+            written_view(file)
+        }),
+        setup,
         answered_through: state.position,
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
@@ -365,6 +382,14 @@ pub(crate) fn state_name(
         _ if invalid.is_some() => (LoopStateName::NotReady, invalid.map(str::to_owned)),
         _ if state.invalid_file => (LoopStateName::NotReady, state.couldnt.clone()),
         Status::New => (LoopStateName::New, None),
+        Status::Running
+            if state
+                .active
+                .as_ref()
+                .is_some_and(|revision| state.setup.contains_key(revision)) =>
+        {
+            (LoopStateName::CouldntRun, Some("Setup required".to_owned()))
+        }
         Status::Running if state.couldnt.is_some() => {
             (LoopStateName::CouldntRun, state.couldnt.clone())
         }

@@ -37,6 +37,8 @@ pub struct HostedProviderGrant {
     pub status: String,
     pub credential_material_bound: bool,
     pub target_locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<String>,
 }
 
 pub fn list_provider_grants<T: Transport + ?Sized>(
@@ -126,6 +128,11 @@ fn parse_provider_grant(value: &JsonValue) -> Result<HostedProviderGrant, Provid
             .and_then(JsonValue::as_bool)
             .unwrap_or(false),
         target_locator,
+        binding_id: grant
+            .get("binding_id")
+            .and_then(JsonValue::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
     })
 }
 

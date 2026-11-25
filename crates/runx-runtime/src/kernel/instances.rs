@@ -141,6 +141,8 @@ pub enum InstanceError {
         connector: ConnectorName,
         selected: InstanceId,
     },
+    #[error("the account selected for this use no longer matches instance {instance_id}")]
+    SelectionChanged { instance_id: String },
     #[error(transparent)]
     Store(#[from] KernelStoreError),
 }
@@ -149,12 +151,44 @@ pub enum InstanceError {
 #[derive(Clone)]
 pub struct Instances {
     store: Arc<KernelStore>,
+    select_on_confirmation: bool,
 }
 
 impl Instances {
     #[must_use]
     pub fn new(store: Arc<KernelStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            select_on_confirmation: true,
+        }
+    }
+
+    /// Confirm an instance for a submitted use without selecting a default.
+    #[must_use]
+    pub fn for_setup(mut self) -> Self {
+        self.select_on_confirmation = false;
+        self
+    }
+
+    /// Local setup creates an immutable binding for the precise scopes and
+    /// parameters it confirms. Reusing an account does not rewrite its other
+    /// confirmed uses or the workspace's default. The caller prepares this
+    /// before making any credential proof over the instance.
+    pub(crate) fn setup_instance(
+        &self,
+        mut instance: ConnectorInstance,
+    ) -> Result<ConnectorInstance, String> {
+        if !self.select_on_confirmation
+            && instance.placement == Placement::Local
+            && !matches!(instance.authority, InstanceAuthority::Public)
+        {
+            let digest = instance
+                .binding_digest()
+                .map_err(|error| error.to_string())?;
+            instance.instance_id =
+                instance_id(&["setup", instance.instance_id.as_str(), digest.as_str()])?;
+        }
+        Ok(instance)
     }
 
     /// Record a confirmed instance, and optionally select it as its
@@ -173,7 +207,7 @@ impl Instances {
             });
         }
         let mut batch = Vec::with_capacity(2);
-        if select {
+        if select && self.select_on_confirmation {
             batch.push(self.selection_append(&instance.connector, &instance.instance_id)?);
         }
         batch.push(Append::kernel(
@@ -286,6 +320,14 @@ impl Instances {
                 connector: connector.name.clone(),
             });
         };
+        self.resolve_confirmed(connector, &instance_id)
+    }
+
+    pub(crate) fn resolve_confirmed(
+        &self,
+        connector: &LoadedConnector,
+        instance_id: &InstanceId,
+    ) -> Result<ConnectorInstance, InstanceError> {
         let record = self
             .get(instance_id.as_str())?
             .ok_or_else(|| InstanceError::Missing {

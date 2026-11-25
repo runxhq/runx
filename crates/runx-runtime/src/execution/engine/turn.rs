@@ -4815,6 +4815,7 @@ fn pending_request(request: &ResolutionRequest) -> Result<PendingRequest, Runtim
         | ResolutionRequest::Turn { id, .. }
         | ResolutionRequest::Retry { id, .. }
         | ResolutionRequest::Purchase { id, .. }
+        | ResolutionRequest::Setup { id, .. }
         | ResolutionRequest::Wait { id, .. } => id.to_string(),
     };
     Ok(PendingRequest {

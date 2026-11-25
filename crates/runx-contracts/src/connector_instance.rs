@@ -20,6 +20,9 @@ use crate::connector::{
 };
 use crate::schema::{IsoDateTime, NonEmptyString, RunxSchema};
 
+/// A local principal is the operator-selected secret reference.
+pub const LOCAL_SECRET_PRINCIPAL_PREFIX: &str = "runx:principal:local-secret:";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 pub enum ConnectorInstanceSchema {
     #[serde(rename = "runx.connector_instance.v1")]

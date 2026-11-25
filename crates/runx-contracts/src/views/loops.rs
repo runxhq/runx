@@ -62,6 +62,9 @@ pub struct LoopView {
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_revision: Option<String>,
+    /// Prerequisites for the currently written revision, or the running one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<LoopSetup>,
     /// Every notice it keeps, newest last; its summary holds the latest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<LoopNotice>,
@@ -74,6 +77,14 @@ pub struct LoopView {
     /// method's run among them. Absent when it has run nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes: Vec<super::ScheduledWake>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopSetup {
+    /// The exact written revision of this loop as it now exists.
+    pub revision: String,
+    pub requirements: Vec<crate::SetupRequirement>,
 }
 
 /// A loop as its listing shows it, and what may be done with it now.
@@ -436,8 +447,8 @@ pub struct LoopFileView {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WrittenLoopFile {
-    /// The digest of its bytes: an edit names it, and is refused once the
-    /// file has changed.
+    /// Revision token for this file and the lifetime of its loop.
+    /// Edits are refused once the file changes or the loop is removed.
     pub revision: NonEmptyString,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<crate::loops::CallsText>,

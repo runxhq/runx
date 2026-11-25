@@ -2701,6 +2701,37 @@ export const runxSchemaArtifacts = {
         "title": "Connection",
         "type": "object"
       },
+      "ConnectionSelection": {
+        "additionalProperties": false,
+        "description": "One confirmed instance pinned to a declared use. Admission still checks the instance, its authority and the exact operation before acting.",
+        "properties": {
+          "account": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "binding_digest": {
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "instance_id": {
+            "maxLength": 128,
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+            "type": "string"
+          },
+          "principal": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "principal",
+          "binding_digest"
+        ],
+        "title": "ConnectionSelection",
+        "type": "object"
+      },
       "ConnectorAuth": {
         "additionalProperties": false,
         "description": "How a principal's authority over the provider is held. Every key is an alternative; placements say which ones they accept.",
@@ -2942,6 +2973,163 @@ export const runxSchemaArtifacts = {
         ],
         "title": "ConnectorSchema",
         "type": "string"
+      },
+      "ConnectorSetupChoice": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "Recheck the grant the host committed after its credential is restored.",
+            "properties": {
+              "grant_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "restore_hosted_grant",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "grant_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "confirm_local_session",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "credential": {
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "bind_credential",
+                "type": "string"
+              },
+              "variable": {
+                "maxLength": 128,
+                "pattern": "^[A-Z][A-Z0-9_]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "credential"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "credential": {
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "begin_connect",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "ConnectorSetupChoice"
+      },
+      "ConnectorSetupReason": {
+        "enum": [
+          "missing_instance",
+          "ambiguous_credential",
+          "unusable_credential",
+          "revoked_instance",
+          "stale_binding",
+          "missing_scopes"
+        ],
+        "title": "ConnectorSetupReason",
+        "type": "string"
+      },
+      "ConnectorSetupRequirement": {
+        "additionalProperties": false,
+        "description": "The repair a caller can offer for an unavailable connector instance.",
+        "properties": {
+          "binding": {
+            "$ref": "https://schemas.runx.ai/runx/connector-binding/v1.json"
+          },
+          "choices": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorSetupChoice"
+            },
+            "type": "array"
+          },
+          "instances": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectionSelection"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "parameters": {
+            "additionalProperties": {},
+            "description": "The connector's declared schema for ordinary instance parameters.",
+            "type": "object"
+          },
+          "pinned": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectionSelection"
+          },
+          "reason": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorSetupReason"
+          },
+          "scopes": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skill_scope": {
+            "description": "The package scope in which this connector resolved, when acting from a skill.",
+            "type": "string"
+          },
+          "target": {
+            "description": "The operation's exact rendered target, when it is known at launch.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "uses": {
+            "description": "Stable requirement addresses under the subject's pinned method or feed.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "binding",
+          "reason",
+          "scopes",
+          "choices"
+        ],
+        "title": "ConnectorSetupRequirement",
+        "type": "object"
       },
       "Content": {
         "anyOf": [
@@ -6782,6 +6970,27 @@ export const runxSchemaArtifacts = {
           "outdated"
         ],
         "title": "LoopProposal",
+        "type": "object"
+      },
+      "LoopSetup": {
+        "additionalProperties": false,
+        "properties": {
+          "requirements": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SetupRequirement"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "The exact written revision of this loop as it now exists.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "requirements"
+        ],
+        "title": "LoopSetup",
         "type": "object"
       },
       "LoopStateName": {
@@ -13140,6 +13349,179 @@ export const runxSchemaArtifacts = {
         "title": "SettingsViewSchema",
         "type": "string"
       },
+      "SetupConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "input_schema": {
+            "additionalProperties": {},
+            "description": "Input schema of the exact configuration method, including its cross-field constraints. Older waits may carry only the input seeds.",
+            "type": "object"
+          },
+          "inputs": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "loop_name": {
+            "type": "string"
+          },
+          "method": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "package_digest": {
+            "type": "string"
+          },
+          "skill_scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "package_digest",
+          "skill_scope",
+          "method",
+          "inputs"
+        ],
+        "title": "SetupConfiguration",
+        "type": "object"
+      },
+      "SetupRequirement": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "connector",
+                "type": "string"
+              },
+              "readiness": {
+                "$ref": "https://schemas.runx.ai/runx/readiness/v1.json"
+              }
+            },
+            "required": [
+              "kind",
+              "readiness"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "guidance": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "input": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "workspace_file",
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "skill": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "skill",
+              "method",
+              "input",
+              "path",
+              "guidance"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "configure": {
+                "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SetupConfiguration"
+              },
+              "guidance": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "skill_record",
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "skill": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "skill",
+              "method",
+              "key",
+              "guidance",
+              "configure"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "guidance": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "model",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "guidance"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "environment",
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "skill": {
+                "type": "string"
+              },
+              "variables": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "skill",
+              "method",
+              "variables"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A prerequisite the host can help the operator satisfy before execution.",
+        "title": "SetupRequirement"
+      },
       "SignalAuthenticity": {
         "additionalProperties": false,
         "description": "Who vouches for a source's arrival, and on what evidence.",
@@ -13616,6 +13998,7 @@ export const runxSchemaArtifacts = {
           "sealed",
           "needs_agent",
           "needs_approval",
+          "needs_setup",
           "payment_required",
           "policy_denied",
           "failure",
@@ -14982,6 +15365,7 @@ export const runxSchemaArtifacts = {
           "failure",
           "needs_agent",
           "needs_approval",
+          "needs_setup",
           "policy_denied",
           "declined",
           "escalated"
@@ -17029,7 +17413,7 @@ export const runxSchemaArtifacts = {
             "type": "number"
           },
           "revision": {
-            "description": "The digest of its bytes: an edit names it, and is refused once the file has changed.",
+            "description": "Revision token for this file and the lifetime of its loop. Edits are refused once the file changes or the loop is removed.",
             "minLength": 1,
             "type": "string"
           }
@@ -17821,6 +18205,10 @@ export const runxSchemaArtifacts = {
       },
       "schema": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopViewSchema"
+      },
+      "setup": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSetup",
+        "description": "Prerequisites for the currently written revision, or the running one."
       },
       "summary": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
@@ -18854,6 +19242,9 @@ export const runxSchemaArtifacts = {
         "description": "The skill requirement key.",
         "minLength": 1,
         "type": "string"
+      },
+      "setup": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorSetupRequirement"
       }
     },
     "required": [
@@ -19232,6 +19623,31 @@ export const runxSchemaArtifacts = {
     "$id": "https://schemas.runx.ai/runx/resolution-request/v1.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "const": "setup",
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SetupRequirement"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "requirements"
+        ],
+        "type": "object"
+      },
       {
         "additionalProperties": false,
         "properties": {

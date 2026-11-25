@@ -13,6 +13,15 @@ shared_inputs:
 methods:
   reddit:
     description: Research, draft, reply to or diagnose posts for one configured account, read-only. Submits nothing.
+    prerequisites:
+    - kind: skill_record
+      input: account_id
+      stream: accounts
+      event_type: reddit.account
+      schema: runx/reddit.account.v1
+      configure: configure
+      version_input: expected_version
+      guidance: Set the account's voice and casing preference before using this method.
     inputs:
       account_id: {}
       objective:
@@ -398,6 +407,7 @@ methods:
         account: $steps.load.account
   configure:
     description: Store a non-secret binding for one Reddit account.
+    launches: [run, loop_action]
     inputs:
       account_id: {}
       config:
@@ -506,56 +516,7 @@ methods:
             expected_version:
               type: integer
               minimum: 0
-        event:
-          type: object
-          required:
-          - type
-          - account_id
-          - config
-          additionalProperties: false
-          properties:
-            type:
-              type: string
-              const: reddit.account
-            account_id:
-              type: string
-              minLength: 3
-              maxLength: 20
-              pattern: ^[a-z0-9_-]{3,20}$
-            config:
-              type: object
-              required:
-              - voice
-              additionalProperties: false
-              properties:
-                voice:
-                  type: object
-                  required:
-                  - casing
-                  - principles
-                  - examples
-                  additionalProperties: false
-                  properties:
-                    casing:
-                      type: string
-                      enum:
-                      - lowercase
-                      - sentence_case
-                      - preserve
-                    principles:
-                      type: array
-                      maxItems: 12
-                      items:
-                        type: string
-                        minLength: 1
-                        maxLength: 500
-                    examples:
-                      type: array
-                      maxItems: 5
-                      items:
-                        type: string
-                        minLength: 1
-                        maxLength: 1200
+        event: { type: object, packet: runx/reddit.account.v1 }
       inputs:
         account_id: $input.account_id
         config: $input.config
@@ -595,6 +556,15 @@ methods:
         cursor: $input.cursor
   publish:
     description: Submit one exact contribution through the selected connector, with native approval and independent readback.
+    prerequisites:
+    - kind: skill_record
+      input: account_id
+      stream: accounts
+      event_type: reddit.account
+      schema: runx/reddit.account.v1
+      configure: configure
+      version_input: expected_version
+      guidance: Set the account's voice and casing preference before using this method.
     inputs:
       account_id: {}
       action:
@@ -753,6 +723,15 @@ methods:
         equals: false
   vote:
     description: Upvote one exact non-managed target through the selected connector with native approval and readback.
+    prerequisites:
+    - kind: skill_record
+      input: account_id
+      stream: accounts
+      event_type: reddit.account
+      schema: runx/reddit.account.v1
+      configure: configure
+      version_input: expected_version
+      guidance: Set the account's voice and casing preference before using this method.
     inputs:
       account_id: {}
       action:

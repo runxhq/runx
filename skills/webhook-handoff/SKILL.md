@@ -75,11 +75,7 @@ receiver must validate before starting its workflow.
 - `webhook_host` (send method, n8n only): the n8n Cloud host, such as
   `acme.app.n8n.cloud`. A Zapier handoff refuses one.
 
-The webhook URL is the chosen connector's credential: n8n's `webhook`, bound
-with `runx connector use n8n --credential webhook`, which must be on
-`webhook_host`; Zapier's `catch_hook`, bound with
-`runx connector use zapier --credential catch_hook`. Either URL goes on stdin
-and never enters the run's inputs, records or receipts.
+When Runx asks for the selected connection, bind the receiver's production webhook as a credential. The n8n `webhook` URL must match `webhook_host`. For Zapier use the receiver's `catch_hook` URL. Keep the full URL in credential custody and supply only the host in the n8n run inputs.
 
 `event_id` is also the runx mutation idempotency key and the value delivered as
 `idempotency_key`; there is no second retry identity that can drift from it.

@@ -232,6 +232,8 @@ pub struct LoopState {
     pub status: Status,
     /// Whether the person removed it since it last ran.
     pub removed: bool,
+    /// Version of the last removal, which invalidates outstanding file actions.
+    last_removal: u64,
     /// Every revision of the loop's file, by digest: its bytes, and whether
     /// it widened the revision before it.
     pub revisions: BTreeMap<String, (String, bool)>,
@@ -239,6 +241,8 @@ pub struct LoopState {
     pub active: Option<String>,
     /// A revision that widens what the loop may do, waiting for a start.
     pub pending: Option<String>,
+    pub setup: BTreeMap<String, Vec<runx_contracts::SetupRequirement>>,
+    pub connections: BTreeMap<String, runx_contracts::admission::ConnectionSelections>,
     /// The inbox version the loop has answered for.
     pub position: u64,
     pub live: Option<Live>,
@@ -297,6 +301,14 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
 }
 
 impl LoopState {
+    /// A file action is bound to the file and the lifetime of the named loop.
+    pub(crate) fn revision_token(&self, digest: &str) -> String {
+        if self.last_removal == 0 {
+            return digest.to_owned();
+        }
+        crate::file::digest(format!("{}:{digest}", self.last_removal).as_bytes())
+    }
+
     /// Fold `event`, the record's `version`th.
     pub fn apply(&mut self, version: u64, event: &RecordEvent) {
         self.fold(version, event);
@@ -349,6 +361,10 @@ impl LoopState {
         self.version = version;
         match event {
             RecordEvent::Revision { digest, bytes, .. } => {
+                if self.removed {
+                    self.status = Status::New;
+                }
+                self.removed = false;
                 // A valid file clears the couldn't-run its invalid one left.
                 if self.invalid_file {
                     self.invalid_file = false;
@@ -358,6 +374,15 @@ impl LoopState {
                 self.revisions
                     .insert(digest.clone(), (bytes.clone(), widens));
                 if self.active.is_none() || !widens {
+                    if !self.connections.contains_key(digest)
+                        && let Some(prior) = self
+                            .active
+                            .as_ref()
+                            .and_then(|active| self.connections.get(active))
+                            .cloned()
+                    {
+                        self.connections.insert(digest.clone(), prior);
+                    }
                     // A revision that doesn't widen what the loop may do is
                     // the one it runs from here; one that does waits.
                     self.active = Some(digest.clone());
@@ -366,8 +391,28 @@ impl LoopState {
                     self.pending = Some(digest.clone());
                 }
             }
+            RecordEvent::Setup {
+                revision,
+                requirements,
+            } => {
+                if requirements.is_empty() {
+                    self.setup.remove(revision);
+                } else {
+                    self.setup.insert(revision.clone(), requirements.clone());
+                }
+            }
+            RecordEvent::SetupBound {
+                revision,
+                connections,
+            } => {
+                self.connections
+                    .entry(revision.clone())
+                    .or_default()
+                    .extend(connections.clone());
+            }
             RecordEvent::Started { revision, at, .. } => {
                 self.started_at = Some(at.clone());
+                self.setup.remove(revision);
                 self.status = Status::Running;
                 self.active = Some(revision.clone());
                 self.pending = None;
@@ -395,6 +440,9 @@ impl LoopState {
             }
             RecordEvent::Removed { .. } => {
                 self.removed = true;
+                self.last_removal = version;
+                self.setup.clear();
+                self.connections.clear();
             }
             RecordEvent::Resumed { .. } => {
                 self.status = Status::Running;

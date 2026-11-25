@@ -16,6 +16,7 @@ pub enum SkillOutputStatus {
     Sealed,
     NeedsAgent,
     NeedsApproval,
+    NeedsSetup,
     PaymentRequired,
     PolicyDenied,
     Failure,

@@ -58,6 +58,26 @@ pub fn validate_skill_package(
     context_skills.dedup();
     let javascript_modules = validate_modules(&source, references.module_roots, &execution_files)?;
     let packets = packets::validate_package_packets(&source, &skill.name)?;
+    for (profile, manifest) in &profiles {
+        for (method, definition) in &manifest.methods {
+            for prerequisite in &definition.prerequisites {
+                let runx_contracts::MethodPrerequisite::SkillRecord { schema, .. } = prerequisite
+                else {
+                    continue;
+                };
+                if schema.owner().is_none_or(|(_, owner)| owner != skill.name)
+                    || !packets.contains_key(schema)
+                {
+                    return Err(SkillPackageError::invalid(
+                        profile,
+                        format!(
+                            "methods.{method}.prerequisites: record schema {schema} must be owned and shipped by this package"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     let mut consumed_files = BTreeSet::from(["SKILL.md".to_owned()]);
     consumed_files.extend(packets.values().map(|packet| packet.path.clone()));
     consumed_files.extend(profiles.keys().cloned());

@@ -36,6 +36,7 @@ pub(crate) fn answer_at_terminal(
         ))?;
         let digest = &waited.request_digest;
         let answer = match &waited.request {
+            ResolutionRequest::Setup { .. } => continue,
             ResolutionRequest::Approval { gate, .. } => Some(terminal.approve(gate, digest)?),
             ResolutionRequest::Input { questions, .. } => {
                 Some(terminal.questions(questions, digest)?)

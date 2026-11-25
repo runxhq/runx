@@ -28,6 +28,7 @@ pub struct HostedConnectStart<'a> {
     pub connector_binding: &'a runx_contracts::connector::ConnectorBinding,
     pub scopes: &'a [String],
     pub target: Option<&'a str>,
+    pub new_account: bool,
 }
 
 #[derive(Serialize)]
@@ -36,6 +37,8 @@ struct ConnectStartRequest<'a> {
     scopes: &'a [String],
     #[serde(rename = "target_locator", skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
+    #[serde(skip_serializing_if = "runx_contracts::schema::is_default")]
+    new_account: bool,
 }
 
 /// A Connect session as the hosted API reports it, from opening it, sending
@@ -55,6 +58,8 @@ pub enum ConnectSession {
         authorization_url: Option<String>,
         #[serde(default)]
         poll_after_ms: Option<u64>,
+        #[serde(default)]
+        expires_at: Option<String>,
     },
     /// Waiting on the provider to verify the credential the session holds.
     PendingVerification {
@@ -68,6 +73,8 @@ pub enum ConnectSession {
     Failed {
         #[serde(default)]
         error: Option<String>,
+        #[serde(default)]
+        failure_code: Option<String>,
     },
     VerificationFailed {
         #[serde(default)]
@@ -139,6 +146,7 @@ pub fn execute_hosted_connect(
                 connector_binding: start.connector_binding,
                 scopes: start.scopes,
                 target: non_empty(start.target),
+                new_account: start.new_account,
             })
             .map_err(|error| HostedApiOperationError::InvalidRequest {
                 operation: "connect start request",

@@ -89,6 +89,23 @@ describe("native invocation and decoding", () => {
     expect(captured.packet).toEqual(packet);
     expect(captured.args.slice(0, 3)).toEqual(["resume", "run_test", "-"]);
   });
+  it("preserves the native result of each setup action", async () => {
+    for (const actionResult of [
+      { status: "pending", session_id: "consent-1", authorization_url: "https://example.test/consent", poll_after_ms: 1500 },
+      { status: "selected", instance: "fixture-instance" },
+      { status: "entry_opened" },
+      { status: "ended", reason: "expired" },
+    ]) {
+      const { config, root } = await setup();
+      const capture = path.join(root, "setup.json");
+      await writeFile(config.command, `#!${process.execPath}\nimport { readFileSync, writeFileSync } from 'node:fs';
+        writeFileSync(${JSON.stringify(capture)}, readFileSync(0, 'utf8'));
+        process.stdout.write(JSON.stringify(${JSON.stringify(actionResult)}));`);
+      const action = { subject: { kind: "run" as const, run: "run_test", request_digest: "sha256:fixture" } };
+      await expect(createRunxClient(config).runs.bindSetup({ action })).resolves.toEqual(actionResult);
+      expect(JSON.parse(await readFile(capture, "utf8"))).toEqual(action);
+    }
+  });
   it("reads one run after its cursor, and refuses a read that is not one", async () => {
     const { root, config } = await setup();
     const capture = path.join(root, "history.json");

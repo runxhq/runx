@@ -579,7 +579,16 @@ fn open(call: &AdmittedCall<'_>) -> Result<Box<dyn Backend>, StoreError> {
     let password = call
         .credential
         .and_then(|secret| secret.field("password").ok());
-    match Location::of(kind, call.parameters, call.env)? {
+    open_location(kind, call.parameters, call.env, password)
+}
+
+fn open_location(
+    kind: Kind,
+    parameters: &JsonObject,
+    env: &std::collections::BTreeMap<String, String>,
+    password: Option<&str>,
+) -> Result<Box<dyn Backend>, StoreError> {
+    match Location::of(kind, parameters, env)? {
         Location::Sqlite(path) => {
             if password.is_some() {
                 return Err(StoreError::invalid("a sqlite store takes no password"));
@@ -591,6 +600,38 @@ fn open(call: &AdmittedCall<'_>) -> Result<Box<dyn Backend>, StoreError> {
         #[cfg(feature = "store")]
         Location::Redis(url) => Ok(Box::new(redis::Redis::connect(&url, password)?)),
     }
+}
+
+/// Read the head of a package's own key without returning record data.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_setup_record(
+    package: &str,
+    owner: &str,
+    stream: &str,
+    key: &str,
+    record: (&str, &jsonschema::Validator),
+    parameters: &JsonObject,
+    env: &std::collections::BTreeMap<String, String>,
+    password: Option<&str>,
+) -> Result<(u64, bool), StoreError> {
+    request::validate_stream(stream)?;
+    request::validate_key(key)?;
+    let (event_type, validator) = record;
+    request::validate_type(event_type)?;
+    let stream = format!("{owner}/{stream}");
+    let state = open_location(Kind::Store, parameters, env, password)?.state(Key {
+        stream: &stream,
+        key,
+    })?;
+    let valid = match state.last {
+        Some(last) if last.event_type == event_type && last.writer.package == package => {
+            let data = serde_json::to_value(last.data)
+                .map_err(|error| StoreError::corrupt(error.to_string()))?;
+            validator.is_valid(&data)
+        }
+        _ => false,
+    };
+    Ok((state.version, valid))
 }
 
 /// Forget the person's data kept under a workspace's `id`: every stream of

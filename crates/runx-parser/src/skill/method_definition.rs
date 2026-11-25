@@ -14,6 +14,7 @@ const METHOD_FIELDS: &[&str] = &[
     "launches",
     "inputs",
     "input_constraints",
+    "prerequisites",
     "outputs",
     "examples",
     "steps",
@@ -91,7 +92,34 @@ pub(crate) fn validate_method_definition(
         &input_constraints,
     )?;
     let workflow = bound_schemas_required(name, method_workflow(skill, name, &method)?, &inputs)?;
+    let prerequisites = method
+        .get("prerequisites")
+        .map(|raw| {
+            raw.clone()
+                .deserialize_into::<Vec<runx_contracts::MethodPrerequisite>>()
+                .map_err(|error| {
+                    FIELDS.validation_error(format!("methods.{name}.prerequisites: {error}"))
+                })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut prerequisite_inputs = BTreeSet::new();
+    for prerequisite in &prerequisites {
+        let input = match prerequisite {
+            runx_contracts::MethodPrerequisite::WorkspaceFile { input, .. }
+            | runx_contracts::MethodPrerequisite::SkillRecord { input, .. } => input,
+            runx_contracts::MethodPrerequisite::LoopAction { .. } => continue,
+        };
+        if !prerequisite_inputs.insert(input.as_str())
+            || inputs.get(input.as_str()).is_none_or(|input| {
+                input.input_type != "string" || (!input.required && input.default.is_none())
+            })
+        {
+            return Err(FIELDS.validation_error(format!("methods.{name}.prerequisites need distinct required or defaulted string inputs, got {input}")));
+        }
+    }
     Ok(SkillMethodDefinition {
+        prerequisites,
         name: name.to_owned(),
         launches: launches(name, &method)?,
         description: FIELDS

@@ -131,7 +131,7 @@ pub use tools::native::{NativeCapabilitySnapshot, native_capability_snapshot};
 
 pub mod adapters;
 pub use identity::{StreamScope, stream_owner};
-pub use input_contract::{check_method_inputs, check_method_launch};
+pub use input_contract::{check_method_inputs, check_method_launch, setup_method_inputs};
 pub use kernel::host_streams::{
     HostAppend, HostEvents, HostName, HostRecord, HostStreamError, HostStreams,
 };
@@ -191,7 +191,9 @@ pub use kernel::connectors::{
     ConnectorOrigin, ConnectorRegistryError, ConnectorScope, LoadedConnector, OperationDigests,
 };
 pub use kernel::instances::{InstanceError, InstanceRecord, Instances};
-pub use kernel::operation::feed::{FeedEvent, FeedPage, FeedRead, feed_offered};
+pub use kernel::operation::feed::{
+    FeedEvent, FeedPage, FeedRead, feed_connector_setup, feed_offered,
+};
 pub use kernel::operation::{OPERATION_EFFECT_FAMILY, OperationEffect};
 pub use kernel::store::{KernelStore, KernelStoreError};
 pub use list::{
@@ -246,12 +248,10 @@ pub use services::{
     read_workspace_text,
 };
 pub use skill_package::{
-    LoadedSkillPackage, SkillInspectionError, hit_methods, inspect_skill_package,
-    inspect_skill_readiness, load_validated_skill_package, unheld_registry_refs_at,
-};
-pub use skill_package::{
-    WeighedSkill, bundled_skills, inspect_connector_readiness, method_opens_turns, package_named,
-    resolve_local_skill_reference, skill_connectors, workspace_skills,
+    LaunchSetup, LoadedSkillPackage, SkillInspectionError, WeighedSkill, bundled_skills,
+    hit_methods, inspect_connector_readiness, inspect_skill_package, inspect_skill_readiness,
+    launch_setup, load_validated_skill_package, method_opens_turns, package_named,
+    resolve_local_skill_reference, skill_connectors, unheld_registry_refs_at, workspace_skills,
 };
 pub use test::{
     PackageTestCase, PackageTestReport, TestExpectedStatus, TestFixtureError, TestOptions,

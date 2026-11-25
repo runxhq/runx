@@ -244,14 +244,24 @@ pub fn run_native_resume_with_workspace(
 /// waits on. Anywhere else an answers document is given.
 fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDocument, String> {
     use std::io::IsTerminal;
+    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run_id, None)
+        .map_err(|error| error.to_string())?;
+    if !read.waiting.is_empty()
+        && read.waiting.iter().all(|waited| {
+            matches!(
+                waited.request,
+                runx_contracts::ResolutionRequest::Setup { .. }
+            )
+        })
+    {
+        return Ok(ResumeDocument::default());
+    }
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Err(
             "runx resume <run-id> answers at a terminal; elsewhere give it <answers.json|->"
                 .to_owned(),
         );
     }
-    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run_id, None)
-        .map_err(|error| error.to_string())?;
     if read.waiting.is_empty() {
         return Err(format!("run {run_id} waits on nothing"));
     }
