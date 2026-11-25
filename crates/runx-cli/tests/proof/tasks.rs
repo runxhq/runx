@@ -278,14 +278,39 @@ fn set_up(cell: &Cell, trial: &Trial) -> Result<(), Error> {
         // driver only where the person said so, on the model they set up
         // (surface.md section 5).
         Task::T4 if cell.entry != Entry::Process => {
-            for (key, value) in [
-                ("agent.provider", cell.provider.as_str()),
-                ("agent.dialect", cell.dialect.as_str()),
-                ("agent.endpoint_url", cell.endpoint.as_str()),
-                ("agent.auth_mode", "local_none"),
-                ("agent.model", cell.runx_model.as_str()),
-                ("driver.attached", "default"),
-            ] {
+            let mut settings = vec![("agent.provider", cell.provider.as_str())];
+            match (&cell.api_key, &cell.price) {
+                // A hosted model: its key a secret of the trial's home, its
+                // price as the operator states it, and the session's money
+                // limit in a saved authority.
+                (Some(key), Some((input, output))) => {
+                    trial.setup_given(&["secret", "set", "model"], Some(key))?;
+                    settings.extend([
+                        ("agent.model", cell.runx_model.as_str()),
+                        ("agent.secret", "model"),
+                        ("agent.input_price", input.as_str()),
+                        ("agent.output_price", output.as_str()),
+                    ]);
+                    if let Some(name) = trial.session_authority(cell) {
+                        let limit = trial.dir.join("authority.json");
+                        fs::write(&limit, r#"{"max_spend_micro_usd": 500000}"#)?;
+                        trial.setup(&[
+                            "authority",
+                            "save",
+                            name,
+                            limit.to_str().ok_or("a path")?,
+                        ])?;
+                    }
+                }
+                _ => settings.extend([
+                    ("agent.dialect", cell.dialect.as_str()),
+                    ("agent.endpoint_url", cell.endpoint.as_str()),
+                    ("agent.auth_mode", "local_none"),
+                    ("agent.model", cell.runx_model.as_str()),
+                ]),
+            }
+            settings.push(("driver.attached", "default"));
+            for (key, value) in settings {
                 trial.setup(&["config", "set", key, value])?;
             }
         }
@@ -619,11 +644,21 @@ pub fn driver_env(cell: &Cell) -> BTreeMap<String, String> {
     if cell.entry != Entry::Process {
         return BTreeMap::new();
     }
-    BTreeMap::from([
+    let mut env = BTreeMap::from([
         ("RUNX_AGENT_PROVIDER".to_owned(), cell.provider.clone()),
-        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
-        ("RUNX_AGENT_DIALECT".to_owned(), cell.dialect.clone()),
-        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), cell.endpoint.clone()),
         ("RUNX_AGENT_MODEL".to_owned(), cell.model.clone()),
-    ])
+    ]);
+    // A hosted provider reads its key from its own variable, at its own
+    // endpoint; a model served here is reached as the cell names it.
+    match (runx_runtime::model_provider(&cell.provider), &cell.api_key) {
+        (Some(hosted), Some(key)) => {
+            env.insert(hosted.key_env.to_owned(), key.clone());
+        }
+        _ => env.extend([
+            ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+            ("RUNX_AGENT_DIALECT".to_owned(), cell.dialect.clone()),
+            ("RUNX_AGENT_ENDPOINT_URL".to_owned(), cell.endpoint.clone()),
+        ]),
+    }
+    env
 }

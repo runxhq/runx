@@ -214,9 +214,9 @@ struct Server {
 }
 
 impl Server {
-    fn spawn(trial: &Trial) -> Result<Self, Error> {
+    fn spawn(cell: &Cell, trial: &Trial) -> Result<Self, Error> {
         let mut child = Command::new(&trial.bin)
-            .arg("mcp")
+            .args(trial.mcp_args(cell))
             .current_dir(&trial.ws)
             .env_clear()
             .envs(&trial.env)
@@ -291,7 +291,7 @@ impl Server {
 /// any MCP host sees, the server's instructions, its tools and each call's
 /// result, and the person's question.
 fn local(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
-    let mut server = Server::spawn(trial)?;
+    let mut server = Server::spawn(cell, trial)?;
     let initialized = server.request(
         "initialize",
         json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "proof-host", "version": "0"}}),
@@ -335,7 +335,7 @@ fn local(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
         if ran.first_request_bytes.is_none() {
             ran.first_request_bytes = u64::try_from(request.len()).ok();
         }
-        let reply = chat(trial, &cell.endpoint, &request)?;
+        let reply = chat(trial, cell, &request)?;
         model_calls += 1;
         let message = reply["choices"][0]["message"].clone();
         writeln!(transcript, "{}", json!({"reply": message}))?;
@@ -401,21 +401,33 @@ fn local(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
 }
 
 /// One request to a model served on this machine.
-fn chat(trial: &Trial, endpoint: &str, request: &[u8]) -> Result<Value, Error> {
+fn chat(trial: &Trial, cell: &Cell, request: &[u8]) -> Result<Value, Error> {
     let path = trial.dir.join("request.json");
     fs::write(&path, request)?;
-    let output = Command::new("curl")
+    // A hosted model's key reaches curl on its stdin, so no argument or
+    // file holds it.
+    let mut curl = Command::new("curl")
         .args([
             "-s",
             "-m",
             "1200",
             "-H",
             "content-type: application/json",
+            "-H",
+            "@-",
             "--data-binary",
         ])
         .arg(format!("@{}", path.display()))
-        .arg(endpoint)
-        .output()?;
+        .arg(&cell.endpoint)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdin = curl.stdin.take().ok_or("curl has no stdin")?;
+    if let Some(key) = &cell.api_key {
+        writeln!(stdin, "authorization: Bearer {key}")?;
+    }
+    drop(stdin);
+    let output = curl.wait_with_output()?;
     serde_json::from_slice(&output.stdout).map_err(|error| {
         format!(
             "the model's server gave no JSON ({error}): {}",
@@ -430,7 +442,7 @@ fn chat(trial: &Trial, endpoint: &str, request: &[u8]) -> Result<Value, Error> {
 /// refusal's reply lost would only be sent again, never made twice.
 const RELAY: &str = r#"import json, subprocess, sys, threading
 runx, log, lose = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
-server = subprocess.Popen([runx, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+server = subprocess.Popen([runx, *sys.argv[4:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 calling, lock = set(), threading.Lock()
 lost = False
 def out(line):
@@ -493,7 +505,10 @@ fn harness(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
         trial.bin.display().to_string(),
         log.display().to_string(),
         lose.to_owned(),
-    ];
+    ]
+    .into_iter()
+    .chain(trial.mcp_args(cell).into_iter().map(str::to_owned))
+    .collect::<Vec<_>>();
     let server_env = trial
         .env
         .iter()

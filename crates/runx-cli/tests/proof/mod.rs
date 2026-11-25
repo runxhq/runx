@@ -22,7 +22,15 @@
 //! home and host log are kept under `RUNX_PROOF_OUT`, with the cell's
 //! `report.json` beside them. Where a host works the session, the skills it
 //! calls with turns of their own are worked by runx's own driver on
-//! `RUNX_PROOF_RUNX_MODEL`, served on this machine, as the person sets it.
+//! `RUNX_PROOF_RUNX_MODEL`, as the person sets it.
+//!
+//! A model is served on this machine by default. A hosted one is named by
+//! `RUNX_PROOF_PROVIDER`, such as `gemini`, one of runx's built-in providers,
+//! whose endpoint and dialect it then uses, with its key in
+//! `RUNX_PROOF_API_KEY` and its price, in US dollars per million tokens, in
+//! `RUNX_PROOF_PRICE` as `<input>/<output>`. A trial keeps the key as a
+//! secret of its own home, and a session there runs under a saved authority
+//! whose money limit bounds what the model may charge.
 
 mod hosts;
 mod record;
@@ -30,8 +38,9 @@ mod tasks;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -72,6 +81,12 @@ pub struct Cell {
     pub endpoint: String,
     pub provider: String,
     pub dialect: String,
+    /// A hosted model's key, which a model served on this machine needs none
+    /// of.
+    pub api_key: Option<String>,
+    /// What a hosted model charges, in US dollars per million input and
+    /// output tokens.
+    pub price: Option<(String, String)>,
     pub trials: usize,
     pub tasks: Vec<tasks::Task>,
     pub out: PathBuf,
@@ -119,6 +134,24 @@ impl Cell {
             },
             PathBuf::from,
         );
+        let provider = var("RUNX_PROOF_PROVIDER").unwrap_or_else(|| "ollama".to_owned());
+        let hosted = runx_runtime::model_provider(&provider);
+        let price = match var("RUNX_PROOF_PRICE") {
+            Some(price) => Some(
+                price
+                    .split_once('/')
+                    .map(|(input, output)| (input.to_owned(), output.to_owned()))
+                    .ok_or("RUNX_PROOF_PRICE is <input>/<output>, per million tokens")?,
+            ),
+            None => None,
+        };
+        let api_key = var("RUNX_PROOF_API_KEY");
+        if hosted.is_some() && (api_key.is_none() || price.is_none()) {
+            return Err(format!(
+                "{provider} is hosted: RUNX_PROOF_API_KEY holds its key and RUNX_PROOF_PRICE what it charges"
+            )
+            .into());
+        }
         Ok(Self {
             bin,
             entry,
@@ -127,11 +160,21 @@ impl Cell {
                 _ => "qwen3-8b-40k".to_owned(),
             }),
             model,
-            endpoint: var("RUNX_PROOF_ENDPOINT")
-                .unwrap_or_else(|| "http://127.0.0.1:11434/v1/chat/completions".to_owned()),
-            provider: var("RUNX_PROOF_PROVIDER").unwrap_or_else(|| "ollama".to_owned()),
-            dialect: var("RUNX_PROOF_DIALECT")
-                .unwrap_or_else(|| "chat_completions_schema".to_owned()),
+            endpoint: var("RUNX_PROOF_ENDPOINT").unwrap_or_else(|| {
+                hosted
+                    .map_or("http://127.0.0.1:11434/v1/chat/completions", |hosted| {
+                        hosted.endpoint
+                    })
+                    .to_owned()
+            }),
+            dialect: var("RUNX_PROOF_DIALECT").unwrap_or_else(|| {
+                hosted
+                    .map_or("chat_completions_schema", |hosted| hosted.dialect.as_str())
+                    .to_owned()
+            }),
+            provider,
+            api_key,
+            price,
             trials: var("RUNX_PROOF_TRIALS").map_or(Ok(10), |count| count.parse())?,
             tasks,
             out,
@@ -289,9 +332,45 @@ impl Trial {
         })
     }
 
+    /// The saved authority this trial's session runs under: one whose money
+    /// limit lets a hosted model runx drives work a skill's turn (T4).
+    pub fn session_authority(&self, cell: &Cell) -> Option<&'static str> {
+        (self.task == tasks::Task::T4 && cell.entry != Entry::Process && cell.price.is_some())
+            .then_some("proof")
+    }
+
+    /// `runx mcp` as this trial's host starts it.
+    pub fn mcp_args(&self, cell: &Cell) -> Vec<&'static str> {
+        let mut args = vec!["mcp"];
+        if let Some(name) = self.session_authority(cell) {
+            args.extend(["--authority", name]);
+        }
+        args
+    }
+
     /// `runx args...` that must succeed, as setup.
     pub fn setup(&self, args: &[&str]) -> Result<(), Error> {
-        let output = self.runx(args, &BTreeMap::new())?;
+        self.setup_given(args, None)
+    }
+
+    /// As [`Self::setup`], with `input` on its stdin, as `runx secret set`
+    /// reads a secret, never from an argument.
+    pub fn setup_given(&self, args: &[&str], input: Option<&str>) -> Result<(), Error> {
+        let mut child = Command::new(&self.bin)
+            .args(args)
+            .current_dir(&self.ws)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().ok_or("runx has no stdin")?;
+        if let Some(input) = input {
+            stdin.write_all(input.as_bytes())?;
+        }
+        drop(stdin);
+        let output = child.wait_with_output()?;
         if output.status.success() {
             Ok(())
         } else {
