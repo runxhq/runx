@@ -667,9 +667,11 @@ async fn send_reqwest(
         let body = read_response_body(response, response_limit).await?;
         let body_bytes = body.len();
         let body_digest = runx_contracts::sha256_prefixed(&body);
+        let (body, binary) = RuntimeHttpResponse::body_of(body);
         return Ok(RuntimeHttpResponse {
             status,
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body,
+            binary,
             headers: response_headers,
             body_digest,
             body_bytes,

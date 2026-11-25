@@ -3921,6 +3921,7 @@ mod tests {
         let response = |status| crate::http::RuntimeHttpResponse {
             status,
             body: String::new(),
+            binary: None,
             headers: vec![crate::http::RuntimeHttpHeader::new("Retry-After", "7")],
             body_digest: String::new(),
             body_bytes: 0,

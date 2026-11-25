@@ -898,9 +898,18 @@ fn decode_body(response: &RuntimeHttpResponse, steps: &[DecodeStep]) -> Result<J
             "status".to_owned(),
             JsonValue::Number(JsonNumber::from(u64::from(response.status))),
         )])),
-        Some(DecodeStep::Text) => JsonValue::String(response.body.clone()),
-        Some(DecodeStep::AutoJson) => serde_json::from_str::<JsonValue>(&response.body)
-            .map_err(|_| "the provider response is not valid JSON".to_owned())?,
+        Some(DecodeStep::Text) => JsonValue::String(
+            response
+                .text()
+                .map_err(|what| format!("the provider's answer can't be read as text: {what}"))?
+                .into_owned(),
+        ),
+        Some(DecodeStep::AutoJson) => serde_json::from_str::<JsonValue>(
+            &response
+                .text()
+                .map_err(|what| format!("the provider's answer is not JSON: {what}"))?,
+        )
+        .map_err(|_| "the provider response is not valid JSON".to_owned())?,
         _ => return Err("the decoder has no source".to_owned()),
     };
     for step in steps.iter().skip(1) {

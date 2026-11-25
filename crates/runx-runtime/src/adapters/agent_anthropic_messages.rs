@@ -335,6 +335,7 @@ mod tests {
             Ok(RuntimeHttpResponse {
                 status: self.status,
                 body: self.body.clone(),
+                binary: None,
                 headers: Vec::new(),
                 body_digest: runx_contracts::sha256_prefixed(self.body.as_bytes()),
                 body_bytes: self.body.len(),

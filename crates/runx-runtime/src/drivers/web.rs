@@ -140,13 +140,21 @@ fn fetch(
     let content_type = header(&response, "content-type")
         .unwrap_or_default()
         .to_owned();
-    let extracted =
-        extract::extract_content(&response.body, input.extract, &final_url, &content_type)
-            .map_err(|reason| Unperformed::Refused {
-                code: "invalid_response",
-                reason,
-                answer: None,
-            })?;
+    // A page is read as the text it is; a PDF, an image or an archive is
+    // refused by its type, never shown as text.
+    let text = response.text().map_err(|what| Unperformed::Refused {
+        code: "invalid_response",
+        reason: format!(
+            "{final_url} can't be read as a page: {what}. The web reader reads HTML, text and JSON; read it with a reader for its type, or read another source"
+        ),
+        answer: None,
+    })?;
+    let extracted = extract::extract_content(&text, input.extract, &final_url, &content_type)
+        .map_err(|reason| Unperformed::Refused {
+            code: "invalid_response",
+            reason,
+            answer: None,
+        })?;
     let result = JsonObject::from([
         (
             "final_url".to_owned(),
