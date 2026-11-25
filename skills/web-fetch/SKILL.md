@@ -67,9 +67,10 @@ receipt-safe evidence.
    starts with the exact missing input.
 2. Use `allowlist: ["*"]` when the caller omits it, meaning any publicly
    routable host. A caller-supplied allowlist narrows that default. Match the
-   URL host against the effective allowlist. On a miss, return `policy_denied`
-   before any network call, recording the attempted host and the allowlist it
-   was checked against.
+   URL host against the effective allowlist: an exact host also admits its
+   `www.` form, and an entry written as an address is read as its host. On a
+   miss, return `policy_denied` before any network call, naming the attempted
+   host and the allowlist it was checked against.
 3. Fetch, following redirects, re-checking each redirect target's host against
    the same `allowlist`. A redirect that lands off-allowlist halts the fetch,
    fails with `policy_denied` naming the hop that failed. The page is read
@@ -83,7 +84,8 @@ receipt-safe evidence.
 6. Return the `provider_operation` packet whose result holds the final URL,
    status, digest, extracted slice, and provenance. A refused URL, a transport
    failure, or a non-2xx answer fails the step; no result stands for a page
-   that was not read.
+   that was not read. A site that challenges automated readers is not read
+   around: the failure says so, and the caller reads another source.
 
 ## Edge cases and stop conditions
 

@@ -124,12 +124,16 @@ fn fetch(
     let max_bytes = max_bytes(env)?;
     let start =
         parse_web_url(input.url.trim()).map_err(|reason| not_sent("invalid_input", reason))?;
-    admit_host(&start, &allowlist)?;
+    admit_host(&start, &allowlist, None)?;
     let (final_url, response, redirects) = follow(transport, start, &allowlist, max_bytes)?;
     if !(200..300).contains(&response.status) {
         return Err(Unperformed::Refused {
             code: "provider_error",
-            reason: format!("{final_url} answered HTTP {}", response.status),
+            reason: format!(
+                "{final_url} answered HTTP {}{}",
+                response.status,
+                unread(&response)
+            ),
             answer: None,
         });
     }
@@ -235,7 +239,7 @@ fn follow(
                 reason: format!("invalid redirect URL: {reason}"),
                 answer: None,
             })?;
-        admit_host(&next, allowlist)?;
+        admit_host(&next, allowlist, Some(&current))?;
         redirects.push(JsonValue::Object(JsonObject::from([
             (
                 "status".to_owned(),
@@ -253,15 +257,40 @@ fn follow(
     })
 }
 
-fn admit_host(url: &Url, allowlist: &[String]) -> Result<(), Unperformed> {
+/// Admit a URL's host against the call's allowlist. A refusal names the host,
+/// what the allowlist holds, and the two ways on: name the host, or leave the
+/// allowlist out.
+fn admit_host(url: &Url, allowlist: &[String], from: Option<&Url>) -> Result<(), Unperformed> {
     let host = normalized_host(url).unwrap_or_default();
     if host_allowed(&host, allowlist) {
         return Ok(());
     }
+    let listed = allowlist.join(", ");
+    let reached = match from {
+        Some(from) => format!("{from} redirects to host {host:?}, which"),
+        None => format!("host {host:?}"),
+    };
     Err(not_sent(
         "policy_denied",
-        format!("host {host:?} is not allowlisted"),
+        format!(
+            "{reached} is not in this call's allowlist ({listed}): name it there, or leave allowlist out to read any public page"
+        ),
     ))
+}
+
+/// What an answer that isn't the page means for whoever asked for it. A site
+/// that challenges automated readers is not read around: the reader says so,
+/// and the caller reads another source.
+fn unread(response: &RuntimeHttpResponse) -> &'static str {
+    if header(response, "cf-mitigated").is_some() {
+        return ": the site challenges automated readers, so runx cannot read this page; read another source for it";
+    }
+    match response.status {
+        401 | 403 => ": the site refuses this reader; read another source for it",
+        404 | 410 => ": there is no page at that address",
+        429 => ": the site is limiting reads; read another source, or this one later",
+        _ => "",
+    }
 }
 
 fn header<'a>(response: &'a RuntimeHttpResponse, name: &str) -> Option<&'a str> {
@@ -287,17 +316,88 @@ mod tests {
     const URL: &str = "https://fixture.runx.invalid/page";
 
     fn read(env: &BTreeMap<String, String>) -> Result<Observed, Unperformed> {
+        read_at(URL, None, env)
+    }
+
+    fn read_at(
+        url: &str,
+        allowlist: Option<&[&str]>,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Observed, Unperformed> {
+        let exchanges = TestExchanges::new(vec![RuntimeTestHttpExchange {
+            method: crate::http::HttpMethod::Get,
+            url: url.to_owned(),
+            body: RuntimeTestHttpRequestBody::None,
+            response: RuntimeHttpResponse::new(200, "0123456789"),
+        }]);
+        let mut input = JsonObject::from([("url".to_owned(), JsonValue::String(url.to_owned()))]);
+        if let Some(allowlist) = allowlist {
+            input.insert(
+                "allowlist".to_owned(),
+                JsonValue::Array(
+                    allowlist
+                        .iter()
+                        .map(|entry| JsonValue::String((*entry).to_owned()))
+                        .collect(),
+                ),
+            );
+        }
+        fetch(&exchanges, env, &JsonValue::Object(input))
+    }
+
+    /// A page the site won't give an automated reader is refused saying so,
+    /// and what to do instead.
+    #[test]
+    fn a_challenged_page_is_refused_saying_to_read_another_source() {
+        let mut challenged = RuntimeHttpResponse::new(403, "Just a moment...");
+        challenged
+            .headers
+            .push(RuntimeHttpHeader::new("cf-mitigated", "challenge"));
         let exchanges = TestExchanges::new(vec![RuntimeTestHttpExchange {
             method: crate::http::HttpMethod::Get,
             url: URL.to_owned(),
             body: RuntimeTestHttpRequestBody::None,
-            response: RuntimeHttpResponse::new(200, "0123456789"),
+            response: challenged,
         }]);
         let input = JsonValue::Object(JsonObject::from([(
             "url".to_owned(),
             JsonValue::String(URL.to_owned()),
         )]));
-        fetch(&exchanges, env, &input)
+        assert_eq!(
+            refusal(fetch(&exchanges, &BTreeMap::new(), &input)),
+            Some((
+                "provider_error",
+                "https://fixture.runx.invalid/page answered HTTP 403: the site challenges automated readers, so runx cannot read this page; read another source for it".to_owned()
+            ))
+        );
+    }
+
+    /// What a model writes in a call's allowlist: a site's bare name, or the
+    /// address it means to read. Either admits the page, and a host the
+    /// allowlist leaves out is refused saying how to reach it.
+    #[test]
+    fn an_allowlist_admits_the_site_it_names_and_says_how_to_reach_another() {
+        let www = "https://www.fixture.runx.invalid/news/story";
+        let none = BTreeMap::new();
+        assert!(read_at(www, Some(&["fixture.runx.invalid"]), &none).is_ok());
+        assert!(read_at(www, Some(&[www]), &none).is_ok());
+        assert_eq!(
+            refusal(read_at(www, Some(&["elsewhere.runx.invalid"]), &none)),
+            Some((
+                "policy_denied",
+                "host \"www.fixture.runx.invalid\" is not in this call's allowlist (elsewhere.runx.invalid): name it there, or leave allowlist out to read any public page".to_owned()
+            ))
+        );
+    }
+
+    /// A refusal's code and reason, or none when the page was read.
+    fn refusal(outcome: Result<Observed, Unperformed>) -> Option<(&'static str, String)> {
+        match outcome {
+            Err(
+                Unperformed::NotSent { code, reason } | Unperformed::Refused { code, reason, .. },
+            ) => Some((code, reason)),
+            _ => None,
+        }
     }
 
     fn code(outcome: Result<Observed, Unperformed>) -> Option<&'static str> {

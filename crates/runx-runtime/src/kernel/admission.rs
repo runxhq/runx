@@ -2516,7 +2516,8 @@ fn call_shape(
 /// The call's input against the schema the operation declares. Every bound a
 /// connector puts on its input, such as how many items a repeated request
 /// covers, holds here or the call is refused. The refusal names where the
-/// input failed, never the value.
+/// input failed, never the value; a field the operation doesn't take is named
+/// with the fields it does.
 fn input_conforms(operation: &ConnectorOperation, input: &JsonObject) -> Result<(), String> {
     let Some(schema) = &operation.input_schema else {
         return Ok(());
@@ -2526,13 +2527,46 @@ fn input_conforms(operation: &ConnectorOperation, input: &JsonObject) -> Result<
         .build(&schema)
         .map_err(|error| format!("the operation's input schema is invalid: {error}"))?;
     let instance = serde_json::to_value(input).map_err(|error| error.to_string())?;
-    match validator.iter_errors(&instance).next() {
-        None => Ok(()),
-        Some(error) => Err(format!(
-            "the input at {:?} does not satisfy the operation's schema at {:?}",
-            error.instance_path().as_str(),
-            error.schema_path().as_str()
-        )),
+    let Some(error) = validator.iter_errors(&instance).next() else {
+        return Ok(());
+    };
+    let at = error.instance_path().as_str();
+    if let jsonschema::error::ValidationErrorKind::AdditionalProperties { unexpected } =
+        error.kind()
+    {
+        let place = error
+            .schema_path()
+            .as_str()
+            .strip_suffix("/additionalProperties")
+            .unwrap_or_default();
+        let taken = schema
+            .pointer(&format!("{place}/properties"))
+            .and_then(serde_json::Value::as_object)
+            .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let within = if at.is_empty() {
+            String::new()
+        } else {
+            format!(" at {at:?}")
+        };
+        return Err(format!(
+            "the input{within} has {}, which this operation does not take: it takes {}",
+            listed(unexpected, "and"),
+            listed(&taken, "and")
+        ));
+    }
+    Err(format!(
+        "the input at {at:?} does not satisfy the operation's schema at {:?}",
+        error.schema_path().as_str()
+    ))
+}
+
+/// Names as a reader says them: `a`, `a and b`, `a, b and c`.
+fn listed(names: &[String], joined: &str) -> String {
+    match names {
+        [] => "nothing".to_owned(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {joined} {last}", rest.join(", ")),
     }
 }
 
@@ -2936,6 +2970,22 @@ operations:
         super::input_conforms(read, &input("acme/app")).unwrap();
         let refused = super::input_conforms(read, &input("acme/..")).unwrap_err();
         assert!(refused.contains("\"/repository\""), "{refused}");
+        let mut extra = input("acme/app");
+        extra.insert(
+            "purpose".to_owned(),
+            runx_contracts::JsonValue::String("read it".to_owned()),
+        );
+        let refused = super::input_conforms(read, &extra).unwrap_err();
+        assert!(
+            refused.starts_with(
+                "the input has purpose, which this operation does not take: it takes "
+            ),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("number") && refused.contains("repository"),
+            "{refused}"
+        );
     }
 
     /// A step whose run chooses among connectors is refused only when none

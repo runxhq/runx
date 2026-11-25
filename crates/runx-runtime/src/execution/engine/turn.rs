@@ -4235,11 +4235,14 @@ fn label(target: &CallTarget) -> String {
 
 /// Refuse a call's field its tool doesn't offer, saying where it goes: a
 /// field of one of the tool's objects, as `purpose` is `act`'s, is given
-/// inside it; any other by the fields the tool takes.
+/// inside it, whether it was given at the top or inside another of them; any
+/// other by the fields the tool takes. One of the tool's objects given as
+/// text is refused with the shape it takes.
 fn offered_fields(schema: &JsonObject, input: &JsonObject) -> Result<(), String> {
     let Some(JsonValue::Object(properties)) = schema.get("properties") else {
         return Ok(());
     };
+    misplaced_within(properties, input)?;
     let Some(field) = input.keys().find(|field| !properties.contains_key(*field)) else {
         return Ok(());
     };
@@ -4274,6 +4277,73 @@ fn offered_fields(schema: &JsonObject, input: &JsonObject) -> Result<(), String>
             listed(several, "or")
         ),
     })
+}
+
+/// A field given inside one of the call's objects that belongs to another,
+/// as `purpose` given in `input` is `act`'s, and an object given as text.
+fn misplaced_within(properties: &JsonObject, input: &JsonObject) -> Result<(), String> {
+    let inner = |schema: &JsonValue| match schema {
+        JsonValue::Object(schema) => match schema.get("properties") {
+            Some(JsonValue::Object(inner)) => Some(inner.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    for (name, given) in input {
+        let Some(declared) = properties.get(name) else {
+            continue;
+        };
+        let Some(own) = inner(declared) else {
+            continue;
+        };
+        match given {
+            JsonValue::String(_) => {
+                let required = match declared {
+                    JsonValue::Object(schema) => match schema.get("required") {
+                        Some(JsonValue::Array(names)) => names
+                            .iter()
+                            .filter_map(JsonValue::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                let shown = if required.is_empty() {
+                    own.keys().cloned().collect::<Vec<_>>()
+                } else {
+                    required
+                };
+                let fields = shown
+                    .iter()
+                    .map(|field| format!("\"{field}\": ..."))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "{name} is an object, not text: give it as {{{fields}}}"
+                ));
+            }
+            JsonValue::Object(given) => {
+                for field in given.keys().filter(|field| !own.contains_key(*field)) {
+                    let homes = properties
+                        .iter()
+                        .filter(|(other, schema)| {
+                            *other != name
+                                && inner(schema).is_some_and(|inner| inner.contains_key(field))
+                        })
+                        .map(|(other, _)| other.clone())
+                        .collect::<Vec<_>>();
+                    if let [home] = homes.as_slice() {
+                        return Err(format!(
+                            "{field} is {home}'s, not {name}'s: give it as {home}.{field}"
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn is_control(connector: &str, spec: &ConnectorOperation) -> bool {
