@@ -22,7 +22,6 @@ use capability::{
 };
 
 const START: &str = "process.start";
-const MAX_SECONDS: u64 = 86_400;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_TERMINAL_CELLS: u16 = 1_000;
 
@@ -78,7 +77,9 @@ fn start_effect(
         ),
         (
             "max_seconds".to_owned(),
-            JsonValue::Number(JsonNumber::U64(inputs.max_seconds)),
+            inputs.max_seconds.map_or(JsonValue::Null, |seconds| {
+                JsonValue::Number(JsonNumber::U64(seconds))
+            }),
         ),
         (
             "env_names".to_owned(),
@@ -108,10 +109,10 @@ fn start_effect(
 /// A process start's argv, its limits and its terminal, admitted.
 fn admit(invocation: &NativeInvocation<'_, ProcessStartInput>) -> Result<argv::Argv, RuntimeError> {
     let inputs = invocation.inputs;
-    if !(1..=MAX_SECONDS).contains(&inputs.max_seconds) {
+    if inputs.max_seconds == Some(0) {
         return Err(invalid_input(
             START,
-            format!("max_seconds must be 1-{MAX_SECONDS}"),
+            "max_seconds must be at least 1, or left out to run until it exits",
         ));
     }
     if let Some(tty) = inputs.tty {

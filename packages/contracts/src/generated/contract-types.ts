@@ -566,7 +566,8 @@ export type CommandPlanContract = {
   readonly env_names: readonly string[];
   readonly output_mode: CommandOutputModeContract;
   readonly schema: CommandPlanSchemaContract;
-  readonly timeout_ms: number;
+  /** The wall-clock time it may run, when it asked for a bound. */
+  readonly timeout_ms?: number;
 };
 
 export type CommandPlanSchemaContract = "runx.command.plan.v1";
@@ -4154,8 +4155,8 @@ export type RunxProcessContract = {
   readonly cwd: string;
   readonly exit?: ProcessExitContract;
   readonly kind: ProcessKindContract;
-  /** How long its supervisor lets it run before stopping it. */
-  readonly max_seconds: number;
+  /** How long its supervisor lets it run before stopping it, when its start asked for a bound; it runs until it exits or is stopped otherwise. */
+  readonly max_seconds?: number;
   readonly pid?: number;
   readonly process_id: string;
   readonly started_at?: string;

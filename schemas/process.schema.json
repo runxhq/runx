@@ -36,7 +36,7 @@
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ProcessKind"
     },
     "max_seconds": {
-      "description": "How long its supervisor lets it run before stopping it.",
+      "description": "How long its supervisor lets it run before stopping it, when its start asked for a bound; it runs until it exits or is stopped otherwise.",
       "minimum": 0,
       "type": "integer"
     },
@@ -64,7 +64,6 @@
     "call",
     "command",
     "cwd",
-    "max_seconds",
     "created_at",
     "state"
   ],

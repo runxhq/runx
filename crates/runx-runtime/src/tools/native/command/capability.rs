@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use runx_contracts::{CommandExecution, CommandPlan, JsonNumber, JsonObject, JsonValue};
+use runx_contracts::{CommandExecution, CommandPlan, JsonObject, JsonValue};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,7 +19,8 @@ pub(super) struct CommandInput {
     pub(super) cwd: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) env: BTreeMap<String, String>,
-    pub(super) timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) timeout_ms: Option<u64>,
     pub(super) output_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) expected_command_digest: Option<String>,
@@ -29,10 +30,6 @@ impl CapabilityInput for CommandInput {
     fn defaults() -> JsonObject {
         JsonObject::from([
             ("cwd".to_owned(), JsonValue::String(".".to_owned())),
-            (
-                "timeout_ms".to_owned(),
-                JsonValue::Number(JsonNumber::U64(60_000)),
-            ),
             // The result carries the bounded output unless asked otherwise (agent-sessions §4.10).
             (
                 "output_mode".to_owned(),
@@ -77,7 +74,7 @@ const FIELDS: &[CapabilityField] = &[
     },
     CapabilityField {
         name: "timeout_ms",
-        description: "Execution timeout from 1000 to 3600000 milliseconds.",
+        description: "Optional wall-clock bound in milliseconds, at least 1000. Leave it out and the command runs until it exits; a stop ends it either way.",
     },
     CapabilityField {
         name: "output_mode",

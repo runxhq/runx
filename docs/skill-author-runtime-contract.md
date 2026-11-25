@@ -296,23 +296,10 @@ Job Object and terminates that job on timeout or cancellation.
 
 ## Resource limits
 
-On Unix every process tool runs under these limits, each clamped to what the
-host already allows:
-
-- 256 open files;
-- 512 MiB for any one file the process writes;
-- 60 seconds of CPU time;
-- on Linux, 16 GiB of data for each process (`ulimit -d`): its heap and the
-  private memory it maps for writing, counted when mapped. Address space a
-  program only reserves, as V8 does for every WebAssembly memory, does not
-  count against it.
-
-Past a limit the operating system refuses the open, write or allocation, or
-stops the process when its CPU time runs out; a tool that then exits non-zero
-fails its step. Each limit applies to each process on its own. Memory shared
-between mappings or spread across child processes is not bounded by them, so a
-host that must cap a tool's whole footprint sets that limit itself, with a
-container or cgroup.
+A process tool is a trusted host process, and runx sets no CPU, file,
+descriptor or memory limit of its own on it: it has what runx has, so a long
+build or a large output runs to its end. A host that must cap a tool's
+footprint sets that limit itself, with a container or cgroup.
 
 ## Output
 

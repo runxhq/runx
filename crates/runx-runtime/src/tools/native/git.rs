@@ -1,7 +1,5 @@
 //! Native bounded Git observations.
 
-use std::time::Duration;
-
 use runx_contracts::{GitBranch, GitDiff, GitStatus};
 
 use super::{NativeInvocation, invalid_input, non_empty, resolve_root_for, root_name};
@@ -19,7 +17,6 @@ const CURRENT_BRANCH: &str = "git.current_branch";
 const STATUS: &str = "git.status";
 const DIFF_NAME_ONLY: &str = "git.diff_name_only";
 const OUTPUT_LIMIT_BYTES: usize = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn blob_digest(
     invocation: &NativeInvocation<'_, GitBlobDigestInput>,
@@ -211,8 +208,7 @@ fn run_git_limited(
         ProcessSpec::new("native Git observation", "git", limit)
             .args(bounded_args)
             .cwd(root)
-            .env(env)
-            .timeout(Some(TIMEOUT)),
+            .env(env),
     )
     .map_err(|error| invalid_input("git.observe", error.to_string()))
 }
@@ -232,15 +228,15 @@ fn output_text<I: ?Sized>(
     Ok(text.trim().to_owned())
 }
 
-/// A Git process's redacted output and whether it was cut at `limit`; a
-/// timeout or an overlong error stream is still a failure.
+/// A Git process's redacted output and whether it was cut at `limit`; an
+/// overlong error stream is still a failure.
 fn output_bounded<I: ?Sized>(
     tool: &str,
     invocation: &NativeInvocation<'_, I>,
     outcome: ProcessOutcome,
     limit: usize,
 ) -> Result<(String, bool), RuntimeError> {
-    if outcome.timed_out || outcome.stderr.truncated {
+    if outcome.stderr.truncated {
         return Err(invalid_input(
             tool,
             "Git observation exceeded runtime bounds",

@@ -1,7 +1,6 @@
 //! Native bounded CLI documentation capture.
 
 use std::path::Path;
-use std::time::Duration;
 
 use runx_contracts::schema::{BoundedVec, NonEmptyString};
 use runx_contracts::{CLI_HELP_MAX_ARGS, CliHelp, CliHelpFlag, JsonObject, JsonValue};
@@ -18,7 +17,6 @@ use capability::CaptureHelpInput;
 
 const TOOL: &str = "cli.capture_help";
 const OUTPUT_LIMIT_BYTES: usize = 256 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CLI_RUN_ARG_BYTES: usize = 4 * 1024;
 
 impl CapabilityOutput for CliHelp {}
@@ -73,10 +71,6 @@ fn capture_effect(
                 JsonValue::Array(argv.iter().cloned().map(JsonValue::String).collect()),
             ),
             ("cwd".to_owned(), JsonValue::String(command.cwd_relative)),
-            (
-                "timeout_ms".to_owned(),
-                JsonValue::Number(runx_contracts::JsonNumber::U64(TIMEOUT.as_secs() * 1_000)),
-            ),
         ])),
         paths: Vec::new(),
         argv: Some(argv),
@@ -121,11 +115,10 @@ fn run_help(
         )
         .args(argv)
         .cwd(cwd)
-        .env(process_base_environment(invocation.env)?)
-        .timeout(Some(TIMEOUT)),
+        .env(process_base_environment(invocation.env)?),
     )
     .map_err(|error| invalid_input(TOOL, error.to_string()))?;
-    if outcome.timed_out || outcome.stdout.truncated || outcome.stderr.truncated {
+    if outcome.stdout.truncated || outcome.stderr.truncated {
         return Err(invalid_input(
             TOOL,
             "CLI help capture exceeded runtime bounds",

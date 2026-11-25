@@ -828,7 +828,8 @@ export const runxSchemaArtifacts = {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CommandPlanSchema"
       },
       "timeout_ms": {
-        "maximum": 3600000,
+        "description": "The wall-clock time it may run, when it asked for a bound.",
+        "maximum": 9007199254740991,
         "minimum": 1000,
         "type": "integer"
       }
@@ -837,7 +838,6 @@ export const runxSchemaArtifacts = {
       "schema",
       "command_digest",
       "cwd",
-      "timeout_ms",
       "output_mode",
       "env_names"
     ],
@@ -18415,7 +18415,7 @@ export const runxSchemaArtifacts = {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ProcessKind"
       },
       "max_seconds": {
-        "description": "How long its supervisor lets it run before stopping it.",
+        "description": "How long its supervisor lets it run before stopping it, when its start asked for a bound; it runs until it exits or is stopped otherwise.",
         "minimum": 0,
         "type": "integer"
       },
@@ -18443,7 +18443,6 @@ export const runxSchemaArtifacts = {
       "call",
       "command",
       "cwd",
-      "max_seconds",
       "created_at",
       "state"
     ],

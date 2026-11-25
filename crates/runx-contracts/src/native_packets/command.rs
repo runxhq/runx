@@ -5,12 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::schema::{BoundedU64, BoundedVec, NonEmptyString, RunxSchema};
-use crate::{Digest, JsonValue};
+use crate::{Digest, JsonValue, MAX_PORTABLE_INTEGER};
 
-/// The shortest timeout a command may ask for.
+/// The shortest timeout a command may ask for. A command that asks for none
+/// runs until it exits, fails or is stopped.
 pub const COMMAND_MIN_TIMEOUT_MS: u64 = 1_000;
-/// The longest timeout a command may ask for.
-pub const COMMAND_MAX_TIMEOUT_MS: u64 = 3_600_000;
 /// The most environment variables a command may set.
 pub const COMMAND_MAX_ENV: usize = 64;
 /// The most bytes of each output stream a command's execution keeps.
@@ -91,7 +90,9 @@ pub struct CommandPlan {
     pub command_digest: Digest,
     /// The directory it runs in, relative to the workspace.
     pub cwd: NonEmptyString,
-    pub timeout_ms: BoundedU64<COMMAND_MIN_TIMEOUT_MS, COMMAND_MAX_TIMEOUT_MS>,
+    /// The wall-clock time it may run, when it asked for a bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<BoundedU64<COMMAND_MIN_TIMEOUT_MS, MAX_PORTABLE_INTEGER>>,
     pub output_mode: CommandOutputMode,
     /// The names of the variables it sets, never their values.
     pub env_names: BoundedVec<ProcessEnvName, 0, COMMAND_MAX_ENV>,

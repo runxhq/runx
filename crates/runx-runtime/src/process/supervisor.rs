@@ -5,9 +5,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::capture::{CaptureHandle, CapturedOutput, capture_pipe, join_capture};
-use super::owned_process::OwnedProcess;
 #[cfg(unix)]
-use super::resource_limits::{resource_limit_shell, resource_limit_shell_args};
+use super::launch::{LAUNCH_SHELL, launch_args};
+use super::owned_process::OwnedProcess;
 use super::signals::ProcessSignal;
 use super::{
     ProcessOutcome, ProcessSpec, ProcessStdin, ProcessSupervisorError, cleanup_paths_quietly,
@@ -140,8 +140,8 @@ fn ensure_explicit_command_path_exists(_spec: &ProcessSpec) -> Result<(), Proces
 
 #[cfg(unix)]
 fn process_command(spec: &ProcessSpec) -> Command {
-    let mut command = Command::new(resource_limit_shell());
-    command.args(resource_limit_shell_args(spec));
+    let mut command = Command::new(LAUNCH_SHELL);
+    command.args(launch_args(spec));
     command
 }
 
@@ -353,39 +353,37 @@ pub(super) fn kill_timed_out_context(label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use super::super::resource_limits::child_resource_limit_value;
     use super::*;
     #[cfg(windows)]
     use std::process::Command;
 
+    /// A process runx starts has the limits runx has: none of its own on CPU
+    /// time, open files or file size, so a long build or a large output runs.
     #[cfg(unix)]
     #[test]
-    fn run_process_applies_child_resource_limits() -> Result<(), String> {
-        let expected_nofile =
-            child_resource_limit_value("-n").ok_or("missing nofile resource limit")?;
-        let expected_cpu = child_resource_limit_value("-t").ok_or("missing cpu resource limit")?;
-
+    fn a_process_has_the_limits_runx_has() -> Result<(), String> {
+        let probe = "ulimit -t; ulimit -n; ulimit -f";
+        let lines = |bytes: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .collect()
+        };
+        let direct = std::process::Command::new("/bin/sh")
+            .args(["-c", probe])
+            .output()
+            .map_err(|error| error.to_string())?;
         let outcome = run_process(
-            ProcessSpec::new("resource-limit-test", "/bin/sh", 4096)
-                .args(vec!["-c".to_owned(), "ulimit -n; ulimit -t".to_owned()]),
+            ProcessSpec::new("limit-probe", "/bin/sh", 4096)
+                .args(vec!["-c".to_owned(), probe.to_owned()]),
         )
         .map_err(|error| error.to_string())?;
-
         assert!(
             outcome.status.success(),
-            "resource-limit probe failed: {}",
+            "the probe failed: {}",
             String::from_utf8_lossy(&outcome.stderr.bytes)
         );
-        assert!(!outcome.timed_out);
-        let stdout = String::from_utf8(outcome.stdout.bytes).map_err(|error| error.to_string())?;
-        let actual = stdout
-            .lines()
-            .map(str::trim)
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-        let expected = vec![expected_nofile.to_string(), expected_cpu.to_string()];
-        assert_eq!(actual, expected);
+        assert_eq!(lines(&outcome.stdout.bytes), lines(&direct.stdout));
         Ok(())
     }
 

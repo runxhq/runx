@@ -23,18 +23,13 @@ pub(super) struct ProcessStartInput {
     pub(super) env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tty: Option<TerminalSize>,
-    pub(super) max_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) max_seconds: Option<u64>,
 }
 
 impl CapabilityInput for ProcessStartInput {
     fn defaults() -> JsonObject {
-        JsonObject::from([
-            ("cwd".to_owned(), JsonValue::String(".".to_owned())),
-            (
-                "max_seconds".to_owned(),
-                JsonValue::Number(JsonNumber::U64(3_600)),
-            ),
-        ])
+        JsonObject::from([("cwd".to_owned(), JsonValue::String(".".to_owned()))])
     }
 }
 
@@ -123,7 +118,7 @@ const START_FIELDS: &[CapabilityField] = &[
     },
     CapabilityField {
         name: "max_seconds",
-        description: "How long it may run before its supervisor stops it: 1 to 86400, 3600 by default.",
+        description: "Optional seconds it may run before its supervisor stops it, at least 1. Leave it out and it runs until it exits or is stopped.",
     },
 ];
 

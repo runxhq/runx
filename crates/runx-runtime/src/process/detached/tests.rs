@@ -28,7 +28,7 @@ fn recorded(
     key: &str,
     actor: Option<&str>,
     script: &str,
-    max_seconds: u64,
+    max_seconds: Option<u64>,
     created_at: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let id = process_id(key);
@@ -64,7 +64,7 @@ fn a_start_no_supervisor_confirmed_is_settled_by_its_lock_and_sent_again_to_the_
         "run#start@1",
         None,
         "true",
-        60,
+        Some(60),
         "2026-01-01T00:00:00.000Z",
     )?;
     let fresh = recorded(
@@ -72,7 +72,7 @@ fn a_start_no_supervisor_confirmed_is_settled_by_its_lock_and_sent_again_to_the_
         "run#fresh@1",
         None,
         "true",
-        60,
+        Some(60),
         &crate::time::now_iso8601(),
     )?;
 
@@ -106,7 +106,7 @@ fn a_start_no_supervisor_confirmed_is_settled_by_its_lock_and_sent_again_to_the_
         cwd: PathBuf::from("."),
         env: BTreeMap::new(),
         tty: None,
-        max_seconds: 60,
+        max_seconds: Some(60),
     })?;
     assert_eq!(again.process_id, id);
     assert_eq!(
@@ -126,10 +126,10 @@ fn a_run_reaches_only_its_actors_processes() -> TestResult {
         "a#start@1",
         Some("runx:principal:a"),
         "true",
-        60,
+        Some(60),
         &now,
     )?;
-    let operators = recorded(processes, "b#start@1", None, "true", 60, &now)?;
+    let operators = recorded(processes, "b#start@1", None, "true", Some(60), &now)?;
 
     let listed = |reach| -> Result<Vec<String>, ProcessError> {
         Ok(processes
@@ -239,7 +239,7 @@ mod supervised {
             "run#start@1",
             None,
             "echo out; echo err >&2; read a; read b; echo got:$a:$b; exit 3",
-            60,
+            Some(60),
             &now,
         )?;
         let supervisor = supervise(processes, &id);
@@ -304,7 +304,7 @@ mod supervised {
             "run#serve@1",
             None,
             &wait,
-            60,
+            Some(60),
             &crate::time::now_iso8601(),
         )?;
         let supervisor = supervise(processes, &id);
@@ -342,7 +342,7 @@ mod supervised {
             "run#slow@1",
             None,
             &wait,
-            1,
+            Some(1),
             &crate::time::now_iso8601(),
         )?;
         let supervisor = supervise(processes, &id);
@@ -381,7 +381,7 @@ mod supervised {
                 cwd: std::env::temp_dir(),
                 env: std::collections::BTreeMap::new(),
                 tty: None,
-                max_seconds: 60,
+                max_seconds: Some(60),
             })?
             .map(std::sync::Arc::new)
             .ok_or("a command of a new call is followed")?;

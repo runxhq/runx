@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use runx_contracts::JsonValue;
 use runx_contracts::connector::{ConnectorManifest, CredentialName, PrincipalRequest, SessionAuth};
@@ -21,7 +20,6 @@ pub(crate) mod browser;
 
 /// A tool that prints more than this is not printing a token.
 const TOKEN_OUTPUT_BYTES: usize = 64 * 1024;
-const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A connector's command session, as its manifest declares it.
 pub(crate) struct CommandSession<'a> {
@@ -138,16 +136,9 @@ impl<'a> CommandSession<'a> {
                 .env(
                     crate::process_invocation::process_base_environment(env)
                         .map_err(|error| error.to_string())?,
-                )
-                .timeout(Some(TOKEN_TIMEOUT)),
+                ),
         )
         .map_err(|error| format!("{program} could not run: {error}"))?;
-        if outcome.timed_out {
-            return Err(format!(
-                "{program} did not print a token within {}s",
-                TOKEN_TIMEOUT.as_secs()
-            ));
-        }
         if matches!(outcome.status.code(), Some(126 | 127)) {
             return Err(format!("{program} is not installed or not on PATH"));
         }
@@ -257,11 +248,10 @@ impl<'a> ManagedCommandSession<'a> {
                 .env(
                     crate::process_invocation::process_base_environment(env)
                         .map_err(|error| error.to_string())?,
-                )
-                .timeout(Some(TOKEN_TIMEOUT)),
+                ),
         )
         .map_err(|_| format!("{}'s session account probe could not run", self.connector))?;
-        if outcome.timed_out || !outcome.status.success() || outcome.stdout.truncated {
+        if !outcome.status.success() || outcome.stdout.truncated {
             return Err(format!(
                 "{}'s session account probe failed; sign in to its CLI and retry",
                 self.connector

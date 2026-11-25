@@ -992,13 +992,14 @@ that as `payload_artifact`, a project artifact holding its canonical JSON. A hos
 recomputes the digest before it offers Approve.
 
 **Processes that outlive a call.** `process.start {command, args, cwd, env,
-tty?: {rows, cols}, max_seconds}` starts a dev server, a watcher or an
+tty?: {rows, cols}, max_seconds?}` starts a dev server, a watcher or an
 interactive program and returns its `process_id` (`runx.process.v1`); the floor
 holds it on its argv like a command. Each runs under a supervisor of its own,
 the runx binary run again in its own session, which owns the child (in a
 pseudo-terminal when `tty` is given, on Unix hosts), writes its output to a
-bounded log in the project's runx state, stops it at `max_seconds` (3600 by
-default, at most 86400), and records how it exited. It outlives the run that
+bounded log in the project's runx state, stops it at `max_seconds` only when
+its start asked for a bound (otherwise it runs until it exits or is stopped),
+and records how it exited. It outlives the run that
 started it and belongs to that run's actor: any later run of the same actor in
 the project reaches it. `process.read {process_id, after?, max_bytes?}` returns
 the output after a cursor (`runx.process.output.v1`: stdout and stderr tagged,

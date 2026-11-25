@@ -27,8 +27,10 @@ pub struct RunxProcess {
     /// The terminal it runs in, when it was given one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tty: Option<TerminalSize>,
-    /// How long its supervisor lets it run before stopping it.
-    pub max_seconds: u64,
+    /// How long its supervisor lets it run before stopping it, when its
+    /// start asked for a bound; it runs until it exits or is stopped otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_seconds: Option<u64>,
     /// The actor whose runs may read, write and stop it; none for an
     /// operator's run.
     #[serde(skip_serializing_if = "Option::is_none")]
