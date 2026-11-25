@@ -922,7 +922,7 @@ impl LoopState {
     pub fn active_file(&self) -> Option<Result<crate::file::LoopFile, crate::LoopError>> {
         let digest = self.active.as_ref()?;
         let (bytes, _) = self.revisions.get(digest)?;
-        Some(crate::file::LoopFile::parse(bytes.as_bytes()))
+        Some(crate::file::LoopFile::parse(bytes.as_bytes()).map_err(crate::LoopError::from))
     }
 
     /// What the day's budget has left: the budget less every reservation

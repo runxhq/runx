@@ -42,6 +42,7 @@ mod install;
 pub mod interrupt;
 pub mod kernel;
 mod lifecycle;
+pub mod loop_file;
 #[cfg(feature = "link")]
 pub mod link;
 pub mod list;

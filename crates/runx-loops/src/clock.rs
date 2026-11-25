@@ -5,10 +5,7 @@
 //! the first.
 
 use chrono::{DateTime, Duration, Timelike, Utc};
-use jiff::{
-    Timestamp, Zoned, civil,
-    tz::{AmbiguousOffset, TimeZone},
-};
+use jiff::civil;
 use std::time::SystemTime;
 
 use crate::file::Trigger;
@@ -79,29 +76,7 @@ pub fn next_after(
     }
 }
 
-pub(super) fn zoned(at: DateTime<Utc>, zone: &TimeZone) -> Result<Zoned, jiff::Error> {
-    Ok(Timestamp::try_from(SystemTime::from(at))?.to_zoned(zone.clone()))
-}
-
-/// Choose the first occurrence in a fold and the transition itself in a gap.
-pub(super) fn resolve(
-    zone: &TimeZone,
-    local: civil::DateTime,
-) -> Result<DateTime<Utc>, jiff::Error> {
-    let instant = zone.to_ambiguous_timestamp(local);
-    let earlier = instant.earlier()?;
-    let resolved = match instant.offset() {
-        AmbiguousOffset::Gap { .. } => zone
-            .following(earlier)
-            .next()
-            .ok_or_else(|| {
-                jiff::Error::from_args(format_args!("no transition for the gap at {local}"))
-            })?
-            .timestamp(),
-        _ => earlier,
-    };
-    Ok(SystemTime::from(resolved).into())
-}
+pub(super) use crate::file::{resolve, zoned};
 
 /// The times of a trigger that came due: those after its frontier and at or
 /// before now.

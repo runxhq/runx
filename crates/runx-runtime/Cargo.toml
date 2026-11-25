@@ -125,6 +125,9 @@ hyper-util = { version = "=0.1.21", default-features = false, features = ["servi
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
+chrono.workspace = true
+croner = { version = "4.0.3", default-features = false, features = ["jiff"] }
+jiff = { version = "0.2.35", features = ["tzdb-bundle-always"] }
 sha2.workspace = true
 hmac = "0.13.0"
 subtle.workspace = true

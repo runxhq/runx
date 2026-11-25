@@ -315,7 +315,7 @@ impl Loops {
         let path = name.path(&self.cwd);
         match std::fs::read_to_string(&path) {
             Ok(bytes) => {
-                let file = LoopFile::parse(bytes.as_bytes());
+                let file = LoopFile::parse(bytes.as_bytes()).map_err(LoopError::from);
                 Ok(Some(Written { bytes, file }))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
