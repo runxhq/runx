@@ -160,6 +160,48 @@ impl RunAuthority {
         Self::narrowed(authority, step.effects, step.reach)
     }
 
+    /// `authority` for the child run that call step `step` of run `parent_run`
+    /// starts: an account chosen for a use under the skill as its turn's
+    /// `calls` declare it (`declared_call_step_id`) is this call's too, so a
+    /// choice setup made before any call reaches every call of that skill.
+    /// One chosen for this call itself stays.
+    #[must_use]
+    pub(crate) fn for_call(
+        mut authority: Option<Self>,
+        parent_run: &str,
+        step: &WorkflowStep,
+    ) -> Option<Self> {
+        if let Some(held) = authority.as_mut()
+            && !held.connections.is_empty()
+            && let (Some(target), Some((turn_step, _))) = (step.skill(), step.id.rsplit_once('/'))
+        {
+            let below = |step_id: &str| match parent_run.split_once('/') {
+                Some((_, path)) => format!("{path}/{step_id}"),
+                None => step_id.to_owned(),
+            };
+            let declared = below(&crate::execution::run_record::declared_call_step_id(
+                turn_step, target,
+            ));
+            let called = below(&step.id);
+            let carried = held
+                .connections
+                .iter()
+                .filter_map(|(address, selection)| {
+                    let (path, used) = address.as_str().split_once('#')?;
+                    let under = path.strip_prefix(declared.as_str())?;
+                    (under.is_empty() || under.starts_with('/'))
+                        .then(|| NonEmptyString::new(format!("{called}{under}#{used}")))
+                        .flatten()
+                        .map(|address| (address, selection.clone()))
+                })
+                .collect::<Vec<_>>();
+            for (address, selection) in carried {
+                held.connections.entry(address).or_insert(selection);
+            }
+        }
+        authority
+    }
+
     /// What the child run of `method` that `step` starts holds under its
     /// parent's `authority`: narrowed by the step, then by the method.
     #[must_use]
@@ -267,6 +309,71 @@ mod tests {
             effects,
             reach,
         }
+    }
+
+    /// A call of a skill its turn's `calls` declare runs under a step setup
+    /// can't know, since it counts calls: it takes the account setup chose
+    /// under the declaration, for itself and the runs it starts, and keeps
+    /// one the person chose for the call itself.
+    #[test]
+    fn a_call_takes_the_accounts_setup_chose_for_its_declared_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let target = runx_parser::SkillTarget {
+            skill: "registry:runx/message@0.2.0".to_owned(),
+            method: Some("receive".to_owned()),
+        };
+        let declared = crate::execution::run_record::declared_call_step_id("cycle", &target);
+        assert_eq!(declared, "cycle/@registry:runx%2Fmessage@0.2.0%23receive");
+        let chosen = |instance: &str| -> Result<
+            runx_contracts::admission::ConnectionSelection,
+            serde_json::Error,
+        > {
+            serde_json::from_value(serde_json::json!({
+                "instance_id": instance,
+                "principal": "runx:principal:owner",
+                "binding_digest": format!("sha256:{}", "b".repeat(64)),
+            }))
+        };
+        let address = |address: &str| {
+            runx_contracts::schema::NonEmptyString::new(address.to_owned()).ok_or("an address")
+        };
+        let mut authority = RunAuthority::default();
+        for (at, instance) in [
+            (format!("{declared}#mail=nitrosend"), "local.send"),
+            (format!("{declared}/read#mail=nitrosend"), "local.read"),
+            ("cycle/4#mail=nitrosend".to_owned(), "local.own"),
+            ("cycle#mail=nitrosend".to_owned(), "local.cycle"),
+        ] {
+            authority
+                .connections
+                .insert(address(&at)?, chosen(instance)?);
+        }
+        let held = |run: &str, id: &str| {
+            let mut call = step(None, None);
+            call.id = id.to_owned();
+            call.kind = runx_parser::StepKind::Skill(target.clone());
+            RunAuthority::for_call(Some(authority.clone()), run, &call).unwrap_or_default()
+        };
+        let instance =
+            |held: &RunAuthority, at: &str| -> Result<String, Box<dyn std::error::Error>> {
+                Ok(held
+                    .connections
+                    .get(&address(at)?)
+                    .map(|chosen| chosen.instance_id.to_string())
+                    .unwrap_or_default())
+            };
+
+        let third = held("run_x", "cycle/3");
+        assert_eq!(instance(&third, "cycle/3#mail=nitrosend")?, "local.send");
+        assert_eq!(
+            instance(&third, "cycle/3/read#mail=nitrosend")?,
+            "local.read"
+        );
+        let fourth = held("run_x", "cycle/4");
+        assert_eq!(instance(&fourth, "cycle/4#mail=nitrosend")?, "local.own");
+        // A step of the run, not a call, takes nothing from a declaration.
+        assert_eq!(held("run_x", "cycle").connections, authority.connections);
+        Ok(())
     }
 
     fn host(effects: Effects, reach: Reach) -> RunAuthority {

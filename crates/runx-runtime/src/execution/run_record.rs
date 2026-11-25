@@ -3711,6 +3711,28 @@ pub fn call_step_id(turn_step: &str, index: u32) -> String {
     format!("{turn_step}/{index}")
 }
 
+/// The step setup names for every call a turn or script makes to `target`
+/// as its `calls` declare it: `<turn step>/@<skill>#<method>`, escaped to
+/// stay one segment of an address. Setup names it before any call is made,
+/// and a call of that skill takes the account chosen for a use under it
+/// (`RunAuthority::for_call`).
+pub(crate) fn declared_call_step_id(turn_step: &str, target: &runx_parser::SkillTarget) -> String {
+    let declared = match &target.method {
+        Some(method) => format!("{}#{method}", target.skill),
+        None => target.skill.clone(),
+    };
+    let mut step = format!("{turn_step}/@");
+    for character in declared.chars() {
+        match character {
+            '%' => step.push_str("%25"),
+            '/' => step.push_str("%2F"),
+            '#' => step.push_str("%23"),
+            other => step.push(other),
+        }
+    }
+    step
+}
+
 /// Whether `step_id` is the step a call runs as ([`call_step_id`]), whose
 /// calls are that call's own, as a script's are: a step of a run holds no
 /// `/`.

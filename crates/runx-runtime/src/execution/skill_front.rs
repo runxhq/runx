@@ -1025,6 +1025,7 @@ fn bind_resolved(
                 Some(&packages),
                 overrides.stream_scope.as_ref().or(recorded_scope),
                 false,
+                false,
             ),
         )
         .map_err(|error| invalid(error.to_string()))?

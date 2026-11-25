@@ -329,7 +329,7 @@ pub fn launch_setup(
         authority,
         env,
         cwd,
-        (None, Some(stream_scope), false),
+        (None, Some(stream_scope), false, activating),
     )?;
     if activating {
         let manifest = loaded
@@ -359,7 +359,7 @@ pub fn launch_setup(
                 authority,
                 env,
                 cwd,
-                (None, Some(stream_scope), true),
+                (None, Some(stream_scope), true, true),
             )?;
             setup.requirements.extend(action_setup.requirements);
             setup.connections.extend(action_setup.connections);
@@ -369,6 +369,13 @@ pub fn launch_setup(
     Ok(setup)
 }
 
+/// The setup a launch of `method` needs, through the skills its steps run.
+/// `binding` holds the packages the run admitted, its stream scope, whether
+/// the method is an action the launch requires, and whether setup also
+/// follows the skills a turn or script declares in its `calls`: an
+/// activation does, so a loop starts with all it may need, and a run's
+/// start and a wake don't, since a call's missing connection waits at the
+/// call.
 pub(crate) fn project_launch_setup(
     loaded: &Arc<LoadedSkillPackage>,
     method: &str,
@@ -380,12 +387,14 @@ pub(crate) fn project_launch_setup(
         Option<&super::AdmittedPackages>,
         Option<&crate::identity::StreamScope>,
         bool,
+        bool,
     ),
 ) -> Result<LaunchSetup, SkillInspectionError> {
     let mut setup = Vec::new();
     let mut connections = runx_contracts::admission::ConnectionSelections::new();
     let mut needs_model = false;
-    let (packages, stream_scope, required_action) = binding;
+    let (packages, stream_scope, required_action, declared_calls) = binding;
+    let mut projected_calls = BTreeSet::new();
     let identity = |package: &LoadedSkillPackage| {
         if let Some(identity) =
             packages.and_then(|packages| packages.identity(&package.package_root))
@@ -487,31 +496,51 @@ pub(crate) fn project_launch_setup(
             }
         }
         // Step ids are unique within a workflow. Each child therefore has
-        // its own run path, including calls to the same method with the same inputs.
+        // its own run path, including calls to the same method with the same
+        // inputs; a declared call's is its declaration's, whose inputs are
+        // its caller's to give, so setup projects what it needs whatever
+        // it's given. Each declaration is projected once, so a skill that
+        // calls itself ends.
         for step in steps.iter().rev().filter(|step| step.bindings.is_empty()) {
-            let Some(target) = step.skill() else { continue };
-            if target.skill.starts_with('$')
-                || (runx_parser::registry_ref(&target.skill).is_some()
-                    && !crate::execution::workflow::registry_holds_step_skill(&target.skill, env)?)
-            {
-                continue;
-            }
-            let child = crate::execution::workflow::load_step_skill_package(
-                &package.directory,
-                step,
-                crate::execution::workflow::StepSkillLoadOptions { env, packages },
-            )?;
-            let manifest = child
-                .package
-                .manifest()
-                .ok_or(SkillInspectionError::ManifestUnavailable)?;
-            let child_method =
-                crate::execution::workflow::select_step_method(manifest, target.method.as_deref())?;
-            if let Ok(inputs) = crate::input_contract::materialize_complete_method_inputs(
-                &child_method.inputs,
-                &child_method.input_constraints,
-                &step.inputs,
-            ) {
+            for (step, declared) in child_steps(step, declared_calls) {
+                let Some(target) = step.skill() else { continue };
+                if target.skill.starts_with('$')
+                    || (runx_parser::registry_ref(&target.skill).is_some()
+                        && !crate::execution::workflow::registry_holds_step_skill(
+                            &target.skill,
+                            env,
+                        )?)
+                    || (declared
+                        && !projected_calls.insert((
+                            package.directory.clone(),
+                            method.name.clone(),
+                            step.id.clone(),
+                        )))
+                {
+                    continue;
+                }
+                let child = crate::execution::workflow::load_step_skill_package(
+                    &package.directory,
+                    &step,
+                    crate::execution::workflow::StepSkillLoadOptions { env, packages },
+                )?;
+                let manifest = child
+                    .package
+                    .manifest()
+                    .ok_or(SkillInspectionError::ManifestUnavailable)?;
+                let child_method = crate::execution::workflow::select_step_method(
+                    manifest,
+                    target.method.as_deref(),
+                )?;
+                let Some(inputs) = crate::input_contract::materialize_complete_method_inputs(
+                    &child_method.inputs,
+                    &child_method.input_constraints,
+                    &step.inputs,
+                )
+                .ok()
+                .or_else(|| declared.then(JsonObject::new)) else {
+                    continue;
+                };
                 let parent = chain.last().ok_or_else(|| {
                     SkillInspectionError::Identity("setup has no owning skill".to_owned())
                 })?;
@@ -543,6 +572,31 @@ pub(crate) fn project_launch_setup(
         needs_model,
         connections,
     })
+}
+
+/// The skill step `step` is, or with `declared_calls` each skill its turn
+/// or script declares in its `calls`, as the step setup names that call by
+/// (`declared_call_step_id`), with no inputs; each with whether it's a
+/// declared call.
+fn child_steps(step: &WorkflowStep, declared_calls: bool) -> Vec<(Cow<'_, WorkflowStep>, bool)> {
+    let allowance = match &step.kind {
+        StepKind::Skill(_) => return vec![(Cow::Borrowed(step), false)],
+        StepKind::Script(script) if declared_calls => &script.allowance,
+        StepKind::Agent(task) if declared_calls => &task.allowance,
+        _ => return Vec::new(),
+    };
+    allowance
+        .named_skills()
+        .map(|listed| {
+            let target = crate::execution::workflow::turn_skill_target(listed.as_str());
+            let mut called = step.clone();
+            called.id = crate::execution::run_record::declared_call_step_id(&step.id, &target);
+            called.kind = StepKind::Skill(target);
+            called.inputs = JsonObject::new();
+            called.bindings = Vec::new();
+            (Cow::Owned(called), true)
+        })
+        .collect()
 }
 
 fn launch_local_setup(
@@ -1422,6 +1476,84 @@ operations:
 
         // The root calls no operation itself; its child's is what a run admits.
         assert_eq!(projected(&root, temp.path())?, ["acme/notes notes.write"]);
+        Ok(())
+    }
+
+    /// A loop's activation follows the skills a script declares in its
+    /// `calls`: the model a called method's turn needs, and the connection
+    /// its operation does, under the address every such call takes its
+    /// account from. A run's start and a wake don't follow them, so healthy
+    /// work reads nothing more.
+    #[test]
+    fn activation_follows_the_skills_a_script_declares_it_calls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("root");
+        fs::create_dir_all(root.join("connectors/acme/notes"))?;
+        fs::write(
+            root.join("connectors/acme/notes/connector.yaml"),
+            hosted_connector("acme/notes").replace(
+                "  hosted: {auth: credential, credential: service_token}",
+                "  local: {auth: [credentials]}",
+            ),
+        )?;
+        fs::write(
+            root.join("SKILL.md"),
+            format!("{ROOT_MANUAL}\n## Agent task: judge\n\nJudge.\n"),
+        )?;
+        fs::write(
+            root.join("cycle.mjs"),
+            "export function cycle() { return {}; }\n",
+        )?;
+        fs::write(
+            root.join("run.yaml"),
+            "version: \"0.1.0\"\nminimum_runx: 0.12.0\nmethods:\n  cycle:\n    steps:\n      - id: cycle\n        script: {module: cycle.mjs, export: cycle}\n        calls:\n          skills: [.#match]\n        max_calls: 4\n        inputs: $input\n  match:\n    steps:\n      - id: write\n        operation: acme/notes/notes.write\n        result:\n          required: [note]\n        idempotency_key: $run.id\n        inputs:\n          value: written\n      - id: judge\n        agent: judge\n        inputs:\n          value: written\n        outputs:\n          verdict: {type: string}\n",
+        )?;
+        let env = std::collections::BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                temp.path().join("home").display().to_string(),
+            ),
+            (
+                "RUNX_PROJECT_DIR".to_owned(),
+                temp.path().join("project").display().to_string(),
+            ),
+        ]);
+        let loaded = std::sync::Arc::new(crate::load_validated_skill_package(&root)?);
+        let launch = |declared_calls| {
+            super::project_launch_setup(
+                &loaded,
+                "cycle",
+                &JsonObject::new(),
+                None,
+                &env,
+                temp.path(),
+                (None, None, false, declared_calls),
+            )
+        };
+
+        let activating = launch(true)?;
+        assert!(activating.needs_model, "the called method opens a turn");
+        let uses = activating
+            .requirements
+            .iter()
+            .filter_map(runx_contracts::SetupRequirement::connector)
+            .map(|setup| {
+                setup
+                    .uses
+                    .iter()
+                    .map(|used| used.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let declared = crate::execution::run_record::declared_call_step_id(
+            "cycle",
+            &crate::execution::workflow::turn_skill_target(".#match"),
+        );
+        assert_eq!(uses, [vec![format!("{declared}#acme/notes=acme/notes")]]);
+        let waking = launch(false)?;
+        assert!(!waking.needs_model, "a wake follows no declared call");
+        assert!(waking.requirements.is_empty(), "{:?}", waking.requirements);
         Ok(())
     }
 

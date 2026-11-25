@@ -837,9 +837,17 @@ where
         });
     }
     let parent = &runtime.options;
-    // A child holds what its parent step does, narrowed by its own method.
-    let run_authority =
-        crate::RunAuthority::of_child(parent.run_authority.clone(), nested.step, &workflow);
+    // A child holds what its parent step does, narrowed by its own method,
+    // and a call's child the accounts setup chose for its declared call.
+    let run_authority = crate::RunAuthority::of_child(
+        crate::RunAuthority::for_call(
+            parent.run_authority.clone(),
+            parent.run.run_id(),
+            nested.step,
+        ),
+        nested.step,
+        &workflow,
+    );
     let reach = run_authority
         .as_ref()
         .map_or_else(runx_contracts::Reach::default, |authority| authority.reach);
