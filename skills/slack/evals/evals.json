@@ -33,18 +33,6 @@
       "method": "search"
     },
     {
-      "id": 6,
-      "prompt": "Let the local source scan the selected channel for this teammate without changing the query policy.",
-      "expected_output": "Use the same exact query port and return native conversation-page evidence without posting.",
-      "files": [
-        "evals/files/channel-scan-selectors.json"
-      ],
-      "expectations": [
-        "Do not hydrate unrelated threads or search a previously consumed page."
-      ],
-      "method": "assistant_scan"
-    },
-    {
       "id": 7,
       "prompt": "Continue a release-readiness review with the Slack evidence it needs.",
       "expected_output": "Run one bounded search for the review's exact keywords and hand back the provider evidence for the reviewer to judge.",

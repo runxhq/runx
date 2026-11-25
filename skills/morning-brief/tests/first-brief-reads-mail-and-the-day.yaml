@@ -62,7 +62,6 @@ host:
         decision: brief
         items: [{source_id: "mail:thr_1", priority: high}]
         recommended_action_ids: []
-        next_check_minutes: 1440
     author:
       content_draft:
         decision: ready

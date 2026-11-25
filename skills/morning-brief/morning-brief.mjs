@@ -386,8 +386,6 @@ export async function choose(ctx, { as_of, priorities, observations }) {
       ),
       current_actions: [],
       allowed_action_ids: [],
-      min_check_minutes: 1440,
-      max_check_minutes: 1440,
     });
     const packet = await call.read(review.attention_packet);
     if (packet?.decision === "held") {

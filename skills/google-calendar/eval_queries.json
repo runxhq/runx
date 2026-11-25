@@ -15,7 +15,6 @@
   {"query": "Check whether my calendar is free during the next day. I only need availability, not event titles.", "should_trigger": true},
   {"query": "Continue with the next page of this quarter's calendar events.", "should_trigger": true},
   {"query": "Combine these three calendar pages into one window and tell me if anything is missing.", "should_trigger": true},
-  {"query": "Prepare the brief for this scheduled occurrence from the upcoming window of my calendar.", "should_trigger": true},
   {"query": "List my Google Calendar events from 4 to 11 October, including recurring ones.", "should_trigger": true},
   {"query": "Read the busy intervals on the team@acme.com calendar for Thursday.", "should_trigger": true},
   {"query": "Normalize these calendar events we already pulled, without calling Google again.", "should_trigger": true}

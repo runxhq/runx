@@ -11,9 +11,6 @@ export function finalizeAttention(inputs) {
   if (sources.size !== evidence.length) findings.push("source references contain duplicates");
   if (states.size !== currentActions.length) findings.push("current action states contain duplicate source references");
   if (routes.size !== workRoutes.length) findings.push("work routes contain duplicates");
-  const min = inputs.min_check_minutes;
-  const max = inputs.max_check_minutes;
-  if (min > max) findings.push("next-check bounds are invalid");
 
   const selected = [];
   const seen = new Set();
@@ -68,7 +65,6 @@ export function finalizeAttention(inputs) {
     decision, items: valid ? selected : [], recommended_action_ids: valid ? actions : [],
     work_proposals: valid ? work : [],
     brief: decision === "ready" ? selected.map(item => item.priority.toUpperCase() + ": " + item.summary + " (" + item.source_id + ")").join("\n") : "",
-    next_check_minutes: min <= max ? Math.min(max, Math.max(min, draft.next_check_minutes)) : null,
     delivery_status: "not_sent",
     validation: {status: valid ? "pass" : "fail", findings,
       omitted_unconfigured_actions: draft.recommended_action_ids.length - actions.length,

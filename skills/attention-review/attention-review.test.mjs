@@ -24,8 +24,6 @@ const base = {
       target_locator: "https://github.com/example/project/pull/12",
     },
   ],
-  min_check_minutes: 15,
-  max_check_minutes: 60,
 };
 const draft = {
   decision: "brief",
@@ -40,7 +38,6 @@ const draft = {
       due_at_unix_seconds: 0,
     },
   ],
-  next_check_minutes: 20,
 };
 const run = (input = base, answer = draft) =>
   finalizeAttention({ ...input, draft: answer }).attention_packet;
@@ -83,16 +80,14 @@ test("resolved and contradictory recorded state cannot become ready work", () =>
   input.current_actions.push({ source_id: input.evidence[0].source_id, state: "open" });
   assert.equal(run(input).decision, "held");
 });
-test("an empty selection stays idle and the host bounds its check delay", () => {
+test("an empty selection stays idle", () => {
   const answer = {
     decision: "brief",
     items: [],
     recommended_action_ids: [],
     work_proposals: [],
-    next_check_minutes: 0,
   };
   const result = run(base, answer);
   assert.equal(result.decision, "idle");
   assert.equal(result.brief, "");
-  assert.equal(result.next_check_minutes, base.min_check_minutes);
 });

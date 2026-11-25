@@ -1,4 +1,4 @@
-version: "0.4.14"
+version: "0.5.0"
 minimum_runx: 0.12.0
 visibility: public
 category: ops
@@ -109,24 +109,12 @@ methods:
             checked_at: {type: string, format: date-time}
             receipt: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
         optional: true
-      min_check_minutes:
-        type: integer
-        description: Operator's minimum next-check delay.
-        minimum: 1
-        maximum: 1440
-      max_check_minutes:
-        type: integer
-        description: Operator's maximum next-check delay.
-        minimum: 1
-        maximum: 1440
     examples:
       - objective: Check new personal observations.
         as_of: "2026-10-02T10:00:00Z"
         evidence: [{source_id: mail-thread-1, source_digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', source_kind: mail, observed_at: '2026-10-02T09:55:00Z', summary: A colleague asks for a decision.}]
         current_actions: []
         allowed_action_ids: [private_update]
-        min_check_minutes: 15
-        max_check_minutes: 60
     result_from: [finalize]
     steps:
       - id: judge
@@ -139,7 +127,6 @@ methods:
               - decision
               - items
               - recommended_action_ids
-              - next_check_minutes
             properties:
               decision:
                 enum:
@@ -208,8 +195,6 @@ methods:
                       type: integer
                       minimum: 0
                       maximum: 9007199254740991
-              next_check_minutes:
-                type: integer
         inputs:
           objective: $input.objective
           as_of: $input.as_of
@@ -218,8 +203,6 @@ methods:
           allowed_action_ids: $input.allowed_action_ids
           work_routes: $input.work_routes
           work_results: $input.work_results
-          min_check_minutes: $input.min_check_minutes
-          max_check_minutes: $input.max_check_minutes
       - id: finalize
         inputs:
           as_of: $input.as_of
@@ -227,8 +210,6 @@ methods:
           current_actions: $input.current_actions
           allowed_action_ids: $input.allowed_action_ids
           work_routes: $input.work_routes
-          min_check_minutes: $input.min_check_minutes
-          max_check_minutes: $input.max_check_minutes
           draft: $steps.judge.draft
         tool: {module: attention-review.mjs, export: finalizeAttention}
         outputs:

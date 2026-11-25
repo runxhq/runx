@@ -4,12 +4,9 @@ methods:
   run:
     steps:
       - id: slack
-        skill: ../..#assistant_decide
+        skill: ../..#search
         inputs:
-          presentation_locator: slack://T123ABC/C123ABC/1791095930.000001
-          request_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-          nonce: 0123456789abcdef
-          authorized_actor_id: U123ABC
+          query: {keywords: release readiness, channel_types: [public_channel], limit: 20}
       - id: digest
         tool: data.digest
         inputs:

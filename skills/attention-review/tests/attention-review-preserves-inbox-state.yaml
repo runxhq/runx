@@ -10,8 +10,6 @@ inputs:
       summary: A colleague asks for a decision on the release note.
   current_actions: [{source_id: mail-thread-1, state: waiting}]
   allowed_action_ids: [private_update]
-  min_check_minutes: 15
-  max_check_minutes: 60
 host:
   answers:
     judge:
@@ -19,7 +17,6 @@ host:
         decision: brief
         items: [{source_id: mail-thread-1, priority: high}]
         recommended_action_ids: [private_update]
-        next_check_minutes: 20
 expect:
   status: sealed
   steps: [judge, finalize]

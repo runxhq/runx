@@ -1,4 +1,4 @@
-version: "0.1.12"
+version: "0.2.0"
 minimum_runx: 0.12.0
 default_method: events
 visibility: public
@@ -36,54 +36,6 @@ shared_inputs:
     maximum: 2500
     optional: true
 methods:
-  assistant-brief:
-    description: Read the upcoming window of a selected calendar for one scheduled goal occurrence and return the assistant's work result for it.
-    inputs:
-      calendar_id: {}
-      occurrence_uri:
-        type: string
-        description: Exact scheduled goal occurrence admitted by the local operator.
-        pattern: ^runx://assistant/goal/[a-z0-9_-]+/schedule/sha256:[0-9a-f]{64}/occurrence/[0-9]+$
-      observed_at:
-        type: string
-        description: Actual host observation instant for this execution, with an explicit UTC offset.
-        format: date-time
-      window_hours:
-        type: integer
-        description: Bounded upcoming calendar window in hours.
-        minimum: 1
-        maximum: 168
-    result_from:
-      - finish
-    steps:
-      - id: window
-        inputs:
-          calendar_id: $input.calendar_id
-          occurrence_uri: $input.occurrence_uri
-          observed_at: $input.observed_at
-          window_hours: $input.window_hours
-        tool:
-          module: google-calendar.mjs
-          export: prepareAssistantWindow
-        outputs:
-          calendar_window: {type: object}
-      - id: read
-        skill: .#events
-        inputs:
-          calendar_id: $steps.window.calendar_window.calendar_id
-          time_min: $steps.window.calendar_window.time_min
-          time_max: $steps.window.calendar_window.time_max
-      - id: finish
-        inputs:
-          calendar_id: $input.calendar_id
-          occurrence_uri: $input.occurrence_uri
-          window: $steps.window.calendar_window
-          calendar_context: $steps.read.calendar_context
-        tool:
-          module: google-calendar.mjs
-          export: finishAssistantBrief
-        outputs:
-          work_result: {type: object, packet: runx.work_outcome.v1}
   events:
     description: Read a bounded page of expanded event instances; preserve the cursor and distinguish a complete window from a resumed tail.
     inputs:

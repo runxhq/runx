@@ -16,8 +16,6 @@ methods:
               summary: A colleague asks for a decision on the release note.
           current_actions: []
           allowed_action_ids: [private_update]
-          min_check_minutes: 15
-          max_check_minutes: 60
       - id: digest
         tool: data.digest
         inputs:

@@ -125,17 +125,3 @@ permalink. They hydrate only the actionable thread, preserve its canonical
 locator, then pass that normalized observation to a team-specific triage skill. If a reply is needed, `reply` takes the exact text and the canonical
 thread. The person approves that text, it's posted once, and it's read back
 from the exact returned message locator before runx seals the effect.
-
-## Operator conversation handoff
-
-`assistant_scan` returns one bounded search page and its continuation cursor.
-Its source policy excludes bots by default to avoid feedback from app messages;
-set `config.query.include_bots` explicitly when that source should include them.
-This is independent of the direct search default.
-`assistant_observe` binds each message to its source identity. Hydration checks
-that identity against the canonical open action before reading the thread.
-The resulting `runx.source_packet.v1` supplies `workflow_inputs.thread` with
-the exact source and thread bindings, message evidence and coverage flag, plus
-`source_complete` for `conversation-review#operate`. Missing source messages,
-truncated content or another page keep coverage incomplete. The consumer holds
-that work rather than treating a partial thread as resolved.
