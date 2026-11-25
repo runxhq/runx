@@ -38,6 +38,8 @@ pub struct McpSession {
     given: Mutex<BTreeSet<String>>,
     /// The calls made, for each its own id.
     made: AtomicU64,
+    /// The calls made that may change something.
+    changing: AtomicU64,
     /// Each call still running, by its tool and input.
     running: Mutex<BTreeMap<String, Arc<Answer>>>,
     /// Each call that last came back waiting, by its tool and input, as it
@@ -45,10 +47,11 @@ pub struct McpSession {
     /// second one.
     waiting: Mutex<BTreeMap<String, Made>>,
     /// The last call that completed and may have changed something, by its
-    /// tool and input, as it was made. Sent again before any other call is
-    /// made, it is that call, never a second one: a host sends a call again
-    /// when it lost the reply (surface.md, T10). A repeat it means is a call
-    /// with other inputs.
+    /// tool and input, as it was made. Sent again before another call that
+    /// may change something is made, it is that call, never a second one: a
+    /// host sends a call again when it lost the reply, sometimes after
+    /// reading where things stand, which changes nothing (surface.md, T10). A
+    /// repeat it means is a call with other inputs.
     completed: Mutex<Option<(String, Made)>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The host, as its initialize named it, which the session's answer
@@ -66,12 +69,13 @@ impl std::fmt::Debug for McpSession {
     }
 }
 
-/// A call as it was made: the id it was made under, and which of the
-/// session's calls it was.
+/// A call as it was made: the id it was made under, and how many of the
+/// session's calls that may change something had been made by then, its own
+/// among them.
 #[derive(Clone)]
 struct Made {
     id: String,
-    number: u64,
+    changing: u64,
 }
 
 /// A call's answer, once it settles, for every request that waits on it.
@@ -133,6 +137,7 @@ impl McpSession {
             orientation,
             given: Mutex::new(BTreeSet::new()),
             made: AtomicU64::new(0),
+            changing: AtomicU64::new(0),
             running: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
             completed: Mutex::new(None),
@@ -201,7 +206,7 @@ impl McpSession {
                 None => {
                     let answer = Arc::new(Answer::default());
                     running.insert(key.clone(), Arc::clone(&answer));
-                    (answer, Some(self.made_as(&key)))
+                    (answer, Some(self.made_as(&key, name)))
                 }
             }
         };
@@ -241,30 +246,35 @@ impl McpSession {
             .map_err(|error| error.to_string())
     }
 
-    /// The call `key` names as it arrives: one that waits, or one that just
-    /// completed with no call made since, is that call again; any other is a
-    /// new call.
-    fn made_as(&self, key: &str) -> Made {
+    /// The call `key`, of tool `name`, names as it arrives: one that waits,
+    /// or the last that completed with nothing that may change something made
+    /// since, is that call again; any other is a new call. Decided under the
+    /// running calls' lock, so no two calls are counted at once.
+    fn made_as(&self, key: &str, name: &str) -> Made {
         if let Some(waits) = lock(&self.waiting).get(key) {
             return waits.clone();
         }
-        let made = self.made.load(Ordering::SeqCst);
+        let changing = self.changing.load(Ordering::SeqCst);
         if let Some((_, completed)) = lock(&self.completed)
             .as_ref()
-            .filter(|(completed, last)| completed == key && last.number == made)
+            .filter(|(completed, last)| completed == key && last.changing == changing)
         {
             return completed.clone();
         }
         let number = self.made.fetch_add(1, Ordering::SeqCst) + 1;
         Made {
             id: format!("session-{number}"),
-            number,
+            changing: if self.changes(name) {
+                self.changing.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                changing
+            },
         }
     }
 
-    /// Whether a call of `name` may change something, so that sent again as
-    /// the very next call it is the one it was: a skill's, or a tool's that
-    /// doesn't only read.
+    /// Whether a call of `name` may change something, so that a later call
+    /// is new after it, and it is the one it was when sent again with only
+    /// reads between: a skill's, or a tool's that doesn't only read.
     fn changes(&self, name: &str) -> bool {
         match self.offered.map().real_name(name) {
             Some(SKILL_CALL_TOOL) => true,

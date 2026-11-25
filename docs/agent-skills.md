@@ -60,7 +60,9 @@ never more. A term's `packages` bound every package of a call, and the
 session's own, `runx/agent`, is the first of each: so an authority a session
 runs under names `runx/agent` beside the skill it lets the session call, as
 the person's consent that their host may call it. A call that waits on the person says so, and calling it again
-changes nothing. A call still running after 45 seconds is answered with how to
+changes nothing. A call that completed, sent again before the host makes
+another that may change something, is that call, since a host sends one again
+when it lost the reply; a repeat the host means takes other inputs. A call still running after 45 seconds is answered with how to
 read it, and goes on until it settles. The session ends when the host's
 process does: once its calls have settled, its run seals. One its process left
 with a call still going is taken further by the always-on runx, which closes it

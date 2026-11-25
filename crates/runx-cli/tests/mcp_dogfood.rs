@@ -1564,10 +1564,11 @@ fn a_departed_sessions_children_are_taken_further_and_it_closes()
     Ok(())
 }
 
-/// A call that completed, sent again before any other call is made, is that
-/// call, since a host sends one again when it lost the reply (surface.md,
-/// T10). A read sent again is read again, and a call made between makes the
-/// next one new.
+/// A call that completed, sent again before another call that may change
+/// something is made, is that call, since a host sends one again when it
+/// lost the reply, sometimes after reading where things stand (surface.md,
+/// T10). A read sent again is read again, and a call that may change
+/// something made between makes the next one new.
 #[test]
 fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std::error::Error>> {
     let root = crate::support::temp_root("runx-mcp-session-resent");
@@ -1613,9 +1614,19 @@ fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std
     );
     let read = index(4, "run_list", json!({}))?;
     assert_ne!(index(5, "run_list", json!({}))?, read, "read again");
+    assert_eq!(
+        index(6, "skill_call", digest.clone())?,
+        first,
+        "the call it was, with only reads since"
+    );
+    let other = index(
+        7,
+        "skill_call",
+        json!({"skill": "skills/tally", "inputs": {"value": "other"}}),
+    )?;
     assert!(
-        index(6, "skill_call", digest)? > read,
-        "a new call after another"
+        index(8, "skill_call", digest)? > other,
+        "a new call after another that may change something"
     );
     server.close_stdin();
     assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);
