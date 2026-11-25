@@ -1108,6 +1108,64 @@ fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+/// A call that completed, sent again before any other call is made, is that
+/// call, since a host sends one again when it lost the reply (surface.md,
+/// T10). A read sent again is read again, and a call made between makes the
+/// next one new.
+#[test]
+fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::support::temp_root("runx-mcp-session-resent");
+    let workspace = root.join("workspace");
+    let tally = workspace.join("skills/tally");
+    fs::create_dir_all(&tally)?;
+    fs::write(
+        tally.join("SKILL.md"),
+        "---\nname: tally\ndescription: Digests a value.\n---\n# Tally\n\nDigest the value.\n",
+    )?;
+    fs::write(
+        tally.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  tally:\n    inputs:\n      value: {type: string}\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs: {value: $input.value, encoding: utf8_text}\n",
+    )?;
+    let mut server = spawn_session_in(&workspace, &root)?;
+    write_frame(server.stdin_mut()?, &initialize_request(1))?;
+    server.read_response("initialize")?;
+    write_frame(server.stdin_mut()?, &initialized_notification())?;
+    let mut index =
+        |id: i64, name: &str, arguments: Value| -> Result<u64, Box<dyn std::error::Error>> {
+            write_frame(
+                server.stdin_mut()?,
+                &request(
+                    id,
+                    "tools/call",
+                    json!({"name": name, "arguments": arguments}),
+                ),
+            )?;
+            let answer = server.read_response(name)?;
+            let text = path_text(&answer, &["result", "content", "0", "text"])?;
+            let call: Value =
+                serde_json::from_str(text).map_err(|error| format!("{error}: {text}"))?;
+            call["index"]
+                .as_u64()
+                .ok_or_else(|| format!("{name} gave no call: {text}").into())
+        };
+    let digest = json!({"skill": "skills/tally", "inputs": {"value": "proof"}});
+    let first = index(2, "skill_call", digest.clone())?;
+    assert_eq!(
+        index(3, "skill_call", digest.clone())?,
+        first,
+        "the call it was"
+    );
+    let read = index(4, "run_list", json!({}))?;
+    assert_ne!(index(5, "run_list", json!({}))?, read, "read again");
+    assert!(
+        index(6, "skill_call", digest)? > read,
+        "a new call after another"
+    );
+    server.close_stdin();
+    assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);
+    Ok(())
+}
+
 /// `runx mcp` serving the session of `root`'s workspace, with its home and
 /// project state beside it.
 fn spawn_session(root: &Path) -> Result<McpProcess, Box<dyn std::error::Error>> {

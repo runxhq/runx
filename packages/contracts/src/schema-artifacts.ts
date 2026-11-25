@@ -16225,6 +16225,11 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "reads": {
+            "const": true,
+            "description": "The call only reads: made again, it changes nothing. Absent, it may change something, so a host that sends it again after it completed is given that call.",
+            "type": "boolean"
+          },
           "target": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CallTarget"
           }

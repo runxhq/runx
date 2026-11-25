@@ -5579,6 +5579,8 @@ export type TurnToolContract = {
   };
   /** Distinct within the turn, in the MCP tool-name grammar. */
   readonly name: string;
+  /** The call only reads: made again, it changes nothing. Absent, it may change something, so a host that sends it again after it completed is given that call. */
+  readonly reads?: true;
   readonly target: CallTargetContract;
 };
 

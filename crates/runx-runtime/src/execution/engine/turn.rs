@@ -3755,6 +3755,7 @@ where
                 RuntimeError::effect_state("describing a tool", error.to_string())
             })?,
             CallTarget::Tool { tool: tool.clone() },
+            crate::tools::native::only_reads(tool.as_str()),
         ))
     }
 
@@ -4003,6 +4004,7 @@ where
                     .to_owned(),
                 load_schema()?,
                 CallTarget::Load,
+                false,
             ));
         }
         // What a load added, as it described it when it bound it: a package
@@ -4026,6 +4028,7 @@ where
                     .to_owned(),
                 ask_schema()?,
                 CallTarget::Ask,
+                false,
             ));
         }
         distinct_names(&mut tools);
@@ -4388,6 +4391,7 @@ pub(super) fn operation_descriptor(
                 requirement: allowed.requirement.clone(),
                 operation: allowed.operation.clone(),
             },
+            spec.verb == runx_contracts::connector::OperationVerb::Read,
         ));
     }
     let needs_key = described.iter().any(|(_, op)| op.requires_request_key());
@@ -4465,6 +4469,11 @@ pub(super) fn operation_descriptor(
     } else {
         description
     };
+    // A call that may choose its connector reads only where each it may
+    // choose does.
+    let reads = described
+        .iter()
+        .all(|(_, operation)| operation.verb == runx_contracts::connector::OperationVerb::Read);
     Ok(offered(
         &format!("{}__{}", allowed.requirement, allowed.operation),
         description,
@@ -4473,6 +4482,7 @@ pub(super) fn operation_descriptor(
             requirement: allowed.requirement.clone(),
             operation: allowed.operation.clone(),
         },
+        reads,
     ))
 }
 
@@ -4500,7 +4510,7 @@ pub(super) fn skill_descriptor(
                 .map_err(|error| describing(error.to_string()))?,
         );
     }
-    Ok(offered(name, description, input_schema, target))
+    Ok(offered(name, description, input_schema, target, false))
 }
 
 /// What a load call names: `{skill, method?}` or `{connector}`.
@@ -4657,21 +4667,24 @@ fn script_tool(scriptable: &[(String, &str)]) -> Result<TurnTool, RuntimeError> 
         ),
         schema,
         CallTarget::Script,
+        false,
     ))
 }
 
-/// One call a turn offers, named for MCP.
+/// One call a turn offers, named for MCP. `reads` says it only reads.
 fn offered(
     name: &str,
     description: String,
     input_schema: JsonObject,
     target: CallTarget,
+    reads: bool,
 ) -> TurnTool {
     TurnTool {
         name: mcp_name(name).into(),
         description: NonEmptyString::new(description).unwrap_or_else(|| label(&target).into()),
         target,
         input_schema,
+        reads,
     }
 }
 
@@ -4821,6 +4834,7 @@ mod tests {
             "a tool".to_owned(),
             JsonObject::new(),
             CallTarget::Ask,
+            false,
         )
     }
 

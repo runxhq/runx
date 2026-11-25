@@ -1148,6 +1148,11 @@ pub struct TurnTool {
     pub description: NonEmptyString,
     pub target: CallTarget,
     pub input_schema: JsonObject,
+    /// The call only reads: made again, it changes nothing. Absent, it may
+    /// change something, so a host that sends it again after it completed
+    /// is given that call.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub reads: bool,
 }
 
 impl TurnTool {
