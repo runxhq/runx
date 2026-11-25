@@ -13,6 +13,7 @@ import { uri, type LoopView, type ScheduleLane } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
 import { answered } from "../runx/source.js";
 import { Block, Btn, Chip, Confirm, Facts, Seg, Unread } from "../ui/kit.js";
+import { goalFacts } from "../ui/goal.js";
 import { KIND, OUTCOME, PAUSED, SAID, STATE, TALK } from "../ui/labels.js";
 import { qid, Track, Usage, waitingSel } from "../ui/marks.js";
 import { loopHref, proposalTitle, runHref, skillHref, skillOf } from "../ui/runs.js";
@@ -202,6 +203,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
           holds > 1 && holds < loop.runs.of && [`Last ${holds}`, `${ended(loop.runs.holding.outcome)} · since ${when(instant(loop.runs.holding.since), t)}`, loop.runs.holding.outcome === "completed" ? undefined : "bad"] as const,
           ...Object.entries(loop.runs.ended).sort(([, a], [, b]) => b.count - a.count).map(([outcome, { count, last }]) => [ended(outcome), `${count} · ${when(instant(last), t)}`, outcome === "completed" ? undefined : "bad"] as const),
           ["Since", when(instant(loop.runs.since), t)] as const]} /></Block> : null}
+        {loop.goal || loop.ends ? <Block label="What it's for"><Facts rows={goalFacts(loop.goal, loop.ends?.written)} /></Block> : null}
         <Block label="Wakes on"><ul class="plain">{(file?.wakes_on ?? []).map((on) => <li><code>{on.feed ? "feed" : on.webhook ? "webhook" : "clock"}</code>{on.trigger}</li>)}</ul></Block>
         {file?.inputs && Object.keys(file.inputs).length ? <Block label="Inputs"><Facts rows={Object.entries(file.inputs).map(([key, value]) => [<code>{key}</code>, typeof value === "string" ? value : JSON.stringify(value)] as const)} /></Block> : null}
         {file && (file.authority || file.per_day_usd !== undefined) ? <Block label="Authority"><Facts rows={[

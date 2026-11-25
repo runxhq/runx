@@ -107,6 +107,8 @@ const SETTINGS = {
 
 const LOOPS = [
   { name: "outreach", calls: "cold-outreach#batch", state: "running",
+    goal: { says: "Five positive replies a fortnight, from people who fit.", evaluator: "cold-outreach#measure", window: "14d", met: "go_on", revise: "strategise", standing: "met" },
+    ends: { written: "2027-03-31", at: "2027-03-31T13:00:00Z" },
     brief: "Operations leads at freight forwarders with 50 to 500 staff, about cutting dock wait times.\nOne email each, no follow-up unless they reply. Hold anyone whose role we can't verify.",
     on: [{ trigger: "time", days: [1, 2, 3, 4, 5], at: [H(9), H(14)] }],
     typical: { secs: [70, 160], inp: [38e3, 64e3], out: [2200, 4600] },

@@ -1,5 +1,5 @@
 /* The shape of round 9's situation data, as fixtures/world.ts reads it. */
-import type { JsonObject } from "@runxhq/contracts";
+import type { JsonObject, LoopEndsContract, LoopGoalContract } from "@runxhq/contracts";
 import type { FileTrigger } from "../runx/source.js";
 
 export type On = { trigger: "time" | "feed" | "webhook" | "message"; days?: number[]; at?: number[]; source?: string; rate?: number; hours?: [number, number]; today?: number[]; pins?: number[] };
@@ -18,6 +18,10 @@ export type RawLoop = {
   watches: { what: string; position: string }[];
   records: unknown[];
   fails?: { from: number; told?: number; failure: Failure } | null;
+  /** What it's for, judged apart from its work, and how its last check came out. */
+  goal?: LoopGoalContract;
+  /** When its job is over. */
+  ends?: LoopEndsContract;
 };
 /** A call a run made. A skill call's `inside` is what the run it started called, its one step's calls. */
 export type TrailCall = { target: string; arg: string; ms?: number; result: string; bad?: boolean; waiting?: boolean; view?: { kind: "lines"; lines: string[] } | { kind: "table"; cols: string[]; rows: string[][] }; inside?: TrailCall[] };

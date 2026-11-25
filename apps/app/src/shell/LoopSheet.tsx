@@ -16,7 +16,8 @@ import type { SheetOpen } from "../store/ui.js";
 import { answered, type FileTrigger, type LoopRef } from "../runx/source.js";
 import { uri, type LoopView, type RegistrySkill, type Skill } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
-import { Btn, Chip, Seg, Tile } from "../ui/kit.js";
+import { Btn, Chip, Facts, Seg, Tile } from "../ui/kit.js";
+import { goalFacts } from "../ui/goal.js";
 import { MATURITY, TIER } from "../ui/labels.js";
 import { loopHref, skillOf } from "../ui/runs.js";
 import { carries, defaultMethod, inWorkspace, loopMethods, mergeInputs, MethodChoice, setupInputs, SkillRow, useInstall, useRegistry, useSettled, wordsOf } from "../ui/skills.js";
@@ -183,7 +184,9 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
   const make = (start: boolean) => form.submit(async (v) => {
     if (!declared) return;
     const at = { workspace: v.workspace, loop: v.loop }, inputs = v.inputs;
-    const made = await commands.attempt("loop_new", { ...at, calls: v.calls ?? "", brief: v.brief.trim(), ...(Object.keys(inputs).length ? { inputs } : {}), on: v.on as FileTrigger[] });
+    // A loop that calls what its skill's own loop calls starts as that loop, with its goal, end and commands.
+    const shipped = skill?.template?.calls && v.calls === skill.template.calls ? skill.calls : undefined;
+    const made = await commands.attempt("loop_new", { ...at, ...(shipped ? { from: shipped } : { calls: v.calls ?? "" }), brief: v.brief.trim(), ...(Object.keys(inputs).length ? { inputs } : {}), on: v.on as FileTrigger[] });
     writeDraft(draftScope, newLoopDraft, undefined);
     if (start) {
       location.hash = loopHref(at.workspace, at.loop);
@@ -251,6 +254,8 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
       <Field form={form} pointer="/loop" />
       {edit ? <div class="sf"><span class="sl2">Calls</span><div class="fc"><code class="ro">{calls}</code><em class="sh2">To call another skill, make a new loop.</em></div></div> : null}
       <Field form={form} pointer="/brief" />
+      {!edit && skill?.template?.calls && form.value.calls === skill.template.calls && (skill.template.goal || skill.template.ends || skill.template.gives?.length)
+        ? <div class="sf"><span class="sl2">Its skill's loop</span><div class="fc"><Facts rows={goalFacts(skill.template.goal, skill.template.ends, skill.template.gives)} /></div></div> : null}
       {Object.keys(form.schema.properties?.inputs?.properties ?? {}).length || Object.keys(form.value.inputs ?? {}).length ? <Field form={form} pointer="/inputs" /> : null}
       <Field form={form} pointer="/on" />
       {canSetAuthority ? <Field form={form} pointer="/authority" /> : null}

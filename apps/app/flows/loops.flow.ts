@@ -24,6 +24,16 @@ async function aNewLoop(page: Page) {
   return sheet;
 }
 
+test("a loop's page says what it's for, how it's checked and revised, and when its job is over", async ({ page, open }) => {
+  await open("mixed", "#loops");
+  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  const goal = page.locator(".lside .blk").filter({ has: page.getByRole("heading", { name: "What it's for" }) });
+  await expect(goal).toContainText("Five positive replies a fortnight, from people who fit.");
+  await expect(goal).toContainText("cold-outreach#measure over 14d");
+  await expect(goal).toContainText("strategise");
+  await expect(goal).toContainText("2027-03-31");
+});
+
 test("what's told to a loop is in its History at once, in the person's words, with the run that takes it", async ({ page, open }) => {
   await open("mixed", "#loops");
   await page.locator("a.tr").filter({ hasText: "outreach" }).click();

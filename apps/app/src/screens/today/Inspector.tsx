@@ -18,6 +18,7 @@ import type { Args, Executed, Resume, Tool } from "../../runx/source.js";
 import { uri, type Decided, type DecidedAnswer, type DecidedProposal, type LoopProposal, type LoopView, type Request, type WaitingProposal, type WaitingRequest, type WaitingRun, type Wake } from "../../runx/views.js";
 import { Icon } from "../../ui/icons.js";
 import { Block, Btn, Chip, Facts, type Fact } from "../../ui/kit.js";
+import { templateFacts } from "../../ui/goal.js";
 import { KIND, MANY, OUTCOME, PAUSED, SAID, STATE, UNREADY } from "../../ui/labels.js";
 import { History, qid, Track, waitingSel } from "../../ui/marks.js";
 import { loopHref, proposalTitle, proposedFor, runHref, wakeClass, wakeWord, whyOf, wokenWords } from "../../ui/runs.js";
@@ -246,7 +247,8 @@ function Proposed({ workspace, loop: by, proposal }: { readonly workspace: strin
   return <div class="propose">
     <div class="who"><LoopTile workspace={workspace} name={loop} />{proposalTitle(loop, pr)}</div>
     {pairs.map(([field, before, after]) => <div class="chg"><code>{field}</code><Change before={before} after={after} /></div>)}
-    {pr.kind === "new_loop" ? <Facts rows={[["Name", pr.name], ["Calls", <code>{pr.calls}</code>], ["Brief", pr.brief],
+    {pr.kind === "new_loop" ? <Facts rows={[["Name", pr.name], pr.from && ["From", <code>{pr.from}</code>], ["Calls", <code>{pr.calls}</code>], ["Brief", pr.brief],
+      ...templateFacts(pr.template),
       proposal.wakes_on?.length && ["Wakes", <ul class="plain">{proposal.wakes_on.map((on) => <li>{on}</li>)}</ul>],
       ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [<code>{key}</code>, typeof value === "string" ? value : JSON.stringify(value)] as const)]} /> : null}
   </div>;

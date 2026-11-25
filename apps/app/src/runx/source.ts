@@ -55,8 +55,9 @@ export type FileTrigger = NonNullable<WrittenLoopFileContract["on"]>[number];
 /** What each command takes (its tool's schema, served by tools/list). */
 export type Args = {
   answer: { readonly workspace: string; readonly run: string; readonly answers: Resume };
-  /** Makes a loop, its file written and not started: a start follows. */
-  loop_new: LoopRef & { readonly calls: string; readonly brief: string; readonly inputs?: Readonly<Record<string, unknown>>; readonly on: readonly FileTrigger[] };
+  /** Makes a loop, its file written and not started: a start follows. `from` starts it as a skill's own loop, its goal,
+      end and commands as the package writes them; else it calls `calls`, with its brief and what wakes it. */
+  loop_new: LoopRef & { readonly from?: string; readonly calls?: string; readonly brief?: string; readonly inputs?: Readonly<Record<string, unknown>>; readonly on?: readonly FileTrigger[] };
   /** Replaces each field given in the loop's file as it was read, at `revision`; the rest stands. */
   loop_edit: LoopRef & { readonly revision: string; readonly brief?: string; readonly inputs?: Readonly<Record<string, unknown>>; readonly on?: readonly FileTrigger[]; readonly authority?: string; readonly per_day_usd?: number };
   /** Stops a loop and deletes its file; its record stays. */

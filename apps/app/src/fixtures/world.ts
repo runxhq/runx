@@ -168,6 +168,9 @@ const needsSetup = (connector: string, operation: string, scope: string): SetupR
 });
 const setupConnections = [needsSetup("calendar", "events.list", "events.read"), needsSetup("calendar", "feeds.poll", "events.read"), needsSetup("mail", "inbox.read", "mail.read")];
 
+/** What wakes a fixture skill's own loop. */
+const TEMPLATE_ON = [{ at: "09:00", days: ["mon", "tue", "wed", "thu", "fri"], tz: "Australia/Hobart" }] as const;
+
 export class World {
   readonly raw: Raw;
   readonly key: string;
@@ -360,7 +363,7 @@ export class World {
       ...(next && this.live(loop) ? { next_wake: this.iso(next.at) } : {}),
       ...(loop.fails ? { retry_at: this.iso(this.schedule().find((entry) => entry.loop === loop.name)?.at ?? this.now + 600) } : {}),
       ...some("proposals", this.proposals().filter((p) => p.loop === loop.name).map((p) => p.proposal)),
-      waiting, wakes_on: loop.on.map(triggerWords),
+      waiting, wakes_on: loop.on.map(triggerWords), ...(loop.goal ? { goal: loop.goal } : {}), ...(loop.ends ? { ends: loop.ends } : {}),
     };
   }
   private trigger(on: On, loop: RawLoop): Trigger {
@@ -642,7 +645,7 @@ export class World {
           package_digest: packageDigest(s.name),
           ...(s.methods.length ? { default_method: s.methods[0].name } : {}),
           tier: s.tier as SkillsView["skills"][number]["tier"] & string, description: s.says, ...(MARKS[s.name] ? { mark: MARKS[s.name] } : {}),
-          ...(s.template ? { template: { calls: `${calls}#${s.methods[0].name}`, brief: s.says, on: [{ at: "09:00", days: ["mon", "tue", "wed", "thu", "fri"], tz: "Australia/Hobart" }] } } : {}),
+          ...(s.template ? { template: { calls: `${calls}#${s.methods[0].name}`, brief: s.says, on: [...TEMPLATE_ON] } } : {}),
           methods: s.methods.map((m) => {
             const inputs = m.inputs.map((input) => ({ name: input, required: !OPTIONAL.has(input), type: TYPES[input] ?? "string", ...(ABOUT[input] ? { description: ABOUT[input] } : {}) }));
             const loopMethod = (!!s.template && m.name === s.methods[0].name) || this.raw.loops.some((loop) => loop.calls === `${s.name}#${m.name}`);
@@ -728,7 +731,17 @@ export class World {
   }
 
   /** A loop made from the person's file: written, not started. */
-  private make(a: Record<string, any>): Executed {
+  private make(asked: Record<string, any>): Executed {
+    let a = asked;
+    // A loop from a skill's own loop is that loop, with what's asked in place of its own.
+    if (a.from != null) {
+      const shipping = this.raw.skills.find((s) => s.template && (s.ref.startsWith("runx/") ? s.ref : `./skills/${s.name}`) === a.from);
+      if (!shipping) throw new Refused(`${a.from} ships no loop`, "/from");
+      const calls = `${a.from}#${shipping.methods[0].name}`;
+      if (a.calls != null && a.calls !== calls) throw new Refused(`${a.from}'s loop calls ${calls}: leave calls out to start as it`, "/calls");
+      a = { ...a, calls, brief: a.brief ?? shipping.says, on: a.on ?? [...TEMPLATE_ON] };
+    }
+    if (a.calls == null) throw new Refused("a new loop names the method it calls, unless it starts as a skill's own loop, with from", "/calls");
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(a.loop ?? "")) throw new Refused(`${a.loop} isn't a loop's name: lowercase letters, digits and hyphens, starting with a letter`, "/loop");
     if (this.loopNamed(a.loop)) throw new Refused(`there's a loop called ${a.loop} already`, "/loop");
     const [skill, method] = String(a.calls).split("#"), known = this.raw.skills.find((s) => skill === s.ref || skill === s.name || skill.endsWith(`/${s.name}`));

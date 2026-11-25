@@ -11,7 +11,7 @@ import { WORKSPACE, World, fixtureSource, situations } from "./world.js";
 
 /* The fixtures are runx's views, exactly: each validates against OSS's own
    schema, less only the fields agreed with OSS and not yet in it (views.ts). */
-const schemas = path.resolve(import.meta.dirname, "../../../../../oss/schemas");
+const schemas = path.resolve(import.meta.dirname, "../../../../schemas");
 const ajv = new Ajv2020({ strict: false, validateFormats: false, allErrors: true });
 for (const file of readdirSync(schemas).filter((name) => name.endsWith(".json"))) ajv.addSchema(JSON.parse(readFileSync(path.join(schemas, file), "utf8")));
 const valid = (id: string, view: unknown) => {
