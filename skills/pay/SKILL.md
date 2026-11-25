@@ -30,9 +30,7 @@ completed purchase. Durable callers may use the x402-specific `settle` and
 
 ## Link authorization and MPP payment
 
-Install the pinned official Link CLI and bind the intended signed-in account
-with `runx connector use link --session`. Run `authorize` with the connector's
-`spend.request` arguments to request exact one-time wallet consent. Its approval
+The Link connector uses the pinned official Link CLI. When Runx asks for the connection, confirm the signed-in account that owns the wallet. Run `authorize` with the connector's `spend.request` arguments to request exact one-time wallet consent. Its approval
 URL/status is authorization evidence only; it does not prove payment. The connector binds consent to the original URL, method, body and challenge in
 Link metadata; an unrelated or unbound authorization is refused. Complete
 the wallet's approval, then supply that original spend request ID and original

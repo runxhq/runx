@@ -152,6 +152,15 @@ pub enum RecordEvent {
         revision: String,
         at: String,
     },
+    /// The current prerequisite check for one exact revision.
+    Setup {
+        revision: String,
+        requirements: Vec<runx_contracts::SetupRequirement>,
+    },
+    SetupBound {
+        revision: String,
+        connections: runx_contracts::admission::ConnectionSelections,
+    },
     /// The loop stopped. `told` is what the person is told of an ending
     /// they didn't make (§20).
     Stopped {

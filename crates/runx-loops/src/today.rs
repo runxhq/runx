@@ -664,7 +664,8 @@ const fn persons(request: &ResolutionRequest, driven: bool) -> bool {
     match request {
         ResolutionRequest::Input { .. }
         | ResolutionRequest::Approval { .. }
-        | ResolutionRequest::Purchase { .. } => true,
+        | ResolutionRequest::Purchase { .. }
+        | ResolutionRequest::Setup { .. } => true,
         ResolutionRequest::Retry {
             retry_after_seconds: 0,
             ..

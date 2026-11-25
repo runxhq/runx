@@ -3,4 +3,5 @@ inputs:
   question: Which campaigns produced qualified trials since 2026-10-01?
   source: analytics:production
 expect:
-  status: policy_denied
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

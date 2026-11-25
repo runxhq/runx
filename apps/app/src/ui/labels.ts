@@ -1,0 +1,43 @@
+/* The app's only words of its own: fixed labels, each for one of runx's enums.
+   Everything else on a screen is runx's. */
+
+import type { Actor, LoopSummary, Unready } from "../runx/views.js";
+
+/** The workspace's conversation, by the name the person talks to runx through, wherever its loop would be named. */
+export const TALK = "Talk to runx";
+export const KIND: Record<string, string> = { approval: "Approval", input: "Question", retry: "Retry", purchase: "Purchase", setup: "Setup", proposal: "Proposal" };
+/** What each way on from a paused loop does, said where its button is pointed at: runx calls the second a skip. */
+export const PAUSED = { retry: "Try what failed again", skip: "Leave what failed, and run again from its next wake" } as const;
+/** The decision a request asks of the person, in a word: what their yes does to what it shows. */
+export const ASKS: Record<string, string> = { message: "Send", command: "Run", purchase: "Pay", change: "Approve", document: "Approve", table: "Approve", question: "Answer", retry: "Retry", proposal: "Accept" };
+export const MANY: Record<string, string> = { message: "messages", change: "changes", command: "commands", purchase: "purchases", document: "documents", table: "tables", question: "questions", retry: "retries", proposal: "proposals" };
+export const OUTCOME: Record<string, string> = { done: "Done", failed: "Failed", couldnt_run: "Couldn't run", running: "Running", waiting: "Waiting on you", stranded: "Waiting on an older runx", declined: "Declined", superseded: "Superseded", blocked: "Blocked", killed: "Killed", timed_out: "Timed out", deferred: "Deferred" };
+/** What the person said to a request, by runx's word for it. */
+export const SAID: Record<string, string> = { approved: "Approved", declined: "Declined", answered: "Answered", "sent again": "Sent again", "not sent again": "Not sent again" };
+export const SERVING: Record<string, string> = { answers: "answers", busy: "busy", starting: "starting", fails: "fails", waiting: "waiting" };
+export const STATE: Record<string, string> = { new: "New", not_ready: "Not ready", running: "On", stopped: "Stopped", paused: "Paused", failing: "Failing", couldnt_run: "Couldn't run" };
+export const WOKEN: Record<string, string> = { clock: "its clock", proposed: "a wake it proposed", feed: "its feed", gap: "a gap in its feed", webhook: "its webhook", message: "your message", manual: "you", person: "you" };
+/** Who woke a run, in a loop's history's narrow column. */
+export const WHO: Record<string, string> = { clock: "clock", proposed: "planned", feed: "feed", gap: "gap", webhook: "webhook", message: "message", manual: "you ran", person: "you ran" };
+/** Why a message no run has taken yet waits, by what the conversation's live run waits on: the next run takes it when
+    that one ends. */
+export const BEHIND: Record<NonNullable<LoopSummary["live"]>["waits_on"], string> = {
+  nothing: "the turn before it is still at work", turn: "the turn before it is still at work", person: "the turn before it waits on you",
+  time: "the turn before it waits for a time", reconciliation: "the turn before it is finding out how an action ended",
+  orphaned: "the turn before it stopped mid-run, and runx takes it up again", older_runx: "the turn before it is an earlier runx's, and only your close ends it",
+};
+/** Who gave a retry, by runx's kind of giver: the person, or a run of runx's on their word. Its narrow column says only
+    that the run was retried. */
+export const RETRIER: Record<Actor["kind"], string> = { person: "you", run: "runx", agent: "an agent", runx: "runx" };
+export const UNREADY: Record<Unready["what"], string> = { model: "Model", connection: "Connection", store: "Workspace", workspace: "Workspace" };
+export const PART: Record<string, string> = { policy: "runx's own words", instructions: "The step's instructions", manuals: "Manuals", context: "Run context", calls: "Earlier calls", tools: "Tools", transcript: "Transcript" };
+export const PART_CLASS: Record<string, string> = { policy: "policy", instructions: "step", manuals: "manuals", context: "context", calls: "work", tools: "tools", transcript: "transcript" };
+export const APPROVE: Record<string, string> = { message: "Approve and send", change: "Approve", command: "Approve and run", document: "Approve", table: "Approve" };
+/** Why runx can't be reached, as the link says it: in full, and in a word for the sidebar. */
+export const DOWN: Record<string, string> = { offline: "runx isn't connected", silent: "runx didn't answer", unreachable: "runx can't be reached", unlinked: "runx no longer knows this browser" };
+export const DOWN_SHORT: Record<string, string> = { offline: "offline", silent: "no answer", unreachable: "unreachable", unlinked: "unlinked" };
+export const TIER: Record<string, string> = { first_party: "First party", verified: "Verified", community: "Community" };
+export const MATURITY: Record<string, string> = { stable: "Stable", beta: "Beta", alpha: "Alpha", experimental: "Experimental", deprecated: "Deprecated" };
+export const PURPOSE: Record<string, string> = { mandate: "Mandate", procedure: "Procedure", confirmed_memory: "Confirmed", observation: "Observation" };
+export const LEVEL: Record<string, string> = { personal: "Personal", workspace: "Workspace", project: "Project", brand: "Brand" };
+export const TRUST: Record<string, string> = { said: "Said and confirmed", observed: "Observed, evidence only" };

@@ -206,16 +206,14 @@ impl Loops {
                 self.reach_end(name, &mut state, &file, end)?;
             }
             let running = state.status == Status::Running;
+            let should_wake = running || self.person_waiting(name, &state)?;
             if running {
                 self.fire(name, &mut state, &file, now)?;
             }
             // The person's "run now" or message wakes the loop whatever its
             // state: their explicit act. The loop stays as it was. A host
             // giving way claims no new wake, however long settling took.
-            if state.live.is_none()
-                && !self.giving_way()
-                && (running || self.person_waiting(name, &state)?)
-            {
+            if state.live.is_none() && !self.giving_way() && should_wake {
                 self.wake(name, &mut state, &file, now, &mut passed)?;
             }
             // Its goal is checked beside its wakes, and a miss's revision
@@ -228,7 +226,10 @@ impl Loops {
                 // Its host comes back for its goal's next check too, which
                 // is no wake of the loop's.
                 passed.next = match (
-                    self.next_due(name, &state, &file, now)?,
+                    match passed.next {
+                        Some(next) => Some(next),
+                        None => self.next_due(name, &state, &file, now)?,
+                    },
                     Self::check_due(&state, &file).map(|due| due.max(now)),
                 ) {
                     (Some(wake), Some(check)) => Some(wake.min(check)),
@@ -332,6 +333,7 @@ impl Loops {
         let valid = parsed.is_ok();
         if valid
             && !state.invalid_file
+            && !state.removed
             && [state.active.as_deref(), state.pending.as_deref()]
                 .contains(&Some(file_digest.as_str()))
         {
@@ -542,45 +544,46 @@ impl Loops {
             return Ok(());
         };
         let (from, through) = (*from, *through);
-        let bound = match self.bind(&file.calls).and_then(|bound| {
-            runx_runtime::check_method_launch(
-                &bound.skill_path,
-                &bound.method,
-                runx_contracts::views::SkillLaunch::Loop,
-            )?;
-            // A wake needs a model only where its method can open a
-            // model's turn: one that digests, reads or syncs runs with
-            // none set up.
-            if runx_runtime::method_opens_turns(
-                &self.env,
-                &self.cwd,
-                &file.calls.skill,
-                &file.calls.method,
-            )? {
-                self.unattended(file)?;
-            }
-            let inputs =
-                to_store(Value::Object(file.inputs.clone())).map_err(|error| error.to_string())?;
-            let JsonValue::Object(inputs) = inputs else {
-                return Err("the loop's inputs aren't a map".to_owned());
-            };
-            runx_runtime::check_method_inputs(&bound.skill_path, &bound.method, &inputs)
-                .map_err(|why| format!("its inputs don't validate: {why}"))?;
-            // A goal its loop can't check leaves it not ready.
-            if let Some(goal) = &file.goal {
-                self.evaluator(file, goal)?;
-            }
-            Ok(bound)
-        }) {
+        let bound = match self.bind(&file.calls) {
             Ok(bound) => bound,
             Err(why) => return self.couldnt(name, state, file, now, why, passed),
         };
+        let revision = state.active.clone().unwrap_or_default();
+        let setup = match self.check_bound_setup(
+            name,
+            file,
+            &bound,
+            state.connections.get(&revision),
+            now,
+            false,
+        ) {
+            Ok(setup) => setup,
+            Err(error) => {
+                return self.couldnt(name, state, file, now, error.to_string(), passed);
+            }
+        };
+        self.record_setup(name, state, &revision, &setup.requirements)?;
+        if !setup.requirements.is_empty() {
+            passed.next = Some(now + chrono::Duration::seconds(30));
+            return Ok(());
+        }
+        if state.setup.contains_key(&revision) {
+            *state = self.read(name)?;
+        }
         let (day, start, end) = file.day_zone().day_bounds(now)?;
         let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
         let authority = match self.authority(file, Some(&bound.owner), reserved, now) {
             Ok(authority) => authority,
             Err(why) => return self.couldnt(name, state, file, now, why, passed),
         };
+        let authority = state
+            .active
+            .as_ref()
+            .and_then(|revision| state.connections.get(revision))
+            .map_or_else(
+                || authority.clone(),
+                |connections| RunAuthority::with_connections(authority.clone(), connections),
+            );
         // The saved authority may allow less than the day's remaining budget.
         let reserved = authority
             .as_ref()
@@ -588,7 +591,6 @@ impl Loops {
             .unwrap_or_default();
         let run = runx_runtime::run_record::mint_run_id(&file.calls.skill)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
-        let revision = state.active.clone().unwrap_or_default();
         let woke = RecordEvent::Woke {
             run: run.clone(),
             from,
@@ -876,6 +878,25 @@ impl Loops {
                     });
                 } else {
                     record.extend(asks_done(state, &proposals.events, &stamp(ended)));
+                }
+                if state.active.as_deref() == Some(&live.revision) {
+                    let mut choices =
+                        runx_runtime::run_record::setup_choices(&self.env, &self.cwd, &live.run)
+                            .map_err(|error| LoopError::Runtime(error.to_string()))?;
+                    let current = state.connections.get(&live.revision);
+                    choices.retain(|address, choice| {
+                        current
+                            .and_then(|choices| choices.get(address))
+                            .is_none_or(|previous| {
+                                previous != choice && previous.same_account(choice)
+                            })
+                    });
+                    if !choices.is_empty() {
+                        record.push(RecordEvent::SetupBound {
+                            revision: live.revision.clone(),
+                            connections: choices,
+                        });
+                    }
                 }
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
@@ -1420,6 +1441,18 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
+        self.start_revision(name, by, now, None)
+    }
+
+    /// Start an exact written revision when the caller saw its setup request.
+    pub fn start_revision(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
+    ) -> Result<LoopState, LoopError> {
+        let _change = self.lock_file_change(name)?;
         let Some(crate::Written {
             bytes,
             file: parsed,
@@ -1428,32 +1461,10 @@ impl Loops {
             return Err(LoopError::Unknown(name.to_string()));
         };
         let file = parsed?;
-        Self::ended(name, &file, now)?;
-        let bound = self.bind(&file.calls).map_err(LoopError::Refused)?;
-        runx_runtime::check_method_launch(
-            &bound.skill_path,
-            &bound.method,
-            runx_contracts::views::SkillLaunch::Loop,
-        )
-        .map_err(LoopError::Refused)?;
-        let JsonValue::Object(inputs) = to_store(Value::Object(file.inputs.clone()))? else {
-            return Err(LoopError::Invalid("inputs: a map".to_owned()));
-        };
-        runx_runtime::check_method_inputs(&bound.skill_path, &bound.method, &inputs).map_err(
-            |why| LoopError::Refused(format!("it can't start until its inputs validate: {why}")),
-        )?;
-        if let Some(goal) = &file.goal {
-            self.evaluator(&file, goal)
-                .map_err(|why| LoopError::Refused(format!("it can't start until {why}")))?;
-        }
-        self.check_feeds(&file)?;
         let state = self.read(name)?;
         let revision = digest(bytes.as_bytes());
-        if state.status == Status::Running
-            && state.active.as_deref() == Some(revision.as_str())
-            && state.pending.is_none()
-        {
-            return Ok(state);
+        if expected.is_some_and(|expected| expected != state.revision_token(&revision)) {
+            return Err(LoopError::Moved(name.to_string()));
         }
         // A start takes the file as written, which may widen what the loop
         // does: only the person approves that. A run starts a loop again only
@@ -1465,12 +1476,33 @@ impl Loops {
                 "loop {name}'s file isn't the revision it runs: the person starts it on what its file says now"
             )));
         }
+        let setup = self.check_setup(name, &file, state.connections.get(&revision), now)?;
+        if !setup.requirements.is_empty() {
+            self.record_setup(name, &state, &revision, &setup.requirements)?;
+            return Err(LoopError::NeedsSetup(runx_contracts::views::LoopSetup {
+                revision: state.revision_token(&revision),
+                requirements: setup.requirements,
+            }));
+        }
+        if state.status == Status::Running
+            && state.active.as_deref() == Some(revision.as_str())
+            && state.pending.is_none()
+        {
+            self.record_setup(name, &state, &revision, &[])?;
+            return self.read(name);
+        }
         let mut record = Vec::new();
-        if !state.revisions.contains_key(&revision) {
+        if state.removed || !state.revisions.contains_key(&revision) {
             record.push(RecordEvent::Revision {
                 digest: revision.clone(),
                 bytes,
                 at: stamp(now),
+            });
+        }
+        if !setup.connections.is_empty() {
+            record.push(RecordEvent::SetupBound {
+                revision: revision.clone(),
+                connections: setup.connections,
             });
         }
         record.push(RecordEvent::Started {
@@ -1480,6 +1512,215 @@ impl Loops {
         });
         self.commit(name, &state, &record, None)?;
         self.read(name)
+    }
+
+    fn check_setup(
+        &self,
+        name: &LoopName,
+        file: &LoopFile,
+        connections: Option<&runx_contracts::admission::ConnectionSelections>,
+        now: DateTime<Utc>,
+    ) -> Result<runx_runtime::LaunchSetup, LoopError> {
+        Self::ended(name, file, now)?;
+        let bound = self.bind(&file.calls).map_err(LoopError::Refused)?;
+        self.check_bound_setup(name, file, &bound, connections, now, true)
+    }
+
+    fn check_bound_setup(
+        &self,
+        name: &LoopName,
+        file: &LoopFile,
+        bound: &Bound,
+        connections: Option<&runx_contracts::admission::ConnectionSelections>,
+        now: DateTime<Utc>,
+        activating: bool,
+    ) -> Result<runx_runtime::LaunchSetup, LoopError> {
+        let JsonValue::Object(inputs) = to_store(Value::Object(file.inputs.clone()))? else {
+            return Err(LoopError::Invalid("inputs: a map".to_owned()));
+        };
+        if let Some(goal) = &file.goal {
+            self.evaluator(&file, goal)
+                .map_err(|why| LoopError::Refused(format!("it can't start until {why}")))?;
+        }
+        self.check_feeds(file)?;
+        let authority = self
+            .authority(
+                file,
+                Some(&bound.owner),
+                file.policy.spend.per_day_micro_usd(),
+                now,
+            )
+            .map_err(LoopError::Refused)?;
+        let authority = connections.map_or_else(
+            || authority.clone(),
+            |connections| RunAuthority::with_connections(authority.clone(), connections),
+        );
+        let mut setup = runx_runtime::launch_setup(
+            &bound.skill_path,
+            &bound.method,
+            &inputs,
+            authority.as_ref(),
+            &self.env,
+            &self.cwd,
+            (
+                &StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?,
+                activating,
+            ),
+        )
+        .map_err(|error| LoopError::Refused(error.to_string()))?;
+        if setup.needs_model
+            && let Err(guidance) = self.unattended(file)
+        {
+            setup
+                .requirements
+                .push(runx_contracts::SetupRequirement::Model {
+                    guidance: guidance.into(),
+                });
+        }
+        let (feed_rows, feed_choices) = self.feed_setup(file, connections, now)?;
+        setup.connections.extend(feed_choices);
+        setup
+            .requirements
+            .extend(feed_rows.into_iter().map(|readiness| {
+                runx_contracts::SetupRequirement::Connector {
+                    readiness: Box::new(readiness),
+                }
+            }));
+        runx_contracts::admission::group_setup_requirements(&mut setup.requirements);
+        Ok(setup)
+    }
+
+    fn record_setup(
+        &self,
+        name: &LoopName,
+        state: &LoopState,
+        revision: &str,
+        setup: &[runx_contracts::SetupRequirement],
+    ) -> Result<(), LoopError> {
+        if state.setup.get(revision).map_or(&[][..], Vec::as_slice) != setup {
+            self.commit(
+                name,
+                state,
+                &[RecordEvent::Setup {
+                    revision: revision.to_owned(),
+                    requirements: setup.to_vec(),
+                }],
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Inspect setup for the written revision without starting it.
+    pub fn inspect_setup(
+        &self,
+        name: &LoopName,
+        now: DateTime<Utc>,
+    ) -> Result<runx_contracts::views::LoopSetup, LoopError> {
+        let written = self
+            .written(name)?
+            .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
+        let revision = digest(written.bytes.as_bytes());
+        let state = self.read(name)?;
+        let setup =
+            self.check_setup(name, &written.file?, state.connections.get(&revision), now)?;
+        Ok(runx_contracts::views::LoopSetup {
+            revision: state.revision_token(&revision),
+            requirements: setup.requirements,
+        })
+    }
+
+    /// Revalidate a setup action against the exact revision the person saw.
+    pub fn setup_at(
+        &self,
+        name: &LoopName,
+        revision: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<runx_contracts::SetupRequirement>, LoopError> {
+        let state = self.read(name)?;
+        self.setup_at_revision(name, revision, now, &state)
+            .map(|(_, requirements)| requirements)
+    }
+
+    fn setup_at_revision(
+        &self,
+        name: &LoopName,
+        revision: &str,
+        now: DateTime<Utc>,
+        state: &LoopState,
+    ) -> Result<(String, Vec<runx_contracts::SetupRequirement>), LoopError> {
+        if let Some(written) = self.written(name)? {
+            let digest = digest(written.bytes.as_bytes());
+            if state.revision_token(&digest) == revision {
+                let setup =
+                    self.check_setup(name, &written.file?, state.connections.get(&digest), now)?;
+                return Ok((digest, setup.requirements));
+            }
+        }
+        if let Some(digest) = state.active.as_deref()
+            && state.revision_token(digest) == revision
+            && state.status == Status::Running
+            && let Some(file) = state.active_file().transpose()?
+        {
+            let setup = self.check_setup(name, &file, state.connections.get(digest), now)?;
+            return Ok((digest.to_owned(), setup.requirements));
+        }
+        Err(LoopError::Refused(
+            "this loop revision is no longer current".to_owned(),
+        ))
+    }
+
+    /// Keep the person's choice on the exact revision it was offered for.
+    pub fn bind_setup(
+        &self,
+        name: &LoopName,
+        revision: &str,
+        uses: &[runx_contracts::schema::NonEmptyString],
+        selection: &runx_contracts::admission::ConnectionSelection,
+        now: DateTime<Utc>,
+    ) -> Result<(), LoopError> {
+        let state = self.read(name)?;
+        let (digest, needed) = self.setup_at_revision(name, revision, now, &state)?;
+        let prior = state.connections.get(&digest);
+        if uses
+            .iter()
+            .all(|address| prior.and_then(|prior| prior.get(address)) == Some(selection))
+        {
+            return Ok(());
+        }
+        if uses.is_empty()
+            || !needed.iter().any(|requirement| {
+                requirement
+                    .connector()
+                    .is_some_and(|setup| setup.uses == uses)
+            })
+        {
+            return Err(LoopError::Refused(
+                "the loop revision no longer needs this connection".to_owned(),
+            ));
+        }
+        if uses.iter().any(|address| {
+            prior
+                .and_then(|prior| prior.get(address))
+                .is_some_and(|pinned| !pinned.same_account(selection))
+        }) {
+            return Err(LoopError::Refused(
+                "repair must keep the account already selected for this use".to_owned(),
+            ));
+        }
+        self.commit(
+            name,
+            &state,
+            &[RecordEvent::SetupBound {
+                revision: digest,
+                connections: uses
+                    .iter()
+                    .map(|address| (address.clone(), selection.clone()))
+                    .collect(),
+            }],
+            None,
+        )?;
+        Ok(())
     }
 
     /// Stop loop `name`. A live wake goes on to its end, which settles; no
@@ -1811,6 +2052,10 @@ impl Loops {
         let authority = self
             .authority(&file, Some(&bound.owner), reserved, now)
             .map_err(LoopError::Refused)?;
+        let authority = match state.connections.get(&revision) {
+            Some(connections) => RunAuthority::with_connections(authority, connections),
+            None => authority,
+        };
         let reserved = authority
             .as_ref()
             .and_then(|authority| authority.max_spend_micro_usd)
@@ -2090,7 +2335,7 @@ mod tests {
     /// a loop that digests runs with none set up, and one whose method is
     /// an agent's couldn't run, naming the settings that set one up.
     #[test]
-    fn only_a_method_that_opens_a_turn_needs_a_model_to_wake()
+    fn only_a_method_that_opens_a_turn_requires_model_setup()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -2109,26 +2354,25 @@ mod tests {
             "calls: ./skills/writer#line\nbrief: Write a line.\n",
         )?;
         let now = Utc::now();
-        for name in ["acme", "lines"] {
-            let name = LoopName::new(name)?;
-            loops.start(&name, &kam(), now)?;
-            loops.run_now(&name, &kam())?;
-        }
-        let digested = loops.pass(&LoopName::new("acme")?, now)?;
+        let digest = LoopName::new("acme")?;
+        loops.start(&digest, &kam(), now)?;
+        loops.run_now(&digest, &kam())?;
+        let digested = loops.pass(&digest, now)?;
         assert!(
             matches!(digested.settled.as_slice(), [(_, Ending::Answered { .. })]),
             "{digested:?}"
         );
-        loops.pass(&LoopName::new("lines")?, now)?;
-        let lines = loops.state(&LoopName::new("lines")?)?;
+
+        let lines = LoopName::new("lines")?;
+        let result = loops.start(&lines, &kam(), now);
         assert!(
-            lines
-                .couldnt
-                .as_deref()
-                .is_some_and(|why| why.contains("no model is set up")),
-            "{:?}",
-            lines.couldnt
+            matches!(&result, Err(LoopError::NeedsSetup(plan))
+                if matches!(plan.requirements.as_slice(),
+                    [runx_contracts::SetupRequirement::Model { guidance }]
+                        if guidance.as_str().contains("no model is set up"))),
+            "{result:?}"
         );
+        assert_eq!(loops.state(&lines)?.status, Status::New);
         Ok(())
     }
 

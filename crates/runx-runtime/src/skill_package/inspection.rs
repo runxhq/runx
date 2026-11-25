@@ -1,7 +1,8 @@
 mod closure;
 mod method;
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use runx_contracts::{
     InspectionReadinessStatus, InspectionResume, JsonObject, JsonValue, MethodInspectionEntry,
     SkillInspection, SkillInspectionSchema, SkillInspectionStatus,
 };
-use runx_parser::{StepKind, ToolTarget};
+use runx_parser::{Operand, Source, StepKind, ToolTarget, WorkflowStep};
 
 use super::LoadedSkillPackage;
 pub(super) use closure::ClosureInspector;
@@ -44,7 +45,9 @@ pub enum SkillInspectionError {
     PackageDigestMismatch { expected: String, received: String },
     #[error("native closure for method {method} is not fully bound")]
     ClosureNotFullyBound { method: String },
-    #[error("skill closure digest mismatch: expected {expected}, received {received}")]
+    #[error(
+        "skill closure digest mismatch: restore the original skill and connector versions before continuing (expected {expected}, received {received})"
+    )]
     ClosureDigestMismatch { expected: String, received: String },
     #[error("sub-skill {path} has no executable manifest")]
     SubSkillManifestMissing { path: PathBuf },
@@ -250,12 +253,13 @@ fn connector_readiness(
         )?;
         let projected = crate::kernel::admission::skill_readiness(
             &package.directory,
-            &method_requirements(&manifest.connectors, method),
+            &method_requirements(&manifest.connectors, &workflow.steps),
             &workflow.steps,
             authority,
             &chain,
             env,
             cwd,
+            "inspection",
         )
         .map_err(|message| {
             SkillInspectionError::Runtime(Box::new(RuntimeError::failed(
@@ -280,13 +284,479 @@ fn connector_readiness(
     Ok((readiness, ready))
 }
 
+/// Setup known before the method starts, including whether an unattended
+/// host needs a model to work its known turns.
+#[derive(Default)]
+pub struct LaunchSetup {
+    pub requirements: Vec<runx_contracts::SetupRequirement>,
+    pub needs_model: bool,
+    pub connections: runx_contracts::admission::ConnectionSelections,
+}
+
+/// A scheduled method's known setup requirements. Calls behind a
+/// condition that depends on earlier work are evaluated when reached.
+pub fn launch_setup(
+    skill_path: &Path,
+    selected_method: &str,
+    inputs: &JsonObject,
+    authority: Option<&crate::RunAuthority>,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    scope: (&crate::identity::StreamScope, bool),
+) -> Result<LaunchSetup, SkillInspectionError> {
+    let (stream_scope, activating) = scope;
+    let loaded = super::load_validated_skill_package(skill_path)?;
+    let manifest = loaded
+        .manifest()
+        .ok_or(SkillInspectionError::ManifestUnavailable)?;
+    let method = inspected_method(Some(manifest), Some(selected_method))?
+        .ok_or(SkillInspectionError::ManifestUnavailable)?;
+    method
+        .require_launch(runx_contracts::views::SkillLaunch::Loop)
+        .map_err(|why| RuntimeError::failed("launch".to_owned(), why))?;
+    let inputs = crate::input_contract::materialize_complete_method_inputs(
+        &method.inputs,
+        &method.input_constraints,
+        inputs,
+    )
+    .map_err(|error| error.into_runtime_error())?;
+    let method_name = method.name.clone();
+    let loaded = Arc::new(loaded);
+    let mut setup = project_launch_setup(
+        &loaded,
+        &method_name,
+        &inputs,
+        authority,
+        env,
+        cwd,
+        (None, Some(stream_scope), false),
+    )?;
+    if activating {
+        let manifest = loaded
+            .manifest()
+            .ok_or(SkillInspectionError::ManifestUnavailable)?;
+        let method = &manifest.methods[&method_name];
+        for prerequisite in &method.prerequisites {
+            let runx_contracts::MethodPrerequisite::LoopAction { method } = prerequisite else {
+                continue;
+            };
+            let action = &manifest.methods[method.as_str()];
+            let inherited = inputs
+                .iter()
+                .filter(|(name, _)| action.inputs.contains_key(*name))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            let inherited = crate::input_contract::materialize_complete_method_inputs(
+                &action.inputs,
+                &action.input_constraints,
+                &inherited,
+            )
+            .map_err(|error| error.into_runtime_error())?;
+            let action_setup = project_launch_setup(
+                &loaded,
+                method.as_str(),
+                &inherited,
+                authority,
+                env,
+                cwd,
+                (None, Some(stream_scope), true),
+            )?;
+            setup.requirements.extend(action_setup.requirements);
+            setup.connections.extend(action_setup.connections);
+        }
+        runx_contracts::admission::group_setup_requirements(&mut setup.requirements);
+    }
+    Ok(setup)
+}
+
+pub(crate) fn project_launch_setup(
+    loaded: &Arc<LoadedSkillPackage>,
+    method: &str,
+    inputs: &JsonObject,
+    authority: Option<&crate::RunAuthority>,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    binding: (
+        Option<&super::AdmittedPackages>,
+        Option<&crate::identity::StreamScope>,
+        bool,
+    ),
+) -> Result<LaunchSetup, SkillInspectionError> {
+    let mut setup = Vec::new();
+    let mut connections = runx_contracts::admission::ConnectionSelections::new();
+    let mut needs_model = false;
+    let (packages, stream_scope, required_action) = binding;
+    let identity = |package: &LoadedSkillPackage| {
+        if let Some(identity) =
+            packages.and_then(|packages| packages.identity(&package.package_root))
+        {
+            return Ok(identity.clone());
+        }
+        crate::identity::skill_identity(package, env).map_err(SkillInspectionError::Identity)
+    };
+    let root = crate::identity::ChainLink::of(&identity(loaded)?, loaded)
+        .map_err(SkillInspectionError::Identity)?;
+    let place = |link: crate::identity::ChainLink| {
+        stream_scope.map_or_else(|| link.clone(), |scope| scope.place(link.clone()))
+    };
+    let mut pending = vec![(
+        Arc::clone(loaded),
+        method.to_owned(),
+        Cow::Borrowed(inputs),
+        vec![place(root)],
+        "launch".to_owned(),
+    )];
+    let paths = crate::paths::RunxPaths::resolve(env, cwd);
+    while let Some((package, method, inputs, chain, run_path)) = pending.pop() {
+        let manifest = package
+            .manifest()
+            .ok_or(SkillInspectionError::ManifestUnavailable)?;
+        let method = inspected_method(Some(manifest), Some(&method))?
+            .ok_or(SkillInspectionError::ManifestUnavailable)?;
+        let mut local =
+            launch_local_setup(manifest, method, &inputs, env, cwd, &package.directory)?;
+        for row in local.drain(..) {
+            if !setup.contains(&row) {
+                setup.push(row);
+            }
+        }
+        let records = launch_record_setup(
+            &package,
+            method,
+            &inputs,
+            &chain,
+            authority,
+            env,
+            &paths,
+            stream_scope,
+        )?;
+        for requirement in records {
+            if !setup.contains(&requirement) {
+                setup.push(requirement);
+            }
+        }
+        let steps = required_launch_steps(method, &inputs)?;
+        needs_model |= steps
+            .iter()
+            .any(|step| matches!(step.kind, StepKind::Agent(_)));
+        let requirements = launch_requirements(&manifest.connectors, &steps, &inputs);
+        if !requirements.is_empty() {
+            let rows = crate::kernel::admission::skill_readiness(
+                &package.directory,
+                &requirements,
+                &steps,
+                authority,
+                &chain,
+                env,
+                cwd,
+                &run_path,
+            )
+            .map_err(|message| RuntimeError::failed("connectors".to_owned(), message))?;
+            connections.extend(
+                crate::kernel::admission::confirmed_choices(&rows, &run_path, &paths)
+                    .map_err(|message| RuntimeError::failed("connections".to_owned(), message))?,
+            );
+            for mut row in rows {
+                if let Some(needed) = &mut row.setup {
+                    needed.skill_scope = Some(paths.named(&package.directory));
+                    let row = runx_contracts::SetupRequirement::Connector {
+                        readiness: Box::new(row),
+                    };
+                    if !setup.contains(&row) {
+                        setup.push(row);
+                    }
+                } else if required_action && !row.ready {
+                    let failures = row
+                        .reasons
+                        .iter()
+                        .filter(|reason| {
+                            reason.outcome == runx_contracts::admission::CheckOutcome::Fail
+                        })
+                        .map(|reason| reason.detail.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return Err(RuntimeError::failed(
+                        "activation".to_owned(),
+                        format!(
+                            "required action {} cannot use {}: {failures}",
+                            method.name, row.operation
+                        ),
+                    )
+                    .into());
+                }
+            }
+        }
+        // Step ids are unique within a workflow. Each child therefore has
+        // its own run path, including calls to the same method with the same inputs.
+        for step in steps.iter().rev().filter(|step| step.bindings.is_empty()) {
+            let Some(target) = step.skill() else { continue };
+            if target.skill.starts_with('$')
+                || (runx_parser::registry_ref(&target.skill).is_some()
+                    && !crate::execution::workflow::registry_holds_step_skill(&target.skill, env)?)
+            {
+                continue;
+            }
+            let child = crate::execution::workflow::load_step_skill_package(
+                &package.directory,
+                step,
+                crate::execution::workflow::StepSkillLoadOptions { env, packages },
+            )?;
+            let manifest = child
+                .package
+                .manifest()
+                .ok_or(SkillInspectionError::ManifestUnavailable)?;
+            let child_method =
+                crate::execution::workflow::select_step_method(manifest, target.method.as_deref())?;
+            if let Ok(inputs) = crate::input_contract::materialize_complete_method_inputs(
+                &child_method.inputs,
+                &child_method.input_constraints,
+                &step.inputs,
+            ) {
+                let parent = chain.last().ok_or_else(|| {
+                    SkillInspectionError::Identity("setup has no owning skill".to_owned())
+                })?;
+                let mut child_chain = chain.clone();
+                let link = parent
+                    .child(
+                        &target.skill,
+                        &child.package,
+                        child.registry.as_ref().map(|registry| &registry.signed),
+                        env,
+                    )
+                    .map_err(SkillInspectionError::Identity)?;
+                if &link != parent {
+                    child_chain.push(place(link));
+                }
+                pending.push((
+                    Arc::clone(&child.package),
+                    child_method.name.clone(),
+                    Cow::Owned(inputs),
+                    child_chain,
+                    format!("{run_path}/{}", step.id),
+                ));
+            }
+        }
+    }
+    runx_contracts::admission::group_setup_requirements(&mut setup);
+    Ok(LaunchSetup {
+        requirements: setup,
+        needs_model,
+        connections,
+    })
+}
+
+fn launch_local_setup(
+    manifest: &runx_parser::SkillMethodManifest,
+    method: &runx_parser::SkillMethodDefinition,
+    inputs: &JsonObject,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    skill_dir: &Path,
+) -> Result<Vec<runx_contracts::SetupRequirement>, RuntimeError> {
+    use crate::{WorkspaceFileError, services::WorkspaceFile};
+    use runx_contracts::{MethodPrerequisite, Reach, SetupRequirement};
+    let mut requirements = Vec::new();
+    match crate::execution_environment::resolve_environment(&method.environment(), env, skill_dir) {
+        Ok(_) => {}
+        Err(RuntimeError::MissingEnvironment { names }) => {
+            requirements.push(SetupRequirement::Environment {
+                skill: manifest.skill.clone(),
+                method: method.name.clone(),
+                variables: names,
+            })
+        }
+        Err(error) => return Err(error),
+    }
+    for prerequisite in &method.prerequisites {
+        let MethodPrerequisite::WorkspaceFile { input, guidance } = prerequisite else {
+            continue;
+        };
+        let Some(path) = inputs.get(input.as_str()).and_then(JsonValue::as_str) else {
+            continue;
+        };
+        match WorkspaceFile::resolve(cwd, Path::new(path), Reach::Workspace) {
+            Ok(_) => {}
+            Err(WorkspaceFileError::Unavailable { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                requirements.push(SetupRequirement::WorkspaceFile {
+                    skill: manifest.skill.clone(),
+                    method: method.name.clone(),
+                    input: input.clone(),
+                    path: path.to_owned(),
+                    guidance: guidance.clone(),
+                });
+            }
+            Err(error) => return Err(RuntimeError::failed("setup".to_owned(), error.to_string())),
+        }
+    }
+    Ok(requirements)
+}
+
+fn launch_record_setup(
+    package: &LoadedSkillPackage,
+    method: &runx_parser::SkillMethodDefinition,
+    inputs: &JsonObject,
+    chain: &[crate::identity::ChainLink],
+    authority: Option<&crate::RunAuthority>,
+    env: &BTreeMap<String, String>,
+    paths: &crate::paths::RunxPaths,
+    stream_scope: Option<&crate::identity::StreamScope>,
+) -> Result<Vec<runx_contracts::SetupRequirement>, RuntimeError> {
+    use crate::kernel::{
+        admission, instances::Instances, operation::hosted::HostedClient, store::KernelStore,
+    };
+    use runx_contracts::{MethodPrerequisite, SetupRequirement, admission::SetupConfiguration};
+    let mut rows = Vec::new();
+    for prerequisite in &method.prerequisites {
+        let MethodPrerequisite::SkillRecord {
+            input,
+            stream,
+            event_type,
+            schema,
+            configure,
+            version_input,
+            guidance,
+        } = prerequisite
+        else {
+            continue;
+        };
+        let Some(key) = inputs.get(input.as_str()).and_then(JsonValue::as_str) else {
+            continue;
+        };
+        let error = |message| RuntimeError::failed("setup record".to_owned(), message);
+        let scope = crate::ConnectorScope::in_project(&package.directory, paths)
+            .map_err(|cause| error(cause.to_string()))?;
+        let store = KernelStore::for_project(paths).map_err(|cause| error(cause.to_string()))?;
+        let instances = Instances::new(Arc::clone(&store));
+        let hosted = HostedClient::default();
+        let context = admission::Context {
+            scope: &scope,
+            instances: &instances,
+            hosted: &hosted,
+            env,
+            cwd: paths.workspace(),
+        };
+        let packet = package.package.packets.get(schema).ok_or_else(|| {
+            error(format!(
+                "setup record schema {schema} must be in the package"
+            ))
+        })?;
+        let document =
+            serde_json::to_value(&packet.schema.value).map_err(|cause| error(cause.to_string()))?;
+        let validator = jsonschema::draft202012::options()
+            .should_validate_formats(true)
+            .with_retriever(
+                crate::packet_schemas::PublishedSchemaRetriever::shared()
+                    .map_err(|cause| error(cause.to_string()))?,
+            )
+            .build(&document)
+            .map_err(|cause| error(format!("invalid setup record schema {schema}: {cause}")))?;
+        let (version, present) = admission::observe_setup_record(
+            context,
+            &store,
+            chain,
+            authority,
+            stream.as_str(),
+            key,
+            (event_type.as_str(), &validator),
+        )
+        .map_err(error)?;
+        if !present {
+            let configuration = package
+                .package
+                .profiles
+                .values()
+                .find_map(|profile| profile.methods.get(configure.as_str()))
+                .ok_or_else(|| error(format!("configuration method {configure} is unavailable")))?;
+            rows.push(SetupRequirement::SkillRecord {
+                skill: package.package.skill.name.clone(),
+                method: method.name.clone(),
+                key: key.to_owned(),
+                guidance: guidance.clone(),
+                configure: SetupConfiguration {
+                    package_digest: package.package.package_digest.clone(),
+                    skill_scope: paths.named(&package.directory),
+                    method: configure.clone(),
+                    loop_name: stream_scope
+                        .filter(|scope| {
+                            chain.last().is_some_and(|link| {
+                                link.owner == format!("{}#{}", scope.owner(), scope.scope())
+                            })
+                        })
+                        .map(|scope| scope.scope().to_owned()),
+                    inputs: JsonObject::from([
+                        (input.to_string(), JsonValue::String(key.to_owned())),
+                        (
+                            version_input.to_string(),
+                            JsonValue::Number(runx_contracts::JsonNumber::from(version)),
+                        ),
+                    ]),
+                    input_schema: Some(configuration.input_schema()),
+                },
+            });
+        }
+    }
+    Ok(rows)
+}
+
+fn launch_requirements(
+    connectors: &BTreeMap<String, runx_parser::ConnectorRequirement>,
+    steps: &[WorkflowStep],
+    inputs: &JsonObject,
+) -> BTreeMap<String, runx_parser::ConnectorRequirement> {
+    let mut requirements = method_requirements(connectors, steps);
+    requirements.retain(|_, requirement| {
+        let Some(path) = requirement
+            .choose
+            .as_deref()
+            .and_then(|choice| choice.strip_prefix("$input."))
+        else {
+            return true;
+        };
+        let path = path.split('.').map(str::to_owned).collect::<Vec<_>>();
+        let Some(choice) =
+            crate::execution::workflow::input_at(inputs, &path).and_then(JsonValue::as_str)
+        else {
+            return false;
+        };
+        requirement.from.retain(|candidate| candidate == choice);
+        !requirement.from.is_empty()
+    });
+    requirements
+}
+
+fn required_launch_steps(
+    method: &runx_parser::SkillMethodDefinition,
+    inputs: &JsonObject,
+) -> Result<Vec<WorkflowStep>, RuntimeError> {
+    let mut workflow =
+        crate::execution::workflow::bind_known_inputs(method.workflow.clone(), inputs)?;
+    let mut conditional = BTreeSet::new();
+    workflow.steps.retain(|step| {
+        let required = !step.needs().iter().any(|need| conditional.contains(*need))
+            && step.when.as_ref().is_none_or(|when| match &when.value {
+                Operand::Literal(value) => when.matches(Some(value)),
+                Operand::Reference(Source::Input { path }) => {
+                    when.matches(crate::execution::workflow::input_at(inputs, path))
+                }
+                _ => false,
+            });
+        if !required {
+            conditional.insert(step.id.clone());
+        }
+        required
+    });
+    Ok(workflow.steps)
+}
+
 /// The requirements a method's steps use, narrowed to the operations they
 /// call: an operation step's, any its `from` lists when it chooses one per
 /// run, and those a script step's `calls` declare, which the runtime admits
 /// before the script starts.
 fn method_requirements(
     connectors: &BTreeMap<String, runx_parser::ConnectorRequirement>,
-    method: &runx_parser::SkillMethodDefinition,
+    steps: &[WorkflowStep],
 ) -> BTreeMap<String, runx_parser::ConnectorRequirement> {
     let mut used = BTreeMap::<String, runx_parser::ConnectorRequirement>::new();
     let mut add = |name: &str,
@@ -305,7 +775,7 @@ fn method_requirements(
             requirement.operations.push(operation.clone());
         }
     };
-    for step in &method.workflow.steps {
+    for step in steps {
         if let Some(target) = step.operation() {
             let operations = target
                 .operation
@@ -431,6 +901,7 @@ pub(crate) fn inspect_loaded_skill_package(
 pub(crate) struct InspectedClosureBinding {
     pub(crate) digest: String,
     pub(crate) fully_bound: bool,
+    pub(crate) may_need_launch_setup: bool,
     /// Every package the closure binds, as it was loaded, by canonical
     /// directory.
     pub(crate) packages: BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
@@ -450,7 +921,7 @@ pub(crate) fn inspect_loaded_closure_binding(
     kept: Option<&super::AdmittedPackages>,
     started: Option<&str>,
 ) -> Result<InspectedClosureBinding, SkillInspectionError> {
-    let (closure, packages, identities, projects) =
+    let (closure, packages, identities, projects, may_need_launch_setup) =
         inspect_method_closure(loaded, selected_method, env, kept, started)?;
     let closure = closure
         .as_object()
@@ -477,6 +948,7 @@ pub(crate) fn inspect_loaded_closure_binding(
     Ok(InspectedClosureBinding {
         digest,
         fully_bound,
+        may_need_launch_setup,
         packages,
         identities,
         projects,

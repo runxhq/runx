@@ -263,6 +263,28 @@ pub(super) fn refused_by_custody(
 
 fn runtime_effect_error(step: &WorkflowStep, source: RuntimeEffectError) -> RuntimeError {
     match source {
+        RuntimeEffectError::Setup { readiness } => {
+            let local_id = format!("setup/{}", step.id);
+            let parent_path = readiness
+                .setup
+                .as_ref()
+                .and_then(|setup| setup.uses.first())
+                .and_then(|used| used.as_str().split_once('#'))
+                .map(|(path, _)| path);
+            let id = match parent_path {
+                Some(path) => format!("{path}#{local_id}"),
+                None => local_id,
+            };
+            RuntimeError::ResolutionPending {
+                step_id: step.id.clone(),
+                reason: format!("{} needs a connection", readiness.operation),
+                request: Box::new(runx_contracts::ResolutionRequest::Setup {
+                    id: id.into(),
+                    requirements: vec![runx_contracts::SetupRequirement::Connector { readiness }],
+                }),
+                child: None,
+            }
+        }
         RuntimeEffectError::Denied { verb, message, .. } => authority_denied(step, verb, message),
         RuntimeEffectError::Declined { message, .. } => RuntimeError::Declined {
             step_id: step.id.clone(),

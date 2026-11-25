@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.runx.ai/packages/runx/reddit/account/v1.json",
+  "x-runx-packet-id": "runx/reddit.account.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "account_id",
+    "config"
+  ],
+  "properties": {
+    "type": {
+      "const": "reddit.account"
+    },
+    "account_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{3,20}$"
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "voice"
+      ],
+      "properties": {
+        "voice": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "casing",
+            "principles",
+            "examples"
+          ],
+          "properties": {
+            "casing": {
+              "enum": [
+                "lowercase",
+                "sentence_case",
+                "preserve"
+              ]
+            },
+            "principles": {
+              "type": "array",
+              "maxItems": 12,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "examples": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1200
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

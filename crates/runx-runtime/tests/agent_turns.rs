@@ -311,7 +311,8 @@ fn waiting_on(call: &TurnCallResult) -> TestResult<Vec<String>> {
 
 fn request_id(request: &ResolutionRequest) -> &str {
     match request {
-        ResolutionRequest::Input { id, .. }
+        ResolutionRequest::Setup { id, .. }
+        | ResolutionRequest::Input { id, .. }
         | ResolutionRequest::Approval { id, .. }
         | ResolutionRequest::Turn { id, .. }
         | ResolutionRequest::Retry { id, .. }

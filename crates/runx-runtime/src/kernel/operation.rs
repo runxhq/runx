@@ -955,6 +955,7 @@ impl RuntimeEffect for OperationEffect {
                 .declared_hosts(request.env)
                 .map_err(|failure| denied(failure.reason()))?;
             let principal = admission::principal(
+                request.run_id,
                 connector,
                 requirement,
                 request.run_authority,
@@ -1119,7 +1120,15 @@ impl RuntimeEffect for OperationEffect {
         let shape = call.shape().map_err(invalid)?;
         let grounds = Grounds::of(request, target)?;
         let mut evaluation = self.evaluation(request, target, &call, &grounds);
-        let mut admitted = admission::admit(&evaluation).map_err(refused)?;
+        let mut admitted = admission::admit(&evaluation).map_err(|error| match error {
+            AdmitError::Refused(mut refusal) if refusal.setup.is_some() => {
+                match refusal.setup.take() {
+                    Some(readiness) => RuntimeEffectError::Setup { readiness },
+                    None => refused(AdmitError::Refused(refusal)),
+                }
+            }
+            other => refused(other),
+        })?;
         // A finalization the store has lost is set aside and the call
         // admitted again; one another run made meanwhile is checked in turn.
         while let Some(receipt) =

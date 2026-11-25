@@ -623,7 +623,14 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
     );
     let runx = runx_loops::LoopName::new("runx")?;
     let loops = loops(&root)?.conversing(runx.clone());
-    assert_eq!(loops.state(&runx)?.status, runx_loops::Status::Running);
+    let state = loops.state(&runx)?;
+    assert_eq!(state.status, runx_loops::Status::New);
+    assert!(
+        state.setup.values().flatten().any(|requirement| matches!(
+            requirement,
+            runx_contracts::SetupRequirement::Model { .. }
+        ))
+    );
     let now = runx_loops::now();
     let range = runx_loops::Range {
         from: now - chrono::Duration::days(1),

@@ -22,15 +22,15 @@ pub use weighed::{
     workspace_skills,
 };
 
-pub use inspection::inspect_connector_readiness;
-pub(crate) use inspection::inspect_loaded_closure_binding;
 pub(crate) use inspection::{
     CaseClosureTarget, LocalClosure, case_closure_connectors, closure_registry_refs,
     inspect_loaded_local_closure, unheld_loaded_registry_refs,
 };
+pub use inspection::{LaunchSetup, inspect_connector_readiness, launch_setup};
 pub use inspection::{
     SkillInspectionError, inspect_skill_package, inspect_skill_readiness, unheld_registry_refs_at,
 };
+pub(crate) use inspection::{inspect_loaded_closure_binding, project_launch_setup};
 pub use resolve::resolve_local_skill_reference;
 
 pub(crate) const MAX_PACKAGE_FILES: usize = 500;
@@ -96,6 +96,8 @@ pub(crate) struct AdmittedPackages {
     /// The root of each `project:<name>` the binding binds as itself, which
     /// is that package for the whole run.
     projects: Arc<BTreeMap<String, PathBuf>>,
+    /// Whether any bound method declares a launch requirement.
+    pub(crate) may_need_launch_setup: bool,
 }
 
 impl AdmittedPackages {
@@ -213,6 +215,7 @@ fn verify_binding(
             packages: Arc::new(closure.packages),
             identities: Arc::new(closure.identities),
             projects: Arc::new(closure.projects),
+            may_need_launch_setup: closure.may_need_launch_setup,
         },
     })
 }

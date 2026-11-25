@@ -315,6 +315,30 @@ pub fn read_run_standing(
     project_standing(&store, &paths, run_id, *started)
 }
 
+/// Explicit setup choices made for this root run, including its child
+/// uses. The initial ambient and host-provided bindings are excluded.
+pub fn setup_choices(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<runx_contracts::admission::ConnectionSelections, RunRecordError> {
+    let run_id = validate_run_id(run_id)?;
+    let store = KernelStore::for_project(&RunxPaths::resolve(env, cwd))?;
+    let mut choices = runx_contracts::admission::ConnectionSelections::new();
+    if store
+        .tree_keys_with::<RunEvent>(run_id, "setup_bound")?
+        .iter()
+        .any(|key| key == run_id)
+    {
+        for event in store.read::<RunEvent>(run_id)? {
+            if let RunEvent::SetupBound(bound) = event.event {
+                choices.extend(bound);
+            }
+        }
+    }
+    Ok(choices)
+}
+
 /// The scope run `run_id`'s streams were opened under, as it was started:
 /// for a loop's run, its owner package and the loop that started it.
 ///
@@ -1038,6 +1062,9 @@ fn project(
     recorded: Recorded<RunEvent>,
 ) -> Result<Option<RunEventRecord>, RunRecordError> {
     let event = match recorded.event {
+        RunEvent::SetupChanged(_) | RunEvent::SetupCompleted(_) | RunEvent::SetupBound(_) => {
+            return Ok(None);
+        }
         RunEvent::Started(started) => RunEventFact::Started {
             skill: started.skill.into(),
             method: started.method.into(),

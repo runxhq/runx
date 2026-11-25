@@ -5,4 +5,5 @@ inputs:
   dimensions: [landingPagePlusQueryString]
   metrics: [sessions, keyEvents]
 expect:
-  status: policy_denied
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

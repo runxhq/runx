@@ -1,0 +1,75 @@
+/* Boot: the app draws the person's runx it's linked to, through the relay at
+   its own origin, painting what it kept from last time while it reads runx
+   again. Unlinked, or at `?link`, it asks for the code `runx link` printed.
+   In development `?fixture=<situation>` draws that fixture instead, whether
+   or not a runx is linked. */
+import "./app.css";
+import "@preact/signals";
+import { render } from "preact";
+
+import { cloudTeller, createNotify, type Teller } from "./notify/cloud.js";
+import { createPush } from "./notify/push.js";
+import { forgetLink, readLink, signed, type Link } from "./runx/link.js";
+import { mcpSource } from "./runx/mcp.js";
+import type { Source } from "./runx/source.js";
+import { createClock, createDay, createCommands, createTools, type App, type Fixtures, type Linked } from "./store/app.js";
+import { indexedCache, memoryCache, type ViewCache } from "./store/cache.js";
+import { createUi } from "./store/ui.js";
+import { createViewStore } from "./store/views.js";
+import { AppRoot } from "./shell/App.js";
+import { LinkScreen } from "./shell/LinkScreen.js";
+import { forgetDrafts } from "./forms/setupDrafts.js";
+
+const BASE = import.meta.env.BASE_URL;
+/** This build of the app, as Vite names it: views kept by another build aren't drawn. */
+declare const __BUILD__: string;
+const params = new URLSearchParams(location.search);
+const relay = params.get("relay") ?? location.origin;
+const root = document.getElementById("app")!;
+
+/** The app's service worker: its files kept for offline, and runx's pushes shown. Development serves it as a module. */
+const worker: Promise<ServiceWorkerRegistration | null> = "serviceWorker" in navigator
+  ? navigator.serviceWorker.register(import.meta.env.DEV ? `${BASE}src/sw.ts` : `${BASE}sw.js`, { scope: BASE, type: import.meta.env.DEV ? "module" : "classic" })
+    .then(() => navigator.serviceWorker.ready).catch(() => null)
+  : Promise.resolve(null);
+
+async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }) {
+  const kept = await cache.load(scope);
+  const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
+  source.link?.((state) => { ui.link.value = state; });
+  const now = createClock(views, !!extra.fixtures);
+  const app: App = { source, views, ui, draftScope: scope, commands: createCommands(source, views, ui), now, day: createDay(now, !!extra.fixtures), push: createPush(worker), notify: createNotify(teller), tools: createTools(source, ui), ...extra };
+  render(<AppRoot app={app} />, root);
+}
+
+function drawRunx(made: Link) {
+  const scope = `link:${made.home}:${made.client}`, cache = indexedCache(__BUILD__);
+  void start(mcpSource(`${made.relay}/link/mcp`, { sign: (body, session) => signed(made, body, session) }), cloudTeller(made), cache, scope, {
+    here: made.client,
+    linked: { client: made.client, async unlink() { forgetDrafts(scope); await Promise.all([forgetLink(), cache.forget(scope)]); location.replace(`${location.pathname}?link`); } },
+  });
+}
+const withoutLink = () => { history.replaceState(null, "", location.pathname + location.hash); location.reload(); };
+
+/** The fixture the address asks for, in development only: one of the situations, else the first. */
+const fixture = import.meta.env.DEV ? params.get("fixture") : null;
+if (fixture != null) {
+  // The fixtures load only when they're drawn, and keep nothing between loads.
+  const { fixtureSource, situations, HERE } = await import("./fixtures/world.js");
+  const { fixtureTeller } = await import("./fixtures/notify.js");
+  const { START_CARDS } = await import("./fixtures/start.js");
+  const current = situations.order.includes(fixture) ? fixture : situations.order[0];
+  const source = fixtureSource(current);
+  void start(source, fixtureTeller(source, HERE), memoryCache(), `fixtures:${current}`, {
+    here: HERE,
+    fixtures: {
+      order: situations.order, labels: situations.labels, current, cards: START_CARDS,
+      pick(key) { location.assign(`${location.pathname}?fixture=${encodeURIComponent(key)}#today`); },
+      link() { location.search = "?link"; },
+    },
+  });
+} else {
+  const linked = params.has("link") ? null : await readLink();
+  if (linked) drawRunx(linked);
+  else render(<LinkScreen relay={relay} linked={withoutLink} />, root);
+}

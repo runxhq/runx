@@ -761,6 +761,120 @@ fn usd(micro: u64) -> String {
     }
 }
 
+pub(crate) fn setup_line(
+    requirement: &runx_contracts::SetupRequirement,
+    scope: &serde_json::Value,
+    receipt_dir: Option<&std::path::Path>,
+) -> String {
+    match requirement {
+        runx_contracts::SetupRequirement::Connector { readiness } => {
+            use crate::resume::shell_token;
+            use runx_contracts::admission::ConnectorSetupChoice;
+            let mut line = readiness_line(readiness);
+            let Some(needed) = &readiness.setup else {
+                return line;
+            };
+            let mut args = scope.clone();
+            args["binding"] = serde_json::json!(needed.binding);
+            args["uses"] = serde_json::json!(needed.uses);
+            args["skill_scope"] = serde_json::json!(needed.skill_scope);
+            args["scopes"] = serde_json::json!(needed.scopes);
+            args["target"] = serde_json::json!(needed.target);
+            let prefix = receipt_dir.map_or_else(String::new, |path| {
+                format!("RUNX_RECEIPT_DIR={} ", shell_token(&path.to_string_lossy()))
+            });
+            let mut append_action = |label: &str, action: serde_json::Value| {
+                args["action"] = action;
+                line.push_str(&format!(
+                    "  {label}\n  printf '%s\\n' {} | {prefix}runx connector setup --json\n",
+                    shell_token(&args.to_string()),
+                ));
+            };
+            for instance in &needed.instances {
+                append_action(
+                    &format!(
+                        "Use {}",
+                        instance.account.as_ref().unwrap_or(&instance.principal)
+                    ),
+                    serde_json::json!({"kind":"select_instance","instance_id":instance.instance_id}),
+                );
+            }
+            for choice in &needed.choices {
+                let (label, action) = match choice {
+                    ConnectorSetupChoice::RestoreHostedGrant { grant_id } => (
+                        "Restore the credential on the original grant, then recheck it.",
+                        serde_json::json!({"kind":"select_hosted_grant","grant_id":grant_id}),
+                    ),
+                    ConnectorSetupChoice::ConfirmLocalSession => (
+                        "Confirm the local provider session.",
+                        serde_json::json!({"kind":"confirm_local_session"}),
+                    ),
+                    ConnectorSetupChoice::BindCredential { credential, .. } => (
+                        "Enter the credential with runx secret set, then replace SECRET_NAME with its stored name.",
+                        serde_json::json!({"kind":"bind_secret","credential":credential,"secret":"SECRET_NAME"}),
+                    ),
+                    ConnectorSetupChoice::BeginConnect { credential } => (
+                        "Open the authorization URL returned by this command. Apply finish_connect with the returned session_id after authorizing.",
+                        if credential.is_some() {
+                            serde_json::json!({"kind":"begin_connect","secret":"SECRET_NAME"})
+                        } else {
+                            serde_json::json!({"kind":"begin_connect"})
+                        },
+                    ),
+                };
+                append_action(label, action);
+            }
+            if let Some(fields) = needed
+                .parameters
+                .as_ref()
+                .and_then(|schema| schema.get("required"))
+            {
+                let fields = serde_json::to_string(fields).unwrap_or_default();
+                line.push_str(&format!(
+                    "  Add the required fields to the action's parameters object: {fields}\n"
+                ));
+            }
+            line
+        }
+        runx_contracts::SetupRequirement::WorkspaceFile { path, guidance, .. } => {
+            format!("Required workspace file `{path}`. {guidance}\n")
+        }
+        runx_contracts::SetupRequirement::SkillRecord {
+            key,
+            guidance,
+            configure,
+            ..
+        } => {
+            use crate::resume::shell_token;
+            let inputs = serde_json::to_string(&configure.inputs).unwrap_or_default();
+            let command = if let Some(name) = &configure.loop_name {
+                format!(
+                    "runx run {} {} --inputs {}",
+                    shell_token(name),
+                    shell_token(configure.method.as_str()),
+                    shell_token(&inputs),
+                )
+            } else {
+                format!(
+                    "runx skill {} --inputs {}",
+                    shell_token(&format!("{}#{}", configure.skill_scope, configure.method)),
+                    shell_token(&inputs),
+                )
+            };
+            format!(
+                "Set up `{key}`. {guidance}\n  Fill in the configuration inputs in this command.\n  {command}\n"
+            )
+        }
+        runx_contracts::SetupRequirement::Model { guidance } => {
+            format!("Model setup needed. {guidance}\n")
+        }
+        runx_contracts::SetupRequirement::Environment { variables, .. } => format!(
+            "Set the required variables in the Runx host environment: {}\n",
+            variables.join(", ")
+        ),
+    }
+}
+
 /// One required operation: where it would run, what it costs and what it
 /// still needs.
 pub(crate) fn readiness_line(readiness: &Readiness) -> String {

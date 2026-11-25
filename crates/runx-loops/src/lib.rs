@@ -67,6 +67,8 @@ pub enum LoopError {
     /// afresh.
     #[error("loop {0} moved while this was decided: try again")]
     Moved(String),
+    #[error("complete setup before starting this loop")]
+    NeedsSetup(runx_contracts::views::LoopSetup),
     #[error("{0}")]
     Refused(String),
     /// What the person wrote is refused at one of its fields: a JSON pointer

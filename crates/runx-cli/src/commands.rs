@@ -10,7 +10,8 @@
 use chrono::{DateTime, Utc};
 use runx_contracts::control::{
     AcceptArgs, AnswerArgs, CloseArgs, Command, DeclineArgs, EditArgs, InstallArgs, Kind, LoopArgs,
-    MessageArgs, NewArgs, RunArgs, SeenArgs, SkillArgs, SkillRunArgs, StopArgs,
+    LoopRemoveArgs, LoopStartArgs, MessageArgs, NewArgs, RunArgs, SeenArgs, SetupAction,
+    SetupSubject, SkillArgs, SkillRunArgs, StopArgs,
 };
 use runx_contracts::loops::LoopNameText;
 use runx_contracts::schema::NonEmptyString;
@@ -34,6 +35,9 @@ pub(crate) struct Executed {
     /// The run the command started: a skill submission's, or a loop's
     /// method's.
     pub run: Option<String>,
+    pub setup: Vec<runx_contracts::SetupRequirement>,
+    pub setup_revision: Option<String>,
+    pub connection: Option<Value>,
     /// For a command that asks for a wake, while runx isn't on for its
     /// workspace, the host's line saying so: nothing wakes until it is.
     pub not_on: Option<String>,
@@ -79,7 +83,7 @@ impl Giver {
         match (&by.person, kind) {
             (Some(person), _) => Ok(Self::Person(person.clone())),
             // An answer's lanes take each kind as runx checks them.
-            (None, Kind::Answer) => Ok(Self::Agent(by.agent.clone())),
+            (None, Kind::Answer | Kind::SetupInspect) => Ok(Self::Agent(by.agent.clone())),
             (None, _) => Err(format!(
                 "{} is a person's to give, and this channel carries no person",
                 kind.tool()
@@ -150,6 +154,9 @@ pub(crate) fn execute(
     };
     let mut drive = None;
     let mut started = None;
+    let mut setup = Vec::new();
+    let mut setup_revision = None;
+    let mut connection = None;
     let said = match command {
         Command::LoopNew(NewArgs {
             name,
@@ -163,9 +170,11 @@ pub(crate) fn execute(
             match &giver {
                 Giver::Person(_) | Giver::Agent(_) => {
                     let name = loop_name(name)?;
-                    loops
-                        .create(&name, &calls.0, brief.as_str(), inputs.clone(), wakes)
-                        .map_err(fail)?;
+                    setup_revision = Some(
+                        loops
+                            .create(&name, &calls.0, brief.as_str(), inputs.clone(), wakes)
+                            .map_err(fail)?,
+                    );
                     format!("made {name}, not started")
                 }
                 // A run's new loop is the person's to make, choosing its
@@ -287,16 +296,47 @@ pub(crate) fn execute(
                 format!("edited {name}")
             }
         }
-        Command::LoopRemove(LoopArgs { name }) => {
+        Command::LoopRemove(LoopRemoveArgs {
+            name,
+            expected_revision,
+            draft_only,
+        }) => {
             let name = loop_name(name)?;
-            loops.remove(&name, &giver.actor(), now).map_err(fail)?;
+            loops
+                .remove_revision(
+                    &name,
+                    &giver.actor(),
+                    now,
+                    expected_revision.as_ref().map(|revision| revision.as_str()),
+                    *draft_only,
+                )
+                .map_err(fail)?;
             format!("removed {name}; its record stays")
         }
-        Command::LoopStart(LoopArgs { name }) => {
+        Command::LoopStart(LoopStartArgs {
+            name,
+            expected_revision,
+        }) => {
             let name = loop_name(name)?;
-            loops.start(&name, &giver.actor(), now).map_err(fail)?;
-            crate::always_on::serve_workspace(workspace)?;
-            format!("started {name}")
+            match loops.start_revision(
+                &name,
+                &giver.actor(),
+                now,
+                expected_revision.as_ref().map(|revision| revision.as_str()),
+            ) {
+                Ok(_) => {
+                    crate::always_on::serve_workspace(workspace)?;
+                    format!("started {name}")
+                }
+                Err(runx_loops::LoopError::NeedsSetup(plan))
+                    if matches!(&giver, Giver::Person(_)) =>
+                {
+                    setup_revision = Some(plan.revision);
+                    setup = plan.requirements;
+                    format!("complete setup before starting {name}")
+                }
+                Err(error) => return Err(fail(error)),
+            }
         }
         Command::LoopStop(StopArgs { name, why }) => {
             let name = loop_name(name)?;
@@ -368,7 +408,11 @@ pub(crate) fn execute(
                 // the workspace's conversation, which runx makes the first
                 // time: "Talk to runx" always has someone to tell.
                 Giver::Person(person) | Giver::Agent(person) => {
-                    crate::loops::converse(&loops, workspace, &to, person, now)?;
+                    if let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
+                    {
+                        setup_revision = Some(plan.revision);
+                        setup = plan.requirements;
+                    }
                 }
                 // A run tells only a loop that answers messages, and never
                 // its own: what it would say to itself, it does.
@@ -487,10 +531,158 @@ pub(crate) fn execute(
             format!("seen through {through}")
         }
         Command::SkillRun(args) => {
-            let id = submit_skill(workspace, args, &giver, now)?;
-            drive = Some(id.clone());
-            started = Some(id);
-            format!("started {}#{}", args.skill, args.method)
+            let (id, result) = submit_skill(workspace, args, &giver, now)?;
+            if result.status == runx_runtime::RunStatus::NeedsSetup {
+                setup = skill_setup_requirements(result)?;
+                started = Some(id);
+                format!(
+                    "complete setup before running {}#{}",
+                    args.skill, args.method
+                )
+            } else {
+                drive = Some(id.clone());
+                started = Some(id);
+                format!("started {}#{}", args.skill, args.method)
+            }
+        }
+        Command::SetupInspect(args) => {
+            let plan = loops
+                .inspect_setup(&loop_name(&args.name)?, now)
+                .map_err(fail)?;
+            setup = plan.requirements;
+            setup_revision = Some(plan.revision);
+            "checked loop setup".to_owned()
+        }
+        Command::SetupRetry(args) => {
+            setup_requirements(workspace, &args.run, &args.request_digest)?;
+            drive = Some(args.run.to_string());
+            format!(
+                "rechecking setup for {}",
+                method_of(workspace, args.run.as_str())?
+            )
+        }
+        Command::SetupApply(args) => {
+            let requirements = match &args.subject {
+                SetupSubject::Run {
+                    run,
+                    request_digest,
+                } => setup_requirements(workspace, run, request_digest)?,
+                SetupSubject::Loop { name, revision } => loops
+                    .setup_at(&loop_name(name)?, revision.as_str(), now)
+                    .map_err(fail)?,
+            };
+            let requested = {
+                requirements
+                    .iter()
+                    .filter_map(runx_contracts::SetupRequirement::connector)
+                    .find(|needed| {
+                        needed.binding == args.binding
+                            && needed.uses == args.uses
+                            && needed.skill_scope.as_deref()
+                                == args.skill_scope.as_ref().map(NonEmptyString::as_str)
+                            && needed.scopes == args.scopes
+                            && needed.target == args.target
+                            && (matches!(&args.action, SetupAction::SelectInstance { instance_id }
+                                if needed.instances.iter().any(|candidate| &candidate.instance_id == instance_id))
+                            || needed.choices.iter().any(|choice| {
+                                use runx_contracts::admission::ConnectorSetupChoice;
+                                match (choice, &args.action) {
+                                    (
+                                        ConnectorSetupChoice::RestoreHostedGrant { grant_id },
+                                        SetupAction::SelectHostedGrant { grant_id: chosen },
+                                    ) => grant_id == chosen,
+                                    (
+                                        ConnectorSetupChoice::BeginConnect { credential },
+                                        SetupAction::BeginConnect { secret },
+                                    ) => credential.is_some() == secret.is_some(),
+                                    (
+                                        ConnectorSetupChoice::BeginConnect { .. },
+                                        SetupAction::FinishConnect { .. } | SetupAction::SelectHostedGrant { .. },
+                                    ) => true,
+                                    (
+                                        ConnectorSetupChoice::ConfirmLocalSession,
+                                        SetupAction::ConfirmLocalSession,
+                                    ) => true,
+                                    (
+                                        ConnectorSetupChoice::BindCredential { credential, .. },
+                                        SetupAction::BindSecret {
+                                            credential: chosen, ..
+                                        },
+                                    ) => credential == chosen,
+                                    (
+                                        ConnectorSetupChoice::BindCredential { credential, .. }
+                                        | ConnectorSetupChoice::BeginConnect { credential: Some(credential) },
+                                        SetupAction::OpenSecureEntry { credential: chosen, .. },
+                                    ) => credential == chosen,
+                                    _ => false,
+                                }
+                            }))
+                    })
+                    .ok_or_else(|| "the connector action is no longer part of this setup request".to_owned())?
+            };
+            let mut coverage = vec![requested];
+            if let SetupAction::BindSecret {
+                credential, checks, ..
+            } = &args.action
+            {
+                for check in checks {
+                    let needed = requirements.iter().filter_map(runx_contracts::SetupRequirement::connector)
+                        .find(|needed| {
+                            !requested.uses.is_empty()
+                                && needed.binding == requested.binding
+                                && needed.uses == requested.uses
+                                && needed.skill_scope == requested.skill_scope
+                                && needed.pinned == requested.pinned
+                                && needed.parameters == requested.parameters
+                                && needed.reason == requested.reason
+                                && needed.scopes == check.scopes
+                                && needed.target == check.target
+                                && needed.choices.iter().any(|choice| matches!(choice,
+                                    runx_contracts::admission::ConnectorSetupChoice::BindCredential { credential: offered, .. }
+                                        if offered == credential))
+                        })
+                        .ok_or_else(|| "the reviewed connection requirements changed; read setup again".to_owned())?;
+                    if !coverage.contains(&needed) {
+                        coverage.push(needed);
+                    }
+                }
+            }
+            let (result, selection) = crate::connector::apply_setup(workspace, args, &coverage)?;
+            if let Some(selection) = selection {
+                match &args.subject {
+                    SetupSubject::Run {
+                        run,
+                        request_digest,
+                    } => {
+                        let store = runx_runtime::KernelStore::for_project(workspace.paths())
+                            .map_err(|error| error.to_string())?;
+                        runx_runtime::RunLog::open(store, run.to_string())
+                            .and_then(|log| {
+                                log.bind_setup(request_digest.as_str(), &args.uses, &selection)
+                            })
+                            .map_err(|error| error.to_string())?;
+                    }
+                    SetupSubject::Loop { name, revision } => loops
+                        .bind_setup(
+                            &loop_name(name)?,
+                            revision.as_str(),
+                            &args.uses,
+                            &selection,
+                            now,
+                        )
+                        .map_err(fail)?,
+                }
+            }
+            let said = match result["status"].as_str() {
+                Some("pending") => "finish authorizing the connection",
+                Some("ended") => "the Connect session ended without confirming the connection",
+                Some("entry_opened") => {
+                    "enter the credential in the secure prompt on the Runx host"
+                }
+                _ => "confirmed the connection",
+            };
+            connection = Some(result);
+            said.to_owned()
         }
         Command::SkillInstall(InstallArgs { skill, version }) => install(
             workspace,
@@ -499,7 +691,7 @@ pub(crate) fn execute(
         )?,
         Command::SkillRemove(SkillArgs { skill }) => remove(workspace, &loops, skill.as_str())?,
     };
-    if drive.is_none() {
+    if drive.is_none() && !matches!(command, Command::SetupInspect(_)) {
         crate::always_on::ring(workspace);
     }
     // A command that asks for a wake carries, while runx isn't on for this
@@ -518,6 +710,9 @@ pub(crate) fn execute(
         at: position(&loops)?,
         drive,
         run: started,
+        setup,
+        setup_revision,
+        connection,
         not_on: asks_a_wake
             .then(|| crate::always_on::not_on_here(workspace))
             .flatten(),
@@ -553,8 +748,29 @@ fn answer(
         .map_err(|error| error.to_string())
 }
 
-/// The method run `run` calls, as runx names it (`skill#method`): how a
-/// command says which run it acted on, since a person never sees its id.
+/// The requirements held by the run's exact pending setup request.
+fn setup_requirements(
+    workspace: &WorkspaceEnv,
+    run: &NonEmptyString,
+    request_digest: &runx_contracts::Digest,
+) -> Result<Vec<runx_contracts::SetupRequirement>, String> {
+    let (_, waiting) =
+        runx_runtime::run_record::read_run_standing(workspace.env(), workspace.cwd(), run.as_str())
+            .map_err(|error| error.to_string())?;
+    waiting
+        .into_iter()
+        .find_map(|waited| match waited.request {
+            runx_contracts::ResolutionRequest::Setup { requirements, .. }
+                if waited.request_digest.as_str() == request_digest.as_str() =>
+            {
+                Some(requirements)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| "the run's setup request changed, or it no longer needs setup".to_owned())
+}
+
+/// Say which method a command acted on as `skill#method`.
 fn method_of(workspace: &WorkspaceEnv, run: &str) -> Result<String, String> {
     let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
         .map_err(|error| error.to_string())?;
@@ -681,7 +897,7 @@ fn submit_skill(
     args: &SkillRunArgs,
     giver: &Giver,
     now: DateTime<Utc>,
-) -> Result<String, ControlRefusal> {
+) -> Result<(String, runx_runtime::RunResult), ControlRefusal> {
     let submission = args.submission.as_str();
     if !is_submission_uuid(submission) {
         return Err("skill submission must be a UUID".to_owned().into());
@@ -710,12 +926,24 @@ fn submit_skill(
         why,
         field: Some("/method".to_owned()),
     })?;
-    runx_runtime::check_method_inputs(&path, args.method.as_str(), &args.inputs).map_err(
-        |why| ControlRefusal {
-            why,
+    let inputs = runx_runtime::setup_method_inputs(
+        &path,
+        args.method.as_str(),
+        &args.inputs,
+        Some(workspace.paths()),
+    )
+    .map_err(|error| match error {
+        runx_runtime::RuntimeError::InputContract { path, message, .. } if path != "/" => {
+            ControlRefusal {
+                why: message,
+                field: Some(format!("/inputs{path}")),
+            }
+        }
+        _ => ControlRefusal {
+            why: error.to_string(),
             field: Some("/inputs".to_owned()),
         },
-    )?;
+    })?;
     let mut authority = runx_runtime::saved_authorities::standing(workspace.paths())
         .map_err(|error| error.to_string())?;
     if let Some(limit) = args.max_spend_micro_usd {
@@ -723,12 +951,12 @@ fn submit_skill(
     }
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
-    orchestrator
+    let result = orchestrator
         .submit_skill(
             &SkillRunRequest {
                 skill_path: path,
                 run_id: Some(id.clone()),
-                inputs: args.inputs.clone().into_iter().collect(),
+                inputs: inputs.into_iter().collect(),
                 run_authority: authority,
                 act: None,
                 current_context: current_context.into_iter().collect(),
@@ -743,7 +971,24 @@ fn submit_skill(
             args.package_digest.as_ref(),
         )
         .map_err(|error| error.to_string())?;
-    Ok(id)
+    Ok((id, result))
+}
+
+fn skill_setup_requirements(
+    result: runx_runtime::RunResult,
+) -> Result<Vec<runx_contracts::SetupRequirement>, ControlRefusal> {
+    let request = result
+        .pending_requests
+        .into_iter()
+        .next()
+        .ok_or_else(|| "setup returned no request".to_owned())?;
+    match request
+        .deserialize_into::<runx_contracts::ResolutionRequest>()
+        .map_err(|error| error.to_string())?
+    {
+        runx_contracts::ResolutionRequest::Setup { requirements, .. } => Ok(requirements),
+        _ => Err("setup returned a different request kind".to_owned().into()),
+    }
 }
 
 fn skill_brief(

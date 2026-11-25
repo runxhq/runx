@@ -31,6 +31,9 @@ pub struct RunAuthority {
     /// host names a grant and never asserts what it covers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<ConnectorName, NonEmptyString>,
+    /// Exact instances chosen by the operator for declared uses in this run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: runx_contracts::admission::ConnectionSelections,
     /// Who acts, when it isn't the instance's principal. Absent, each call is
     /// made by its instance's principal, and the authority only bounds the
     /// run.
@@ -130,6 +133,19 @@ pub struct DelegationTerm {
 }
 
 impl RunAuthority {
+    pub fn with_connections(
+        mut authority: Option<Self>,
+        connections: &runx_contracts::admission::ConnectionSelections,
+    ) -> Option<Self> {
+        if !connections.is_empty() {
+            authority
+                .get_or_insert_with(Self::default)
+                .connections
+                .extend(connections.clone());
+        }
+        authority
+    }
+
     /// What a run of `method` holds under `authority`: its effects and reach,
     /// narrowed by the method's own.
     #[must_use]

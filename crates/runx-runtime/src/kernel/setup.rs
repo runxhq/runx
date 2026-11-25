@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use runx_contracts::connector::{CredentialName, LocalAuth, Placement, SecretName, SessionKind};
+use runx_contracts::connector_instance::LOCAL_SECRET_PRINCIPAL_PREFIX;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject, sha256_prefixed};
 
@@ -188,7 +189,7 @@ pub(crate) fn confirm_session_over(
             instance
         }
     };
-    confirm(instances, connector, instance)
+    confirm(instances, connector, instances.setup_instance(instance)?)
 }
 
 /// Bind the connector's `credential` to the secret named `secret`, and
@@ -227,7 +228,7 @@ pub(crate) fn bind_secret(
         ])?,
         Placement::Local,
         format!(
-            "runx:principal:local-secret:{}:{secret}",
+            "{LOCAL_SECRET_PRINCIPAL_PREFIX}{}:{secret}",
             connector.manifest.name
         ),
         None,
@@ -239,6 +240,7 @@ pub(crate) fn bind_secret(
         },
     );
     instance.parameters = parameters;
+    let mut instance = instances.setup_instance(instance)?;
     // The proof covers the binding as it is confirmed, parameters included.
     let proof = credentials::binding_proof(workspace.env(), workspace.cwd(), &instance)?;
     if let InstanceAuthority::Secret { proof: held, .. } = &mut instance.authority {
@@ -275,7 +277,7 @@ pub(crate) fn bind_environment(
     let mut instance =
         super::instances::environment_instance(connector, credential, variable, scopes)?;
     instance.parameters = parameters;
-    confirm(instances, connector, instance)
+    confirm(instances, connector, instances.setup_instance(instance)?)
 }
 
 /// Confirm an instance that holds no authority, with the parameters it
@@ -472,7 +474,7 @@ pub(crate) fn hosted_grant_instance(
         super::instances::instance_id(&["hosted", connector.name.as_str(), grant_id])?,
         Placement::Hosted,
         grant.principal_uri,
-        None,
+        grant.binding_id,
         InstanceAuthority::HostedGrant {
             grant_id: grant.grant_id.into(),
         },

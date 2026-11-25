@@ -9,10 +9,12 @@ use runx_contracts::{Actor, JsonObject, JsonValue};
 use serde_json::Value;
 
 use crate::file::digest;
-use crate::proposals::{NewLoop, check_new_loop, new_loop_bytes};
+use crate::proposals::{NewLoop, check_new_loop, input_refusal, new_loop_bytes};
 use crate::records::RecordEvent;
 use crate::state::Status;
 use crate::{LoopError, LoopFile, LoopName, Loops};
+
+const REMOVE_TRIES: usize = 5;
 
 /// A loop's file as written now: the revision an edit names, and the
 /// document it reads as.
@@ -38,12 +40,50 @@ pub struct Edit<'a> {
 }
 
 impl Loops {
+    /// Serialize explicit file changes with activation, without locking scheduler reads.
+    pub(crate) fn lock_file_change(&self, name: &LoopName) -> Result<std::fs::File, LoopError> {
+        let paths = runx_runtime::paths::RunxPaths::resolve(&self.env, self.cwd());
+        let directory = paths.project().join("loop-locks");
+        let lock = directory.join(format!("{name}.lock"));
+        let open = || -> std::io::Result<_> {
+            std::fs::create_dir_all(directory)?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock)?;
+            file.lock()?;
+            Ok(file)
+        };
+        open().map_err(|error| LoopError::io(format!("locking loop {name}"), error))
+    }
+
     /// Loop `name`'s file as written now, when it has one.
     ///
     /// # Errors
     ///
     /// Returns why the file couldn't be read, or isn't a YAML document.
     pub fn written_file(&self, name: &LoopName) -> Result<Option<WrittenFile>, LoopError> {
+        let state = self.state(name)?;
+        self.written_file_for(name, &state)
+    }
+
+    pub(crate) fn written_file_for(
+        &self,
+        name: &LoopName,
+        state: &crate::LoopState,
+    ) -> Result<Option<WrittenFile>, LoopError> {
+        let Some(mut written) = self.read_written_file(name)? else {
+            return Ok(None);
+        };
+        written.revision = state.revision_token(&written.revision);
+        Ok(Some(written))
+    }
+
+    pub(crate) fn read_written_file(
+        &self,
+        name: &LoopName,
+    ) -> Result<Option<WrittenFile>, LoopError> {
         let path = name.path(self.cwd());
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => bytes,
@@ -63,7 +103,7 @@ impl Loops {
     /// A person makes loop `name`, calling `calls` on `on` with `inputs`, its
     /// file written and the loop not started. The same checks hold as for a
     /// new loop a run proposes: the name is free, the file reads, and the
-    /// inputs fit the method.
+    /// inputs fit the method. Returns the revision token for this file.
     ///
     /// # Errors
     ///
@@ -75,8 +115,9 @@ impl Loops {
         brief: &str,
         inputs: JsonObject,
         on: Vec<JsonValue>,
-    ) -> Result<(), LoopError> {
-        let new = NewLoop {
+    ) -> Result<String, LoopError> {
+        let _change = self.lock_file_change(name)?;
+        let mut new = NewLoop {
             calls: calls.to_owned(),
             name: name.as_str().to_owned(),
             brief: brief.to_owned(),
@@ -84,9 +125,16 @@ impl Loops {
             on,
             why: String::new(),
         };
-        check_new_loop(self, &new)?;
+        let state = check_new_loop(self, &mut new, true)?;
         let bytes = new_loop_bytes(&new, None).map_err(LoopError::Invalid)?;
-        self.write_whole(name, &bytes)
+        if self.write_new(name, &bytes)? {
+            Ok(state.revision_token(&digest(&bytes)))
+        } else {
+            Err(LoopError::at(
+                "/loop",
+                format!("a loop named {name} exists"),
+            ))
+        }
     }
 
     /// A person edits loop `name`'s file as they read it at `revision`: its
@@ -103,10 +151,12 @@ impl Loops {
         revision: &str,
         edit: Edit<'_>,
     ) -> Result<String, LoopError> {
+        let _change = self.lock_file_change(name)?;
+        let state = self.state(name)?;
         let Some(WrittenFile {
             revision: current,
             mut document,
-        }) = self.written_file(name)?
+        }) = self.written_file_for(name, &state)?
         else {
             return Err(LoopError::Refused(format!("loop {name} has no file")));
         };
@@ -193,10 +243,10 @@ impl Loops {
             .map_err(|why| LoopError::at("/calls", why))?;
         let inputs = serde_json::from_value::<JsonObject>(Value::Object(file.inputs.clone()))
             .map_err(|_| LoopError::at("/inputs", "inputs aren't a map"))?;
-        runx_runtime::check_method_inputs(&skill, &file.calls.method, &inputs)
-            .map_err(|why| LoopError::at("/inputs", format!("its inputs don't validate: {why}")))?;
+        runx_runtime::setup_method_inputs(&skill, &file.calls.method, &inputs, None)
+            .map_err(input_refusal)?;
         self.write_whole(name, next.as_bytes())?;
-        Ok(digest(next.as_bytes()))
+        Ok(state.revision_token(&digest(next.as_bytes())))
     }
 
     /// A person removes loop `name`: stopped first when it runs, then its
@@ -207,34 +257,72 @@ impl Loops {
     ///
     /// Returns why it couldn't be stopped, or its file couldn't be deleted.
     pub fn remove(&self, name: &LoopName, by: &Actor, now: DateTime<Utc>) -> Result<(), LoopError> {
-        let mut state = self.state(name)?;
-        if matches!(state.status, Status::Running | Status::Paused { .. }) {
-            state = self.stop(name, by, "the person removed it", now)?;
+        self.remove_revision(name, by, now, None, false)
+    }
+
+    /// Remove a loop only if its written revision is the one the caller saw.
+    pub fn remove_revision(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
+        draft_only: bool,
+    ) -> Result<(), LoopError> {
+        if draft_only && expected.is_none() {
+            return Err(LoopError::Refused(
+                "discard needs the reviewed draft revision".to_owned(),
+            ));
         }
-        // A check of its goal under way changed nothing and judges a loop
-        // that's going: it's closed, and its record says so, since no pass
-        // takes a removed loop's runs further.
-        if let Some(checking) = state.goal.checking.clone() {
-            self.close_check(&checking.run)?;
-            self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
-        }
+        let _change = self.lock_file_change(name)?;
         let path = name.path(self.cwd());
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(LoopError::io(format!("deleting {}", path.display()), error));
-            }
-        }
-        // The file is gone, so the loop is: the record notes it as it stands
-        // when it's written, whatever it noted meanwhile.
+        let mut file_deleted = false;
         let removed = [RecordEvent::Removed {
             by: by.clone(),
             at: crate::pass::stamp(now),
         }];
-        for _ in 0..Self::TRIES {
+        for _ in 0..REMOVE_TRIES {
+            let mut state = self.state(name)?;
+            if draft_only && !state.removed && state.status != Status::New {
+                return Err(LoopError::Refused(
+                    "this loop has already started; discard only removes a draft".to_owned(),
+                ));
+            }
+            if !file_deleted
+                && let Some(expected) = expected
+                && self
+                    .written_file_for(name, &state)?
+                    .is_none_or(|file| file.revision != expected)
+            {
+                return Err(LoopError::Moved(name.to_string()));
+            }
+            if matches!(state.status, Status::Running | Status::Paused { .. }) {
+                state = match self.stop(name, by, "the person removed it", now) {
+                    Err(LoopError::Moved(_)) => continue,
+                    stopped => stopped?,
+                };
+            }
+            // A check of its goal under way changed nothing and judges a loop
+            // that's going: it's closed, and its record says so, since no pass
+            // takes a removed loop's runs further.
+            if let Some(checking) = state.goal.checking.clone() {
+                self.close_check(&checking.run)?;
+                self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
+            }
+            if !file_deleted {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(LoopError::io(format!("deleting {}", path.display()), error));
+                    }
+                }
+                file_deleted = true;
+            }
+            // The scheduler may have observed the last written revision
+            // while it still existed. Retry the record, without unlinking again.
             match self.commit(name, &state, &removed, None) {
-                Err(LoopError::Moved(_)) => state = self.read(name)?,
+                Err(LoopError::Moved(_)) => {}
                 committed => return committed.map(|_| ()),
             }
         }
@@ -244,12 +332,28 @@ impl Loops {
     /// Write loop `name`'s file, whole or not at all.
     pub(crate) fn write_whole(&self, name: &LoopName, bytes: &[u8]) -> Result<(), LoopError> {
         let path = name.path(self.cwd());
+        Self::ensure_loop_directory(&path)?;
+        runx_runtime::durable::replace_file(&path, bytes)
+            .map_err(|error| LoopError::io(format!("writing {}", path.display()), error))
+    }
+
+    /// Write a new loop unless another writer already took its name.
+    pub(crate) fn write_new(&self, name: &LoopName, bytes: &[u8]) -> Result<bool, LoopError> {
+        let path = name.path(self.cwd());
+        Self::ensure_loop_directory(&path)?;
+        match runx_runtime::durable::create_file(&path, bytes) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(LoopError::io(format!("writing {}", path.display()), error)),
+        }
+    }
+
+    fn ensure_loop_directory(path: &std::path::Path) -> Result<(), LoopError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| LoopError::io("making loops/", error))?;
         }
-        runx_runtime::durable::replace_file(&path, bytes)
-            .map_err(|error| LoopError::io(format!("writing {}", path.display()), error))
+        Ok(())
     }
 }
 

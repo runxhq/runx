@@ -61,6 +61,9 @@ pub fn mcp_tool_result_from_run_result(
             })
             .unwrap_or_default();
         match runx.get("status").and_then(JsonValue::as_str) {
+            Some("needs_setup") => format!(
+                "{skill_name} needs setup at {run_id}. After completing its setup request, recheck the same run with runx resume {run_id}{receipt_option}."
+            ),
             Some("needs_approval") => format!(
                 "{skill_name} needs a person's approval at {run_id}: {} request(s). The person approves with: runx resume {run_id} <approvals.json|->{receipt_option}.",
                 result.pending_requests.len()

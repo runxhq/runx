@@ -989,18 +989,34 @@ fn provider_failure_is_not_success_and_readiness_is_actionable() -> TestResult {
     );
     assert_eq!(readiness["ready"], true);
 
-    // A grant without the operation's scope is refused before anything is sent.
+    // An ambient grant missing the operation's scope offers setup; an
+    // explicitly stated grant is an authority boundary and cannot fall back.
     assert_json(&confirm("grant_records_wrong_scope")?, 0)?;
+    let needs = operator(&root)
+        .arg("skill")
+        .arg(method_ref(&skill_dir, "list"))
+        .args(["--json", "--diagnostics"])
+        .output()?;
+    let needs = assert_json(&needs, 2)?;
+    assert_eq!(needs["status"], "needs_setup", "{needs}");
+    assert_eq!(
+        needs["requests"][0]["requirements"][0]["readiness"]["setup"]["reason"],
+        "missing_scopes"
+    );
+    assert!(needs["receipt_id"].is_null());
     let denied = operator(&root)
         .arg("skill")
         .arg(method_ref(&skill_dir, "list"))
+        .args([
+            "--run-authority",
+            r#"{"grants":{"fixture/records":"grant_records_wrong_scope"}}"#,
+        ])
         .arg("--receipt-dir")
         .arg(&receipt_dir)
         .args(["--json", "--diagnostics"])
         .output()?;
     let denied = assert_json(&denied, 1)?;
     assert_eq!(denied["status"], "sealed");
-    assert_eq!(denied["outcome"], "blocked");
     assert_eq!(denied["outcome"], "blocked");
     assert_eq!(denied["seal_reason"], "authority_denied");
     assert_eq!(denied["refusal"]["code"], "authority_denied", "{denied}");

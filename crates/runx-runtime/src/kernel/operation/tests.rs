@@ -1473,16 +1473,33 @@ fn a_grant_bound_to_another_revision_or_none_is_never_confirmed() {
 }
 
 #[test]
-fn unusable_hosted_material_refuses_before_a_provider_call() {
+fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call() {
     let fixture = Fixture::new(&["channel.post"]);
     for grant in fixture.provider.grants.lock().unwrap().iter_mut() {
         grant["credential_material_bound"] = serde_json::json!(false);
     }
+    let authority = crate::RunAuthority {
+        grants: BTreeMap::from([(
+            runx_contracts::connector::ConnectorName::new("fixture/chat").unwrap(),
+            "grant_chat".into(),
+        )]),
+        ..Default::default()
+    };
     let error = fixture
-        .admit("post", &post("hi"))
-        .expect_err("unusable material")
-        .to_string();
-    assert!(error.contains("no usable credential"), "{error}");
+        .admit_as("post", &post("hi"), Some(&authority))
+        .expect_err("unusable material");
+    let RuntimeEffectError::Setup { readiness } = error else {
+        panic!("expected a setup wait, got {error:?}");
+    };
+    let setup = readiness.setup.expect("a repair for the hosted grant");
+    assert_eq!(
+        setup.choices,
+        [
+            runx_contracts::admission::ConnectorSetupChoice::RestoreHostedGrant {
+                grant_id: "grant_chat".into(),
+            }
+        ],
+    );
     assert!(sent(&fixture).is_empty());
 }
 
@@ -1790,6 +1807,7 @@ fn readiness_reports_the_same_unpriced_usage_gate_and_money_refusal_as_admission
         &[],
         &fixture.env,
         fixture.root.path(),
+        "readiness-test",
     )
     .unwrap();
     assert!(

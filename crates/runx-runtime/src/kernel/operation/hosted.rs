@@ -33,6 +33,7 @@ pub(crate) struct HostedGrant {
     pub credential_material_bound: bool,
     pub target_locator: Option<String>,
     pub principal_uri: String,
+    pub binding_id: Option<String>,
 }
 
 impl HostedGrant {
@@ -237,6 +238,7 @@ impl HostedClient {
             credential_material_bound: grant.credential_material_bound,
             target_locator: grant.target_locator.clone(),
             principal_uri: session.principal_uri,
+            binding_id: grant.binding_id.clone(),
         })
     }
 

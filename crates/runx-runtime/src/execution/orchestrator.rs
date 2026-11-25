@@ -203,7 +203,40 @@ impl RunResult {
 
     #[must_use]
     pub fn needs_resolution(&self) -> bool {
-        self.status == RunStatus::NeedsAgent || self.outcome == Some(RunOutcome::Deferred)
+        matches!(self.status, RunStatus::NeedsAgent | RunStatus::NeedsSetup)
+            || self.outcome == Some(RunOutcome::Deferred)
+    }
+
+    pub(crate) fn needs_setup(
+        run_id: &str,
+        skill_name: &str,
+        method: &str,
+        blockers: &[runx_contracts::SetupRequirement],
+    ) -> Result<Self, crate::RuntimeError> {
+        let request = JsonValue::from_serialize(&runx_contracts::ResolutionRequest::Setup {
+            id: runx_contracts::schema::NonEmptyString::from("setup/launch"),
+            requirements: blockers.to_vec(),
+        })
+        .map_err(|error| crate::RuntimeError::failed("setup".to_owned(), error.to_string()))?;
+        let output = JsonValue::from_serialize(&serde_json::json!({
+            "schema": "runx.skill_run.v1",
+            "status": "needs_setup",
+            "outcome": "deferred",
+            "skill_name": skill_name,
+            "run_id": run_id,
+            "method": method,
+            "requests": [&request],
+        }))
+        .map_err(|error| crate::RuntimeError::failed("setup".to_owned(), error.to_string()))?;
+        Ok(Self {
+            status: RunStatus::NeedsSetup,
+            outcome: Some(RunOutcome::Deferred),
+            output,
+            receipt_ids: Vec::new(),
+            child_receipt_uris: Vec::new(),
+            pending_requests: vec![request],
+            diagnostics: Vec::new(),
+        })
     }
 
     /// The answers a resume brought are in run `run_id`'s inbox, for its
@@ -246,6 +279,7 @@ impl RunResult {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunStatus {
     NeedsAgent,
+    NeedsSetup,
     Sealed,
     Failed,
     /// The run's live driver took the answers, to apply between its actions.

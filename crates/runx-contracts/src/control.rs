@@ -17,8 +17,8 @@ use crate::{JsonObject, ResumeDocument};
 pub enum Command {
     LoopNew(NewArgs),
     LoopEdit(EditArgs),
-    LoopRemove(LoopArgs),
-    LoopStart(LoopArgs),
+    LoopRemove(LoopRemoveArgs),
+    LoopStart(LoopStartArgs),
     LoopStop(StopArgs),
     LoopRunNow(LoopArgs),
     LoopRun(RunArgs),
@@ -32,8 +32,82 @@ pub enum Command {
     RunClose(CloseArgs),
     Seen(SeenArgs),
     SkillRun(SkillRunArgs),
+    SetupInspect(LoopArgs),
+    SetupApply(SetupApplyArgs),
+    SetupRetry(SetupRetryArgs),
     SkillInstall(InstallArgs),
     SkillRemove(SkillArgs),
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupApplyArgs {
+    pub subject: SetupSubject,
+    pub binding: crate::connector::ConnectorBinding,
+    pub uses: Vec<NonEmptyString>,
+    pub skill_scope: Option<NonEmptyString>,
+    pub scopes: Vec<NonEmptyString>,
+    pub target: Option<NonEmptyString>,
+    #[serde(default)]
+    pub parameters: JsonObject,
+    pub action: SetupAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SetupAction {
+    BeginConnect {
+        secret: Option<crate::connector::SecretName>,
+    },
+    FinishConnect {
+        session_id: NonEmptyString,
+    },
+    ConfirmLocalSession,
+    SelectInstance {
+        instance_id: crate::connector::InstanceId,
+    },
+    SelectHostedGrant {
+        grant_id: NonEmptyString,
+    },
+    OpenSecureEntry {
+        credential: crate::connector::CredentialName,
+        secret: crate::connector::SecretName,
+    },
+    BindSecret {
+        credential: crate::connector::CredentialName,
+        secret: crate::connector::SecretName,
+        /// Additional scopes and targets the operator reviewed for the same use.
+        #[serde(default)]
+        checks: Vec<SetupCheck>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupCheck {
+    pub scopes: Vec<NonEmptyString>,
+    pub target: Option<NonEmptyString>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupRetryArgs {
+    pub run: NonEmptyString,
+    pub request_digest: crate::Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SetupSubject {
+    Run {
+        run: NonEmptyString,
+        request_digest: crate::Digest,
+    },
+    Loop {
+        #[serde(rename = "loop")]
+        name: LoopNameText,
+        revision: crate::Digest,
+    },
 }
 
 /// A one-off run of the exact package and method a person selected.
@@ -62,6 +136,29 @@ pub struct LoopArgs {
     /// The loop's name.
     #[serde(rename = "loop")]
     pub name: LoopNameText,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+/// Start a loop, optionally against a revision the person reviewed.
+pub struct LoopStartArgs {
+    /// The loop's name.
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<crate::Digest>,
+}
+
+/// Remove a loop, optionally against a revision the person reviewed.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopRemoveArgs {
+    #[serde(rename = "loop")]
+    pub name: LoopNameText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<crate::Digest>,
+    #[serde(default)]
+    pub draft_only: bool,
 }
 
 /// A method of a loop's skill, run on the loop with inputs.
@@ -297,6 +394,9 @@ kinds!(
     RunClose,
     Seen,
     SkillRun,
+    SetupInspect,
+    SetupApply,
+    SetupRetry,
     SkillInstall,
     SkillRemove,
 );
@@ -322,6 +422,9 @@ impl Kind {
             Self::RunClose => "run_close",
             Self::Seen => "seen",
             Self::SkillRun => "skill_run",
+            Self::SetupInspect => "setup_inspect",
+            Self::SetupApply => "setup_apply",
+            Self::SetupRetry => "setup_retry",
             Self::SkillInstall => "skill_install",
             Self::SkillRemove => "skill_remove",
         }
@@ -390,7 +493,10 @@ impl Kind {
             | Self::ProposalDecline
             | Self::Answer
             | Self::RunClose
-            | Self::Seen => None,
+            | Self::Seen
+            | Self::SetupInspect
+            | Self::SetupApply
+            | Self::SetupRetry => None,
         }
     }
 
@@ -428,6 +534,13 @@ impl Kind {
             }
             Self::Seen => "Mark everything up to a time as seen.",
             Self::SkillRun => "Submit one standalone run of the selected skill and method.",
+            Self::SetupInspect => "Read the written loop's setup requirements without starting it.",
+            Self::SetupApply => {
+                "Set up the selected pinned connector with its exact scopes. Only the person can bind it."
+            }
+            Self::SetupRetry => {
+                "Continue the recorded run after verifying its current prerequisites."
+            }
             Self::SkillInstall => {
                 "Install a registry skill in a workspace, verified as it's written."
             }
@@ -442,8 +555,8 @@ impl Kind {
         match self {
             Self::LoopNew => NewArgs::accepted_schema(),
             Self::LoopEdit => EditArgs::accepted_schema(),
-            Self::LoopRemove => LoopArgs::accepted_schema(),
-            Self::LoopStart => LoopArgs::accepted_schema(),
+            Self::LoopRemove => LoopRemoveArgs::accepted_schema(),
+            Self::LoopStart => LoopStartArgs::accepted_schema(),
             Self::LoopStop => StopArgs::accepted_schema(),
             Self::LoopRunNow => LoopArgs::accepted_schema(),
             Self::LoopRun => RunArgs::accepted_schema(),
@@ -457,6 +570,9 @@ impl Kind {
             Self::RunClose => CloseArgs::accepted_schema(),
             Self::Seen => SeenArgs::accepted_schema(),
             Self::SkillRun => SkillRunArgs::accepted_schema(),
+            Self::SetupInspect => LoopArgs::accepted_schema(),
+            Self::SetupApply => SetupApplyArgs::accepted_schema(),
+            Self::SetupRetry => SetupRetryArgs::accepted_schema(),
             Self::SkillInstall => InstallArgs::accepted_schema(),
             Self::SkillRemove => SkillArgs::accepted_schema(),
         }
@@ -502,6 +618,9 @@ impl Command {
             Self::RunClose(_) => Kind::RunClose,
             Self::Seen(_) => Kind::Seen,
             Self::SkillRun(_) => Kind::SkillRun,
+            Self::SetupInspect(_) => Kind::SetupInspect,
+            Self::SetupApply(_) => Kind::SetupApply,
+            Self::SetupRetry(_) => Kind::SetupRetry,
             Self::SkillInstall(_) => Kind::SkillInstall,
             Self::SkillRemove(_) => Kind::SkillRemove,
         }
@@ -543,6 +662,9 @@ pub fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Command, S
         Kind::RunClose => Command::RunClose(args(tool, arguments)?),
         Kind::Seen => Command::Seen(args(tool, arguments)?),
         Kind::SkillRun => Command::SkillRun(args(tool, arguments)?),
+        Kind::SetupInspect => Command::SetupInspect(args(tool, arguments)?),
+        Kind::SetupApply => Command::SetupApply(args(tool, arguments)?),
+        Kind::SetupRetry => Command::SetupRetry(args(tool, arguments)?),
         Kind::SkillInstall => Command::SkillInstall(args(tool, arguments)?),
         Kind::SkillRemove => Command::SkillRemove(args(tool, arguments)?),
     })
@@ -698,6 +820,39 @@ fn yaml_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_apply_requires_one_exact_subject() -> Result<(), Box<dyn std::error::Error>> {
+        let schema = SetupApplyArgs::accepted_schema();
+        let subject = &schema["properties"]["subject"];
+        assert!(
+            schema["required"]
+                .as_array()
+                .is_some_and(|keys| keys.contains(&Value::from("subject")))
+        );
+        assert_eq!(subject["anyOf"].as_array().map(Vec::len), Some(2));
+
+        let digest = crate::sha256_prefixed(b"setup subject");
+        assert!(
+            serde_json::from_value::<SetupSubject>(serde_json::json!({
+                "kind": "run", "run": "held", "request_digest": digest,
+            }))
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<SetupSubject>(serde_json::json!({
+                "kind": "loop", "loop": "outreach", "revision": digest,
+            }))
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<SetupSubject>(serde_json::json!({
+                "kind": "loop", "loop": "outreach", "revision": digest, "run": "held",
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
 
     /// The published manifest is the one the commands render: each command
     /// a run may give is an operation taking its tool's arguments.

@@ -13,8 +13,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use runx_contracts::connector::{CredentialName, EnvName, HostedAuth, LocalAuth, SecretName};
+use runx_contracts::admission::{
+    ConnectorSetupChoice, ConnectorSetupReason, ConnectorSetupRequirement,
+};
+use runx_contracts::connector::{
+    ConnectorOperation, CredentialName, EnvName, HostedAuth, LocalAuth, Placement, SecretName,
+};
 use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject};
+use runx_core::policy::{ConnectorBoundsComparator, FamilySubsetComparator};
 use serde_json::Value;
 
 use super::connectors::LoadedConnector;
@@ -22,7 +28,8 @@ use super::instances::{InstanceRecord, Instances};
 use super::operation::hosted::{HostedClient, HostedSession};
 use super::setup;
 use crate::hosted_api::{
-    ConnectSession, HostedApiEnvironment, HostedConnectAction, HostedConnectStart,
+    ConnectSession, HostedApiEnvironment, HostedApiOperationError, HostedConnectAction,
+    HostedConnectStart,
 };
 use crate::http::RuntimeHttpTransport;
 use crate::provider_operations::HostedProviderGrant;
@@ -81,11 +88,14 @@ pub const HOSTED_GRANT_WAIT: Duration = Duration::from_secs(120);
 pub struct UseOptions {
     /// The scopes it serves; empty serves every scope its authority can.
     pub scopes: Vec<String>,
+    /// The exact grant target a setup action must verify at readback.
+    pub target: Option<runx_contracts::schema::NonEmptyString>,
     /// The parameters the instance pins.
     pub parameters: JsonObject,
     /// How long a new hosted grant is waited for before `use` returns what
     /// finishes it.
     pub wait: Duration,
+    pub new_account: bool,
 }
 
 /// The outcome of `runx connector use`.
@@ -98,8 +108,24 @@ pub enum UseOutcome {
     Pending {
         session_id: String,
         authorization_url: Option<String>,
+        poll_after_ms: Option<u64>,
+        expires_at: Option<String>,
         finish: String,
     },
+}
+
+/// The provider consent session for a scoped setup action has ended.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectEnd {
+    Cancelled,
+    Expired,
+    Failed,
+}
+
+pub enum FinishConnect {
+    Outcome(UseOutcome),
+    Ended(ConnectEnd),
 }
 
 /// Every authority source the project holds for connectors, by source. The
@@ -133,6 +159,7 @@ pub enum Revoked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupForm {
     pub command: String,
+    pub choice: ConnectorSetupChoice,
     /// The variable the command reads the credential from; when it is not
     /// set, the command asks for the credential.
     pub variable: Option<EnvName>,
@@ -176,14 +203,21 @@ impl SetupForm {
 pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
     let manifest = &connector.manifest;
     let use_ = format!("runx connector use {}", connector.name);
-    let credential = |name: &CredentialName| SetupForm {
-        command: format!("{use_} --credential {name}"),
-        variable: manifest
+    let credential = |name: &CredentialName| {
+        let variable = manifest
             .auth
             .credentials
             .get(name)
-            .and_then(|declaration| declaration.env().cloned()),
-        runs: None,
+            .and_then(|declaration| declaration.env().cloned());
+        SetupForm {
+            command: format!("{use_} --credential {name}"),
+            choice: ConnectorSetupChoice::BindCredential {
+                credential: name.clone(),
+                variable: variable.clone(),
+            },
+            variable,
+            runs: None,
+        }
     };
     let mut forms = Vec::new();
     if let Some(local) = &manifest.placements.local {
@@ -200,6 +234,7 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
                     if let Some(runs) = runs {
                         forms.push(SetupForm {
                             command: format!("{use_} --session"),
+                            choice: ConnectorSetupChoice::ConfirmLocalSession,
                             variable: None,
                             runs: Some(runs),
                         });
@@ -209,6 +244,7 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
                     {
                         forms.push(SetupForm {
                             command: format!("{use_} --session"),
+                            choice: ConnectorSetupChoice::ConfirmLocalSession,
                             variable: None,
                             runs: Some(process.tool.to_string()),
                         });
@@ -223,6 +259,9 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
     if let Some(hosted) = &manifest.placements.hosted {
         forms.push(SetupForm {
             command: format!("{use_} --hosted"),
+            choice: ConnectorSetupChoice::BeginConnect {
+                credential: hosted.credential.clone(),
+            },
             variable: hosted
                 .credential
                 .as_ref()
@@ -232,6 +271,89 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
         });
     }
     forms
+}
+
+/// Setup choices for an exact operation, using the same placements and
+/// credential declarations as the connector command.
+pub(crate) fn operation_setup(
+    connector: &LoadedConnector,
+    operation: &ConnectorOperation,
+    reason: ConnectorSetupReason,
+) -> Option<ConnectorSetupRequirement> {
+    let local = connector.manifest.implements(operation, Placement::Local);
+    let hosted = connector.manifest.implements(operation, Placement::Hosted);
+    let choices = setup_forms(connector)
+        .into_iter()
+        .map(|form| form.choice)
+        .filter(|choice| match choice {
+            ConnectorSetupChoice::RestoreHostedGrant { .. } => false,
+            ConnectorSetupChoice::ConfirmLocalSession => local,
+            ConnectorSetupChoice::BindCredential { credential, .. } => {
+                local && operation.credentials.contains(credential)
+            }
+            ConnectorSetupChoice::BeginConnect { credential } => {
+                hosted
+                    && (operation.implementation.is_none()
+                        || credential
+                            .as_ref()
+                            .is_none_or(|credential| operation.credentials.contains(credential)))
+            }
+        })
+        .collect::<Vec<_>>();
+    (!choices.is_empty()).then(|| ConnectorSetupRequirement {
+        binding: connector.binding(),
+        uses: Vec::new(),
+        instances: Vec::new(),
+        pinned: None,
+        skill_scope: None,
+        reason,
+        target: None,
+        parameters: connector.manifest.parameters.clone(),
+        scopes: operation.scopes.iter().cloned().collect(),
+        choices,
+    })
+}
+
+/// Re-read the proposed instance through normal capability evidence before
+/// letting an operator bind it to a waiting use.
+pub(crate) fn verify_for_setup(
+    context: super::admission::Context<'_>,
+    connector: &LoadedConnector,
+    instance: &ConnectorInstance,
+    options: &UseOptions,
+) -> Result<(), String> {
+    if connector.manifest_digest != instance.manifest_digest
+        || connector.connector_digest != instance.connector_digest
+    {
+        return Err("the connection was confirmed for a different connector revision".to_owned());
+    }
+    let capability = super::capability::evidence(&super::capability::CapabilityRequest {
+        connector,
+        instance,
+        hosted: context.hosted,
+        env: context.env,
+        cwd: context.cwd,
+        actor_ref: None,
+    })
+    .map_err(|fault| fault.reason)?;
+    if options
+        .scopes
+        .iter()
+        .any(|scope| !capability.scopes.contains(scope))
+    {
+        return Err("the connection does not cover the requested scopes".to_owned());
+    }
+    if let Some(target) = &options.target {
+        let mut requested = capability.term.clone();
+        requested.bounds.targets = vec![target.clone()];
+        if !ConnectorBoundsComparator
+            .uncovered_bounds(&requested, &capability.term)
+            .is_empty()
+        {
+            return Err("the connection does not cover the requested target".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// One connector setup over a project's instances and its hosted account.
@@ -252,6 +374,47 @@ pub struct ConnectorSetup<'a> {
 }
 
 impl<'a> ConnectorSetup<'a> {
+    /// Confirm an already active grant under the authenticated Connect
+    /// account, then verify coverage for the waiting use.
+    pub fn confirm_setup_grant(
+        &self,
+        connector: &LoadedConnector,
+        grant_id: &str,
+        options: &UseOptions,
+    ) -> Result<ConnectorInstance, String> {
+        let instance = setup::confirm_grant_from(
+            self.instances,
+            connector,
+            &self.hosted,
+            grant_id,
+            self.workspace.env(),
+            self.workspace.cwd(),
+        )?;
+        self.verify_selection(connector, &instance.instance_id, options)
+    }
+    pub fn verify_selection(
+        &self,
+        connector: &LoadedConnector,
+        instance_id: &runx_contracts::connector::InstanceId,
+        options: &UseOptions,
+    ) -> Result<ConnectorInstance, String> {
+        let paths = self.workspace.paths();
+        let scope = super::connectors::ConnectorScope::in_project(self.workspace.cwd(), paths)
+            .map_err(|error| error.to_string())?;
+        let context = super::admission::Context {
+            scope: &scope,
+            instances: self.instances,
+            hosted: &self.hosted,
+            env: self.workspace.env(),
+            cwd: self.workspace.cwd(),
+        };
+        let instance = self
+            .instances
+            .resolve_confirmed(connector, instance_id)
+            .map_err(|error| error.to_string())?;
+        verify_for_setup(context, connector, &instance, options)?;
+        Ok(instance)
+    }
     #[must_use]
     pub fn new(instances: &'a Instances, workspace: &'a WorkspaceEnv) -> Self {
         Self {
@@ -701,6 +864,45 @@ impl<'a> ConnectorSetup<'a> {
         self.settle(connector, ConnectSession::from_response(session)?, options)
     }
 
+    /// Resume provider consent by session only, then check its grant before selection.
+    pub fn finish_connect(
+        &self,
+        connector: &LoadedConnector,
+        session: &str,
+        options: &UseOptions,
+    ) -> Result<FinishConnect, String> {
+        let response = self.session()?.connect(HostedConnectAction::Status {
+            session_id: session,
+        });
+        let response = match response {
+            Ok(response) => response,
+            Err(
+                HostedApiOperationError::HttpStatus { status: 404, .. }
+                | HostedApiOperationError::Api { status: 404, .. },
+            ) => {
+                return Ok(FinishConnect::Ended(ConnectEnd::Expired));
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        match ConnectSession::from_response(response)? {
+            ConnectSession::Failed { failure_code, .. } => {
+                let reason = match failure_code.as_deref() {
+                    Some("expired") => ConnectEnd::Expired,
+                    Some("cancelled") => ConnectEnd::Cancelled,
+                    _ => ConnectEnd::Failed,
+                };
+                Ok(FinishConnect::Ended(reason))
+            }
+            ConnectSession::VerificationFailed { .. }
+            | ConnectSession::CredentialRequired { .. } => {
+                Ok(FinishConnect::Ended(ConnectEnd::Failed))
+            }
+            current => self
+                .settle(connector, current, options)
+                .map(FinishConnect::Outcome),
+        }
+    }
+
     fn hosted_grant(
         &self,
         connector: &LoadedConnector,
@@ -757,6 +959,7 @@ impl<'a> ConnectorSetup<'a> {
                     connector_binding: &connector.binding(),
                     scopes: &scopes,
                     target,
+                    new_account: options.new_account,
                 }))
                 .map_err(|error| error.to_string())?,
         )?;
@@ -785,12 +988,24 @@ impl<'a> ConnectorSetup<'a> {
     ) -> Result<UseOutcome, String> {
         let deadline = Instant::now() + options.wait;
         let mut authorization_url = None;
+        let mut expires_at = None;
         loop {
             let (session_id, poll_after_ms) = match current {
                 ConnectSession::Created { grant } | ConnectSession::Unchanged { grant } => {
                     let (env, cwd) = (self.workspace.env(), self.workspace.cwd());
                     // The grant is new: list again so it is found.
                     self.hosted.list_grants(env, cwd)?;
+                    let held = self.hosted.grant(env, cwd, &grant.grant_id)?;
+                    if options
+                        .scopes
+                        .iter()
+                        .any(|scope| !held.scopes.contains(scope))
+                        || options.target.as_ref().is_some_and(|target| {
+                            held.target_locator.as_deref() != Some(target.as_str())
+                        })
+                    {
+                        return Err("the completed Connect grant does not cover the requested scopes and target".to_owned());
+                    }
                     return setup::confirm_grant_from(
                         self.instances,
                         connector,
@@ -805,6 +1020,7 @@ impl<'a> ConnectorSetup<'a> {
                     session_id,
                     authorization_url: url,
                     poll_after_ms,
+                    expires_at: expiry,
                 } => {
                     // Shown once, the moment it is known, so the wait is
                     // spent with the person holding the link.
@@ -814,6 +1030,7 @@ impl<'a> ConnectorSetup<'a> {
                         show(connector.name.as_str(), url);
                     }
                     authorization_url = url.or(authorization_url);
+                    expires_at = expiry.or(expires_at);
                     (session_id, poll_after_ms)
                 }
                 ConnectSession::PendingVerification {
@@ -823,7 +1040,7 @@ impl<'a> ConnectorSetup<'a> {
                 ConnectSession::CredentialRequired { .. } => {
                     return Err(needs_credential(connector));
                 }
-                ConnectSession::Failed { error }
+                ConnectSession::Failed { error, .. }
                 | ConnectSession::VerificationFailed { error }
                 | ConnectSession::ConnectUnavailable { error }
                 | ConnectSession::Unsupported { error } => {
@@ -839,6 +1056,8 @@ impl<'a> ConnectorSetup<'a> {
                     finish: format!("runx connector use {} {session_id}", connector.name),
                     session_id,
                     authorization_url,
+                    poll_after_ms,
+                    expires_at,
                 });
             }
             // The session says when to ask again; never sooner than MIN_POLL.

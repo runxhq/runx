@@ -148,10 +148,17 @@ pub fn added_connectors() -> PathBuf {
 /// both and the commands of one test still share their project.
 fn test_project_dir() -> PathBuf {
     thread_local! {
-        static PROJECT: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("runx-cli-projects")
-            .join(unique_temp_suffix())
-            .join(".runx");
+        static PROJECT: PathBuf = {
+            let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+            // The CLI reports a canonical path even when Cargo's build target
+            // directory was supplied with relative path segments.
+            scratch
+                .canonicalize()
+                .unwrap_or(scratch)
+                .join("runx-cli-projects")
+                .join(unique_temp_suffix())
+                .join(".runx")
+        };
     }
     PROJECT.with(Clone::clone)
 }

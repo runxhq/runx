@@ -78,7 +78,7 @@ operations:
     target:
       template: {"$argument": "/loop"}
     guarantees: {readback: unavailable}
-    input_schema: {"additionalProperties":false,"description":"A loop, by its name in its workspace.","properties":{"loop":{"description":"The loop's name.","errorMessage":"A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.","maxLength":64,"pattern":"^[a-z][a-z0-9-]{0,63}$","type":"string"}},"required":["loop"],"type":"object"}
+    input_schema: {"additionalProperties":false,"description":"Start a loop, optionally against a revision the person reviewed.","properties":{"expected_revision":{"maxLength":71,"pattern":"^sha256:[0-9a-f]{64}$","type":"string"},"loop":{"description":"The loop's name.","errorMessage":"A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.","maxLength":64,"pattern":"^[a-z][a-z0-9-]{0,63}$","type":"string"}},"required":["loop"],"type":"object"}
     implementation:
       control: {command: loop_start}
   loop.stop:

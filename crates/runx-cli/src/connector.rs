@@ -19,8 +19,8 @@ use runx_contracts::connector::{
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject, JsonValue, Readiness};
 use runx_runtime::kernel::connector_setup::{
-    AuthoritySources, ConnectorSetup, HOSTED_GRANT_WAIT, Revoked, UseOptions, UseOutcome,
-    UseRequest, setup_forms,
+    AuthoritySources, ConnectorSetup, FinishConnect, HOSTED_GRANT_WAIT, Revoked, UseOptions,
+    UseOutcome, UseRequest, setup_forms,
 };
 use runx_runtime::kernel::{admission, setup};
 use runx_runtime::{
@@ -35,6 +35,8 @@ use crate::cli_args::{flag_value, os_arg, split_flag};
 pub struct ConnectorPlan {
     pub action: ConnectorAction,
     pub json: bool,
+    pub skill: Option<String>,
+    pub connector_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub enum ConnectorAction {
     /// Every connector in reach, with the instances and grants that hold its
     /// authority.
     List,
+    /// Apply an exact pending setup action supplied as JSON on stdin.
+    Setup,
     Inspect {
         connector: String,
     },
@@ -105,12 +109,14 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
         .get(1)
         .and_then(|value| value.to_str())
         .ok_or_else(|| {
-            "runx connector requires list, inspect, use, revoke, or import-mcp".to_owned()
+            "runx connector requires list, inspect, use, setup, revoke, or import-mcp".to_owned()
         })?;
     let mut positionals = Vec::new();
     let mut session = false;
     let mut hosted = false;
     let mut credential = None;
+    let mut skill = None;
+    let mut connector_digest = None;
     let mut target = None;
     let mut secret = None;
     let mut scopes = Vec::new();
@@ -142,6 +148,14 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
             "--json" | "-j" if inline.is_none() => json = true,
             "--session" if inline.is_none() => session = true,
             "--hosted" if inline.is_none() => hosted = true,
+            "--skill" => {
+                value(&mut skill)?;
+                continue;
+            }
+            "--connector-digest" => {
+                value(&mut connector_digest)?;
+                continue;
+            }
             "--credential" => {
                 value(&mut credential)?;
                 continue;
@@ -190,14 +204,25 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
         || target.is_some()
         || !scopes.is_empty()
         || !parameters.is_empty();
+    if (skill.is_some() || connector_digest.is_some()) && !matches!(subcommand, "use" | "inspect") {
+        return Err(format!(
+            "runx connector {subcommand}: unexpected connector binding"
+        ));
+    }
     let only_json = |action: ConnectorAction, count: usize| {
         if positionals.len() != count || setup_flags || secret.is_some() {
             return Err(format!("runx connector {subcommand}: unexpected arguments"));
         }
-        Ok(ConnectorPlan { action, json })
+        Ok(ConnectorPlan {
+            action,
+            json,
+            skill: skill.clone(),
+            connector_digest: connector_digest.clone(),
+        })
     };
     match subcommand {
         "list" => only_json(ConnectorAction::List, 0),
+        "setup" => only_json(ConnectorAction::Setup, 0),
         "revoke" => match positionals.as_slice() {
             [name] => only_json(ConnectorAction::Revoke { name: name.clone() }, 1),
             _ => Err("runx connector revoke requires <instance|grant>".to_owned()),
@@ -218,6 +243,8 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
                     secret,
                 }),
                 json,
+                skill: None,
+                connector_digest: None,
             }),
             ([], false, Some(command_line)) if secret.is_none() => match command_line.split_first() {
                 Some((command, args)) => Ok(ConnectorPlan {
@@ -226,6 +253,8 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
                         args: args.to_vec(),
                     }),
                     json,
+                    skill: None,
+                    connector_digest: None,
                 }),
                 None => Err("runx connector import-mcp -- requires a command".to_owned()),
             },
@@ -266,6 +295,8 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
                     parameters,
                 },
                 json,
+                skill,
+                connector_digest,
             })
         }
         _ => Err(format!("unknown connector subcommand {subcommand}")),
@@ -289,6 +320,20 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
     );
     let records = |instances: &Instances| instances.list().map_err(|error| error.to_string());
     match &plan.action {
+        ConnectorAction::Setup => {
+            use std::io::Read as _;
+            let payload = std::io::stdin().lock().take(256 * 1024 + 1);
+            let args = serde_json::from_reader(payload).map_err(|error| error.to_string())?;
+            let command = runx_contracts::control::Command::SetupApply(args);
+            let person = crate::person::answerers(workspace)?;
+            let executed =
+                crate::commands::execute(&command, workspace, &person, runx_loops::now())
+                    .map_err(|error| error.why)?;
+            let output = executed.connection.ok_or("setup returned no connection")?;
+            serde_json::to_string_pretty(&output)
+                .map(|output| format!("{output}\n"))
+                .map_err(|error| error.to_string())
+        }
         ConnectorAction::List => {
             let connectors = ConnectorScope::in_project(workspace.paths().cwd(), workspace.paths())
                 .and_then(|scope| scope.reachable())
@@ -321,11 +366,12 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
             Ok(list_text(&connectors, &sources))
         }
         ConnectorAction::Inspect { connector } => {
-            let connector = in_workspace(workspace, connector)?;
-            let readiness = admission::connector_readiness(
+            let (connector, scope) = in_workspace(workspace, connector, plan)?;
+            let readiness = admission::connector_readiness_at(
                 &connector,
                 workspace.env(),
-                workspace.paths().cwd(),
+                workspace.cwd(),
+                &scope,
             )?;
             let records = records(&instances)?
                 .into_iter()
@@ -361,7 +407,7 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
             scopes,
             parameters,
         } => {
-            let connector = in_workspace(workspace, connector)?;
+            let (connector, _) = in_workspace(workspace, connector, plan)?;
             let request = match choice {
                 UseChoice::Default => UseRequest::Default,
                 UseChoice::Existing(name) => UseRequest::Existing(name),
@@ -380,6 +426,8 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
             // for JSON gets the link and the command that finishes the grant
             // at once, to hand on.
             let options = UseOptions {
+                new_account: false,
+                target: None,
                 scopes: scopes.clone(),
                 parameters: instance_parameters(parameters),
                 wait: if plan.json {
@@ -413,8 +461,16 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
                 UseOutcome::Pending {
                     session_id,
                     authorization_url,
-                    finish,
+                    mut finish,
+                    ..
                 } => {
+                    if let Some(skill) = &plan.skill {
+                        finish.push_str(&format!(
+                            " --skill {} --connector-digest {}",
+                            crate::resume::shell_token(skill),
+                            connector.connector_digest,
+                        ));
+                    }
                     if plan.json {
                         return render_pending(&session_id, authorization_url.as_deref(), &finish);
                     }
@@ -463,10 +519,238 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
 
 /// A runtime capability, one of the plugin runx was invoked in, or a version
 /// runx added, by name.
-fn in_workspace(workspace: &WorkspaceEnv, connector: &str) -> Result<Arc<LoadedConnector>, String> {
-    ConnectorScope::in_project(workspace.paths().cwd(), workspace.paths())
+fn in_workspace(
+    workspace: &WorkspaceEnv,
+    connector: &str,
+    plan: &ConnectorPlan,
+) -> Result<(Arc<LoadedConnector>, std::path::PathBuf), String> {
+    let skill = plan
+        .skill
+        .as_ref()
+        .map(|skill| {
+            let path = runx_runtime::registry::resolve::resolve_skill_path(
+                std::path::Path::new(skill),
+                workspace.cwd(),
+                workspace.env(),
+            )?;
+            runx_runtime::load_validated_skill_package(&path).map_err(|error| error.to_string())
+        })
+        .transpose()?;
+    let (scope, packaged) = match &skill {
+        Some(skill) => (skill.directory.as_path(), true),
+        None => (workspace.paths().cwd(), false),
+    };
+    let connector = ConnectorScope::in_project(scope, workspace.paths())
         .and_then(|scope| scope.named(connector))
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if (packaged
+        && matches!(plan.action, ConnectorAction::Use { .. })
+        && plan.connector_digest.is_none())
+        || plan
+            .connector_digest
+            .as_ref()
+            .is_some_and(|expected| expected != connector.connector_digest.as_str())
+    {
+        return Err("the selected connector does not match the pinned connector digest".to_owned());
+    }
+    Ok((connector, scope.to_path_buf()))
+}
+
+/// Apply a person's scoped setup choice without ever reading a credential
+/// from the control channel. Provider consent stays in the Connect session.
+pub(crate) fn apply_setup(
+    workspace: &WorkspaceEnv,
+    args: &runx_contracts::control::SetupApplyArgs,
+    coverage: &[&runx_contracts::admission::ConnectorSetupRequirement],
+) -> Result<
+    (
+        serde_json::Value,
+        Option<runx_contracts::admission::ConnectionSelection>,
+    ),
+    String,
+> {
+    use runx_contracts::control::SetupAction;
+    let plan = ConnectorPlan {
+        action: ConnectorAction::Use {
+            connector: args.binding.connector.to_string(),
+            choice: UseChoice::Default,
+            scopes: Vec::new(),
+            parameters: BTreeMap::new(),
+        },
+        json: true,
+        skill: args.skill_scope.as_ref().map(ToString::to_string),
+        connector_digest: Some(args.binding.connector_digest.to_string()),
+    };
+    let (connector, _) = in_workspace(workspace, args.binding.connector.as_str(), &plan)?;
+    if connector.binding() != args.binding {
+        return Err("the selected connector binding moved; read setup again".to_owned());
+    }
+    if let SetupAction::OpenSecureEntry { secret, .. } = &args.action {
+        open_secure_entry(workspace, secret)?;
+        return Ok((serde_json::json!({ "status": "entry_opened" }), None));
+    }
+    if args.scopes.is_empty()
+        || args.scopes.iter().any(|scope| {
+            !connector
+                .manifest
+                .operations
+                .values()
+                .any(|operation| operation.scopes.iter().any(|allowed| allowed == scope))
+        })
+    {
+        return Err(
+            "setup needs explicit scopes from the connector's declared operations".to_owned(),
+        );
+    }
+    let instances = Instances::new(
+        KernelStore::for_project(workspace.paths()).map_err(|error| error.to_string())?,
+    )
+    .for_setup();
+    let request = match &args.action {
+        SetupAction::BeginConnect { secret } => UseRequest::Hosted {
+            target: args.target.as_ref().map(|target| target.as_str()),
+            secret: secret.as_ref(),
+        },
+        SetupAction::FinishConnect { session_id } => UseRequest::Existing(session_id.as_str()),
+        SetupAction::ConfirmLocalSession => UseRequest::Session,
+        SetupAction::SelectInstance { instance_id } => UseRequest::Existing(instance_id.as_str()),
+        SetupAction::SelectHostedGrant { grant_id } => UseRequest::Existing(grant_id.as_str()),
+        SetupAction::BindSecret {
+            credential, secret, ..
+        } => UseRequest::Secret {
+            credential: Some(credential),
+            secret,
+        },
+        SetupAction::OpenSecureEntry { .. } => unreachable!("secure entry was handled"),
+    };
+    let scopes = coverage
+        .iter()
+        .flat_map(|needed| needed.scopes.iter().map(ToString::to_string))
+        .collect::<std::collections::BTreeSet<_>>();
+    let options = UseOptions {
+        scopes: scopes.into_iter().collect(),
+        target: args.target.clone(),
+        parameters: args.parameters.clone(),
+        new_account: true,
+        ..UseOptions::default()
+    };
+    let setup = ConnectorSetup::new(&instances, workspace);
+    let outcome = match &args.action {
+        SetupAction::SelectHostedGrant { grant_id } => setup
+            .confirm_setup_grant(&connector, grant_id.as_str(), &options)
+            .map(|instance| UseOutcome::Selected(Box::new(instance))),
+        SetupAction::SelectInstance { instance_id } => setup
+            .verify_selection(&connector, instance_id, &options)
+            .map(|instance| UseOutcome::Selected(Box::new(instance))),
+        SetupAction::FinishConnect { session_id } => {
+            match setup.finish_connect(&connector, session_id.as_str(), &options)? {
+                FinishConnect::Outcome(outcome) => Ok(outcome),
+                FinishConnect::Ended(reason) => {
+                    return Ok((
+                        serde_json::json!({ "status": "ended", "reason": reason }),
+                        None,
+                    ));
+                }
+            }
+        }
+        _ => setup.use_connector(&connector, request, &options),
+    }?;
+    match outcome {
+        UseOutcome::Selected(instance) => {
+            let instance = setup.verify_selection(&connector, &instance.instance_id, &options)?;
+            for needed in coverage.iter().skip(1) {
+                let exact = UseOptions {
+                    scopes: needed.scopes.iter().map(ToString::to_string).collect(),
+                    target: needed.target.clone(),
+                    ..options.clone()
+                };
+                setup.verify_selection(&connector, &instance.instance_id, &exact)?;
+            }
+            let selection = runx_contracts::admission::ConnectionSelection::of(&instance)
+                .map_err(|error| error.to_string())?;
+            Ok((
+                serde_json::json!({ "status": "selected", "instance": instance.instance_id }),
+                Some(selection),
+            ))
+        }
+        UseOutcome::Pending {
+            session_id,
+            authorization_url,
+            poll_after_ms,
+            expires_at,
+            ..
+        } => Ok((
+            serde_json::json!({
+                "status": "pending", "session_id": session_id, "authorization_url": authorization_url,
+                "poll_after_ms": poll_after_ms, "expires_at": expires_at,
+            }),
+            None,
+        )),
+    }
+}
+
+/// Send the operator to the existing non-echoing secret prompt. The app
+/// never receives or transports the secret value.
+fn open_secure_entry(workspace: &WorkspaceEnv, secret: &SecretName) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let text = |path: &std::path::Path| {
+        path.to_str()
+            .map(crate::resume::shell_token)
+            .ok_or("the Runx host path is not UTF-8")
+    };
+    let command = format!(
+        "cd {} && RUNX_HOME={} {} secret set {}",
+        text(workspace.cwd())?,
+        text(workspace.paths().home())?,
+        text(&executable)?,
+        crate::resume::shell_token(secret.as_str()),
+    );
+    use std::process::{Command, Stdio};
+    let fallback = || format!("Open a terminal on the Runx host and enter: {command}");
+    if cfg!(target_os = "macos") {
+        let status = Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv\ntell application \"Terminal\"\nactivate\ndo script (item 1 of argv)\nend tell\nend run",
+                &command,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| fallback())?;
+        if !status.success() {
+            return Err(fallback());
+        }
+    } else if cfg!(target_os = "linux") {
+        let terminal = ["/usr/bin/xdg-terminal-exec", "/usr/bin/x-terminal-emulator"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).is_file())
+            .ok_or_else(fallback)?;
+        let mut launch = Command::new(terminal);
+        if terminal.ends_with("/x-terminal-emulator") {
+            launch.arg("-e");
+        }
+        let mut child = launch
+            .args(["/bin/sh", "-c", &command])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| fallback())?;
+        match child.try_wait().map_err(|_| fallback())? {
+            Some(status) if !status.success() => return Err(fallback()),
+            Some(_) => {}
+            None => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+        }
+    } else {
+        return Err(fallback());
+    }
+    Ok(())
 }
 
 fn placements(manifest: &ConnectorManifest) -> Vec<&'static str> {
@@ -837,6 +1121,8 @@ mod tests {
                     secret: SecretName::new("mcp-example"),
                 }),
                 json: true,
+                skill: None,
+                connector_digest: None,
             })
         );
         assert_eq!(
@@ -856,6 +1142,8 @@ mod tests {
                     args: vec!["-y".to_owned(), "server".to_owned(), "--flag".to_owned()],
                 }),
                 json: true,
+                skill: None,
+                connector_digest: None,
             })
         );
         assert!(plan(&["connector", "import-mcp", "--"]).is_err());

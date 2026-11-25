@@ -20,8 +20,9 @@ const APPLICATION_ID: i64 = 0x5255_4e4b;
 /// became the registry's and the skills' own: `skill.search` and
 /// `skill.inspect`, `run.yaml`'s `visibility`, `category`, `tags` and
 /// `load: [{registry: …}]`, and each typed read of runx's views its own
-/// permission. A store from an earlier runx is never read.
-pub const STORE_VERSION: i64 = 6;
+/// permission. Version 7 records setup waits and revision-bound loop setup.
+/// A store from an earlier runx is never read.
+pub const STORE_VERSION: i64 = 7;
 
 /// A busy run writes several WAL frames for each event and updates the same
 /// index pages repeatedly. Checkpointing at SQLite's default 1,000 frames

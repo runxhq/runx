@@ -10,8 +10,8 @@ use runx_contracts::views::{
     FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn, WakeKind,
 };
 use runx_loops::{
-    Ending, Host, LastCheck, LoopName, Loops, PersonRunStart, Range, Status, Trouble, Waiting,
-    loop_view, schedule_lanes, today_part,
+    Ending, Host, LastCheck, LoopError, LoopName, Loops, PersonRunStart, Range, Status, Trouble,
+    Waiting, loop_view, schedule_lanes, today_part,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
 
@@ -1863,6 +1863,121 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
 }
 
 #[test]
+fn two_creates_publish_one_loop_and_return_only_its_revision() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    write_skill(temp.path())?;
+    let loops = open(temp.path())?;
+    let name = LoopName::new("acme")?;
+    let inputs = serde_json::from_value::<runx_contracts::JsonObject>(
+        serde_json::json!({ "label": "acme" }),
+    )?;
+    let barrier = std::sync::Barrier::new(2);
+    let create = |brief: &str| {
+        barrier.wait();
+        loops.create(
+            &name,
+            "./skills/ticker#tick",
+            brief,
+            inputs.clone(),
+            Vec::new(),
+        )
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| create("First draft."));
+        let second = scope.spawn(|| create("Second draft."));
+        (first.join(), second.join())
+    });
+    let first = first.map_err(|_| "first writer panicked")?;
+    let second = second.map_err(|_| "second writer panicked")?;
+    let written = loops.written_file(&name)?.ok_or("the winning loop")?;
+    let (revision, loser) = match (first, second) {
+        (Ok(revision), Err(loser)) | (Err(loser), Ok(revision)) => (revision, loser),
+        _ => return Err("exactly one writer must publish".into()),
+    };
+    assert_eq!(revision, written.revision);
+    assert_eq!(loser.field(), Some("/loop"));
+    Ok(())
+}
+
+#[test]
+fn discarding_a_loop_invalidates_actions_for_an_identical_replacement() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    write_skill(temp.path())?;
+    let loops = open(temp.path())?;
+    let name = LoopName::new("acme")?;
+    let make = || {
+        loops
+            .create(
+                &name,
+                "./skills/ticker#tick",
+                "Count once.",
+                serde_json::from_value(serde_json::json!({"label": "acme"}))?,
+                Vec::new(),
+            )
+            .map_err(Box::<dyn std::error::Error>::from)
+    };
+    let now = at("2026-11-17T00:01:00Z")?;
+    let discarded = make()?;
+    loops.remove_revision(&name, &kam(), now, Some(&discarded), true)?;
+    let replacement = make()?;
+    assert_ne!(discarded, replacement);
+    assert_eq!(
+        loops.written_file(&name)?.ok_or("replacement")?.revision,
+        replacement
+    );
+    assert_eq!(loops.inspect_setup(&name, now)?.revision, replacement);
+    assert!(loops.setup_at(&name, &discarded, now).is_err());
+    assert!(matches!(
+        loops.start_revision(&name, &kam(), now, Some(&discarded)),
+        Err(LoopError::Moved(_))
+    ));
+    assert!(matches!(
+        loops.remove_revision(&name, &kam(), now, Some(&discarded), true),
+        Err(LoopError::Moved(_))
+    ));
+    loops.start_revision(&name, &kam(), now, Some(&replacement))?;
+    assert!(matches!(
+        loops.remove_revision(&name, &kam(), now, Some(&replacement), true),
+        Err(LoopError::Refused(_))
+    ));
+    assert_eq!(loops.state(&name)?.status, Status::Running);
+    Ok(())
+}
+
+#[test]
+fn activation_and_discard_of_one_draft_cannot_both_commit() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    write_skill(temp.path())?;
+    let loops = open(temp.path())?;
+    let name = LoopName::new("acme")?;
+    let revision = loops.create(
+        &name,
+        "./skills/ticker#tick",
+        "Count once.",
+        serde_json::from_value(serde_json::json!({"label": "acme"}))?,
+        Vec::new(),
+    )?;
+    let now = at("2026-11-17T00:01:00Z")?;
+    let barrier = std::sync::Barrier::new(2);
+    let (start, discard) = std::thread::scope(|scope| {
+        let start = scope.spawn(|| {
+            barrier.wait();
+            loops.start_revision(&name, &kam(), now, Some(&revision))
+        });
+        let discard = scope.spawn(|| {
+            barrier.wait();
+            loops.remove_revision(&name, &kam(), now, Some(&revision), true)
+        });
+        (start.join(), discard.join())
+    });
+    let start = start.map_err(|_| "activation thread panicked")?;
+    let discard = discard.map_err(|_| "discard thread panicked")?;
+    assert_ne!(start.is_ok(), discard.is_ok(), "{start:?}, {discard:?}");
+    assert_eq!(name.path(temp.path()).exists(), start.is_ok());
+    Ok(())
+}
+
+#[test]
 fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_changed_is_refused()
 -> TestResult {
     let temp = tempfile::tempdir()?;
@@ -1879,7 +1994,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     // Each refusal names the field of what the person wrote it's about, and
     // nothing is written: inputs the method doesn't take, and a wake that
     // isn't one.
-    let field = |made: Result<(), runx_loops::LoopError>| {
+    let field = |made: Result<String, runx_loops::LoopError>| {
         made.err()
             .and_then(|error| error.field().map(str::to_owned))
     };
@@ -1892,7 +2007,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         unfit,
         on.clone(),
     );
-    assert_eq!(field(refused).as_deref(), Some("/inputs"));
+    assert_eq!(field(refused).as_deref(), Some("/inputs/colour"));
     let refused = loops.create(
         &acme,
         "./skills/ticker#tick",
@@ -1969,6 +2084,24 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
             .start(&acme, &runx_contracts::Actor::run("test"), now)
             .is_err()
     );
+    let missing = loops
+        .start(&acme, &kam(), now)
+        .expect_err("the named authority is missing");
+    assert!(
+        missing
+            .to_string()
+            .contains("no saved authority is named fixture")
+    );
+    assert_eq!(loops.state(&acme)?.active, state.active);
+    runx_runtime::saved_authorities::save(
+        &env(root),
+        root,
+        "fixture",
+        runx_runtime::RunAuthority::default(),
+        &[],
+        false,
+        &runx_loops::stamp(now),
+    )?;
     let state = loops.start(&acme, &kam(), now)?;
     let active = loops.file(&acme, &state)?.ok_or("funded file")?;
     assert_eq!(active.authority.as_deref(), Some("fixture"));

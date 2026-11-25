@@ -9,7 +9,7 @@ Use this when a service supplies an exact TXT challenge or CNAME for an owned do
 
 ## Before it runs
 
-Bind the DNS connector before running. For hosted sign-in, use the normal Connect authorization and a grant targeted to `cloudflare://zones/<zone-id>`. For local operation, supply a token issued for the selected zone through the existing credential binding. The skill has no access to credential material. It uses the public DNS connector separately for unauthenticated reads.
+When Runx asks for the DNS connection, select the Cloudflare account that owns the zone. Hosted access needs a grant targeted to `cloudflare://zones/<zone-id>`. For a local connection, use a token issued for that zone. Public DNS verification uses the unauthenticated DNS connector.
 
 ## The record
 

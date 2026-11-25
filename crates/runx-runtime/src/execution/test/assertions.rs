@@ -104,6 +104,13 @@ pub(super) fn status_from_outcome(
     match outcome {
         RunOutcome::Completed => TestExpectedStatus::Sealed,
         RunOutcome::Deferred
+            if crate::execution::skill_front::requests_need_setup(
+                waiting.iter().map(|request| &request.value),
+            ) =>
+        {
+            TestExpectedStatus::NeedsSetup
+        }
+        RunOutcome::Deferred
             if crate::execution::skill_front::requests_need_approval(
                 waiting.iter().map(|request| &request.value),
             ) =>

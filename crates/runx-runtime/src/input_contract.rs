@@ -150,6 +150,7 @@ fn admit_constraints(
         )
     })?;
     let validator = jsonschema::draft202012::options()
+        .should_validate_formats(true)
         .build(&schema)
         .map_err(|error| {
             refusal(
@@ -166,14 +167,26 @@ fn admit_constraints(
     let Some(error) = validator.iter_errors(&instance).next() else {
         return Ok(());
     };
-    let path = match error.instance_path().as_str() {
-        "" => "/".to_owned(),
-        path => path.to_owned(),
-    };
+    let path = input_error_path(&error);
     Err(refusal(
-        path,
-        format!("the inputs together break the method's input constraints: {error}"),
+        if path.is_empty() {
+            "/".to_owned()
+        } else {
+            path
+        },
+        format!("{}", error.masked()),
     ))
+}
+
+fn input_error_path(error: &jsonschema::ValidationError<'_>) -> String {
+    let mut path = error.instance_path().to_string();
+    if let jsonschema::error::ValidationErrorKind::Required { property } = error.kind()
+        && let Some(property) = property.as_str()
+    {
+        path.push('/');
+        path.push_str(&property.replace('~', "~0").replace('/', "~1"));
+    }
+    path
 }
 
 /// Check one value an `declared_by` input takes, as admitting the whole invocation
@@ -283,6 +296,7 @@ fn validate_schema_value(
         )
     })?;
     let validator = jsonschema::draft202012::options()
+        .should_validate_formats(true)
         .build(&schema)
         .map_err(|error| {
             input_error(
@@ -303,7 +317,7 @@ fn validate_schema_value(
     let Some(error) = validator.iter_errors(&instance).next() else {
         return Ok(());
     };
-    let nested = error.instance_path().as_str();
+    let nested = input_error_path(&error);
     let path = if nested.is_empty() {
         format!("/{name}")
     } else {
@@ -377,6 +391,87 @@ pub fn check_method_inputs(
     materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, inputs)
         .map(|_| ())
         .map_err(|error| error.into_runtime_error().to_string())
+}
+
+/// Prepare the inputs of a new skill run or loop from the workspace profile.
+/// Only omitted fields explicitly named by the method are filled. The saved
+/// configuration carries the resulting values independently of later changes
+/// to Settings.
+pub fn setup_method_inputs(
+    skill_path: &std::path::Path,
+    method: &str,
+    inputs: &JsonObject,
+    workspace: Option<&crate::paths::RunxPaths>,
+) -> Result<JsonObject, crate::RuntimeError> {
+    let error = |why| crate::RuntimeError::failed("setup inputs".to_owned(), why);
+    let definition = read_method(skill_path, method).map_err(error)?;
+    let mut inputs = inputs.clone();
+    if let Some(paths) = workspace {
+        let schema = definition.input_schema();
+        if has_profile_inputs(&schema)
+            && let Some(id) =
+                crate::workspace_ids::known_id(paths).map_err(|why| error(why.to_string()))?
+            && let Some(profile) = crate::load_runx_config_file(&paths.config_file())
+                .map_err(|why| error(why.to_string()))?
+                .workspace_profiles
+                .get(&id)
+        {
+            let profile =
+                JsonValue::from_serialize(profile).map_err(|why| error(why.to_string()))?;
+            apply_profile_inputs(&schema, &profile, &mut inputs);
+        }
+    }
+    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, &inputs)
+        .map_err(InputContractError::into_runtime_error)?;
+    Ok(inputs)
+}
+
+fn properties_of(schema: &JsonObject) -> impl Iterator<Item = (&String, &JsonObject)> {
+    schema
+        .get("properties")
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, field)| field.as_object().map(|field| (name, field)))
+}
+
+fn has_profile_inputs(schema: &JsonObject) -> bool {
+    properties_of(schema)
+        .any(|(_, field)| field.contains_key("x-runx-profile") || has_profile_inputs(field))
+}
+
+fn apply_profile_inputs(schema: &JsonObject, profile: &JsonValue, inputs: &mut JsonObject) {
+    for (name, field) in properties_of(schema) {
+        match inputs.get_mut(name) {
+            Some(JsonValue::Object(nested)) => apply_profile_inputs(field, profile, nested),
+            Some(_) => {}
+            None => {
+                let suggested = field
+                    .get("x-runx-profile")
+                    .and_then(JsonValue::as_str)
+                    .and_then(|path| {
+                        path.split('.')
+                            .try_fold(profile, |value, part| value.as_object()?.get(part))
+                    });
+                if let Some(value) = suggested
+                    && let (Ok(schema), Ok(candidate)) =
+                        (serde_json::to_value(field), serde_json::to_value(value))
+                    && let Ok(validator) = jsonschema::draft202012::options()
+                        .should_validate_formats(true)
+                        .build(&schema)
+                    && validator.is_valid(&candidate)
+                {
+                    inputs.insert(name.clone(), value.clone());
+                } else {
+                    let mut nested = JsonObject::new();
+                    apply_profile_inputs(field, profile, &mut nested);
+                    if !nested.is_empty() {
+                        inputs.insert(name.clone(), JsonValue::Object(nested));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Check a declared operator entry before admitting a new job.
@@ -456,9 +551,32 @@ mod tests {
     use runx_contracts::{InputDefinition, JsonNumber, JsonObject, JsonValue};
 
     use super::{
-        materialize_complete_method_inputs, materialize_nested_method_inputs,
+        apply_profile_inputs, materialize_complete_method_inputs, materialize_nested_method_inputs,
         materialize_present_method_inputs, materialize_tool_inputs, missing_required,
     };
+
+    #[test]
+    fn setup_profile_fills_only_declared_valid_missing_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schema: JsonObject = serde_json::from_value(serde_json::json!({"properties": {
+            "company": { "properties": {
+                "name": {"type": "string", "x-runx-profile": "company.name"},
+                "site": {"type": "string", "format": "uri", "x-runx-profile": "company.site"}
+            } },
+            "sender": {"type": "string", "format": "email", "x-runx-profile": "company.email"}
+        }}))?;
+        let profile = JsonValue::from_serialize(&serde_json::json!({"company": {
+            "name": "Profile company", "site": "https://example.invalid", "email": "invalid-email", "phone": "123"
+        }}))?;
+        let mut inputs: JsonObject =
+            serde_json::from_value(serde_json::json!({"company": {"name": "Chosen company"}}))?;
+        apply_profile_inputs(&schema, &profile, &mut inputs);
+        assert_eq!(
+            serde_json::to_value(inputs)?,
+            serde_json::json!({"company": {"name": "Chosen company", "site": "https://example.invalid"}})
+        );
+        Ok(())
+    }
 
     fn string_input(required: bool) -> InputDefinition {
         InputDefinition {

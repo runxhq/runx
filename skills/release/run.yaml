@@ -14,6 +14,10 @@ methods:
       version: {type: string, description: Exact SemVer release version.}
       last_tag: {type: string, description: Previous release anchor for notes., optional: true}
       operator_context: {type: string, description: "Bounded release context, never authority.", optional: true}
+    prerequisites:
+      - kind: workspace_file
+        input: profile_path
+        guidance: Place the project's release profile at this path. It declares the exact prepare, publish, and verification commands for each release channel.
     result_from: [finalize-ready-brief, finalize-blocked-brief]
     steps:
       - id: read-profile

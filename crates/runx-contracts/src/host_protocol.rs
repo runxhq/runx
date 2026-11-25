@@ -79,6 +79,10 @@ pub enum ExecutionEvent {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[runx_schema(id = "runx.resolution_request.v1")]
 pub enum ResolutionRequest {
+    Setup {
+        id: NonEmptyString,
+        requirements: Vec<crate::SetupRequirement>,
+    },
     Input {
         id: NonEmptyString,
         questions: Vec<Question>,

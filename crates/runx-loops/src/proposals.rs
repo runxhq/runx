@@ -297,7 +297,11 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change<'_>) -> Result<(
 
 /// A new loop's file validates, names no authority or policy, and takes a
 /// name no loop here has.
-pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), LoopError> {
+pub(crate) fn check_new_loop(
+    loops: &Loops,
+    new: &mut NewLoop,
+    use_profile: bool,
+) -> Result<crate::LoopState, LoopError> {
     let name = LoopName::new(&new.name).map_err(|error| LoopError::at("/loop", error))?;
     // A loop the person removed leaves its name free; its record carries on.
     let state = loops.state(&name)?;
@@ -317,12 +321,25 @@ pub(crate) fn check_new_loop(loops: &Loops, new: &NewLoop) -> Result<(), LoopErr
         runx_contracts::views::SkillLaunch::Loop,
     )
     .map_err(|why| LoopError::at("/calls", why))?;
-    runx_runtime::check_method_inputs(
+    let paths =
+        use_profile.then(|| runx_runtime::paths::RunxPaths::resolve(&loops.env, loops.cwd()));
+    new.inputs = runx_runtime::setup_method_inputs(
         &skill,
         &file.calls.method,
         &object(&file.inputs).map_err(LoopError::Invalid)?,
+        paths.as_ref(),
     )
-    .map_err(|why| LoopError::at("/inputs", format!("its inputs don't validate: {why}")))
+    .map_err(input_refusal)?;
+    Ok(state)
+}
+
+pub(crate) fn input_refusal(error: runx_runtime::RuntimeError) -> LoopError {
+    match error {
+        runx_runtime::RuntimeError::InputContract { path, message, .. } if path != "/" => {
+            LoopError::at(format!("/inputs{path}"), message)
+        }
+        _ => LoopError::at("/inputs", error),
+    }
 }
 
 pub(crate) fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<Vec<u8>, String> {
@@ -491,13 +508,13 @@ impl Loops {
     pub fn propose_new_loop(
         &self,
         (from, run, revision): (&LoopName, &str, &str),
-        new: NewLoop,
+        mut new: NewLoop,
         now: DateTime<Utc>,
     ) -> Result<String, LoopError> {
         if new.why.trim().is_empty() {
             return Err(LoopError::at("/why", "say why, in the person's terms"));
         }
-        check_new_loop(self, &new)?;
+        check_new_loop(self, &mut new, true)?;
         let id = format!("{run}/new_loop/{}", new.name);
         let state = self.read(from)?;
         self.commit(
@@ -618,7 +635,7 @@ impl Loops {
                 on,
                 why,
             } => {
-                let new = NewLoop {
+                let mut new = NewLoop {
                     calls,
                     name: new_name,
                     brief,
@@ -626,7 +643,7 @@ impl Loops {
                     on,
                     why,
                 };
-                check_new_loop(self, &new)?;
+                check_new_loop(self, &mut new, false)?;
                 LoopName::new(&new.name)?;
                 let bytes =
                     String::from_utf8(new_loop_bytes(&new, authority).map_err(LoopError::Invalid)?)
@@ -703,6 +720,7 @@ impl Loops {
                 Some(other) => LoopName::new(other)?,
                 None => name.clone(),
             };
+            let _change = self.lock_file_change(&target)?;
             let path = target.path(self.cwd());
             let current = match std::fs::read(&path) {
                 Ok(bytes) => Some(digest(&bytes)),
@@ -716,14 +734,11 @@ impl Loops {
                 None => current.is_none(),
             };
             if over {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|error| LoopError::io("making loops/", error))?;
+                if writes.base.is_some() {
+                    self.write_whole(&target, writes.bytes.as_bytes())?;
+                } else {
+                    self.write_new(&target, writes.bytes.as_bytes())?;
                 }
-                // Whole or not at all: bytes a crash left part-written would
-                // read as the person's own edit and stand in the proposal's place.
-                runx_runtime::durable::replace_file(&path, writes.bytes.as_bytes())
-                    .map_err(|error| LoopError::io(format!("writing {}", path.display()), error))?;
             }
             record.push(RecordEvent::Written {
                 target: writes.target.clone(),

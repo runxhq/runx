@@ -259,6 +259,18 @@ export interface ReceiptVerifyOutput extends Readonly<Record<string, unknown>> {
   readonly receipt_id: string | null;
 }
 
+export interface SetupActionInput extends Readonly<Record<string, unknown>> {
+  readonly subject:
+    | { readonly kind: "run"; readonly run: string; readonly request_digest: string }
+    | { readonly kind: "loop"; readonly loop: string; readonly revision: string };
+}
+
+export type SetupActionResult =
+  | { readonly status: "selected"; readonly instance: string }
+  | { readonly status: "pending"; readonly session_id: string; readonly authorization_url?: string | null; readonly poll_after_ms?: number | null; readonly expires_at?: string | null }
+  | { readonly status: "entry_opened" }
+  | { readonly status: "ended"; readonly reason: "cancelled" | "expired" | "failed" };
+
 export interface RunxClient {
   readonly skills: {
     /** `runx list skills --json`: the skills this project can run. */
@@ -267,6 +279,7 @@ export interface RunxClient {
     run(options: SkillRunOptions): Promise<SkillRunOutput>;
   };
   readonly runs: {
+    bindSetup(options: InvocationOptions & { readonly action: SetupActionInput }): Promise<SetupActionResult>;
     /** One run's summary, waited requests and events after `after`, the cursor a previous read returned. */
     read(options: RunReadOptions): Promise<RunReadContract>;
     resume(options: RunResumeOptions): Promise<SkillRunOutput>;

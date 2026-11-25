@@ -378,6 +378,8 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
             packages: Arc::new(packages),
             identities: Arc::default(),
             projects: Arc::default(),
+            // Reading the kept files has not yet bound a method's closure.
+            may_need_launch_setup: true,
         },
     }))
 }

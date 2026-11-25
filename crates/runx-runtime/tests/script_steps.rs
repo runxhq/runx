@@ -4361,7 +4361,7 @@ operations:
 /// loop that doesn't catch it ends at its first call and never tries again
 /// what can't succeed.
 #[test]
-fn a_failed_check_is_revised_on_and_a_missing_credential_ends_the_loop() -> TestResult {
+fn a_failed_check_is_revised_on_and_a_missing_credential_pauses_the_loop() -> TestResult {
     let temp = tempdir()?;
     let root = temp.path();
     let judge = root.join("judge");
@@ -4444,10 +4444,10 @@ fn a_failed_check_is_revised_on_and_a_missing_credential_ends_the_loop() -> Test
     let run_id = text(output, "run_id").ok_or("missing run_id")?;
     assert!(call_events(root, run_id)?.is_empty());
 
-    // The script's own call: refused before the run starts, so no pass runs.
-    let refused = run_on(local()?, root, fetch("hello")?)?;
-    let output = object(&refused.output)?;
-    assert_eq!(text(output, "outcome"), Some("blocked"), "{output:?}");
+    // The script pauses at admission for setup. No pass runs.
+    let pending = run_on(local()?, root, fetch("hello")?)?;
+    let output = object(&pending.output)?;
+    assert_eq!(text(output, "status"), Some("needs_setup"), "{output:?}");
     assert!(
         serde_json::to_string(output)?.contains("no instance is selected for connector locked"),
         "{output:?}"
@@ -4455,8 +4455,7 @@ fn a_failed_check_is_revised_on_and_a_missing_credential_ends_the_loop() -> Test
     let run_id = text(output, "run_id").ok_or("missing run_id")?.to_owned();
     assert_eq!(call_events(root, &run_id)?, Vec::new(), "no call was made");
 
-    // Beneath a child the script calls, the call rejects when it's made, and
-    // the loop, which doesn't catch it, ends there.
+    // A child can pause for setup after the script has entered its loop.
     crate::support::write_test_skill_package(
         &root.join("reader"),
         "---\nname: reader\ndescription: Reads the locked note.\n---\n# Reader\n\nRead it.\n",
@@ -4467,20 +4466,19 @@ fn a_failed_check_is_revised_on_and_a_missing_credential_ends_the_loop() -> Test
         "        calls:\n          skills: [../reader]\n        max_calls: 5\n        outputs:\n          note: {}\n",
         "export default async function (ctx) {\n  for (;;) {\n    await ctx.skill(\"../reader\", {});\n  }\n}\n",
     )?;
-    let ended = run_on(local()?, root, fetch)?;
-    let output = object(&ended.output)?;
-    assert_eq!(text(output, "outcome"), Some("failed"), "{output:?}");
+    let paused = run_on(local()?, root, fetch)?;
+    let output = object(&paused.output)?;
+    assert_eq!(text(output, "status"), Some("needs_setup"), "{output:?}");
     assert!(
         serde_json::to_string(output)?.contains("no instance is selected for connector locked"),
         "{output:?}"
     );
     let run_id = text(output, "run_id").ok_or("missing run_id")?.to_owned();
-    // One call: its child run was refused, and the call settled with that
-    // run, whose failure the script got as a rejection.
+    // The existing child call stays open while setup is pending.
     assert_eq!(
         call_events(root, &run_id)?,
-        vec![(0, "child"), (0, "completed")],
-        "the loop ended at its first call"
+        vec![(0, "child")],
+        "the loop paused at its first call"
     );
     Ok(())
 }

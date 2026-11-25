@@ -27,4 +27,5 @@ host:
           milestone: provider_delivery_required
           description: The exact Slack notification is ready for provider delivery.
 expect:
-  status: policy_denied
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

@@ -64,7 +64,7 @@ pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
     RunChanges, changes, read_call, read_run, read_run_scope, read_run_standing, read_run_summary,
-    run_has_inputs, stopped,
+    run_has_inputs, setup_choices, stopped,
 };
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
@@ -183,6 +183,9 @@ const IN_FLIGHT: &str = "an earlier runx started it while an act of its was unde
 #[serde(tag = "event", rename_all = "snake_case")]
 enum RunEvent {
     Started(Box<Started>),
+    SetupChanged(SetupRequest),
+    SetupCompleted(Box<SetupCompleted>),
+    SetupBound(runx_contracts::admission::ConnectionSelections),
     ChildStarted(Box<ChildStarted>),
     EvaluationStarted(Box<EvaluationStarted>),
     Step(Box<StepEvent>),
@@ -203,6 +206,9 @@ impl StreamEvent for RunEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::Started(_) => "started",
+            Self::SetupChanged(_) => "setup_changed",
+            Self::SetupCompleted(_) => "setup_completed",
+            Self::SetupBound(_) => "setup_bound",
             Self::ChildStarted(_) => "child_started",
             Self::EvaluationStarted(_) => "evaluation_started",
             Self::Step(_) => "step",
@@ -237,6 +243,33 @@ struct StandingEvent {
     approvals: Vec<StandingApproval>,
     /// The person who gave them.
     by: runx_contracts::Actor,
+}
+
+/// A prerequisite, bound to the recorded submission and stored as an artifact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupRequest {
+    request: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupCompleted {
+    authority: Option<RunAuthority>,
+    implementation: runx_contracts::RunImplementation,
+    admitted_at: String,
+}
+
+const SETUP_REQUEST_ID: &str = "setup/launch";
+
+impl SetupRequest {
+    fn read(&self, store: &KernelStore) -> Result<PendingRequest, RunRecordError> {
+        Ok(PendingRequest {
+            id: SETUP_REQUEST_ID.to_owned(),
+            value: store.blob_json(&self.request)?,
+            digest: self.request.clone(),
+        })
+    }
 }
 
 /// What a top-level run is bound to. A pinned run id is a submission
@@ -290,6 +323,10 @@ pub(crate) struct Started {
     /// Where it ran, as it was started.
     pub ran_on: runx_contracts::RanOn,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup: Option<SetupRequest>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    connections: runx_contracts::admission::ConnectionSelections,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -962,6 +999,10 @@ pub(crate) struct RunRecord {
     /// Where the run waits now, when its last step-level event is a
     /// suspension no later step has settled.
     pub suspension: Option<Suspension>,
+    /// A submission that cannot be admitted until its connection setup is verified.
+    pub setup: Option<PendingRequest>,
+    /// Selections made by the person while this run was waiting.
+    pub connections: runx_contracts::admission::ConnectionSelections,
     /// Every answer the run's steps and calls consumed, in order.
     pub answers: Vec<Answer>,
     /// The answers a resume admitted that no step, call or claim has used
@@ -1428,7 +1469,7 @@ impl RunLog {
         let Some(record) = self.load()? else {
             return Ok(None);
         };
-        if record.sealed.is_some() || record.suspension.is_none() {
+        if record.sealed.is_some() || (record.suspension.is_none() && record.setup.is_none()) {
             return Ok(None);
         }
         let Origin::Run(started) = record.origin else {
@@ -1494,6 +1535,10 @@ impl RunLog {
         let Some(record) = self.load()? else {
             return Ok(());
         };
+        if let Some(setup) = record.setup.filter(|_| record.sealed.is_none()) {
+            push_waiting(waiting, setup);
+            return Ok(());
+        }
         let Some(suspension) = record.suspension.filter(|_| record.sealed.is_none()) else {
             return Ok(());
         };
@@ -1556,6 +1601,15 @@ impl RunLog {
     /// Rebuild the run from its stream; `None` when it has not started. A
     /// log that took its run once reads only what was committed since.
     pub(crate) fn load(&self) -> Result<Option<RunRecord>, RunRecordError> {
+        self.with_record(RunRecord::clone)
+    }
+
+    /// Read fields from the current projection without copying its history.
+    /// The accessor runs under the log's projection lock.
+    pub(crate) fn with_record<T>(
+        &self,
+        read: impl FnOnce(&RunRecord) -> T,
+    ) -> Result<Option<T>, RunRecordError> {
         let mut kept = self.kept();
         if let Some((through, record)) = kept.record.as_mut() {
             let newer = self
@@ -1573,18 +1627,19 @@ impl RunLog {
                 *through = recorded.version;
             }
             *held = *through;
-            return Ok(Some(record.clone()));
+            return Ok(Some(read(record)));
         }
         crate::work_counts::count(crate::work_counts::Work::RunMaterialization);
         let events = self.0.store.read::<RunEvent>(&self.0.run_id)?;
         let version = events.last().map_or(0, |event| event.version);
         *self.version() = version;
-        let record = replay(&self.0.store, &self.0.run_id, events)?;
-        if let Some(record) = &record {
-            self.keep_act(record.act.as_ref());
-            kept.record = Some((version, record.clone()));
-        }
-        Ok(record)
+        let Some(record) = replay(&self.0.store, &self.0.run_id, events)? else {
+            return Ok(None);
+        };
+        self.keep_act(record.act.as_ref());
+        let result = read(&record);
+        kept.record = Some((version, record));
+        Ok(Some(result))
     }
 
     /// The act the run was started with, as its steps read it: held from
@@ -1840,11 +1895,23 @@ impl RunLog {
     /// Start the run, with a host's appends in the same commit when it brings
     /// them (the loop contract's E1): every append or none, durably, so the
     /// host's claim and the run it starts are one.
+    #[cfg(test)]
     pub(crate) fn begin_with(
         &self,
         started: StartRequest<'_>,
         host: Option<crate::kernel::host_streams::HostEvents>,
     ) -> Result<(), RunRecordError> {
+        self.begin_submission(started, host, None, &Default::default())
+    }
+
+    pub(crate) fn begin_submission(
+        &self,
+        started: StartRequest<'_>,
+        host: Option<crate::kernel::host_streams::HostEvents>,
+        setup: Option<&JsonValue>,
+        connections: &runx_contracts::admission::ConnectionSelections,
+    ) -> Result<(), RunRecordError> {
+        let setup = setup.map(Blob::json).transpose()?;
         let inputs = Blob::json(started.inputs)?;
         let context = (!started.context.current.is_empty()
             || !started.context.historical.is_empty())
@@ -1870,24 +1937,135 @@ impl RunLog {
             stream_scope: started.stream_scope.cloned(),
             ran_on: started.ran_on,
             created_at: started.created_at.to_owned(),
+            setup: setup.as_ref().map(|blob| SetupRequest {
+                request: blob.digest().to_owned(),
+            }),
+            connections: connections.clone(),
         };
+        let durable = setup.is_some() || host.is_some();
         let mut blobs = vec![inputs];
         blobs.extend(context);
-        match host {
-            None => self.append_first(RunEvent::Started(Box::new(event)), blobs)?,
-            Some(host) => {
-                self.commit(
-                    Expected::Absent,
-                    RunEvent::Started(Box::new(event)),
-                    blobs,
-                    host.into_appends()?,
-                    Durability::Durable,
-                    Vec::new(),
-                )?;
-            }
+        blobs.extend(setup);
+        let event = RunEvent::Started(Box::new(event));
+        if durable {
+            self.commit(
+                Expected::Absent,
+                event,
+                blobs,
+                host.map(crate::kernel::host_streams::HostEvents::into_appends)
+                    .transpose()?
+                    .unwrap_or_default(),
+                Durability::Durable,
+                Vec::new(),
+            )?;
+        } else {
+            self.append_first(event, blobs)?;
         }
         self.keep_act(started.act);
         Ok(())
+    }
+
+    pub(crate) fn update_setup(
+        &self,
+        request: &JsonValue,
+        prior: &PendingRequest,
+    ) -> Result<(), RunRecordError> {
+        let blob = Blob::json(request)?;
+        if blob.digest() == prior.digest {
+            return Ok(());
+        }
+        self.append(
+            RunEvent::SetupChanged(SetupRequest {
+                request: blob.digest().to_owned(),
+            }),
+            vec![blob],
+            Durability::Durable,
+        )
+    }
+
+    pub(crate) fn complete_setup(
+        &self,
+        authority: Option<RunAuthority>,
+        implementation: runx_contracts::RunImplementation,
+    ) -> Result<(), RunRecordError> {
+        self.append(
+            RunEvent::SetupCompleted(Box::new(SetupCompleted {
+                authority,
+                implementation,
+                admitted_at: crate::time::now_iso8601(),
+            })),
+            Vec::new(),
+            Durability::Durable,
+        )
+    }
+
+    /// Bind a verified connection to the exact use addresses in a live
+    /// request. The log's compare-and-set refuses concurrent changes.
+    pub fn bind_setup(
+        &self,
+        expected: &str,
+        uses: &[runx_contracts::schema::NonEmptyString],
+        selection: &runx_contracts::admission::ConnectionSelection,
+    ) -> Result<(), RunRecordError> {
+        let invalid = |reason: &str| RunRecordError::Invalid {
+            run_id: self.run_id().to_owned(),
+            reason: reason.to_owned(),
+        };
+        let record = self
+            .load()?
+            .ok_or_else(|| invalid("the run was not found"))?;
+        let waiting = self.waiting()?;
+        let needed = waiting.into_iter().find_map(|waited| {
+            if waited.digest != expected {
+                return None;
+            }
+            match waited.value.deserialize_into::<ResolutionRequest>().ok()? {
+                ResolutionRequest::Setup { requirements, .. } => requirements
+                    .into_iter()
+                    .any(|requirement| {
+                        requirement
+                            .connector()
+                            .is_some_and(|setup| setup.uses == uses)
+                    })
+                    .then_some(()),
+                _ => None,
+            }
+        });
+        if record.sealed.is_some() || uses.is_empty() || needed.is_none() {
+            return Err(invalid(
+                "the selected use is no longer waiting for this setup",
+            ));
+        }
+        let prior = match &record.origin {
+            Origin::Run(started) => started.run_authority.as_ref(),
+            _ => None,
+        };
+        for address in uses {
+            let pinned = record
+                .connections
+                .get(address)
+                .or_else(|| prior.and_then(|authority| authority.connections.get(address)));
+            if pinned.is_some_and(|pinned| !pinned.same_account(selection)) {
+                return Err(invalid(
+                    "repair must keep the account already selected for this use",
+                ));
+            }
+        }
+        if uses
+            .iter()
+            .all(|address| record.connections.get(address) == Some(selection))
+        {
+            return Ok(());
+        }
+        self.append(
+            RunEvent::SetupBound(
+                uses.iter()
+                    .map(|address| (address.clone(), selection.clone()))
+                    .collect(),
+            ),
+            Vec::new(),
+            Durability::Durable,
+        )
     }
 
     /// Start a test evaluation: the run a fixture replays against its
@@ -2967,9 +3145,12 @@ fn standing(latest: &RunEvent) -> (RunState, Option<RunOutcome>, Option<String>)
             Some(sealed.outcome),
             Some(sealed.receipt_id.clone()),
         ),
-        RunEvent::Suspended(_) | RunEvent::Answered(_) | RunEvent::Standing(_) => {
-            (RunState::Paused, None, None)
-        }
+        RunEvent::Started(started) if started.setup.is_some() => (RunState::Paused, None, None),
+        RunEvent::SetupChanged(_)
+        | RunEvent::SetupBound(_)
+        | RunEvent::Suspended(_)
+        | RunEvent::Answered(_)
+        | RunEvent::Standing(_) => (RunState::Paused, None, None),
         // A turn's call leaves its run paused at the turn; a script's call
         // is its step still running.
         _ => (RunState::Running, None, None),
@@ -2988,7 +3169,10 @@ fn standing_event(
     };
     while matches!(
         latest.event,
-        RunEvent::Answered(_) | RunEvent::Standing(_) | RunEvent::Consumed(_)
+        RunEvent::Answered(_)
+            | RunEvent::Standing(_)
+            | RunEvent::Consumed(_)
+            | RunEvent::SetupBound(_)
     ) {
         let earlier = match latest.version.checked_sub(2) {
             Some(after) => store
@@ -3021,6 +3205,7 @@ fn request_blob(request: &ResolutionRequest) -> Result<(String, Blob, String), R
         | ResolutionRequest::Turn { id, .. }
         | ResolutionRequest::Retry { id, .. }
         | ResolutionRequest::Purchase { id, .. }
+        | ResolutionRequest::Setup { id, .. }
         | ResolutionRequest::Wait { id, .. } => id.to_string(),
     };
     Ok((id, Blob::new(bytes)?, digest))
@@ -3089,6 +3274,18 @@ impl RunRecord {
             Origin::Child(started) => started.act.clone(),
             Origin::Evaluation(_) => None,
         };
+        let setup = match &origin {
+            Origin::Run(started) => started
+                .setup
+                .as_ref()
+                .map(|request| request.read(store))
+                .transpose()?,
+            _ => None,
+        };
+        let connections = match &origin {
+            Origin::Run(started) => started.connections.clone(),
+            _ => Default::default(),
+        };
         Ok(Self {
             origin,
             created_at,
@@ -3100,6 +3297,8 @@ impl RunRecord {
             context,
             facts: Vec::new(),
             suspension: None,
+            setup,
+            connections,
             answers: Vec::new(),
             admitted: Vec::new(),
             answered: Vec::new(),
@@ -3127,7 +3326,35 @@ impl RunRecord {
         if record.sealed.is_some() {
             return Err(invalid("an event follows the seal"));
         }
+        if record.setup.is_some()
+            && !matches!(
+                event,
+                RunEvent::SetupChanged(_)
+                    | RunEvent::SetupCompleted(_)
+                    | RunEvent::SetupBound(_)
+                    | RunEvent::Sealed(_)
+            )
+        {
+            return Err(invalid("a run cannot execute while its setup is pending"));
+        }
         match event {
+            RunEvent::SetupBound(bindings) => record.connections.extend(bindings),
+            RunEvent::SetupChanged(request) if record.setup.is_some() => {
+                record.setup = Some(request.read(store)?);
+            }
+            RunEvent::SetupCompleted(completed) if record.setup.is_some() => {
+                let Origin::Run(started) = &mut record.origin else {
+                    return Err(invalid("only a root run has launch setup"));
+                };
+                started.run_authority = completed.authority;
+                started.implementation = completed.implementation;
+                started.created_at.clone_from(&completed.admitted_at);
+                record.created_at = completed.admitted_at;
+                record.setup = None;
+            }
+            RunEvent::SetupChanged(_) | RunEvent::SetupCompleted(_) => {
+                return Err(invalid("there was no pending setup"));
+            }
             RunEvent::Started(_) | RunEvent::ChildStarted(_) | RunEvent::EvaluationStarted(_) => {
                 return Err(invalid("the run starts twice"));
             }
@@ -3622,8 +3849,26 @@ fn held(store: &KernelStore, run_id: &str) -> Result<Option<Held>, RunRecordErro
         let Some(latest) = standing_event(store, &current)? else {
             return Ok(None);
         };
-        let RunEvent::Suspended(suspended) = latest.event else {
-            return Ok(None);
+        let suspended = match latest.event {
+            RunEvent::Suspended(suspended) => suspended,
+            RunEvent::Started(started) if started.setup.is_some() => {
+                return started
+                    .setup
+                    .map(|setup| {
+                        setup.read(store).map(|request| Held {
+                            request,
+                            waiting: Vec::new(),
+                        })
+                    })
+                    .transpose();
+            }
+            RunEvent::SetupChanged(setup) => {
+                return Ok(Some(Held {
+                    request: setup.read(store)?,
+                    waiting: Vec::new(),
+                }));
+            }
+            _ => return Ok(None),
         };
         let suspended = *suspended;
         // A step waiting on a retry or a claim has made no call that waits.
@@ -3935,7 +4180,11 @@ fn summarize(store: &KernelStore, head: &Head) -> Result<Option<RunListEntry>, R
     let (state, outcome, receipt_id) = standing(&latest.event);
     let why = read::stop(store, &head.key, &latest.event)?;
     let pending_request_id = match latest.event {
-        RunEvent::Suspended(_) => held(store, &head.key)?.map(|held| held.request.id),
+        RunEvent::Suspended(_) | RunEvent::SetupChanged(_) | RunEvent::Started(_)
+            if state == RunState::Paused =>
+        {
+            held(store, &head.key)?.map(|held| held.request.id)
+        }
         _ => None,
     };
     Ok(Some(RunListEntry {

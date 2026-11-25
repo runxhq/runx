@@ -67,7 +67,8 @@ pub use act::call::{CALL_ACT_TARGET_MAX, CALL_ACT_TEXT_MAX, CallAct};
 pub use act::{ActForm, Criterion, CriterionBinding, CriterionStatus, Intent};
 pub use actor::{Actor, ActorProof, Answerers};
 pub use admission::{
-    AdmissionCheck, AdmissionReason, CheckOutcome, OperationAmount, OperationIntent, Readiness,
+    AdmissionCheck, AdmissionReason, CheckOutcome, MethodPrerequisite, OperationAmount,
+    OperationIntent, Readiness, SetupRequirement,
 };
 pub use agent_context::{
     AgentContextEnvelope, AgentContextProfiles, ContextEntry, ContextEntrySchema, ContextLabels,

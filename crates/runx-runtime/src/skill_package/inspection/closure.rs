@@ -45,6 +45,7 @@ struct ClosureAccumulator {
     profiles: BTreeSet<String>,
     environment_required: BTreeSet<String>,
     environment_optional: BTreeSet<String>,
+    has_prerequisites: bool,
     turns: usize,
     declared_artifact: bool,
     /// Who each package the closure binds is, by its package root, when the
@@ -224,6 +225,7 @@ pub(super) type AdmittedClosure = (
     BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
     BTreeMap<PathBuf, PackageIdentity>,
     BTreeMap<String, PathBuf>,
+    bool,
 );
 
 pub(super) fn inspect_method_closure(
@@ -244,7 +246,16 @@ pub(super) fn inspect_method_closure(
         .map(|(root, bound)| (root, bound.identity))
         .collect();
     let projects = std::mem::take(&mut closure.project_roots);
-    Ok((serialize_closure(closure)?, packages, identities, projects))
+    let may_need_launch_setup = closure.has_prerequisites
+        || !closure.environment_required.is_empty()
+        || !closure.connector_bindings.is_empty();
+    Ok((
+        serialize_closure(closure)?,
+        packages,
+        identities,
+        projects,
+        may_need_launch_setup,
+    ))
 }
 
 /// Every method the closure of `loaded`'s method `method_name` binds, its
@@ -862,6 +873,7 @@ impl<'a> ClosureInspector<'a> {
                 path: loaded.directory.clone(),
                 method: method_name.clone(),
             })?;
+        walk.closure.has_prerequisites |= !method.prerequisites.is_empty();
         if method.workflow.effects == Some(runx_contracts::Effects::Ask) {
             walk.closure.asks = true;
         }

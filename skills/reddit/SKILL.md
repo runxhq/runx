@@ -307,11 +307,9 @@ do not turn a single vote count or removed comment into a confident rule.
 
 ## Invocation and composition
 
-Inspect the selected method before calling it. Attach and confirm the browser session as described in references/browser.md, then
-configure the named account with its voice and explicit casing preference.
-Then run `reddit` with its `account_id` and a bounded objective, such as
+Run `reddit` with its `account_id` and a bounded objective, such as
 "read this thread and draft two useful replies; do not submit". All runnable
-examples live in the manifest and use fictional account names.
+examples live in the manifest and use fictional account names. When Runx requests the named account's configuration, give it that account's voice and an explicit casing preference. Use the browser profile signed into the same account. The browser reference describes how to attach a tab if Runx cannot find it.
 
 The default output includes compared target candidates, observations, source
 URLs, reviewable drafts, unknowns and the next step. Reuse supplied evidence when its target and age

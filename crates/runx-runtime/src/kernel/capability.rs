@@ -49,7 +49,29 @@ pub(crate) struct CapabilityRequest<'a> {
     pub actor_ref: Option<&'a Reference>,
 }
 
-pub(crate) fn evidence(request: &CapabilityRequest<'_>) -> Result<Capability, String> {
+#[derive(Debug)]
+pub(crate) struct EvidenceFault {
+    pub reason: String,
+    pub setup: Option<runx_contracts::admission::ConnectorSetupReason>,
+}
+
+impl From<String> for EvidenceFault {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            setup: None,
+        }
+    }
+}
+
+fn unusable(reason: String) -> EvidenceFault {
+    EvidenceFault {
+        reason,
+        setup: Some(runx_contracts::admission::ConnectorSetupReason::UnusableCredential),
+    }
+}
+
+pub(crate) fn evidence(request: &CapabilityRequest<'_>) -> Result<Capability, EvidenceFault> {
     let instance = request.instance;
     match &instance.authority {
         InstanceAuthority::HostedGrant { grant_id } => {
@@ -59,18 +81,27 @@ pub(crate) fn evidence(request: &CapabilityRequest<'_>) -> Result<Capability, St
                 .map_err(|error| format!("hosted grant {grant_id} is unavailable: {error}"))?;
             grant.check_binding(request.connector)?;
             if grant.status != "active" {
-                return Err(format!("hosted grant {grant_id} is {}", grant.status));
+                return Err(EvidenceFault {
+                    reason: format!("hosted grant {grant_id} is {}", grant.status),
+                    setup: Some(runx_contracts::admission::ConnectorSetupReason::RevokedInstance),
+                });
             }
             if !grant.credential_material_bound {
-                return Err(format!(
+                return Err(unusable(format!(
                     "hosted grant {grant_id} has no usable credential for its connector declaration; reconnect it"
-                ));
+                )));
             }
-            if grant.principal_uri != instance.principal_uri.as_str() {
+            if grant.principal_uri != instance.principal_uri.as_str()
+                || instance
+                    .account_id
+                    .as_ref()
+                    .is_some_and(|account| grant.binding_id.as_deref() != Some(account.as_str()))
+            {
                 return Err(format!(
                     "hosted grant {grant_id} is held by another principal than instance {}",
                     instance.instance_id
-                ));
+                )
+                .into());
             }
             Ok(capability(
                 instance,
@@ -84,7 +115,8 @@ pub(crate) fn evidence(request: &CapabilityRequest<'_>) -> Result<Capability, St
         // takes only a binding this runx home made, as it stands, to a
         // secret that is set.
         InstanceAuthority::Secret { scopes, .. } => {
-            super::operation::credentials::check_secret(request.env, request.cwd, instance)?;
+            super::operation::credentials::check_secret(request.env, request.cwd, instance)
+                .map_err(unusable)?;
             Ok(capability(
                 instance,
                 request.connector,
@@ -106,7 +138,8 @@ pub(crate) fn evidence(request: &CapabilityRequest<'_>) -> Result<Capability, St
                 request.connector,
                 credential,
                 variable,
-            )?;
+            )
+            .map_err(unusable)?;
             Ok(capability(
                 instance,
                 request.connector,

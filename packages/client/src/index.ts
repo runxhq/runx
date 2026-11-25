@@ -56,6 +56,29 @@ export function createRunxClient(configuration: RunxClientConfig): RunxClient {
       },
     },
     runs: {
+      bindSetup: async (options) => {
+        const output = parseJson(await execute(["connector", "setup", "--json"], options, payload(options.action)), [0]);
+        if (output.status === "selected" && typeof output.instance === "string") {
+          return { status: output.status, instance: output.instance };
+        }
+        if (output.status === "pending" && typeof output.session_id === "string"
+            && (output.authorization_url == null || typeof output.authorization_url === "string")
+            && (output.poll_after_ms == null || typeof output.poll_after_ms === "number")
+            && (output.expires_at == null || typeof output.expires_at === "string")) {
+          return {
+            status: output.status,
+            session_id: output.session_id,
+            ...(output.authorization_url !== undefined ? { authorization_url: output.authorization_url } : {}),
+            ...(output.poll_after_ms !== undefined ? { poll_after_ms: output.poll_after_ms } : {}),
+            ...(output.expires_at !== undefined ? { expires_at: output.expires_at } : {}),
+          };
+        }
+        if (output.status === "entry_opened") return { status: output.status };
+        if (output.status === "ended" && (output.reason === "cancelled" || output.reason === "expired" || output.reason === "failed")) {
+          return { status: output.status, reason: output.reason };
+        }
+        throw new RunxClientError("contract", "Runx returned an invalid setup action result.");
+      },
       read: async (options) => {
         if (options.after !== undefined && !/^[A-Za-z0-9_-]+$/u.test(options.after)) throw new TypeError("Invalid run read cursor.");
         // The cursor goes inline: base64url may begin with "-".

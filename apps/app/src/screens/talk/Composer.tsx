@@ -1,0 +1,75 @@
+/* The composer: the one box wherever the person tells runx something, whether runx itself or one of its loops. It is
+   the message command's form with its text drawn as a box that grows with what's typed: Enter sends, Shift+Enter
+   starts a line. Where its screen gives it what runx does at once, the words typed offer those first, over the box,
+   and ⌘Enter sends the words as they are. While a run answers, the send button stops that run. */
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+
+import { Control, useForm, type FieldProps } from "../../forms/Form.js";
+import type { Schema } from "../../forms/schema.js";
+import { useApp, useCore, useTool } from "../../store/app.js";
+import { found, type Entry } from "../../ui/entries.js";
+import { Icon } from "../../ui/icons.js";
+import { modelState } from "../Settings.js";
+
+type Props = {
+  readonly workspace: string;
+  /** The loop the words go to: the workspace's conversation, or a loop of its own. */
+  readonly loop: string;
+  readonly placeholder: string;
+  /** What's over the words: the loop they're about. */
+  readonly over?: ComponentChildren;
+  /** Who answers, where the box's place doesn't say. */
+  readonly who?: ComponentChildren;
+  /** What runx does at once that the words typed may find. */
+  readonly entries?: readonly Entry[];
+  /** The run answering now, which the send button stops while nothing is typed. */
+  readonly answering?: string;
+  readonly focus?: boolean;
+  /** Esc, with nothing typed. */
+  readonly leave?: () => void;
+  /** Once runx has taken what was said: what was said with it, such as the loop it was about, goes with it. */
+  readonly sent?: () => void;
+};
+
+/** The box, once runx serves the message command it's the form of: there's no telling runx anything before. */
+export function Composer(props: Props) {
+  const tool = useTool("loop_message");
+  return tool ? <Box {...props} tool={tool} /> : null;
+}
+
+function Box({ workspace, loop, placeholder, over, who, entries = [], answering, focus, leave, sent, tool }: Props & { readonly tool: Schema }) {
+  const { commands, now } = useApp(), { settings } = useCore(), box = useRef<HTMLTextAreaElement>(null), [at, setAt] = useState(0);
+  const blank = { workspace, loop, text: "" };
+  // The box is the form's own text field, drawn as this form draws it.
+  const form = useForm(tool, blank, { "/workspace": { hidden: true }, "/loop": { hidden: true }, "/text": { render: (field) => words(field) } });
+  const text = String(form.value.text ?? ""), typed = text.trim(), offers = found(entries, typed), pick = Math.min(at, offers.length);
+  const send = () => { if (typed) void form.submit(async () => { const done = await commands.attempt("loop_message", { workspace, loop, text: typed }); commands.toast([done.said]); form.reset(blank); sent?.(); }); };
+  const act = (entry: Entry) => { form.reset(blank); entry.go(); };
+  const stop = () => { if (answering) void commands.run("run_close", { workspace, run: answering }); };
+  const key = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (offers[pick] && !(event.metaKey || event.ctrlKey)) act(offers[pick]); else send(); }
+    else if (offers.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); setAt(Math.max(0, Math.min(offers.length, pick + (event.key === "ArrowDown" ? 1 : -1)))); }
+    else if (event.key === "Escape") { if (text) form.reset(blank); else leave?.(); }
+  };
+  const words = ({ value, set, invalid }: FieldProps) => <textarea ref={box} class="c-text" rows={1} value={String(value ?? "")} placeholder={placeholder} aria-label={placeholder} aria-invalid={invalid || undefined}
+    autocomplete="off" onKeyDown={key} onInput={(event) => { set((event.target as HTMLTextAreaElement).value); setAt(0); }} />;
+  // It grows with its words, and takes the focus where its screen is for telling.
+  useEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; } }, [text]);
+  useEffect(() => { if (focus) box.current?.focus(); }, [focus, loop]);
+  const model = settings?.model, state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot, halts = !!answering && !typed;
+  return <div class={`composer${error ? " invalid" : ""}`}>
+    {offers.length ? <div class="c-menu" role="listbox">
+      {offers.map((entry, i) => <button type="button" role="option" aria-selected={i === pick} class={i === pick ? "on" : ""} onMouseDown={(event) => { event.preventDefault(); act(entry); }}><span>{entry.label}</span><code>{entry.hint}</code>{i === pick ? <kbd>↵</kbd> : null}</button>)}
+      <button type="button" role="option" aria-selected={pick === offers.length} class={`as-words${pick === offers.length ? " on" : ""}`} onMouseDown={(event) => { event.preventDefault(); send(); }}><Icon name="command" /><span>{`Send “${typed}”`}</span><kbd>⌘↵</kbd></button>
+    </div> : null}
+    {over ? <div class="c-over">{over}</div> : null}
+    <Control form={form} pointer="/text" />
+    <div class="c-row">
+      {who ? <span class="c-who">{who}</span> : null}
+      {model && state ? <a class={`c-model${state.bad ? " bad" : ""}`} href={state.run ?? "#settings"} title={state.long}><i class={`dot ${state.dot}`} />{model.model}</a> : null}
+      <button type="button" class={`c-send${halts ? " stop" : typed ? "" : " idle"}`} aria-label={halts ? "Stop the run answering" : "Send"} disabled={form.busy || (!halts && !typed)} onClick={halts ? stop : send}>{halts ? <i /> : <Icon name="up" />}</button>
+    </div>
+    {error ? <em class="ferr" role="alert">{error}</em> : null}
+  </div>;
+}

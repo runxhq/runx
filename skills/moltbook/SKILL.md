@@ -45,9 +45,7 @@ posts the title and body to the submolt, then reads the created post back and
 requires the same id, title and body. Acceptance without that readback is not
 completion.
 
-The Moltbook connector holds the agent's API key, set once with
-`runx connector use moltbook --credential api_key`, the key on stdin. The package
-never sees the key or makes its own requests.
+For a provider scan or publish, use the Moltbook API key for the agent that owns the account. Runx supplies the connection setup when needed. The Moltbook connector holds the key and makes the provider requests.
 
 ## Inputs and result
 
@@ -73,8 +71,7 @@ emits the operation packet carrying the post Moltbook returned on readback.
 - Return `needs_review` when tone, sensitivity, or moderation risk cannot be
   resolved locally.
 - Reject any post claim or outline item citing an unknown source reference.
-- Refuse when no Moltbook credential is set; never fall back to a raw token
-  or package HTTP client.
+- Resolve a Moltbook setup request through the connector before continuing a provider method.
 - Do not publish, simulate provider evidence, or interpret drafting guidance as
   approval. A mutation without independent post readback is incomplete.
 

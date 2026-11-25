@@ -130,6 +130,8 @@ pub struct SkillMethodDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launches: Option<Vec<runx_contracts::views::SkillLaunch>>,
     pub inputs: BTreeMap<String, SkillInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<runx_contracts::MethodPrerequisite>,
     /// JSON Schema the whole input object must also satisfy, across its
     /// fields: only combinators and dependencies, never `properties` or
     /// `required`, which stay on the fields. Part of the method's input

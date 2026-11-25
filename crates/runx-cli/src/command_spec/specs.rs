@@ -278,10 +278,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "connector",
-        top_level_usage: &["runx connector list|inspect|use|revoke|import-mcp ... [-j|--json]"],
+        top_level_usage: &[
+            "runx connector list|inspect|use|setup|revoke|import-mcp ... [-j|--json]",
+        ],
         usage: &[
             "runx connector list [-j|--json]",
-            "runx connector inspect <connector> [-j|--json]",
+            "runx connector setup --json < action.json",
+            "runx connector inspect <connector> [--skill <ref>] [-j|--json]",
             "runx connector use <connector> [<instance|grant>] [--scope <scope>...] [--parameter <name>=<value>...] [-j|--json]",
             "runx connector use <connector> --session [--scope <scope>...] [-j|--json]",
             "runx connector use <connector> --credential <name> [--scope <scope>...] [--parameter <name>=<value>...] [-j|--json]",
@@ -292,6 +295,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "runx connector import-mcp [-j|--json] -- <command> [args...]",
         ],
         notes: &[
+            "Use setup with the pending run request digest or loop revision and exact use addresses. It confirms the connection for those uses. Use the secure secret prompt separately and pass only the stored secret's name.",
             "A connector whose credential's variable is set, in the environment or the workspace .env, needs no setup: with no instance selected a run binds it to that variable as `use` would, storing nothing; two of its credentials set at once refuse. `use` is the one place a connector's authority is otherwise set up: an instance or grant confirmed earlier, the signed-in local session, a credential's variable, a secret `runx secret` keeps, or a new runx Connect grant. With nothing named it takes the one available path, asks for the credential of a connector that takes only one, and refuses with the exact forms when there are several. It never picks between accounts for you; an instance bound to a variable or a secret acts as whichever account it holds. A connector's sign-in command is never run to see what is available; binding it takes `--session`. A variable the environment and the workspace .env set to different values is refused.",
             "A credential whose variable (declared by its connector) is set in the environment or the workspace .env is bound to that variable: the instance records the name, never the value, and each call reads it. Otherwise the value is asked for without echo at a terminal, or read from stdin when piped, and kept as a secret named after the connector; a secret already set under that name is bound with `--secret`, never taken. `--secret <name>` binds a secret by name: the instance records the name and a proof only this runx home can make, never the value, and each call reads the secret again, so setting it anew serves without binding again. `--hosted` opens a Connect grant, sends the credential its hosted placement names when it takes one (from `--secret`, or read the same way), prints the authorization link, waits up to two minutes, and binds the grant; when it is not yet authorized it prints the command that finishes it. Connect keeps its own copy. With --json it returns at once with the link and that command. --scope narrows what the instance serves (a new grant requests every scope its operations declare otherwise); --target narrows a new grant to one resource (owner/repo, or a locator).",
             "`list` shows each connector in reach with the instance it uses, then every instance and the signed-in account's grants; `runx secret list` shows the secrets. `revoke` removes one instance or grant (and the instances standing for it). A run never falls back to another instance or account; instances live in the project's kernel store (RUNX_PROJECT_DIR, else .runx).",
@@ -299,6 +303,8 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "`import-mcp` lists the tools an MCP server serves with the digest a connector manifest pins each by; the bearer token, when the server needs one, is the secret `--secret` names. After `--`, it starts the stdio server that command line names and reads its tools.",
         ],
         options: &[
+            "--skill ref",
+            "--connector-digest sha256",
             "--session",
             "--credential name",
             "--secret name",

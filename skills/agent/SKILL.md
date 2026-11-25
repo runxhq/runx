@@ -5,6 +5,8 @@ description: Work one turn as runx's agent, driven by runx's own model or worked
 
 # Agent session
 
+When this skill runs as an unattended conversation loop, Runx checks that the host can drive its selected model within the loop’s spending policy. Connect search only when the work reaches a search operation.
+
 This is one turn of your work, run through runx. The act says why it exists.
 Everything you do in it is a call to a tool this turn offers: runx admits it,
 records it and seals it into the turn's receipt. There is nothing to do

@@ -294,9 +294,10 @@ fn compact_request(request: &JsonValue, artifact: JsonValue) -> JsonValue {
 }
 
 fn insert_next_command(object: &mut JsonObject) {
+    let status = object_string(object, "status");
     if !matches!(
-        object_string(object, "status"),
-        Some("needs_agent" | "needs_approval")
+        status,
+        Some("needs_agent" | "needs_approval" | "needs_setup")
     ) {
         return;
     }
@@ -304,8 +305,13 @@ fn insert_next_command(object: &mut JsonObject) {
         object.insert(
             "next".to_owned(),
             JsonValue::String(format!(
-                "runx resume {} - --json",
-                crate::resume::shell_token(run_id)
+                "runx resume {}{} --json",
+                crate::resume::shell_token(run_id),
+                if status == Some("needs_setup") {
+                    ""
+                } else {
+                    " -"
+                }
             )),
         );
     }
@@ -461,10 +467,30 @@ fn write_pending_requests(
 ) -> io::Result<()> {
     writeln!(writer, "pending_requests: {}", requests.len())?;
     for request in requests {
+        let digest = request_digest(request);
         if let Some(request) = request.as_object() {
             let id = object_string(request, "id").unwrap_or("<unknown>");
             let kind = object_string(request, "kind").unwrap_or("<unknown>");
             writeln!(writer, "- {kind}: {id}")?;
+            if kind == "setup" {
+                if let Some(rows) = request.get("requirements") {
+                    if let Ok(rows) = rows
+                        .clone()
+                        .deserialize_into::<Vec<runx_contracts::SetupRequirement>>()
+                    {
+                        let scope = serde_json::json!({"subject": {"kind": "run",
+                            "run": object_string(object, "run_id"), "request_digest": digest,
+                        }});
+                        for row in rows {
+                            write!(
+                                writer,
+                                "  {}",
+                                super::setup_line(&row, &scope, resume.receipt_dir)
+                            )?;
+                        }
+                    }
+                }
+            }
             if let Some(purchase) = request.get("purchase").and_then(JsonValue::as_object) {
                 write_purchase(writer, purchase)?;
             }
@@ -475,6 +501,20 @@ fn write_pending_requests(
         write_indented_json(writer, &template)?;
     }
     if let Some(run_id) = object_string(object, "run_id") {
+        if object_string(object, "status") == Some("needs_setup") {
+            let dir = resume.receipt_dir.map_or_else(String::new, |path| {
+                format!(
+                    " --receipt-dir {}",
+                    crate::resume::shell_token(&path.to_string_lossy())
+                )
+            });
+            writeln!(
+                writer,
+                "resume after setup: runx resume {}{dir} --json",
+                crate::resume::shell_token(run_id),
+            )?;
+            return Ok(());
+        }
         let command =
             crate::resume::render_skill_resume_command(crate::resume::SkillResumeCommand {
                 run_id,

@@ -14,6 +14,7 @@ pub enum TestExpectedStatus {
     Failure,
     NeedsAgent,
     NeedsApproval,
+    NeedsSetup,
     PolicyDenied,
     /// A person declined an approval the run waited on.
     Declined,
@@ -28,6 +29,7 @@ impl TestExpectedStatus {
             Self::Failure => "failure",
             Self::NeedsAgent => "needs_agent",
             Self::NeedsApproval => "needs_approval",
+            Self::NeedsSetup => "needs_setup",
             Self::PolicyDenied => "policy_denied",
             Self::Declined => "declined",
             Self::Escalated => "escalated",

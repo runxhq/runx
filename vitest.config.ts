@@ -13,6 +13,6 @@ export default defineConfig({
     // a clock.
     testTimeout: 0,
     hookTimeout: 0,
-    include: ["packages/**/*.test.ts", "tests/*.test.ts", "tests/examples/**/*.test.ts"],
+    include: ["apps/**/*.test.ts", "apps/**/*.test.tsx", "packages/**/*.test.ts", "tests/*.test.ts", "tests/examples/**/*.test.ts"],
   },
 });

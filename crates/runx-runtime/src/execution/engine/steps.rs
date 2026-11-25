@@ -89,6 +89,7 @@ impl Host for AnsweringHost<'_> {
             | runx_contracts::ResolutionRequest::Turn { id, .. }
             | runx_contracts::ResolutionRequest::Retry { id, .. }
             | runx_contracts::ResolutionRequest::Purchase { id, .. }
+            | runx_contracts::ResolutionRequest::Setup { id, .. }
             | runx_contracts::ResolutionRequest::Wait { id, .. } => id.to_string(),
         };
         if self
@@ -1314,14 +1315,11 @@ where
 /// absent, which equals nothing, so `equals` doesn't hold and `not_equals`
 /// does. A step's output it reads that isn't there decides nothing.
 fn condition_met(when: &runx_parser::WorkflowWhen, runs: &[StepRun]) -> Option<bool> {
-    let holds = |value: Option<&JsonValue>| match (&when.equals, &when.not_equals) {
-        (Some(expected), _) => value == Some(expected),
-        (_, Some(disallowed)) => value != Some(disallowed),
-        _ => true,
-    };
     match operand_value(&when.value, runs) {
-        Some(value) => Some(holds(Some(value))),
-        None if matches!(when.value, Operand::Reference(Source::Input { .. })) => Some(holds(None)),
+        Some(value) => Some(when.matches(Some(value))),
+        None if matches!(when.value, Operand::Reference(Source::Input { .. })) => {
+            Some(when.matches(None))
+        }
         None => None,
     }
 }

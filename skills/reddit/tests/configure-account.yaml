@@ -1,0 +1,26 @@
+name: configure the exact Reddit account record
+method: configure
+inputs:
+  account_id: example_builder
+  expected_version: 0
+  config:
+    voice:
+      casing: lowercase
+      principles: [Answer the question.]
+      examples: []
+expect:
+  status: sealed
+  step_outputs:
+    prepare:
+      subset:
+        event:
+          type: reddit.account
+          account_id: example_builder
+          config:
+            voice:
+              casing: lowercase
+    save:
+      subset:
+        provider_operation:
+          result:
+            status: committed

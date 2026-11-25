@@ -158,6 +158,63 @@ pub fn validate_method_manifest(
             validate_method_definition(skill, name, method.clone(), &inputs)?,
         );
     }
+    use runx_contracts::views::SkillLaunch;
+    for (name, method) in &methods {
+        let mut actions = BTreeSet::new();
+        for prerequisite in &method.prerequisites {
+            if let runx_contracts::MethodPrerequisite::LoopAction { method: action } = prerequisite
+            {
+                let valid = action.as_str() != name
+                    && method.allows_launch(SkillLaunch::Loop)
+                    && actions.insert(action.as_str())
+                    && methods.get(action.as_str()).is_some_and(|action| {
+                        action.allows_launch(SkillLaunch::LoopAction)
+                            && !action.prerequisites.iter().any(|prerequisite| {
+                                matches!(
+                                    prerequisite,
+                                    runx_contracts::MethodPrerequisite::LoopAction { .. }
+                                )
+                            })
+                            && action.inputs.iter().all(|(key, field)| {
+                                !field.required
+                                    || field.default.is_some()
+                                    || method.inputs.get(key).is_some_and(|input| {
+                                        input.required || input.default.is_some()
+                                    })
+                            })
+                    });
+                if !valid {
+                    return Err(FIELDS.validation_error(format!(
+                        "methods.{name}.prerequisites: {action} must be a distinct loop action whose required inputs the loop supplies"
+                    )));
+                }
+            }
+            let runx_contracts::MethodPrerequisite::SkillRecord {
+                input,
+                configure,
+                version_input,
+                ..
+            } = prerequisite
+            else {
+                continue;
+            };
+            let valid = methods.get(configure.as_str()).is_some_and(|configured| {
+                configure.as_str() != name
+                    && configured.prerequisites.is_empty()
+                    && configured
+                        .inputs
+                        .get(input.as_str())
+                        .is_some_and(|field| field.input_type == "string")
+                    && configured
+                        .inputs
+                        .get(version_input.as_str())
+                        .is_some_and(|field| field.input_type == "integer")
+            });
+            if !valid {
+                return Err(FIELDS.validation_error(format!("methods.{name}.prerequisites: configure must name a separate setup method with inputs {input} (string) and {version_input} (integer)")));
+            }
+        }
+    }
     let default_method =
         FIELDS.optional_non_empty_string(raw.document.get("default_method"), "default_method")?;
     match &default_method {

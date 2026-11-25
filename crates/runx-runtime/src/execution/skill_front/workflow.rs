@@ -118,6 +118,10 @@ impl BoundRun {
             )?;
         }
         let existing = log.load()?;
+        let prior_setup = existing
+            .as_ref()
+            .filter(|record| record.sealed.is_none())
+            .and_then(|record| record.setup.as_ref());
         let waiting = log.waiting()?;
         host.check_turn(log.run_id(), &waiting)?;
         // What the run's inbox delivered while it was driven reaches it here,
@@ -181,12 +185,80 @@ impl BoundRun {
                     )
                 }
             };
-        if host.submits && existing.is_some() {
+        if host.submits && existing.is_some() && prior_setup.is_none() {
             return Ok(RunResult::accepted(log.run_id()));
         }
         if let Some(record) = existing.as_ref().filter(|record| record.sealed.is_some()) {
             return self.restore_sealed_run(&log, record.clone());
         }
+        if !self.setup.is_empty() {
+            let result = RunResult::needs_setup(
+                log.run_id(),
+                &self.manifest.skill,
+                &self.method.name,
+                &self.setup,
+            )?;
+            let question = result
+                .pending_requests
+                .first()
+                .ok_or_else(|| invalid("setup requires a request"))?;
+            if let Some(prior) = prior_setup {
+                log.update_setup(question, prior)?;
+            } else {
+                log.begin_submission(
+                    StartRequest {
+                        skill: &self.manifest.skill,
+                        skill_path: &self.workspace.paths().named(&request.skill_path),
+                        method: &self.method.name,
+                        description: self.method.description.as_deref(),
+                        package_digest: &self.package_digest,
+                        closure_digest,
+                        bundled: self.bundled().as_deref(),
+                        inputs: &workflow_inputs,
+                        input_paths: &crate::services::InputPaths::from_inputs(&workflow_inputs),
+                        context: &request_context,
+                        run_authority: run_authority.as_ref(),
+                        act: run_act.as_ref(),
+                        driver: if request.drive.is_inline() {
+                            RunDriver::Managed
+                        } else {
+                            RunDriver::Attached
+                        },
+                        prepared: prepared.as_ref(),
+                        purchase: self.purchase(),
+                        implementation: &crate::implementation::runtime_alone(),
+                        stream_scope: self.overrides.stream_scope.as_ref(),
+                        ran_on: crate::execution_environment::ran_on(&request.env),
+                        created_at: &crate::time::now_iso8601(),
+                    },
+                    self.overrides.host_events.clone(),
+                    Some(question),
+                    &self.connections,
+                )?;
+            }
+            return Ok(result);
+        }
+        let recorded_authority = if prior_setup.is_some() {
+            run_authority
+                .map(|authority| {
+                    crate::kernel::admission::resolved_authority(
+                        authority,
+                        &self.skill_dir,
+                        self.workspace.env(),
+                        self.workspace.cwd(),
+                    )
+                })
+                .transpose()
+                .map_err(invalid)?
+        } else {
+            run_authority
+        };
+        let run_authority = match &existing {
+            Some(record) => {
+                RunAuthority::with_connections(recorded_authority.clone(), &record.connections)
+            }
+            None => RunAuthority::with_connections(recorded_authority.clone(), &self.connections),
+        };
         if existing.is_some() {
             crate::input_contract::materialize_complete_method_inputs(
                 &self.method.inputs,
@@ -211,7 +283,7 @@ impl BoundRun {
         });
         // The run holds what its host gave it, narrowed by its method's own
         // effects and reach.
-        let run_authority = RunAuthority::of_method(run_authority, &self.method.workflow);
+        let effective_authority = RunAuthority::of_method(run_authority, &self.method.workflow);
         // A continuation keeps the scope its run started with; a start takes
         // the one its host brings (the loop contract's E3).
         let stream_scope = match &started {
@@ -224,7 +296,7 @@ impl BoundRun {
         };
         let runtime = self.runtime(
             Granted {
-                authority: run_authority,
+                authority: effective_authority,
                 stream_scope,
                 input_paths,
             },
@@ -238,15 +310,14 @@ impl BoundRun {
         // operations admitted, then its worker started if it runs JavaScript.
         let workflow = self.workflow(&workflow_inputs, run_act.as_ref(), log.run_id())?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
-        // Who its package binds as, kept when it's a skill this runx
-        // bundles, so a continuation goes on as it across an upgrade.
-        let bundled = self.packages.get(&self.skill_dir).ok().and_then(|root| {
-            match self.packages.identity(&root.package_root) {
-                Some(crate::identity::PackageIdentity::Bundled { name }) => Some(name.clone()),
-                _ => None,
-            }
-        });
         match started {
+            Some(_) if prior_setup.is_some() => {
+                if self.overrides.host_events.is_some() {
+                    return Err(invalid("a setup continuation takes no new host claim"));
+                }
+                log.complete_setup(recorded_authority, start.implementation.clone())?;
+                log.load()?;
+            }
             // A continuation with an act in flight runs only on the
             // implementation the run started on, unless it's refused as it
             // starts and runs nothing; any other goes on under this runx.
@@ -274,7 +345,7 @@ impl BoundRun {
                     )));
                 }
             }
-            None => log.begin_with(
+            None => log.begin_submission(
                 StartRequest {
                     skill: &self.manifest.skill,
                     skill_path: &self.workspace.paths().named(&request.skill_path),
@@ -282,7 +353,7 @@ impl BoundRun {
                     description: self.method.description.as_deref(),
                     package_digest: &self.package_digest,
                     closure_digest,
-                    bundled: bundled.as_deref(),
+                    bundled: self.bundled().as_deref(),
                     inputs: &workflow_inputs,
                     input_paths: &runtime.options().input_paths,
                     context: &request_context,
@@ -301,6 +372,8 @@ impl BoundRun {
                     created_at: &crate::time::now_iso8601(),
                 },
                 self.overrides.host_events.clone(),
+                None,
+                &self.connections,
             )?,
         }
         let run = Driven {
@@ -383,9 +456,16 @@ impl BoundRun {
                 Hold::Request(_) | Hold::Child(_)
                     if host.is_idle()
                         && !waiting.is_empty()
-                        && !waiting
-                            .iter()
-                            .any(|request| is_due_wait(request) || is_claims_retry(request)) =>
+                        && !waiting.iter().any(|request| {
+                            is_due_wait(request)
+                                || is_claims_retry(request)
+                                || request
+                                    .value
+                                    .as_object()
+                                    .and_then(|value| value.get("kind"))
+                                    .and_then(JsonValue::as_str)
+                                    == Some("setup")
+                        }) =>
                 {
                     return self.paused(&log);
                 }
@@ -563,6 +643,15 @@ impl BoundRun {
 
     /// The record of the run this binding drives: one log for every pass,
     /// which reads again only what the run committed since it last read.
+    /// The name that lets a continuation reopen the bundled bytes it bound.
+    fn bundled(&self) -> Option<String> {
+        let root = self.packages.get(&self.skill_dir).ok()?;
+        match self.packages.identity(&root.package_root) {
+            Some(crate::identity::PackageIdentity::Bundled { name }) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
     fn log(&self) -> Result<RunLog, SkillRunError> {
         if let Some(log) = self.log.get() {
             return Ok(log.clone());
@@ -1308,6 +1397,7 @@ fn resolution_request_id(request: &ResolutionRequest) -> &str {
         | ResolutionRequest::Turn { id, .. }
         | ResolutionRequest::Retry { id, .. }
         | ResolutionRequest::Purchase { id, .. }
+        | ResolutionRequest::Setup { id, .. }
         | ResolutionRequest::Wait { id, .. } => id.as_str(),
     }
 }
