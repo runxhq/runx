@@ -1502,7 +1502,9 @@ impl Loops {
     ) -> Result<LoopState, LoopError> {
         // The person's stop holds whatever else the record notes meanwhile:
         // each try reads it again and stops the loop as it then stands.
-        for _ in 0..Self::TRIES {
+        // A try that loses saw the record move: read it again and try until
+        // this lands.
+        loop {
             let state = self.read(name)?;
             if state.version == 0 {
                 return Err(LoopError::Unknown(name.to_string()));
@@ -1529,7 +1531,6 @@ impl Loops {
                 }
             }
         }
-        Err(LoopError::Moved(name.to_string()))
     }
 
     /// The person's "run now": one wake, whether the loop runs or not, and
@@ -1728,16 +1729,15 @@ impl Loops {
         // Every check is made on the record the start commits at: one that
         // moved under the decision, another start among what moved it, is
         // decided again from what's there.
-        for _ in 0..PERSON_RUN_TRIES {
+        // A try that loses saw the record move under it: decide again on it
+        // as it now stands, until one commits.
+        loop {
             if let Some(started) =
                 self.try_person_run(name, method, given, by, now, driven, (&told, &goal))?
             {
                 return Ok(started);
             }
         }
-        Err(LoopError::Refused(format!(
-            "{name}'s record kept moving while {method} was being started; try again"
-        )))
     }
 
     /// One decision to start, or open, the person's run of `method`, made on
@@ -1937,9 +1937,6 @@ impl Loops {
         self.bind(calls).map(|bound| bound.skill_path)
     }
 }
-
-/// How often a person's start is decided again on a record that keeps moving.
-const PERSON_RUN_TRIES: u32 = 4;
 
 /// Who drives a person's run of a method once it's started.
 #[derive(Clone, Copy, PartialEq, Eq)]

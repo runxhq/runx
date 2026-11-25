@@ -2959,10 +2959,6 @@ fn applied(outcomes: Vec<JsonValue>) -> Result<Vec<JsonValue>, String> {
         .collect()
 }
 
-/// How many times a call's attempt is recorded again when another call of the
-/// same run spent first.
-const SPEND_RETRIES: usize = 8;
-
 /// Record the call's attempt, reserving what it spends against the run's
 /// limit in the same commit. When another call of the run spent first, the
 /// limit is checked again against the ledger as it now stands.
@@ -2980,7 +2976,9 @@ fn record_attempt(
             .attempt(attempt, &admitted.usage_covers, None)
             .map_err(recording);
     };
-    for _ in 0..SPEND_RETRIES {
+    // A try that loses saw another call of the run spend first: try until
+    // this one lands.
+    loop {
         let cover = match spend::cover(
             custody.store(),
             &spending.run_id,
@@ -3003,10 +3001,6 @@ fn record_attempt(
             recorded => return recorded.map_err(recording),
         }
     }
-    Err(RuntimeError::effect_state(
-        "recording the attempt",
-        "the run's other calls kept spending; run the step again",
-    ))
 }
 
 /// The call's outcome from what its provider answered. An act its key had

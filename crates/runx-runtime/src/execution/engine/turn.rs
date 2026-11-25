@@ -224,10 +224,6 @@ pub trait Turn {
     fn model_history(&self) -> Result<ModelHistory<JsonValue>, RuntimeError>;
 }
 
-/// How many times a model call's spend is held or settled again when
-/// another call of the run spent first.
-const MODEL_SPEND_RETRIES: u32 = 8;
-
 /// Make the call the turn offers as `tool`.
 pub(crate) fn call_tool(
     turn: &mut dyn Turn,
@@ -3814,7 +3810,9 @@ where
         let intent = runx_contracts::sha256_prefixed(key.as_bytes());
         let holding =
             |error: String| RuntimeError::effect_state("holding a model call's spend", error);
-        for _ in 0..MODEL_SPEND_RETRIES {
+        // Each try that loses saw another call of the run spend first, so the
+        // run as a whole moved: try until this one lands.
+        loop {
             let cover = match crate::kernel::spend::cover(
                 run.store(),
                 run.run_id(),
@@ -3850,9 +3848,6 @@ where
                 return Ok(());
             }
         }
-        Err(holding(
-            "the run's other calls kept spending; run the step again".to_owned(),
-        ))
     }
 
     fn record_model_call(
@@ -3887,7 +3882,9 @@ where
         }
         let call = &call;
         let held = self.model_spend.take();
-        for _ in 0..MODEL_SPEND_RETRIES {
+        // Each try that loses saw another call of the run spend first, so the
+        // run as a whole moved: try until this one lands.
+        loop {
             let spent = match &held {
                 Some(key) => crate::kernel::spend::settle_at(
                     run.store(),
@@ -3908,10 +3905,6 @@ where
                 recorded => return recorded.map_err(RuntimeError::from),
             }
         }
-        Err(RuntimeError::effect_state(
-            "recording a model call",
-            "the run's other calls kept spending; run the step again",
-        ))
     }
 
     fn step_id(&self) -> &str {

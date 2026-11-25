@@ -232,13 +232,14 @@ impl Loops {
             by: by.clone(),
             at: crate::pass::stamp(now),
         }];
-        for _ in 0..Self::TRIES {
+        // A try that loses saw the record move: read it again and try until
+        // this lands.
+        loop {
             match self.commit(name, &state, &removed, None) {
                 Err(LoopError::Moved(_)) => state = self.read(name)?,
                 committed => return committed.map(|_| ()),
             }
         }
-        Err(LoopError::Moved(name.to_string()))
     }
 
     /// Write loop `name`'s file, whole or not at all.
