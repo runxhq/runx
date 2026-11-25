@@ -1305,8 +1305,9 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
 /// the reply is taken again and the model isn't asked twice, and the answer
 /// is the model's that gave it; killed after its child sealed, its call
 /// concludes over that child; killed while its child waits on the person,
-/// their approval takes it further. Each call has one child, and each
-/// session's receipt verifies.
+/// their approval takes it further; killed before its host made a call, it
+/// closes with nothing made. Each call has one child, and each session's
+/// receipt verifies.
 #[test]
 fn a_departed_sessions_children_are_taken_further_and_it_closes()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1372,50 +1373,60 @@ fn a_departed_sessions_children_are_taken_further_and_it_closes()
         runx(&["config", "set", key, value])?;
     }
     // A session that calls `skill`, dying where `crash` names, or killed
-    // once its call answers.
-    let session = |skill: &str, crash: Option<&str>| -> Result<(), Box<dyn std::error::Error>> {
-        let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
-        command
-            .current_dir(&workspace)
-            .env("RUNX_CWD", &workspace)
-            .envs(&env)
-            .arg("mcp");
-        if let Some(crash) = crash {
-            command.env("RUNX_CRASH_AT", crash);
-        }
-        let mut server = spawn_stdio(command)?;
-        write_frame(server.stdin_mut()?, &initialize_request(1))?;
-        server.read_response("initialize")?;
-        write_frame(server.stdin_mut()?, &initialized_notification())?;
-        write_frame(
-            server.stdin_mut()?,
-            &request(
-                2,
-                "tools/call",
-                json!({"name": "skill_call", "arguments": {
-                    "skill": format!("skills/{skill}"),
-                    "inputs": {"topic": "the sea"},
-                }}),
-            ),
-        )?;
-        let answered = server.read_response("skill_call");
-        if crash.is_some() {
-            assert!(answered.is_err(), "the session died: {answered:?}");
-        } else {
-            let answered = answered?;
-            let text = path_text(&answered, &["result", "content", "0", "text"])?;
-            assert!(text.contains("waits on the person's approval"), "{text}");
-            server.child.kill()?;
-        }
-        assert!(
-            !server.wait_exit()?.success(),
-            "the session ended unfinished"
-        );
-        Ok(())
-    };
-    session("verse", Some("after_model_reply@session/1#write"))?;
-    session("verse", Some("after_execution@session/1"))?;
-    session("gated", None)?;
+    // once its call answers; with no skill, killed before it calls one.
+    let session =
+        |skill: Option<&str>, crash: Option<&str>| -> Result<(), Box<dyn std::error::Error>> {
+            let mut command = isolated_runx_command_with_inherited_cwd("mcp-dogfood-test-key");
+            command
+                .current_dir(&workspace)
+                .env("RUNX_CWD", &workspace)
+                .envs(&env)
+                .arg("mcp");
+            if let Some(crash) = crash {
+                command.env("RUNX_CRASH_AT", crash);
+            }
+            let mut server = spawn_stdio(command)?;
+            write_frame(server.stdin_mut()?, &initialize_request(1))?;
+            server.read_response("initialize")?;
+            write_frame(server.stdin_mut()?, &initialized_notification())?;
+            let Some(skill) = skill else {
+                server.child.kill()?;
+                assert!(
+                    !server.wait_exit()?.success(),
+                    "the session ended unfinished"
+                );
+                return Ok(());
+            };
+            write_frame(
+                server.stdin_mut()?,
+                &request(
+                    2,
+                    "tools/call",
+                    json!({"name": "skill_call", "arguments": {
+                        "skill": format!("skills/{skill}"),
+                        "inputs": {"topic": "the sea"},
+                    }}),
+                ),
+            )?;
+            let answered = server.read_response("skill_call");
+            if crash.is_some() {
+                assert!(answered.is_err(), "the session died: {answered:?}");
+            } else {
+                let answered = answered?;
+                let text = path_text(&answered, &["result", "content", "0", "text"])?;
+                assert!(text.contains("waits on the person's approval"), "{text}");
+                server.child.kill()?;
+            }
+            assert!(
+                !server.wait_exit()?.success(),
+                "the session ended unfinished"
+            );
+            Ok(())
+        };
+    session(Some("verse"), Some("after_model_reply@session/1#write"))?;
+    session(Some("verse"), Some("after_execution@session/1"))?;
+    session(Some("gated"), None)?;
+    session(None, None)?;
     let sessions = || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
         let listing = runx_runtime::run_record::list_runs(
             &env,
@@ -1434,7 +1445,7 @@ fn a_departed_sessions_children_are_taken_further_and_it_closes()
         Ok(runs)
     };
     let left = sessions()?;
-    assert_eq!(left.len(), 3, "three sessions left open");
+    assert_eq!(left.len(), 4, "four sessions left open");
     for read in &left {
         assert_eq!(read["run"]["state"], "paused", "{read}");
         // The session's host is never shown a child's turn runx works: only
@@ -1449,6 +1460,21 @@ fn a_departed_sessions_children_are_taken_further_and_it_closes()
             "{read}"
         );
     }
+
+    // The session killed before its host made a call holds no child.
+    let started_child = |read: &Value| {
+        read["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event["event"]["kind"] == "child_started")
+        })
+    };
+    let bare = left
+        .iter()
+        .filter(|read| !started_child(read))
+        .map(|read| read["run"]["run_id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(bare.len(), 1, "one session made no call: {left:?}");
 
     // The person approves the waiting child's step, which a continuation
     // of the session's tree takes further, runx's model working its turn.
@@ -1510,16 +1536,25 @@ fn a_departed_sessions_children_are_taken_further_and_it_closes()
             .iter()
             .filter(|event| event["event"]["kind"] == "child_started")
             .collect::<Vec<_>>();
-        assert_eq!(children.len(), 1, "one child: {read}");
-        assert_eq!(children[0]["event"]["driver"], "managed", "{read}");
-        // Its turn's answer is the model's that gave it.
-        assert!(
-            events
-                .iter()
-                .any(|event| event["event"]["kind"] == "step"
+        if read["run"]["run_id"] == bare[0] {
+            assert!(children.is_empty(), "nothing made: {read}");
+            assert!(
+                events.iter().any(|event| event["event"]["kind"] == "step"
+                    && event["event"]["output"]["summary"]
+                        .as_str()
+                        .is_some_and(|summary| summary.contains("made no call"))),
+                "its answer says it made none: {read}"
+            );
+        } else {
+            assert_eq!(children.len(), 1, "one child: {read}");
+            assert_eq!(children[0]["event"]["driver"], "managed", "{read}");
+            // Its turn's answer is the model's that gave it.
+            assert!(
+                events.iter().any(|event| event["event"]["kind"] == "step"
                     && event["event"]["model"] == "fixture"),
-            "{read}"
-        );
+                "{read}"
+            );
+        }
         let receipt = read["run"]["receipt_id"].as_str().ok_or("a receipt")?;
         runx(&["verify", receipt, "--json"])?;
     }
