@@ -546,6 +546,7 @@ export type CommandExecutionContract = {
   readonly stderr_truncated: boolean;
   /** The stream's text in `text` mode; empty otherwise. */
   readonly stdout: string;
+  /** Each stream's whole size, past what its text keeps when it's cut. */
   readonly stdout_bytes: number;
   readonly stdout_digest: string;
   readonly stdout_truncated: boolean;

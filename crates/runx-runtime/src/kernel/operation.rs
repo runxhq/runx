@@ -88,6 +88,7 @@ impl Placements {
         ReqwestHttpTransport::for_provider_operation(crate::hosted_private_network_allowed(
             false, env,
         ))
+        .and_then(|transport| transport.with_operator_response_limit(env))
         .map(|transport| Arc::new(transport) as Transport)
         .map_err(|error| Failure::Rejected {
             status: 0,
@@ -2689,6 +2690,7 @@ fn mcp(
             let transport = ReqwestHttpTransport::for_provider_operation(
                 crate::hosted_private_network_allowed(false, call.env),
             )
+            .and_then(|transport| transport.with_operator_response_limit(call.env))
             .map_err(|error| rejected("transport_unavailable", error.to_string()))?;
             *dispatched = Some(Dispatched::of(context));
             context
@@ -2808,6 +2810,9 @@ fn stdio_server(
         cwd: crate::process_invocation::process_workspace(call.env)
             .map_err(|error| unavailable(error.to_string()))?,
         env,
+        response_limit: crate::settings::Size::HttpResponse
+            .bytes(call.env)
+            .map_err(|error| unavailable(error.to_string()))?,
     })
 }
 

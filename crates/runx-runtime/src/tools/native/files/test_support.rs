@@ -23,10 +23,29 @@ pub(super) fn invoke<I, O>(
 where
     I: crate::CapabilityInput,
 {
-    let env = BTreeMap::from([(
+    invoke_with(workspace, &[], inputs, reach, handler)
+}
+
+/// [`invoke`], with the operator's settings `settings` set as their variables.
+pub(super) fn invoke_with<I, O>(
+    workspace: &Path,
+    settings: &[(&str, &str)],
+    inputs: serde_json::Value,
+    reach: Reach,
+    handler: fn(&NativeInvocation<'_, I>) -> Result<O, crate::RuntimeError>,
+) -> Result<O, String>
+where
+    I: crate::CapabilityInput,
+{
+    let mut env = BTreeMap::from([(
         RUNX_CWD_ENV.to_owned(),
         workspace.to_string_lossy().into_owned(),
     )]);
+    env.extend(
+        settings
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
     let inputs: JsonObject = serde_json::from_value(inputs).map_err(|error| error.to_string())?;
     let inputs = fixture_input::<I>(inputs).map_err(|error| error.to_string())?;
     let delivery = CredentialDelivery::none();

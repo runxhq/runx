@@ -3,12 +3,6 @@ mod signals;
 #[cfg(windows)]
 mod windows_host_job;
 
-/// Default retained bytes per stdout/stderr stream for general operator
-/// processes. The supervisor continues draining and hashing the complete stream;
-/// capability-specific contracts may choose a narrower or wider retained body.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) const STANDARD_PROCESS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-
 mod capture;
 pub(crate) mod detached;
 mod launch;

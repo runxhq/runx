@@ -138,7 +138,7 @@ impl Journal {
                     contents,
                     permissions,
                 } => {
-                    let blob = Blob::new(contents.clone()).map_err(journal_error)?;
+                    let blob = Blob::new(contents.clone());
                     let digest = blob.digest().to_owned();
                     blobs.push(blob);
                     (Some(digest), mode_of(permissions))

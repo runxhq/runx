@@ -7,7 +7,6 @@ mod packet;
 use super::RegistryPublishPackageError;
 use crate::LoadedSkillPackage;
 use crate::registry::{RegistryConnectorMetadata, RegistryPackageFile};
-use crate::skill_package::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
 
 /// One package's files, its plugin connectors among them, and the connectors
 /// it declares.
@@ -40,7 +39,6 @@ pub(super) fn collect_publish_package_files(
         &mut files,
         &crate::RunxPaths::resolve(env, cwd),
     )?;
-    validate_package_limits(&files)?;
     Ok(CollectedPackage {
         files: files.into_values().collect(),
         connectors,
@@ -71,22 +69,6 @@ pub(super) fn insert_source_file(
     {
         return Err(RegistryPublishPackageError::invalid(format!(
             "publish package path {relative} resolves to conflicting content"
-        )));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_package_limits(
-    files: &BTreeMap<String, RegistryPackageFile>,
-) -> Result<(), RegistryPublishPackageError> {
-    let total_bytes = files.values().try_fold(0usize, |total, file| {
-        total.checked_add(file.content.len()).ok_or_else(|| {
-            RegistryPublishPackageError::invalid("publish package byte count overflow")
-        })
-    })?;
-    if files.len() > MAX_PACKAGE_FILES || total_bytes > MAX_PACKAGE_BYTES {
-        return Err(RegistryPublishPackageError::invalid(format!(
-            "publish package exceeds {MAX_PACKAGE_FILES} files or {MAX_PACKAGE_BYTES} total bytes"
         )));
     }
     Ok(())

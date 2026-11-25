@@ -35,6 +35,7 @@ pub(crate) fn confirm_session(
     let transport = crate::http::ReqwestHttpTransport::for_provider_operation(
         crate::hosted_private_network_allowed(false, env),
     )
+    .and_then(|transport| transport.with_operator_response_limit(env))
     .map_err(|error| error.to_string())?;
     let readers = AccountReaders {
         transport: &transport,
@@ -517,6 +518,7 @@ pub fn served_mcp_tools(
     let transport = crate::http::ReqwestHttpTransport::for_provider_operation(
         crate::hosted_private_network_allowed(false, env),
     )
+    .and_then(|transport| transport.with_operator_response_limit(env))
     .map_err(|error| error.to_string())?;
     Ok(crate::drivers::mcp::served_tools(
         &transport,
@@ -548,6 +550,9 @@ pub fn served_stdio_mcp_tools(
         cwd: crate::process_invocation::process_workspace(env)
             .map_err(|error| error.to_string())?,
         env: crate::process_invocation::process_base_environment(env)
+            .map_err(|error| error.to_string())?,
+        response_limit: crate::settings::Size::HttpResponse
+            .bytes(env)
             .map_err(|error| error.to_string())?,
     };
     Ok(crate::drivers::mcp::served_stdio_tools(&server, None)?

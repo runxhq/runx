@@ -51,8 +51,7 @@ next when its last is done, and a batch past 64 KiB reaches the script a
 conversation at a time, each read as its review starts, so the worker holds
 at most four conversations however large they are. It takes at most 800
 conversations, the most whose outcomes the script worker's 64 MiB holds when
-every review packet is at its largest. A run's inputs are at most 64 MiB in
-all, so 800 conversations average at most about 80 KB each.
+every review packet is at its largest.
 
 ## Procedure
 

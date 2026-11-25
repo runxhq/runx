@@ -341,6 +341,10 @@ pub struct ReqwestHttpTransport {
     pub(super) allow_private_networks: bool,
     /// The deadline each request is given, when its caller set one.
     pub(super) request_timeout: Option<std::time::Duration>,
+    /// The most a response body it reads whole may hold: the operator's
+    /// `max.http_response_mb` where its caller read it, else that setting's
+    /// default. A longer body is refused, never clipped.
+    pub(super) response_limit: usize,
 }
 
 /// Only the selected local model endpoint is reachable through this transport.

@@ -26,7 +26,6 @@
       "type": "array"
     },
     "total_bytes": {
-      "maximum": 33554432,
       "minimum": 0,
       "type": "integer"
     }

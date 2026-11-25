@@ -227,7 +227,9 @@ are resolved before spawn, in one pass: `{{name}}` is the input `name` and
 read again, and a placeholder that names neither refuses the call before spawn.
 The skill process runs with piped stdin, stdout, and
 stderr. Stdout and stderr are drained completely while the process runs; each
-stream retains a bounded 8 MiB prefix without emitting broken UTF-8. The process
+stream retains a prefix without emitting broken UTF-8: the `output_mb` the
+process tool declares for what it writes, else the operator's
+`max.process_output_mb`, 8 MiB unless they set another. The process
 supervisor also counts and hashes the complete stream, so a digest-mode native
 command can preserve evidence without retaining an unbounded body. Text and JSON
 contracts fail closed when their retained body is truncated.

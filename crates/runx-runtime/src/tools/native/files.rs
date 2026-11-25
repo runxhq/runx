@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 
 use runx_contracts::schema::{BoundedU64, BoundedVec, NonEmptyString};
 use runx_contracts::{
-    Digest, FS_BUNDLE_MAX_BYTES, FS_BUNDLE_MAX_FILES, FileAppliedWrite, FileApplyBundle, FileEdit,
-    FileRead, FileReadBundle, FileWrite, JsonNumber, JsonValue, MissingFile,
+    Digest, FS_BUNDLE_MAX_FILES, FileAppliedWrite, FileApplyBundle, FileEdit, FileRead,
+    FileReadBundle, FileWrite, JsonNumber, JsonValue, MissingFile,
 };
 
 use super::capability::decode_typed_output;
@@ -42,9 +42,7 @@ const READ_BUNDLE_TOOL: &str = "fs.read_bundle";
 const WRITE_TOOL: &str = "fs.write";
 const EDIT_TOOL: &str = "fs.edit";
 const APPLY_BUNDLE_TOOL: &str = "fs.apply_bundle";
-const MAX_FILE_READ_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BUNDLE_FILES: usize = FS_BUNDLE_MAX_FILES;
-const MAX_FILE_BUNDLE_BYTES: u64 = FS_BUNDLE_MAX_BYTES;
 
 fn read(invocation: &NativeInvocation<'_, FileReadInput>) -> Result<FileRead, RuntimeError> {
     let inputs = invocation.inputs;
@@ -100,7 +98,7 @@ fn read_bundle(
     let over = || invalid_input(READ_BUNDLE_TOOL, "bundle exceeded its bounds");
     Ok(FileReadBundle {
         file_count: BoundedU64::new(files.len() as u64).ok_or_else(over)?,
-        total_bytes: BoundedU64::new(total_bytes).ok_or_else(over)?,
+        total_bytes,
         files: BoundedVec::new(files).ok_or_else(over)?,
         missing: BoundedVec::new(missing).ok_or_else(over)?,
     })
@@ -176,15 +174,7 @@ fn read_bundle_files(
             Err(error) => return Err(error),
         };
         let bytes = file.bytes;
-        total_bytes = total_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| invalid_input(READ_BUNDLE_TOOL, "bundle byte count overflow"))?;
-        if total_bytes > MAX_FILE_BUNDLE_BYTES {
-            return Err(invalid_input(
-                READ_BUNDLE_TOOL,
-                format!("bundle exceeds {MAX_FILE_BUNDLE_BYTES} bytes"),
-            ));
-        }
+        total_bytes = total_bytes.saturating_add(bytes);
         files.push(file);
     }
     Ok((files, missing, total_bytes))
@@ -397,21 +387,25 @@ fn edited(invocation: &NativeInvocation<'_, FileEditInput>) -> Result<Edited, Ru
     file_secrets(EDIT_TOOL, invocation)?
         .admit(&root.join(&path))
         .map_err(|error| invalid_input(EDIT_TOOL, error.to_string()))?;
+    // An edit rewrites its file whole, so it holds the file in memory: as
+    // much of one as the operator's `max.edit_mb` allows.
+    let holds = crate::settings::Size::Edit
+        .bytes(invocation.env)
+        .map_err(|error| invalid_input(EDIT_TOOL, error.to_string()))?;
     let file = read_one(
         EDIT_TOOL,
         &root,
         &Named { prefix: None },
         &path,
         LineRange::WHOLE,
-        MAX_FILE_READ_BYTES,
+        holds,
         invocation.reach,
     )?;
-    // An edit rewrites its file whole, so it holds the file in memory.
     if file.truncated {
         return Err(invalid_input(
             EDIT_TOOL,
             format!(
-                "{} is {} bytes, more than an edit holds ({MAX_FILE_READ_BYTES}); write it whole with fs.write",
+                "{} is {} bytes, more than an edit holds ({holds}, max.edit_mb); write it whole with fs.write",
                 file.path.as_str(),
                 file.bytes
             ),
@@ -611,14 +605,12 @@ pub(super) fn read_root<I: ?Sized>(
     .map_err(|error| invalid_input(tool, error.to_string()))
 }
 
+/// The bytes a read's caller asked for, of any size.
 fn max_bytes(tool: &str, value: u64) -> Result<usize, RuntimeError> {
     let value =
         usize::try_from(value).map_err(|_| invalid_input(tool, "max_bytes is too large"))?;
-    if value == 0 || value > MAX_FILE_READ_BYTES {
-        return Err(invalid_input(
-            tool,
-            format!("max_bytes must be 1-{MAX_FILE_READ_BYTES}"),
-        ));
+    if value == 0 {
+        return Err(invalid_input(tool, "max_bytes must be at least 1"));
     }
     Ok(value)
 }

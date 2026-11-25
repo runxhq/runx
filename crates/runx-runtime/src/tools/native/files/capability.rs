@@ -266,7 +266,7 @@ const READ_FIELDS: &[CapabilityField] = &[
     },
     CapabilityField {
         name: "max_bytes",
-        description: "Positive bound on the bytes read, up to eight MiB; a read stops at the last whole line within it.",
+        description: "Positive bound on the bytes read, of any size; a read stops at the last whole line within it.",
     },
 ];
 
@@ -277,7 +277,7 @@ const READ_BUNDLE_FIELDS: &[CapabilityField] = &[
     },
     CapabilityField {
         name: "max_bytes",
-        description: "Positive per-file capture limit up to eight MiB.",
+        description: "Positive per-file capture limit, of any size.",
     },
     CapabilityField {
         name: "on_missing",

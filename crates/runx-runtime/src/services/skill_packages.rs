@@ -15,8 +15,6 @@ pub(crate) use validation::{
 };
 pub(crate) use workspace::inspect_skill_workspace;
 
-use crate::skill_package::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
-
 #[cfg(test)]
 use path::assert_mode_path;
 #[cfg(test)]

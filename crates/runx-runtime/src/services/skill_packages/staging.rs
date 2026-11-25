@@ -9,7 +9,6 @@ use super::path::{
     reject_secret_material, required_string, unique_stage_root,
 };
 use super::snapshot::{PackageSnapshot, package_snapshot};
-use super::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
 use crate::RuntimeError;
 use crate::filesystem::{TextBundle, TextFileWrite, apply_text_bundle};
 
@@ -67,13 +66,12 @@ fn admit_inline_candidate_files(
     files: &[JsonValue],
     secret_prefixes: &BTreeSet<String>,
 ) -> Result<Vec<TextFileWrite>, RuntimeError> {
-    if files.is_empty() || files.len() > MAX_PACKAGE_FILES {
-        return Err(invalid_skill_change(format!(
-            "candidate files must contain 1-{MAX_PACKAGE_FILES} entries"
-        )));
+    if files.is_empty() {
+        return Err(invalid_skill_change(
+            "candidate files must contain at least one entry",
+        ));
     }
     let mut writes = Vec::with_capacity(files.len());
-    let mut total_bytes = 0usize;
     let mut seen = BTreeSet::new();
     for (index, file) in files.iter().enumerate() {
         let file = file.as_object().ok_or_else(|| {
@@ -93,14 +91,6 @@ fn admit_inline_candidate_files(
                     "candidate files[{index}].contents must be a string"
                 ))
             })?;
-        total_bytes = total_bytes
-            .checked_add(contents.len())
-            .ok_or_else(|| invalid_skill_change("candidate byte count overflow"))?;
-        if total_bytes > MAX_PACKAGE_BYTES {
-            return Err(invalid_skill_change(format!(
-                "candidate exceeds {MAX_PACKAGE_BYTES} bytes"
-            )));
-        }
         reject_secret_material(&path, contents, secret_prefixes)?;
         writes.push(TextFileWrite {
             path,

@@ -9,25 +9,21 @@ use crate::adapter_pipeline::AdapterProjection;
 use crate::credentials::CredentialDelivery;
 use crate::observations::Observations;
 use crate::process::{
-    CapturedOutput, ProcessOutcome, ProcessSpec, ProcessStdin, ProcessSupervisorError,
-    STANDARD_PROCESS_OUTPUT_BYTES, run_process,
+    CapturedOutput, ProcessOutcome, ProcessSpec, ProcessStdin, ProcessSupervisorError, run_process,
 };
 use crate::process_invocation::prepare_process_invocation;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessToolAdapter;
 
-impl ProcessToolAdapter {
-    pub(crate) fn invoke_with_output_limit(
-        &self,
-        request: SkillInvocation,
-        output_limit_bytes: usize,
-    ) -> Result<InvocationOutput, RuntimeError> {
+impl SkillAdapter for ProcessToolAdapter {
+    fn invoke(&self, request: SkillInvocation) -> Result<InvocationOutput, RuntimeError> {
         let tool = request.executable.process().cloned().ok_or_else(|| {
             RuntimeError::UnsupportedExecutable {
                 kind: request.executable.kind().to_owned(),
             }
         })?;
+        let output_limit_bytes = output_limit(&tool, &request.env)?;
         crate::execution_environment::enforce_process_execution_policy(
             &tool.command,
             &tool.args,
@@ -92,9 +88,22 @@ impl ProcessToolAdapter {
     }
 }
 
-impl SkillAdapter for ProcessToolAdapter {
-    fn invoke(&self, request: SkillInvocation) -> Result<InvocationOutput, RuntimeError> {
-        self.invoke_with_output_limit(request, STANDARD_PROCESS_OUTPUT_BYTES)
+/// What runx keeps of each output stream: what the tool says it writes, else
+/// the operator's `max.process_output_mb`.
+fn output_limit(
+    tool: &ProcessTool,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<usize, RuntimeError> {
+    match tool.output_mb {
+        Some(megabytes) => Ok(megabytes
+            .checked_mul(1024 * 1024)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .unwrap_or(usize::MAX)),
+        None => crate::settings::Size::ProcessOutput
+            .bytes(env)
+            .map_err(|error| RuntimeError::InvalidProcessInvocation {
+                message: error.to_string(),
+            }),
     }
 }
 
@@ -148,7 +157,7 @@ fn process_output(
         (
             String::new(),
             format!(
-                "runx process output exceeded {output_limit_bytes} byte capture limit; stdout/stderr omitted"
+                "runx process output exceeded {output_limit_bytes} byte capture limit; stdout/stderr omitted. A tool that writes more declares output_mb, or the operator raises max.process_output_mb"
             ),
         )
     } else {

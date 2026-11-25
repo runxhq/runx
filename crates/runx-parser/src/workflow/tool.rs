@@ -30,6 +30,7 @@ const PROCESS_FIELDS: &[&str] = &[
     "args",
     "cwd",
     "timeout_seconds",
+    "output_mb",
     "inputs_via",
     "environment",
 ];
@@ -109,8 +110,17 @@ pub(super) fn validate_memory_mb(
     value: Option<&JsonValue>,
     field: &str,
 ) -> Result<Option<u64>, ValidationError> {
-    let megabytes = optional_u64(value, field)?;
     let least = runx_contracts::javascript_worker::MIN_HEAP_BYTES / (1024 * 1024);
+    validate_mib(value, field, least)
+}
+
+/// A size in MiB, any from `least` and as large as bytes can count.
+fn validate_mib(
+    value: Option<&JsonValue>,
+    field: &str,
+    least: u64,
+) -> Result<Option<u64>, ValidationError> {
+    let megabytes = optional_u64(value, field)?;
     if megabytes
         .is_some_and(|megabytes| megabytes < least || megabytes.checked_mul(1024 * 1024).is_none())
     {
@@ -152,6 +162,7 @@ fn validate_process(tool: &JsonObject, field: &str) -> Result<ProcessTool, Valid
             tool.get("timeout_seconds"),
             &format!("{field}.timeout_seconds"),
         )?,
+        output_mb: validate_mib(tool.get("output_mb"), &format!("{field}.output_mb"), 1)?,
         inputs_via: validate_inputs_via(tool.get("inputs_via"), &format!("{field}.inputs_via"))?,
         environment: validate_environment_requirements(tool.get("environment"))?,
     })

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use runx_contracts::schema::{BoundedU64, BoundedVec};
 use runx_contracts::{
-    COMMAND_MIN_TIMEOUT_MS, COMMAND_OUTPUT_MAX_BYTES, CommandOutputMode, CommandPlan,
-    CommandPlanSchema, Digest, JsonNumber, JsonObject, JsonValue, ProcessEnvName,
+    COMMAND_MIN_TIMEOUT_MS, CommandOutputMode, CommandPlan, CommandPlanSchema, Digest, JsonNumber,
+    JsonObject, JsonValue, ProcessEnvName,
 };
 
 use super::{NativeInvocation, invalid_input, non_empty};
@@ -36,7 +36,6 @@ use result::{observe_command, render_execution};
 
 const TOOL: &str = "command.execute";
 const MIN_TIMEOUT_MS: u64 = COMMAND_MIN_TIMEOUT_MS;
-const OUTPUT_LIMIT_BYTES: usize = COMMAND_OUTPUT_MAX_BYTES as usize;
 
 struct PreparedCommand {
     command: String,
@@ -145,9 +144,12 @@ fn execute(
         base_env: invocation.env,
     })?;
     let process = process.into_execution_plan();
+    let keeps = crate::settings::Size::ProcessOutput
+        .bytes(invocation.env)
+        .map_err(|error| invalid_input(TOOL, error.to_string()))?;
     let followed = follow(invocation, &command, &process)?;
     let ran = run_process(
-        ProcessSpec::new("native command", process.command, OUTPUT_LIMIT_BYTES)
+        ProcessSpec::new("native command", process.command, keeps)
             .args(process.args)
             .cwd(process.cwd)
             .env(process.env)
@@ -165,7 +167,12 @@ fn execute(
             .map_err(|error| invalid_input(TOOL, error.to_string()))?;
     }
     let outcome = ran.map_err(|error| invalid_input(TOOL, error.to_string()))?;
-    let observation = observe_command(command.output_mode, outcome, invocation.credential_delivery);
+    let observation = observe_command(
+        command.output_mode,
+        outcome,
+        invocation.credential_delivery,
+        keeps,
+    );
     render_execution(command, observation)
 }
 

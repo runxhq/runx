@@ -90,6 +90,10 @@ pub(crate) struct StdioServer {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    /// The most one message it writes may hold: the operator's
+    /// `max.http_response_mb`, as for a remote server's answer.
+    #[serde(skip)]
+    pub response_limit: usize,
 }
 
 impl StdioServer {
@@ -105,6 +109,7 @@ impl StdioServer {
             &self.args,
             self.cwd.clone(),
             self.env.clone(),
+            self.response_limit,
         )?;
         started.store(true, Ordering::SeqCst);
         Ok(Session {
@@ -292,6 +297,7 @@ pub(crate) fn served_stdio_tools(
             &server.args,
             server.cwd.clone(),
             server.env.clone(),
+            server.response_limit,
         )?;
         let service = connect(transport).await?;
         let tools = list(&service).await;
@@ -908,6 +914,7 @@ mod tests {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             cwd: std::env::temp_dir(),
             env: BTreeMap::from([("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())]),
+            response_limit: crate::settings::Size::HttpResponse.default_bytes(),
         };
         // The deadline production gives a provider operation.
         let deadline = None;
@@ -945,6 +952,7 @@ mod tests {
                 ("PATH".to_owned(), std::env::var("PATH").unwrap_or_default()),
                 ("FIXTURE_TOKEN".to_owned(), "delivered".to_owned()),
             ]),
+            response_limit: crate::settings::Size::HttpResponse.default_bytes(),
         };
         // The deadline production gives a provider operation.
         let deadline = None;

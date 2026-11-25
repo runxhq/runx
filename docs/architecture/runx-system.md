@@ -208,8 +208,8 @@ JavaScript parsed on the execution hot path.
 
 Retained derived values are `runx.artifact.v1` artifacts, the one descriptor
 every artifact tool gives and takes. `artifact.store` writes one explicitly selected canonical JSON value through
-the project artifact writer, using the native run identity and the existing
-blob byte ceiling. It is immutable result custody, not application state or a
+the project artifact writer, using the native run identity, as large as the
+value it was given. It is immutable result custody, not application state or a
 user-selected filesystem mutation. Repeating the same call and value reuses
 the exact stored bytes. `artifact.open` verifies a selected descriptor against
 the current project artifact root and admits its exact bytes into the existing

@@ -29,22 +29,48 @@ pub(crate) const RUNX_CONFIG_FILLED_ENV: &str = "RUNX_CONFIG_FILLED";
 pub enum Size {
     /// `max.web_read_mb`: the most of one page the web driver reads.
     WebRead,
+    /// `max.edit_mb`: the most of one file `fs.edit` holds, since an edit
+    /// rewrites its file whole.
+    Edit,
+    /// `max.process_output_mb`: the most of each output stream runx keeps
+    /// of a process, where its tool declares no `output_mb`. The whole stream
+    /// is still read and digested.
+    ProcessOutput,
+    /// `max.http_response_mb`: the most of one response body runx reads
+    /// whole, from a connector's provider, a registry or an MCP server.
+    HttpResponse,
 }
 
 impl Size {
-    pub const ALL: [Self; 1] = [Self::WebRead];
+    pub const ALL: [Self; 4] = [
+        Self::WebRead,
+        Self::Edit,
+        Self::ProcessOutput,
+        Self::HttpResponse,
+    ];
 
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::WebRead => "max.web_read_mb",
+            Self::Edit => "max.edit_mb",
+            Self::ProcessOutput => "max.process_output_mb",
+            Self::HttpResponse => "max.http_response_mb",
         }
     }
 
     const fn default_mib(self) -> u64 {
         match self {
             Self::WebRead => 64,
+            Self::Edit | Self::ProcessOutput => 8,
+            Self::HttpResponse => 32,
         }
+    }
+
+    /// Its default, in bytes.
+    #[must_use]
+    pub fn default_bytes(self) -> usize {
+        mib_to_bytes(self.default_mib()).unwrap_or(usize::MAX)
     }
 
     /// Its value in bytes.

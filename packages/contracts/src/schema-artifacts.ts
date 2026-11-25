@@ -738,7 +738,6 @@ export const runxSchemaArtifacts = {
         "type": "string"
       },
       "stderr_bytes": {
-        "maximum": 8388608,
         "minimum": 0,
         "type": "integer"
       },
@@ -755,7 +754,7 @@ export const runxSchemaArtifacts = {
         "type": "string"
       },
       "stdout_bytes": {
-        "maximum": 8388608,
+        "description": "Each stream's whole size, past what its text keeps when it's cut.",
         "minimum": 0,
         "type": "integer"
       },
@@ -17377,7 +17376,6 @@ export const runxSchemaArtifacts = {
         "type": "array"
       },
       "total_bytes": {
-        "maximum": 33554432,
         "minimum": 0,
         "type": "integer"
       }

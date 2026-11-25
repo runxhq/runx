@@ -239,6 +239,7 @@ mod tests {
             args: vec!["{{message}}".to_owned()],
             cwd: None,
             timeout_seconds: Some(5),
+            output_mb: None,
             inputs_via: None,
             environment: EnvironmentRequirements {
                 required: vec!["REGION".to_owned()],

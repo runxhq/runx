@@ -3073,7 +3073,7 @@ fn request_blob(request: &ResolutionRequest) -> Result<(String, Blob, String), R
         | ResolutionRequest::Purchase { id, .. }
         | ResolutionRequest::Wait { id, .. } => id.to_string(),
     };
-    Ok((id, Blob::new(bytes)?, digest))
+    Ok((id, Blob::new(bytes), digest))
 }
 
 // Function rationale: replay folds one stream in order; its invariants (one

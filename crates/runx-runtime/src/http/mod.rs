@@ -46,11 +46,6 @@ const DEFAULT_SAFE_READ_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_SAFE_READ_RETRY_DELAY: Duration = Duration::from_secs(2);
 static HTTP_CLIENT_RUNTIME: RetryableCell<tokio::runtime::Runtime> = RetryableCell::new();
 const HTTP_CLIENT_PROFILE_COUNT: usize = 6;
-/// The most any response body the runtime reads whole may hold, unless its
-/// caller sets a ceiling of its own (the web driver's is the operator's). A
-/// longer body is refused, never clipped; a remote MCP server's answer and
-/// each event it streams are held to the same bound as a stdio server's line.
-const RESPONSE_CEILING: usize = 32 * 1024 * 1024;
 /// rmcp's streamable HTTP client, carried by the guarded client with every
 /// response bounded.
 #[cfg(feature = "mcp")]
@@ -173,6 +168,7 @@ impl ReqwestHttpTransport {
             client,
             allow_private_networks: config.allow_private_networks,
             request_timeout: None,
+            response_limit: crate::settings::Size::HttpResponse.default_bytes(),
         })
     }
 
@@ -193,6 +189,7 @@ impl ReqwestHttpTransport {
             client,
             allow_private_networks,
             request_timeout: Some(request_timeout),
+            response_limit: crate::settings::Size::HttpResponse.default_bytes(),
         })
     }
 
@@ -218,6 +215,25 @@ impl ReqwestHttpTransport {
     pub fn with_request_timeout(mut self, request_timeout: Option<Duration>) -> Self {
         self.request_timeout = request_timeout;
         self
+    }
+
+    /// The same transport reading at most what the operator's
+    /// `max.http_response_mb` allows of any response body, a remote MCP
+    /// server's answer and each event it streams included.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the setting's variable in `env` doesn't read.
+    pub fn with_operator_response_limit(
+        mut self,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, RuntimeHttpError> {
+        self.response_limit = crate::settings::Size::HttpResponse
+            .bytes(env)
+            .map_err(|error| RuntimeHttpError::Transport {
+                message: error.to_string(),
+            })?;
+        Ok(self)
     }
 
     /// A transport for exactly `requests`, each a method and a path on the
@@ -315,11 +331,11 @@ impl ReqwestHttpTransport {
             // A POST is sent once: a session the server expired is not
             // reopened to send it again.
             .reinit_on_expired_session(false)
-            .max_sse_event_size(RESPONSE_CEILING);
+            .max_sse_event_size(self.response_limit);
         Ok(McpTransport::with_client(
             mcp_client::BoundedMcpClient {
                 client: self.client.clone(),
-                limit: RESPONSE_CEILING,
+                limit: self.response_limit,
             },
             config,
         ))
@@ -503,7 +519,7 @@ fn build_http_client(config: TransportConfig) -> Result<reqwest::Client, String>
 
 impl RuntimeHttpTransport for ReqwestHttpTransport {
     fn send(&self, request: RuntimeHttpRequest) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
-        self.send_with_limit(request, RESPONSE_CEILING, false)
+        self.send_with_limit(request, self.response_limit, false)
     }
 
     fn send_limited(
@@ -518,7 +534,7 @@ impl RuntimeHttpTransport for ReqwestHttpTransport {
         &self,
         request: RuntimeHttpRequest,
     ) -> Result<RuntimeHttpResponse, RuntimeHttpError> {
-        self.send_with_limit(request, RESPONSE_CEILING, true)
+        self.send_with_limit(request, self.response_limit, true)
     }
 }
 
@@ -1944,7 +1960,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let server = std::thread::spawn(move || -> Result<(), std::io::Error> {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut stream, _) = listener.accept()?;
                 let mut buffer = [0_u8; 1024];
                 let _ = stream.read(&mut buffer)?;
@@ -1963,6 +1979,15 @@ mod tests {
         let transport = ReqwestHttpTransport::with_private_network_access_for_tests()?;
         let whole = transport.send(request())?;
         let limited = transport.send_limited(request(), BODY_BYTES - 1).err();
+        // The operator's max.http_response_mb bounds every body it reads.
+        let operator = std::collections::BTreeMap::from([(
+            "RUNX_MAX_HTTP_RESPONSE_MB".to_owned(),
+            "8".to_owned(),
+        )]);
+        let held = ReqwestHttpTransport::with_private_network_access_for_tests()?
+            .with_operator_response_limit(&operator)?
+            .send(request())
+            .err();
         server
             .join()
             .map_err(|_| RuntimeHttpTestError::ServerThread)??;
@@ -1971,6 +1996,10 @@ mod tests {
         assert!(matches!(
             limited,
             Some(RuntimeHttpError::ResponseBodyTooLarge { limit }) if limit == BODY_BYTES - 1
+        ));
+        assert!(matches!(
+            held,
+            Some(RuntimeHttpError::ResponseBodyTooLarge { limit }) if limit == 8 * 1024 * 1024
         ));
         Ok(())
     }

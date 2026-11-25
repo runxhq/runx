@@ -12,8 +12,6 @@ use crate::{Digest, JsonValue, MAX_PORTABLE_INTEGER};
 pub const COMMAND_MIN_TIMEOUT_MS: u64 = 1_000;
 /// The most environment variables a command may set.
 pub const COMMAND_MAX_ENV: usize = 64;
-/// The most bytes of each output stream a command's execution keeps.
-pub const COMMAND_OUTPUT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// The most errors one execution reports.
 pub const COMMAND_MAX_ERRORS: usize = 4;
 /// What a process environment variable's name may be.
@@ -131,8 +129,9 @@ pub struct CommandExecution {
     pub stderr: String,
     pub stdout_digest: Digest,
     pub stderr_digest: Digest,
-    pub stdout_bytes: BoundedU64<0, COMMAND_OUTPUT_MAX_BYTES>,
-    pub stderr_bytes: BoundedU64<0, COMMAND_OUTPUT_MAX_BYTES>,
+    /// Each stream's whole size, past what its text keeps when it's cut.
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     /// The parsed output in `json` mode; null otherwise.

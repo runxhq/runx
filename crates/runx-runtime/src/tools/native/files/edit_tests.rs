@@ -3,7 +3,7 @@
 use std::fs;
 
 use super::capability::{FileApplyBundleInput, FileEditInput, FileWriteInput};
-use super::test_support::{TestResult, digest, invoke};
+use super::test_support::{TestResult, digest, invoke, invoke_with};
 use super::{apply_files, edit, write};
 use runx_contracts::Reach;
 
@@ -103,6 +103,32 @@ fn an_edit_replaces_exact_text_once_or_everywhere_and_says_why_it_cannot() -> Te
         .is_err(),
         "an edit changes a file that exists"
     );
+    Ok(())
+}
+
+/// An edit holds its file whole, as much of one as the operator's
+/// `max.edit_mb` allows: a file past it is refused saying so, and edited once
+/// it's raised.
+#[test]
+fn an_edit_holds_as_much_of_a_file_as_the_operator_allows() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let text = format!("start\n{}", "x".repeat(1024 * 1024));
+    fs::write(root.join("big.txt"), &text)?;
+    let change = |most: &str| {
+        invoke_with::<FileEditInput, _>(
+            root,
+            &[("RUNX_MAX_EDIT_MB", most)],
+            serde_json::json!({"path": "big.txt", "edits": [{"old": "start", "new": "begin"}]}),
+            Reach::Workspace,
+            edit,
+        )
+    };
+    let refused = change("1").err().unwrap_or_default();
+    assert!(refused.contains("max.edit_mb"), "{refused}");
+    assert_eq!(fs::read_to_string(root.join("big.txt"))?, text);
+    change("2")?;
+    assert!(fs::read_to_string(root.join("big.txt"))?.starts_with("begin\n"));
     Ok(())
 }
 

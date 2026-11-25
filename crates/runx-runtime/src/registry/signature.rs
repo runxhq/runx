@@ -180,8 +180,7 @@ fn verify_signed(
 /// `signature.json` and any `.DS_Store`, each by its POSIX path from `root`.
 fn directory_content_digest(root: &Path) -> Result<String, String> {
     let mut files = Vec::new();
-    let mut bytes = 0usize;
-    collect(root, root, &mut files, &mut bytes)?;
+    collect(root, root, &mut files)?;
     registry_content_digest(
         files
             .iter()
@@ -190,12 +189,7 @@ fn directory_content_digest(root: &Path) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
-fn collect(
-    root: &Path,
-    directory: &Path,
-    files: &mut Vec<(String, String)>,
-    bytes: &mut usize,
-) -> Result<(), String> {
+fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, String)>) -> Result<(), String> {
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     for entry in entries {
@@ -218,7 +212,7 @@ fn collect(
         let metadata =
             fs::symlink_metadata(&path).map_err(|error| format!("{relative}: {error}"))?;
         if metadata.is_dir() {
-            collect(root, &path, files, bytes)?;
+            collect(root, &path, files)?;
             continue;
         }
         if !metadata.is_file() {
@@ -226,22 +220,7 @@ fn collect(
                 "{relative} is neither a file nor a directory, and nothing signed is"
             ));
         }
-        if files.len() >= crate::skill_package::MAX_PACKAGE_FILES {
-            return Err(format!(
-                "the package holds more than {} files",
-                crate::skill_package::MAX_PACKAGE_FILES
-            ));
-        }
-        let remaining = crate::skill_package::MAX_PACKAGE_BYTES.saturating_sub(*bytes);
-        let content = crate::skill_package::read_within(&path, remaining)
-            .map_err(|error| format!("{relative}: {error}"))?
-            .ok_or_else(|| {
-                format!(
-                    "the package holds more than {} bytes",
-                    crate::skill_package::MAX_PACKAGE_BYTES
-                )
-            })?;
-        *bytes += content.len();
+        let content = fs::read(&path).map_err(|error| format!("{relative}: {error}"))?;
         let content = String::from_utf8(content)
             .map_err(|_| format!("{relative} is not UTF-8 text, and nothing signed is"))?;
         files.push((relative, content));

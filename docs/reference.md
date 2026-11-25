@@ -583,10 +583,27 @@ through. `runx config unset <key>` returns a setting to runx's default.
   seal;
 - `max.web_read_mb` (64): the most of one page the web driver reads, in MiB; a
   longer page is refused, never clipped;
+- `max.http_response_mb` (32): the most of one response body runx reads whole
+  from a connector's provider, a registry or an MCP server, and of one paged
+  read across its pages; a longer body is refused, never clipped;
+- `max.process_output_mb` (8): the most of each output stream runx keeps of a
+  process whose tool declares no `output_mb`, and of a native command's; the
+  whole stream is still read and digested;
+- `max.edit_mb` (8): the most of one file `fs.edit` holds, since an edit
+  rewrites its file whole;
 - `purchase.wait_seconds` (600): how long a call waits on a seller's run
   before it holds as pending, which a resume reads again;
 - `profile.sharing` (`configured_model` or `local_only`, default
   `configured_model`): who a project file may be sent to.
+
+A size the work states is its own, of any size: `fs.read` and
+`fs.read_bundle`'s `max_bytes`, a worker's `memory_mb`, a process tool's
+`output_mb`. A setting bounds only what runx holds whole when nothing states
+its size. A skill package, and runx's own record of a run, hold as much as
+they hold: a package bounded by one machine's setting would not verify or
+install on another, and what a run records is bounded where the work entered.
+A package fetched from a registry is bounded by its download, as any response
+is.
 
 A run's authority may also set `max_spend_micro_usd`, the most the run may spend in
 integer micro-USD (1 = $0.000001); `runx skill --max-spend <usd>` sets it for a

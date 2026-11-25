@@ -6,7 +6,6 @@ use runx_contracts::{Digest, SkillPackageDelta, SkillPackageMetrics};
 use super::path::{
     display_relative, ignored_package_entry, invalid_skill_change, is_executable_path,
 };
-use super::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
 use crate::RuntimeError;
 use crate::filesystem::read_dir_sorted;
 
@@ -133,11 +132,10 @@ pub(super) fn package_snapshot(root: &Path) -> Result<PackageSnapshot, RuntimeEr
         }
         Ok(_) => {}
     }
-    let mut file_count = 0usize;
-    let mut byte_count = 0usize;
     let mut files = Vec::new();
-    collect_package_files(root, root, &mut files, &mut file_count, &mut byte_count)?;
-    let mut canonical = Vec::with_capacity(byte_count.saturating_add(file_count * 32));
+    collect_package_files(root, root, &mut files)?;
+    let bytes = files.iter().map(|file| file.contents.len() + 32).sum();
+    let mut canonical = Vec::with_capacity(bytes);
     canonical.extend_from_slice(b"directory\0");
     for file in &files {
         let path = display_relative(&file.relative);
@@ -159,8 +157,6 @@ fn collect_package_files(
     root: &Path,
     current: &Path,
     files: &mut Vec<PackageFile>,
-    file_count: &mut usize,
-    byte_count: &mut usize,
 ) -> Result<(), RuntimeError> {
     for entry in read_dir_sorted(current)? {
         if ignored_package_entry(&entry.name) {
@@ -176,29 +172,14 @@ fn collect_package_files(
             )));
         }
         if entry.is_dir {
-            collect_package_files(root, &entry.path, files, file_count, byte_count)?;
+            collect_package_files(root, &entry.path, files)?;
         } else if entry.is_file {
-            let over_limit = || {
-                invalid_skill_change(format!(
-                    "skill package exceeds validation limit ({MAX_PACKAGE_FILES} files, {MAX_PACKAGE_BYTES} bytes)"
-                ))
-            };
-            *file_count += 1;
-            if *file_count > MAX_PACKAGE_FILES {
-                return Err(over_limit());
-            }
-            let contents = crate::skill_package::read_within(
-                &entry.path,
-                MAX_PACKAGE_BYTES.saturating_sub(*byte_count),
-            )
-            .map_err(|source| {
+            let contents = fs::read(&entry.path).map_err(|source| {
                 RuntimeError::io(
                     format!("reading package file {}", entry.path.display()),
                     source,
                 )
-            })?
-            .ok_or_else(over_limit)?;
-            *byte_count += contents.len();
+            })?;
             files.push(PackageFile {
                 relative: entry
                     .path

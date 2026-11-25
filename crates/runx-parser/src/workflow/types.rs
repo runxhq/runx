@@ -199,6 +199,10 @@ pub struct ProcessTool {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// The MiB of each output stream runx keeps, when the process says how
+    /// much it writes; else the operator's `max.process_output_mb`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs_via: Option<InputMode>,
     /// Non-secret configuration names the process reads. Values are resolved

@@ -33,9 +33,6 @@ pub use inspection::{
 };
 pub use resolve::resolve_local_skill_reference;
 
-pub(crate) const MAX_PACKAGE_FILES: usize = 500;
-pub(crate) const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
-
 #[derive(Clone, Debug)]
 pub struct LoadedSkillPackage {
     /// Canonical absolute directory selected by the caller. For an internal
@@ -250,8 +247,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     })?;
     let package_root = resolve_owning_package_root(&directory)?;
     let mut source = SkillPackageSource::default();
-    let mut totals = PackageTotals::default();
-    collect_package_source(&package_root, &package_root, &mut source, &mut totals)?;
+    collect_package_source(&package_root, &package_root, &mut source)?;
     crate::work_counts::count(crate::work_counts::Work::PackageRead);
     let mut package = validated_package(source)?;
     let profile_path = selected_profile_path(&package_root, &directory)?
@@ -273,12 +269,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
 pub(crate) fn package_source(directory: &Path) -> Result<SkillPackageSource, RuntimeError> {
     let package_root = resolve_owning_package_root(directory)?;
     let mut source = SkillPackageSource::default();
-    collect_package_source(
-        &package_root,
-        &package_root,
-        &mut source,
-        &mut PackageTotals::default(),
-    )?;
+    collect_package_source(&package_root, &package_root, &mut source)?;
     Ok(source)
 }
 
@@ -378,7 +369,7 @@ pub(crate) fn read_tool_package(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>,
         .into());
     }
     let mut source = SkillPackageSource::default();
-    collect_package_source(dir, dir, &mut source, &mut PackageTotals::default())?;
+    collect_package_source(dir, dir, &mut source)?;
     if let Some(link) = source.symlinks.first() {
         return Err(runx_parser::SkillPackageError::invalid(
             link.clone(),
@@ -533,17 +524,12 @@ fn selected_profile_path(
     )))
 }
 
-#[derive(Default)]
-struct PackageTotals {
-    files: usize,
-    bytes: usize,
-}
-
+/// Every file below `current`, as many and as large as the package holds:
+/// what's never a package's (`ignored_package_entry`) is passed over.
 fn collect_package_source(
     root: &Path,
     current: &Path,
     source: &mut SkillPackageSource,
-    totals: &mut PackageTotals,
 ) -> Result<(), RuntimeError> {
     for entry in read_dir_sorted(current)? {
         // A package's signature is the registry's envelope over its files,
@@ -553,7 +539,7 @@ fn collect_package_source(
         {
             continue;
         }
-        collect_package_entry(root, entry, source, totals)?;
+        collect_package_entry(root, entry, source)?;
     }
     Ok(())
 }
@@ -562,7 +548,6 @@ fn collect_package_entry(
     root: &Path,
     entry: DirectoryEntry,
     source: &mut SkillPackageSource,
-    totals: &mut PackageTotals,
 ) -> Result<(), RuntimeError> {
     let relative = entry.path.strip_prefix(root).map_err(|_| {
         runx_parser::SkillPackageError::invalid(
@@ -578,7 +563,7 @@ fn collect_package_entry(
         return Ok(());
     }
     if metadata.is_dir() {
-        return collect_package_source(root, &entry.path, source, totals);
+        return collect_package_source(root, &entry.path, source);
     }
     if !metadata.is_file() {
         return Err(runx_parser::SkillPackageError::invalid(
@@ -587,45 +572,14 @@ fn collect_package_entry(
         )
         .into());
     }
-    let over_limit = |relative: String| -> RuntimeError {
-        runx_parser::SkillPackageError::invalid(
-            relative,
-            format!(
-                "skill package exceeds the {MAX_PACKAGE_FILES} file / {MAX_PACKAGE_BYTES} byte admission limit"
-            ),
-        )
-        .into()
-    };
-    totals.files = totals.files.saturating_add(1);
-    if totals.files > MAX_PACKAGE_FILES {
-        return Err(over_limit(relative));
-    }
-    let remaining = MAX_PACKAGE_BYTES.saturating_sub(totals.bytes);
-    let Some(contents) = read_within(&entry.path, remaining).map_err(|source| {
+    let contents = fs::read(&entry.path).map_err(|source| {
         RuntimeError::io(
             format!("reading package file {}", entry.path.display()),
             source,
         )
-    })?
-    else {
-        return Err(over_limit(relative));
-    };
-    totals.bytes += contents.len();
+    })?;
     source.files.insert(relative, contents);
     Ok(())
-}
-
-/// A package file's bytes when it holds at most `budget` of them. Reading
-/// stops one byte past the budget, so an oversized file is refused without
-/// ever being held whole.
-pub(crate) fn read_within(path: &Path, budget: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let mut contents = Vec::new();
-    let file = fs::File::open(path)?;
-    std::io::Read::read_to_end(
-        &mut std::io::Read::take(file, (budget as u64).saturating_add(1)),
-        &mut contents,
-    )?;
-    Ok((contents.len() <= budget).then_some(contents))
 }
 
 fn relative_path(path: &Path) -> Result<String, RuntimeError> {
@@ -934,20 +888,5 @@ mod tests {
             error.contains("carries two directories named github"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn a_file_past_its_budget_is_refused_without_being_read_whole() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let path = root.path().join("big.bin");
-        std::fs::write(&path, vec![7_u8; 64]).expect("write");
-
-        assert_eq!(
-            super::read_within(&path, 64)
-                .expect("read")
-                .map(|bytes| bytes.len()),
-            Some(64)
-        );
-        assert_eq!(super::read_within(&path, 63).expect("read"), None);
     }
 }
