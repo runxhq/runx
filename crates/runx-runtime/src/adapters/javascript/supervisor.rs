@@ -97,8 +97,12 @@ impl JavaScriptWorkerSupervisor {
 
     /// The digest the pool's worker for `worker_path` reports: the last one
     /// started, or one it starts now and keeps.
-    pub(super) fn worker_digest(&self, worker_path: Option<&str>) -> Result<String, RuntimeError> {
-        self.pool.digest(worker_path)
+    pub(super) fn worker_digest(
+        &self,
+        worker_path: Option<&str>,
+        frame_bytes: usize,
+    ) -> Result<String, RuntimeError> {
+        self.pool.digest(worker_path, frame_bytes)
     }
 
     /// Run one pass of a script step from the beginning against its
@@ -125,7 +129,9 @@ impl JavaScriptWorkerSupervisor {
             context: pass.context,
         }));
         let mut script = LiveScript {
-            lease: self.pool.acquire(pass.worker_path.as_deref())?,
+            lease: self
+                .pool
+                .acquire(pass.worker_path.as_deref(), pass.limits.frame_bytes())?,
             invocation_id,
             cpu_budget,
             clock: self.clock.as_ref(),
@@ -154,6 +160,7 @@ impl JavaScriptWorkerSupervisor {
             .cpu_milliseconds
             .map(Duration::from_millis);
         let worker_path = invocation.worker_path;
+        let frame_bytes = invocation.limits.frame_bytes();
         let request = WorkerRequest::Invoke(Box::new(WorkerInvocationRequest {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: invocation_id.clone(),
@@ -168,7 +175,7 @@ impl JavaScriptWorkerSupervisor {
             &invocation_id,
             request,
             cpu_budget,
-            worker_path.as_deref(),
+            (worker_path.as_deref(), frame_bytes),
             after_acquire,
         )
     }
@@ -181,10 +188,10 @@ impl JavaScriptWorkerSupervisor {
         invocation_id: &str,
         request: WorkerRequest,
         cpu_budget: Option<Duration>,
-        worker_path: Option<&str>,
+        (worker_path, frame_bytes): (Option<&str>, usize),
         after_acquire: impl FnOnce(),
     ) -> Result<WorkerInvocationOutcome, RuntimeError> {
-        let mut lease = self.pool.acquire(worker_path)?;
+        let mut lease = self.pool.acquire(worker_path, frame_bytes)?;
         after_acquire();
         let (execution_boundary, result) = {
             let session = lease.session_mut()?;

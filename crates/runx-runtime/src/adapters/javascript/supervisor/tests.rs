@@ -59,7 +59,12 @@ fn concurrently_started_workers_close_while_their_siblings_stay_alive()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::session::{WorkerLaunchPlan, WorkerSession};
 
-    let plan = WorkerLaunchPlan::prepare(None)?;
+    let plan = WorkerLaunchPlan::prepare(
+        None,
+        runx_contracts::javascript_worker::frame_bytes(
+            runx_contracts::javascript_worker::DEFAULT_IO_BYTES,
+        ),
+    )?;
     for _ in 0..32 {
         let barrier = Barrier::new(4);
         let mut sessions = thread::scope(|scope| {

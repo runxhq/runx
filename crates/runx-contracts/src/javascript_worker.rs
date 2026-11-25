@@ -9,9 +9,10 @@ use thiserror::Error;
 /// a worker without a helper the runtime's modules call is refused here, at
 /// its handshake, before any step runs. 5 added `Runx.sha256`, 6 gives a
 /// replay its recorded clock reads as ranges, 7 sets a CPU limit only where
-/// a tool or step asked for one, and 8 gives each invocation the heap its
-/// tool or step asked for.
-pub const PROTOCOL_VERSION: u16 = 8;
+/// a tool or step asked for one, 8 gives each invocation the heap its tool
+/// or step asked for, and 9 gives the worker its frames' size at its
+/// handshake and each invocation the stack it asked for.
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -37,15 +38,28 @@ impl WorkerApi {
     }
 }
 
-pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
-/// The most of an invocation's output its answer carries, in bytes of its
-/// JSON. A tool's past it is refused; a script's past it comes in parts.
-pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// The source, input and output an invocation holds unless the operator sets
+/// another (`max.js_input_mb`): its modules' source, its inputs' JSON, and
+/// the most of its output its answer carries. A tool's output past it is
+/// refused; a script's comes in parts.
+pub const DEFAULT_IO_BYTES: usize = 4 * 1024 * 1024;
 /// The most of a script's output one part carries, in bytes of its JSON: a
 /// part ends on a character, so it may carry a few bytes less.
 pub const MAX_OUTPUT_PART_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_FRAME_BYTES: usize = 10 * 1024 * 1024;
+/// The most the handshake's frames hold: a version, a frame size and a
+/// digest.
+pub const HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
+
+/// The most one frame holds between a runtime and its worker, for
+/// invocations of `io_bytes` source, input and output: a request holds its
+/// source and its inputs, an answer its output and its calls, and either
+/// its framing beside them.
+#[must_use]
+pub const fn frame_bytes(io_bytes: usize) -> usize {
+    io_bytes
+        .saturating_mul(2)
+        .saturating_add(MAX_OUTPUT_PART_BYTES)
+}
 pub const MAX_STDERR_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUED_JOBS: u32 = 4_096;
 /// Maximum number of isolated JavaScript worker processes retained by one
@@ -56,7 +70,15 @@ pub const MAX_WORKER_POOL_SIZE: usize = 4;
 pub const DEFAULT_HEAP_BYTES: u64 = 64 * 1024 * 1024;
 /// The least heap an invocation may ask for: what a worker holds to start.
 pub const MIN_HEAP_BYTES: u64 = 8 * 1024 * 1024;
-pub const JAVASCRIPT_STACK_BYTES: usize = 4 * 1024 * 1024;
+/// The stack an invocation runs on unless its tool or step, or the operator
+/// (`max.js_stack_mb`), says another: the worker's own thread's, so only an
+/// invocation that asks for more is given a thread of its own.
+pub const DEFAULT_STACK_BYTES: usize = 4 * 1024 * 1024;
+/// The least stack an invocation may ask for.
+pub const MIN_STACK_BYTES: usize = 1024 * 1024;
+/// How much of its stack one call of a script takes, which sets how deep its
+/// calls may go: 1,024 on the default stack.
+pub const STACK_BYTES_PER_CALL: usize = 4 * 1024;
 // glibc can reserve 64-128 MiB of non-committed address space for allocator
 // arenas and loader mappings. The AS guard leaves conservative cross-libc
 // headroom beyond the invocation's heap: 1 GiB in all for the default heap,
@@ -90,11 +112,11 @@ pub struct InvocationLimits {
 impl Default for InvocationLimits {
     fn default() -> Self {
         Self {
-            source_bytes: MAX_SOURCE_BYTES,
-            input_bytes: MAX_INPUT_BYTES,
-            output_bytes: MAX_OUTPUT_BYTES,
+            source_bytes: DEFAULT_IO_BYTES,
+            input_bytes: DEFAULT_IO_BYTES,
+            output_bytes: DEFAULT_IO_BYTES,
             heap_bytes: DEFAULT_HEAP_BYTES,
-            stack_bytes: JAVASCRIPT_STACK_BYTES,
+            stack_bytes: DEFAULT_STACK_BYTES,
             cpu_milliseconds: None,
             queued_jobs: MAX_QUEUED_JOBS,
         }
@@ -102,24 +124,38 @@ impl Default for InvocationLimits {
 }
 
 impl InvocationLimits {
+    /// Limits of any size, each at least what an invocation needs: a byte of
+    /// source, input and output, the heap and stack a worker starts with, and
+    /// a millisecond of CPU when it has a limit.
     pub fn validate(self) -> Result<Self, ProtocolError> {
-        let maximum = Self::default();
         if self.source_bytes == 0
-            || self.source_bytes > maximum.source_bytes
             || self.input_bytes == 0
-            || self.input_bytes > maximum.input_bytes
             || self.output_bytes == 0
-            || self.output_bytes > maximum.output_bytes
             || self.heap_bytes < MIN_HEAP_BYTES
-            || self.stack_bytes == 0
-            || self.stack_bytes > maximum.stack_bytes
+            || self.stack_bytes < MIN_STACK_BYTES
             || self.cpu_milliseconds == Some(0)
             || self.queued_jobs == 0
-            || self.queued_jobs > maximum.queued_jobs
+            || self.queued_jobs > MAX_QUEUED_JOBS
         {
             return Err(ProtocolError::InvalidLimits);
         }
         Ok(self)
+    }
+
+    /// The most one frame of an invocation under these limits holds.
+    #[must_use]
+    pub const fn frame_bytes(self) -> usize {
+        let io = if self.source_bytes > self.input_bytes {
+            self.source_bytes
+        } else {
+            self.input_bytes
+        };
+        let io = if self.output_bytes > io {
+            self.output_bytes
+        } else {
+            io
+        };
+        frame_bytes(io)
     }
 }
 
@@ -385,8 +421,11 @@ pub enum ScriptEnding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerRequest {
+    /// The handshake, read under [`HANDSHAKE_FRAME_BYTES`]: every frame after
+    /// it holds at most `frame_bytes`.
     Hello {
         protocol_version: u16,
+        frame_bytes: usize,
     },
     Invoke(Box<WorkerInvocationRequest>),
     /// A script run from the beginning against its record. One still waiting
@@ -462,7 +501,7 @@ pub enum ProtocolError {
     FrameTooLarge { actual: usize, maximum: usize },
     #[error("worker frame JSON is invalid: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("worker invocation limits are invalid or wider than runtime maxima")]
+    #[error("worker invocation limits are under what an invocation needs")]
     InvalidLimits,
 }
 
@@ -544,10 +583,11 @@ mod tests {
     fn frame_round_trip_is_length_delimited() -> Result<(), ProtocolError> {
         let request = WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: frame_bytes(DEFAULT_IO_BYTES),
         };
         let mut bytes = Vec::new();
-        write_frame(&mut bytes, &request, MAX_FRAME_BYTES)?;
-        let decoded = read_frame::<WorkerRequest>(&mut bytes.as_slice(), MAX_FRAME_BYTES)?;
+        write_frame(&mut bytes, &request, HANDSHAKE_FRAME_BYTES)?;
+        let decoded = read_frame::<WorkerRequest>(&mut bytes.as_slice(), HANDSHAKE_FRAME_BYTES)?;
         assert_eq!(decoded, Some(request));
         Ok(())
     }
@@ -561,15 +601,32 @@ mod tests {
         assert!(error.is_some_and(|message| message.contains("exceeds limit")));
     }
 
+    /// Limits are of any size, from what an invocation needs, and its frames
+    /// hold what they carry.
     #[test]
-    fn invocation_limits_only_attenuate_worker_maxima() {
-        let limits = InvocationLimits {
-            output_bytes: MAX_OUTPUT_BYTES + 1,
+    fn invocation_limits_are_of_any_size_from_what_an_invocation_needs() {
+        let wide = InvocationLimits {
+            input_bytes: 64 * DEFAULT_IO_BYTES,
+            stack_bytes: 16 * DEFAULT_STACK_BYTES,
             ..InvocationLimits::default()
         };
-        assert!(matches!(
-            limits.validate(),
-            Err(ProtocolError::InvalidLimits)
-        ));
+        assert!(wide.validate().is_ok());
+        assert!(wide.frame_bytes() > wide.input_bytes);
+        for narrow in [
+            InvocationLimits {
+                output_bytes: 0,
+                ..InvocationLimits::default()
+            },
+            InvocationLimits {
+                stack_bytes: MIN_STACK_BYTES - 1,
+                ..InvocationLimits::default()
+            },
+        ] {
+            assert!(matches!(
+                narrow.validate(),
+                Err(ProtocolError::InvalidLimits)
+            ));
+        }
+        assert_eq!(InvocationLimits::default().frame_bytes(), 10 * 1024 * 1024);
     }
 }

@@ -1,18 +1,20 @@
 use std::io::{BufReader, Read};
 use std::sync::mpsc;
 
-use runx_contracts::javascript_worker::{
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerResponse, read_frame_payload,
-};
+use runx_contracts::javascript_worker::{PROTOCOL_VERSION, WorkerResponse, read_frame_payload};
 use serde::Deserialize;
 
 pub(super) type WorkerFrameResult = Result<WorkerResponse, String>;
 
-pub(super) fn read_responses(stdout: impl Read, responses: mpsc::SyncSender<WorkerFrameResult>) {
+pub(super) fn read_responses(
+    stdout: impl Read,
+    responses: mpsc::SyncSender<WorkerFrameResult>,
+    frame_bytes: usize,
+) {
     let mut reader = BufReader::new(stdout);
     let mut payload = Vec::new();
     loop {
-        let result = match read_frame_payload(&mut reader, MAX_FRAME_BYTES, &mut payload) {
+        let result = match read_frame_payload(&mut reader, frame_bytes, &mut payload) {
             Ok(true) => decode(&payload),
             Ok(false) => Err(
                 "deterministic JavaScript worker exited without completing its invocation"
@@ -86,7 +88,9 @@ mod tests {
     use std::io::Cursor;
     use std::sync::mpsc;
 
-    use runx_contracts::javascript_worker::{MAX_FRAME_BYTES, PROTOCOL_VERSION, write_frame};
+    use runx_contracts::javascript_worker::{
+        DEFAULT_IO_BYTES, PROTOCOL_VERSION, frame_bytes, write_frame,
+    };
     use serde_json::json;
 
     use super::read_responses;
@@ -105,11 +109,11 @@ mod tests {
                 "message": "old worker",
                 "discard_worker": true
             }),
-            MAX_FRAME_BYTES,
+            frame_bytes(DEFAULT_IO_BYTES),
         )?;
         let (sender, receiver) = mpsc::sync_channel(1);
 
-        read_responses(Cursor::new(frame), sender);
+        read_responses(Cursor::new(frame), sender, frame_bytes(DEFAULT_IO_BYTES));
 
         let error = receiver
             .recv()?

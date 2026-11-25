@@ -56,8 +56,9 @@ impl WorkerPool {
     pub(super) fn acquire(
         &self,
         worker_path_override: Option<&str>,
+        frame_bytes: usize,
     ) -> Result<WorkerLease<'_>, RuntimeError> {
-        let launch_plan = self.launch_plan(worker_path_override)?;
+        let launch_plan = self.launch_plan(worker_path_override, frame_bytes)?;
         loop {
             let mut state = lock(&self.state, "locking JavaScript worker pool")?;
             // A caller stopped while it waited takes no worker.
@@ -97,8 +98,9 @@ impl WorkerPool {
     pub(super) fn digest(
         &self,
         worker_path_override: Option<&str>,
+        frame_bytes: usize,
     ) -> Result<String, RuntimeError> {
-        let launch_plan = self.launch_plan(worker_path_override)?;
+        let launch_plan = self.launch_plan(worker_path_override, frame_bytes)?;
         loop {
             let state = lock(&self.state, "reading the JavaScript worker digest")?;
             if stopping() {
@@ -153,9 +155,12 @@ impl WorkerPool {
         Ok(())
     }
 
+    /// The plan every worker of the pool starts by: one worker path, and
+    /// one frame size, which a run's operator settings fix for its run.
     fn launch_plan(
         &self,
         worker_path_override: Option<&str>,
+        frame_bytes: usize,
     ) -> Result<Arc<WorkerLaunchPlan>, RuntimeError> {
         let mut cached = lock(&self.launch_plan, "locking JavaScript worker launch plan")?;
         if let Some(plan) = cached.as_ref() {
@@ -164,9 +169,17 @@ impl WorkerPool {
                     "one JavaScript worker pool cannot mix runtime worker paths",
                 ));
             }
+            if plan.frame_bytes != frame_bytes {
+                return Err(worker_error(
+                    "one JavaScript worker pool cannot mix frame sizes",
+                ));
+            }
             return Ok(plan.clone());
         }
-        let plan = Arc::new(WorkerLaunchPlan::prepare(worker_path_override)?);
+        let plan = Arc::new(WorkerLaunchPlan::prepare(
+            worker_path_override,
+            frame_bytes,
+        )?);
         *cached = Some(plan.clone());
         Ok(plan)
     }

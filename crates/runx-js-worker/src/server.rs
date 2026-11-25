@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::engine::{EngineError, evaluate, script};
 use crate::protocol::{
-    JAVASCRIPT_STACK_BYTES, MAX_FRAME_BYTES, MAX_OUTPUT_PART_BYTES, PROTOCOL_VERSION,
+    DEFAULT_STACK_BYTES, HANDSHAKE_FRAME_BYTES, MAX_OUTPUT_PART_BYTES, PROTOCOL_VERSION,
     ProtocolError, ScriptEnding, ScriptPassRequest, ScriptSettleRequest, WorkerFailureCode,
     WorkerFate, WorkerInvocationRequest, WorkerRequest, WorkerResponse, read_frame, write_frame,
 };
@@ -30,11 +30,12 @@ pub fn serve(allocated: fn() -> usize, bound: fn(usize) -> bool) -> Result<(), W
     crate::limits::install().map_err(|error| WorkerServerError::Limits(error.to_string()))?;
     #[cfg(unix)]
     exit_with_the_runtime()?;
-    // Pure invocations execute one at a time on the server's bounded Boa stack.
-    // A script that suspends still owns a separate stack until it ends.
+    // Pure invocations execute one at a time on the server's default stack,
+    // and one that asks for more on a thread of its own. A script that
+    // suspends owns a separate stack until it ends.
     thread::Builder::new()
         .name("runx-js-worker".to_owned())
-        .stack_size(JAVASCRIPT_STACK_BYTES)
+        .stack_size(DEFAULT_STACK_BYTES)
         .spawn(move || serve_requests(allocated, bound))
         .map_err(WorkerServerError::Thread)?
         .join()
@@ -76,19 +77,24 @@ fn serve_requests(
     let stdout = std::io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
 
-    let Some(request) = read_frame::<WorkerRequest>(&mut reader, MAX_FRAME_BYTES)? else {
+    let Some(request) = read_frame::<WorkerRequest>(&mut reader, HANDSHAKE_FRAME_BYTES)? else {
         return Ok(());
     };
-    match request {
-        WorkerRequest::Hello { protocol_version } if protocol_version == PROTOCOL_VERSION => {
+    // Every frame after the handshake holds at most what the runtime said.
+    let frame = match request {
+        WorkerRequest::Hello {
+            protocol_version,
+            frame_bytes,
+        } if protocol_version == PROTOCOL_VERSION => {
             write_frame(
                 &mut writer,
                 &WorkerResponse::Ready {
                     protocol_version: PROTOCOL_VERSION,
                     source_digest: env!("RUNX_JS_WORKER_SOURCE_DIGEST").into(),
                 },
-                MAX_FRAME_BYTES,
+                HANDSHAKE_FRAME_BYTES,
             )?;
+            frame_bytes
         }
         _ => {
             write_frame(
@@ -100,17 +106,17 @@ fn serve_requests(
                     message: "worker protocol handshake mismatch".to_owned(),
                     fate: WorkerFate::Discard,
                 },
-                MAX_FRAME_BYTES,
+                HANDSHAKE_FRAME_BYTES,
             )?;
             return Ok(());
         }
-    }
+    };
     // A script a pass left waiting stays live until the next request that
     // isn't its settlement.
     let mut live: Option<LiveScriptThread> = None;
     // A large script output stays until its last part or another invocation.
     let mut returned: Option<Returned> = None;
-    while let Some(request) = read_frame::<WorkerRequest>(&mut reader, MAX_FRAME_BYTES)? {
+    while let Some(request) = read_frame::<WorkerRequest>(&mut reader, frame)? {
         if let WorkerRequest::OutputPart(part) = request {
             let Some((json, finished)) = returned
                 .as_ref()
@@ -122,6 +128,7 @@ fn serve_requests(
             else {
                 send_failure(
                     &mut writer,
+                    frame,
                     Some(part.invocation_id),
                     WorkerFailureCode::InvalidRequest,
                     "no output a script on this worker returned has a part there",
@@ -139,7 +146,7 @@ fn serve_requests(
                     invocation_id: part.invocation_id,
                     json,
                 },
-                MAX_FRAME_BYTES,
+                frame,
             )?;
             continue;
         }
@@ -151,6 +158,7 @@ fn serve_requests(
             }) else {
                 send_failure(
                     &mut writer,
+                    frame,
                     Some(settle.invocation_id),
                     WorkerFailureCode::InvalidRequest,
                     "no live script on this worker waits for that settlement",
@@ -167,7 +175,7 @@ fn serve_requests(
             }
             let (response, kept) = spooled(response, output_bytes);
             returned = kept;
-            write_frame(&mut writer, &response, MAX_FRAME_BYTES)?;
+            write_frame(&mut writer, &response, frame)?;
             continue;
         }
         if let Some(script) = live.take() {
@@ -180,6 +188,7 @@ fn serve_requests(
                 if request.protocol_version != PROTOCOL_VERSION {
                     send_failure(
                         &mut writer,
+                        frame,
                         Some(request.invocation_id),
                         WorkerFailureCode::InvalidProtocol,
                         "worker invocation protocol mismatch",
@@ -194,6 +203,7 @@ fn serve_requests(
                 {
                     send_failure(
                         &mut writer,
+                        frame,
                         Some(request.invocation_id),
                         error.code,
                         &error.message,
@@ -206,12 +216,13 @@ fn serve_requests(
                 live = script;
                 let (response, kept) = spooled(response, output_bytes);
                 returned = kept;
-                write_frame(&mut writer, &response, MAX_FRAME_BYTES)?;
+                write_frame(&mut writer, &response, frame)?;
                 continue;
             }
             WorkerRequest::Hello { .. } => {
                 send_failure(
                     &mut writer,
+                    frame,
                     None,
                     WorkerFailureCode::InvalidProtocol,
                     "worker handshake may occur only once",
@@ -233,6 +244,7 @@ fn serve_requests(
         if protocol_version != PROTOCOL_VERSION {
             send_failure(
                 &mut writer,
+                frame,
                 Some(invocation_id),
                 WorkerFailureCode::InvalidProtocol,
                 "worker invocation protocol mismatch",
@@ -243,6 +255,7 @@ fn serve_requests(
         if let Err(error) = crate::engine::fit_heap(limits.heap_bytes, allocated, bound) {
             send_failure(
                 &mut writer,
+                frame,
                 Some(invocation_id),
                 error.code,
                 &error.message,
@@ -251,14 +264,30 @@ fn serve_requests(
             break;
         }
 
-        let response = match evaluate(
-            &entry_module,
-            &export_name,
-            &modules,
-            inputs,
-            environment,
-            limits,
-        ) {
+        let run = move || {
+            evaluate(
+                &entry_module,
+                &export_name,
+                &modules,
+                inputs,
+                environment,
+                limits,
+            )
+        };
+        let evaluated = if limits.stack_bytes > DEFAULT_STACK_BYTES {
+            thread::scope(|scope| {
+                thread::Builder::new()
+                    .name("runx-js-invocation".to_owned())
+                    .stack_size(limits.stack_bytes)
+                    .spawn_scoped(scope, run)
+                    .map_err(WorkerServerError::Thread)?
+                    .join()
+                    .map_err(|_| WorkerServerError::InvocationThreadPanicked)
+            })?
+        } else {
+            run()
+        };
+        let response = match evaluated {
             Ok(output) => WorkerResponse::Result {
                 protocol_version: PROTOCOL_VERSION,
                 invocation_id,
@@ -267,7 +296,7 @@ fn serve_requests(
             Err(error) => engine_failure(invocation_id, &error),
         };
         crate::engine::collect_when_full(allocated);
-        write_frame(&mut writer, &response, MAX_FRAME_BYTES)?;
+        write_frame(&mut writer, &response, frame)?;
     }
 
     Ok(())
@@ -384,9 +413,10 @@ impl LiveScriptThread {
         let output_bytes = request.limits.output_bytes;
         let (settlements, settled) = mpsc::channel::<ScriptSettleRequest>();
         let (answer, answers) = mpsc::channel::<WorkerResponse>();
+        let stack_bytes = request.limits.stack_bytes;
         let thread = thread::Builder::new()
             .name("runx-js-script".to_owned())
-            .stack_size(JAVASCRIPT_STACK_BYTES)
+            .stack_size(stack_bytes)
             .spawn(move || {
                 let (live, response) = script_pass(request, allocated);
                 if answer.send(response).is_err() {
@@ -518,6 +548,7 @@ fn engine_failure(invocation_id: String, error: &EngineError) -> WorkerResponse 
 
 fn send_failure(
     writer: &mut impl std::io::Write,
+    frame: usize,
     invocation_id: Option<String>,
     code: WorkerFailureCode,
     message: &str,
@@ -532,7 +563,7 @@ fn send_failure(
             message: message.to_owned(),
             fate,
         },
-        MAX_FRAME_BYTES,
+        frame,
     )?;
     Ok(())
 }

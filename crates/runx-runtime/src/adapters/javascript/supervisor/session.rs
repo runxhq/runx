@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use runx_contracts::javascript_worker::{
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerFate, WorkerRequest, WorkerResponse, write_frame,
+    PROTOCOL_VERSION, WorkerFate, WorkerRequest, WorkerResponse, write_frame,
 };
 
 use crate::RuntimeError;
@@ -65,10 +65,16 @@ pub(super) struct WorkerLaunchPlan {
     cwd: std::path::PathBuf,
     pub(super) worker_path_override: Option<String>,
     pub(super) execution_boundary: runx_contracts::ExecutionBoundaryKind,
+    /// The most one frame to or from its workers holds, which each is told
+    /// at its handshake.
+    pub(super) frame_bytes: usize,
 }
 
 impl WorkerLaunchPlan {
-    pub(super) fn prepare(worker_path_override: Option<&str>) -> Result<Self, RuntimeError> {
+    pub(super) fn prepare(
+        worker_path_override: Option<&str>,
+        frame_bytes: usize,
+    ) -> Result<Self, RuntimeError> {
         crate::process::ensure_windows_host_job()
             .map_err(|source| RuntimeError::io("installing Windows host process job", source))?;
         let worker_path = resolve_worker_path(worker_path_override)?;
@@ -86,6 +92,7 @@ impl WorkerLaunchPlan {
             cwd: process.cwd,
             worker_path_override: worker_path_override.map(str::to_owned),
             execution_boundary: process.boundary,
+            frame_bytes,
         })
     }
 }
@@ -179,16 +186,17 @@ impl WorkerSession {
             source_digest: String::new(),
         };
         let write_errors = response_tx.clone();
+        let frame_bytes = plan.frame_bytes;
         session.request_writer = Some(
             thread::Builder::new()
                 .name("runx-js-worker-writer".to_owned())
-                .spawn(move || write_requests(stdin, request_rx, &write_errors))
+                .spawn(move || write_requests(stdin, request_rx, &write_errors, frame_bytes))
                 .map_err(|source| RuntimeError::io("starting JavaScript worker writer", source))?,
         );
         session.response_reader = Some(
             thread::Builder::new()
                 .name("runx-js-worker-reader".to_owned())
-                .spawn(move || read_responses(stdout, response_tx))
+                .spawn(move || read_responses(stdout, response_tx, frame_bytes))
                 .map_err(|source| RuntimeError::io("starting JavaScript worker reader", source))?,
         );
         let stderr_capture = stderr.clone();
@@ -206,6 +214,7 @@ impl WorkerSession {
         // wait either way.
         session.send_request(WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes,
         })?;
         let ready = loop {
             session.check_stop()?;
@@ -426,10 +435,13 @@ fn write_requests(
     mut stdin: ChildStdin,
     requests: mpsc::Receiver<WorkerRequest>,
     responses: &mpsc::SyncSender<WorkerFrameResult>,
+    frame_bytes: usize,
 ) {
     for request in requests {
-        if let Err(error) = write_frame(&mut stdin, &request, MAX_FRAME_BYTES) {
-            let _ = responses.try_send(Err(format!("writing to the JavaScript worker: {error}")));
+        if let Err(error) = write_frame(&mut stdin, &request, frame_bytes) {
+            let _ = responses.try_send(Err(format!(
+                "writing to the JavaScript worker: {error}; the operator's max.js_input_mb bounds what one invocation is given"
+            )));
             break;
         }
     }

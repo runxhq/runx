@@ -21,7 +21,6 @@ use jobs::BoundedJobExecutor;
 use validation::{validate_bundle, validate_input};
 
 const VIRTUAL_ROOT: &str = "/runx";
-const RECURSION_LIMIT: usize = 1_024;
 const BACKTRACE_LIMIT: usize = 32;
 const ERROR_MESSAGE_BYTES: usize = 4_096;
 
@@ -202,7 +201,8 @@ fn execution_context(
 fn configure_context(context: &mut Context, limits: InvocationLimits) -> Result<(), EngineError> {
     let mut runtime_limits = context.runtime_limits();
     runtime_limits.set_stack_size_limit(limits.stack_bytes / std::mem::size_of::<JsValue>());
-    runtime_limits.set_recursion_limit(RECURSION_LIMIT);
+    // Calls go as deep as its stack holds them.
+    runtime_limits.set_recursion_limit(limits.stack_bytes / crate::protocol::STACK_BYTES_PER_CALL);
     runtime_limits.set_backtrace_limit(BACKTRACE_LIMIT);
     context.set_runtime_limits(runtime_limits);
     globals::install(context, limits.input_bytes, limits.output_bytes)

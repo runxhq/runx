@@ -36,7 +36,7 @@ const CALLS_FIELDS: &[&str] = &["tools", "operations", "skills", "load", "ask", 
 const SCRIPT_CALLS_FIELDS: &[&str] = &["tools", "operations", "skills"];
 
 /// What `script` takes.
-const SCRIPT_FIELDS: &[&str] = &["module", "export", "cpu_seconds", "memory_mb"];
+const SCRIPT_FIELDS: &[&str] = &["module", "export", "cpu_seconds", "memory_mb", "stack_mb"];
 
 /// What an agent step's `context` gives it.
 const CONTEXT_FIELDS: &[&str] = &["skills", "kinds", "entries", "inherit"];
@@ -476,6 +476,8 @@ fn script_step(
         script.get("memory_mb"),
         &format!("{qualified}.memory_mb"),
     )?;
+    let stack_mb =
+        super::tool::validate_stack_mb(script.get("stack_mb"), &format!("{qualified}.stack_mb"))?;
     let allowance = match raw_step.get("calls") {
         Some(calls) => {
             let calls_field = format!("{field}.calls");
@@ -506,6 +508,7 @@ fn script_step(
         export,
         cpu_seconds,
         memory_mb,
+        stack_mb,
         allowance,
         connectors: BTreeMap::new(),
         max_calls,

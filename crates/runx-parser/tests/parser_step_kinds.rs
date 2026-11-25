@@ -130,7 +130,7 @@ fn a_worker_rejects_ambiguous_or_reserved_page_inputs() {
     for pages in [
         "path: runx_page, media_type: application/json, framing: json_array",
         "path: archive, path_scope: archive, media_type: application/json, framing: json_array",
-        "path: archive, media_type: application/json, framing: json_array, page_bytes: 4194305",
+        "path: archive, media_type: application/json, framing: json_array, page_bytes: 0",
         "artifact: snapshot, path: archive, media_type: application/json, framing: json_array",
         "artifact: snapshot, media_type: application/json, framing: json_array",
         "artifact: runx_page, framing: json_array",

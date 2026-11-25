@@ -2783,6 +2783,31 @@ fn a_step_declares_the_heap_its_work_needs() -> TestResult {
     Ok(())
 }
 
+/// A script step declares the stack its work needs: a recursion past the
+/// default stack's depth fails, and completes on the stack the step asks for.
+#[test]
+fn a_step_declares_the_stack_its_work_needs() -> TestResult {
+    let ended = |stack: &str| -> TestResult<Option<String>> {
+        let temp = tempdir()?;
+        let skill_dir = write_one_step(
+            temp.path(),
+            "        calls:\n          tools: [data.digest]\n        max_calls: 1\n        outputs:\n          depth: {type: number}\n",
+            "const down = (n) => (n === 0 ? 0 : 1 + down(n - 1));\nexport default async function () {\n  return { depth: down(3000) };\n}\n",
+        )?;
+        let profile = skill_dir.join("run.yaml");
+        let declared = std::fs::read_to_string(&profile)?.replace(
+            "script: {module: prepare.mjs}",
+            &format!("script: {{module: prepare.mjs{stack}}}"),
+        );
+        std::fs::write(&profile, declared)?;
+        let ended = run(temp.path(), skill_dir)?;
+        Ok(text(object(&ended.output)?, "outcome").map(str::to_owned))
+    };
+    assert_eq!(ended("")?.as_deref(), Some("failed"));
+    assert_eq!(ended(", stack_mb: 16")?.as_deref(), Some("completed"));
+    Ok(())
+}
+
 /// An engine fault never reaches a script's catch: a file of the closure the
 /// run kept changed while its call waited, so the run's resume is refused
 /// before the script is given anything, and the run stays open, unsealed, for

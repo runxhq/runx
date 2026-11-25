@@ -225,8 +225,15 @@ impl JavaScriptAdapter {
         &self,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String, RuntimeError> {
-        self.supervisor
-            .worker_digest(env.get(WORKER_PATH_ENV).map(String::as_str))
+        let io = crate::settings::Size::JsInput.bytes(env).map_err(|error| {
+            RuntimeError::JavaScriptWorker {
+                message: error.to_string(),
+            }
+        })?;
+        self.supervisor.worker_digest(
+            env.get(WORKER_PATH_ENV).map(String::as_str),
+            runx_contracts::javascript_worker::frame_bytes(io),
+        )
     }
 
     #[must_use]
@@ -271,7 +278,7 @@ impl JavaScriptAdapter {
         package: &crate::LoadedSkillPackage,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<PreparedScript, RuntimeError> {
-        bundle::validated_script(script, package, env.get(WORKER_PATH_ENV).cloned())
+        bundle::validated_script(script, package, env)
     }
 
     /// Prepare the one module a turn's script call gives, `source`, by the
@@ -283,15 +290,15 @@ impl JavaScriptAdapter {
         source: &str,
         max_calls: u32,
         env: &std::collections::BTreeMap<String, String>,
-    ) -> PreparedScript {
-        PreparedScript {
+    ) -> Result<PreparedScript, RuntimeError> {
+        Ok(PreparedScript {
             entry_module: module.to_owned(),
             export_name: "default".to_owned(),
             modules: std::collections::BTreeMap::from([(module.to_owned(), source.to_owned())]),
             worker_path: env.get(WORKER_PATH_ENV).cloned(),
-            limits: runx_contracts::javascript_worker::InvocationLimits::default(),
+            limits: bundle::invocation_limits(bundle::Declared::default(), env)?,
             max_calls,
-        }
+        })
     }
 
     /// Run `prepared` from the beginning against what its calls `settled`,

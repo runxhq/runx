@@ -1,7 +1,6 @@
 //! Tool step targets: a tool by name, a deterministic worker module, or a
 //! trusted host process.
 
-use runx_contracts::javascript_worker::MAX_INPUT_BYTES;
 use runx_contracts::{JsonObject, JsonValue};
 use runx_core::policy::admit_agent_tool;
 
@@ -22,6 +21,7 @@ const WORKER_FIELDS: &[&str] = &[
     "export",
     "cpu_seconds",
     "memory_mb",
+    "stack_mb",
     "paged_input",
     "environment",
 ];
@@ -79,6 +79,7 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
     let cpu_seconds =
         validate_cpu_seconds(tool.get("cpu_seconds"), &format!("{field}.cpu_seconds"))?;
     let memory_mb = validate_memory_mb(tool.get("memory_mb"), &format!("{field}.memory_mb"))?;
+    let stack_mb = validate_stack_mb(tool.get("stack_mb"), &format!("{field}.stack_mb"))?;
     let requires = optional_string_array(tool.get("requires"), &format!("{field}.requires"))?
         .unwrap_or_default()
         .into_iter()
@@ -96,6 +97,7 @@ fn validate_worker(tool: &JsonObject, field: &str) -> Result<WorkerTool, Validat
         export: validate_export(tool.get("export"), &format!("{field}.export"))?,
         cpu_seconds,
         memory_mb,
+        stack_mb,
         paged_input: validate_paged_input(
             tool.get("paged_input"),
             &format!("{field}.paged_input"),
@@ -111,6 +113,16 @@ pub(super) fn validate_memory_mb(
     field: &str,
 ) -> Result<Option<u64>, ValidationError> {
     let least = runx_contracts::javascript_worker::MIN_HEAP_BYTES / (1024 * 1024);
+    validate_mib(value, field, least)
+}
+
+/// The stack a worker invocation runs on, in MiB: any size from the least an
+/// invocation needs.
+pub(super) fn validate_stack_mb(
+    value: Option<&JsonValue>,
+    field: &str,
+) -> Result<Option<u64>, ValidationError> {
+    let least = runx_contracts::javascript_worker::MIN_STACK_BYTES as u64 / (1024 * 1024);
     validate_mib(value, field, least)
 }
 
@@ -296,12 +308,13 @@ fn validate_paged_input(
             )));
         }
     };
+    // Any size: the runtime holds each page to the operator's
+    // max.js_input_mb as it frames it.
     let page_bytes = optional_u64(pages.get("page_bytes"), &format!("{field}.page_bytes"))?
         .unwrap_or(1024 * 1024);
-    let maximum_page_bytes = u64::try_from(MAX_INPUT_BYTES).unwrap_or(u64::MAX);
-    if page_bytes == 0 || page_bytes > maximum_page_bytes {
+    if page_bytes == 0 {
         return Err(validation_error(format!(
-            "{field}.page_bytes must be between 1 and {maximum_page_bytes}."
+            "{field}.page_bytes must be at least 1."
         )));
     }
     Ok(Some(ArtifactPageSource {

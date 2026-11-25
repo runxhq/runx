@@ -12,7 +12,7 @@ pub(super) fn validate_input(
         .map_err(|error| EngineError::new(WorkerFailureCode::InvalidRequest, error.to_string()))?;
     if bytes > maximum {
         return Err(EngineError::limit(format!(
-            "JavaScript input is {} bytes; limit is {maximum} bytes",
+            "JavaScript input is {} bytes; an invocation holds {maximum} (the operator's max.js_input_mb)",
             bytes
         )));
     }

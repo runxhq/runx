@@ -840,10 +840,10 @@ impl ScriptSource {
     const FIELDS: &'static [&'static str] = &["source", "inputs", "from"];
 
     /// The script a call's `input` gives, refused before anything runs
-    /// unless it is one module within the worker's source bound that
-    /// imports nothing, as the worker's rules hold a package's module.
-    pub(super) fn of(input: &JsonObject) -> Result<Self, String> {
-        use runx_contracts::javascript_worker::MAX_SOURCE_BYTES;
+    /// unless it is one module within `source_bytes`, the operator's
+    /// max.js_input_mb, that imports nothing, as the worker's rules hold a
+    /// package's module.
+    pub(super) fn of(input: &JsonObject, source_bytes: usize) -> Result<Self, String> {
         if let Some(field) = input
             .keys()
             .find(|field| !Self::FIELDS.contains(&field.as_str()))
@@ -857,9 +857,9 @@ impl ScriptSource {
             .and_then(JsonValue::as_str)
             .filter(|source| !source.trim().is_empty())
             .ok_or("a script call gives its source: one ECMAScript module, as text")?;
-        if source.len() > MAX_SOURCE_BYTES {
+        if source.len() > source_bytes {
             return Err(format!(
-                "the script's source is {} bytes, past the worker's bound of {MAX_SOURCE_BYTES}",
+                "the script's source is {} bytes, past the {source_bytes} an invocation holds (max.js_input_mb)",
                 source.len()
             ));
         }
@@ -1532,8 +1532,12 @@ where
     /// returned it. Its outcome is the read's settlement.
     pub(super) fn read(&mut self, index: u32, digest: &str) -> Result<(), RuntimeError> {
         let held = self.reference_of(digest)?;
-        let bound =
-            u64::try_from(runx_contracts::javascript_worker::MAX_INPUT_BYTES).unwrap_or(u64::MAX);
+        let bound = crate::settings::Size::JsInput
+            .bytes(&self.scope.runtime.options.env)
+            .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX))
+            .map_err(|error| {
+                RuntimeError::effect_state("reading max.js_input_mb", error.to_string())
+            })?;
         let outcome = match held {
             None => CallOutcome::Refused(format!(
                 "{digest} names no artifact a call of step {} returned",
@@ -3126,7 +3130,12 @@ where
                     source,
                     inputs: literal,
                     from,
-                } = ScriptSource::of(input)?;
+                } = ScriptSource::of(
+                    input,
+                    crate::settings::Size::JsInput
+                        .bytes(&self.scope.runtime.options.env)
+                        .map_err(|error| error.to_string())?,
+                )?;
                 let turn = self
                     .turn
                     .clone()
@@ -3147,6 +3156,7 @@ where
                     export: None,
                     cpu_seconds: None,
                     memory_mb: None,
+                    stack_mb: None,
                     allowance: self.scope.allowance.clone(),
                     connectors: self.scope.connectors.clone(),
                     // No step states a turn's script's calls: the operator's

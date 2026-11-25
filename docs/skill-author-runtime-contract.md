@@ -66,11 +66,16 @@ short. There is none by default: a module runs until its work ends, fails
 or is stopped, and a tool that wants a bound declares one of any length, 1 or
 more. A worker that exits, or spends no CPU and answers nothing for 60
 seconds, is discarded as unresponsive. `memory_mb` is the heap the module may
-hold: 64 MiB by default, and any size from 8 a tool declares for the data its
-work holds.
+hold: the operator's `max.js_heap_mb`, 64 MiB unless they set another, and any
+size from 8 a tool declares for the data its work holds. `stack_mb` is the
+stack it runs on, which sets how deep its calls may go: the operator's
+`max.js_stack_mb`, 4 MiB and 1,024 calls deep unless they set another, and
+any size from 1 a tool declares for a recursion that goes deeper. Its source,
+input and output are held to the operator's `max.js_input_mb`, 4 MiB unless
+they set another.
 
 A script step can declare the same options with
-`script: { module: batch.mjs, export: prepare, cpu_seconds: 10, memory_mb: 512 }`.
+`script: { module: batch.mjs, export: prepare, cpu_seconds: 10, memory_mb: 512, stack_mb: 16 }`.
 The limit applies when the script starts and separately when runx delivers
 each call result, both live and on replay. Waiting for a model, connector,
 or approval does not consume the worker's CPU budget. A waiting script keeps
@@ -154,8 +159,8 @@ produce the same semantic plan even though their `ref` values differ.
 
 Artifact admission is capped at 512 MiB. Pages default to 1 MiB and may be
 configured up to 4 MiB; continuation state is capped at 2 MiB and one execution
-at 4,096 pages. The normal 4 MiB deterministic-worker input/output ceilings
-still apply to each call, so the runtime may frame fewer source bytes when JSON
+at 4,096 pages. The operator's `max.js_input_mb`, 4 MiB by default, still
+applies to each call, so the runtime may frame fewer source bytes when JSON
 encoding and page metadata would otherwise exceed the worker input boundary. A
 single record that cannot fit safely is rejected. These are runtime ceilings,
 not manifest profiles. Package code must keep continuation proportional to the

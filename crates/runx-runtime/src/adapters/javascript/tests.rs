@@ -244,6 +244,7 @@ fn invocation(skill_directory: &std::path::Path) -> SkillInvocation {
             export: None,
             cpu_seconds: None,
             memory_mb: None,
+            stack_mb: None,
             paged_input: None,
             environment: Default::default(),
         }),

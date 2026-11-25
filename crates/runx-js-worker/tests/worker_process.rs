@@ -3,10 +3,13 @@ use std::io::BufReader;
 use std::process::{Command, Stdio};
 
 use runx_js_worker::protocol::{
-    InvocationLimits, MAX_FRAME_BYTES, MAX_WORKER_POOL_SIZE, PROTOCOL_VERSION, ScriptEnding,
+    DEFAULT_IO_BYTES, InvocationLimits, MAX_WORKER_POOL_SIZE, PROTOCOL_VERSION, ScriptEnding,
     ScriptOutputPartRequest, ScriptPassRequest, WorkerFailureCode, WorkerFate,
-    WorkerInvocationRequest, WorkerRequest, WorkerResponse, read_frame, write_frame,
+    WorkerInvocationRequest, WorkerRequest, WorkerResponse, frame_bytes, read_frame, write_frame,
 };
+
+/// The frames a runtime at the default input bound gives its worker.
+const FRAME: usize = frame_bytes(DEFAULT_IO_BYTES);
 
 #[test]
 fn packaged_worker_performs_the_versioned_handshake_and_invocation()
@@ -25,10 +28,11 @@ fn packaged_worker_performs_the_versioned_handshake_and_invocation()
         &mut stdin,
         &WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: FRAME,
         },
-        MAX_FRAME_BYTES,
+        FRAME,
     )?;
-    let ready = read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)?;
+    let ready = read_frame::<WorkerResponse>(&mut stdout, FRAME)?;
     if ready.is_none() {
         drop(stdin);
         let output = child.wait_with_output()?;
@@ -62,10 +66,10 @@ fn packaged_worker_performs_the_versioned_handshake_and_invocation()
             environment: BTreeMap::new(),
             limits: InvocationLimits::default(),
         })),
-        MAX_FRAME_BYTES,
+        FRAME,
     )?;
     assert_eq!(
-        read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)?,
+        read_frame::<WorkerResponse>(&mut stdout, FRAME)?,
         Some(WorkerResponse::Result {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: "process-test".to_owned(),
@@ -89,12 +93,13 @@ fn a_drained_script_output_cannot_be_read_again_from_the_worker()
     let mut stdin = child.stdin.take().ok_or("worker stdin was not piped")?;
     let mut stdout = BufReader::new(child.stdout.take().ok_or("worker stdout was not piped")?);
     let mut exchange = |request| {
-        write_frame(&mut stdin, &request, MAX_FRAME_BYTES)?;
-        read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)
+        write_frame(&mut stdin, &request, FRAME)?;
+        read_frame::<WorkerResponse>(&mut stdout, FRAME)
     };
     assert!(matches!(
         exchange(WorkerRequest::Hello {
-            protocol_version: PROTOCOL_VERSION
+            protocol_version: PROTOCOL_VERSION,
+            frame_bytes: FRAME,
         })?,
         Some(WorkerResponse::Ready { .. })
     ));
@@ -165,11 +170,12 @@ fn packaged_worker_serves_back_to_back_invocations() -> Result<(), Box<dyn std::
         &mut stdin,
         &WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: FRAME,
         },
-        MAX_FRAME_BYTES,
+        FRAME,
     )?;
     assert!(matches!(
-        read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)?,
+        read_frame::<WorkerResponse>(&mut stdout, FRAME)?,
         Some(WorkerResponse::Ready { .. })
     ));
 
@@ -190,7 +196,7 @@ fn packaged_worker_serves_back_to_back_invocations() -> Result<(), Box<dyn std::
                 environment: BTreeMap::new(),
                 limits: InvocationLimits::default(),
             })),
-            MAX_FRAME_BYTES,
+            FRAME,
         )?;
     }
 
@@ -198,7 +204,7 @@ fn packaged_worker_serves_back_to_back_invocations() -> Result<(), Box<dyn std::
     // order. Native pool slots provide concurrency across worker processes.
     let mut outputs = BTreeMap::new();
     for _ in 0..MAX_WORKER_POOL_SIZE {
-        let Some(response) = read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)? else {
+        let Some(response) = read_frame::<WorkerResponse>(&mut stdout, FRAME)? else {
             drop(stdin);
             drop(stdout);
             let output = child.wait_with_output()?;
@@ -254,11 +260,12 @@ fn packaged_worker_rejects_a_protocol_version_mismatch() -> Result<(), Box<dyn s
         &mut stdin,
         &WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION + 1,
+            frame_bytes: FRAME,
         },
-        MAX_FRAME_BYTES,
+        FRAME,
     )?;
     assert!(matches!(
-        read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)?,
+        read_frame::<WorkerResponse>(&mut stdout, FRAME)?,
         Some(WorkerResponse::Failure {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: None,
@@ -322,12 +329,13 @@ fn a_worker_exits_once_the_runtime_that_started_it_is_gone()
         &mut stdin,
         &WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: FRAME,
         },
-        MAX_FRAME_BYTES,
+        FRAME,
     )?;
     assert!(
         matches!(
-            read_frame::<WorkerResponse>(&mut stdout, MAX_FRAME_BYTES)?,
+            read_frame::<WorkerResponse>(&mut stdout, FRAME)?,
             Some(WorkerResponse::Ready { .. })
         ),
         "the worker answered its handshake"

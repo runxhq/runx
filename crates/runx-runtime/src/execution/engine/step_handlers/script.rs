@@ -92,7 +92,7 @@ where
                 &turn_script.source,
                 script.max_calls,
                 env,
-            ),
+            )?,
             CallLedger::of_turn_script(scope, turn_script),
         ),
         None => {

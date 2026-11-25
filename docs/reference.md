@@ -236,12 +236,12 @@ can also go straight into a call's input, where the callee is given its
 content, with no read. A script's output may hold
 references at any depth, each given back as the content it names; one that
 names no artifact a call of the step returned, or no input of the step, fails
-the step, naming where the output holds it. An output past the 4 MiB one answer
-of the worker carries comes to runx in parts of at most 2 MiB, each ending on a
+the step, naming where the output holds it. An output past what one answer of
+the worker carries, the operator's `max.js_input_mb` (4 MiB by default), comes to runx in parts of at most 2 MiB, each ending on a
 character, and the step keeps it as it keeps any output: the run's record holds
 it by the digest of the step's record, and the receipt by its outcome's
 digest. So a script's output has no size of its own to fit, only the worker's
-64 MiB of memory, which holds the value, its JSON and what built them. A replay starts the script with its
+heap, which holds the value, its JSON and what built them. A replay starts the script with its
 inputs and the clock its record read, and gives it the rest of its record in
 the frames that follow, at most 2 MiB a frame and a larger read alone, so a
 record of any length replays.
@@ -596,6 +596,12 @@ through. `runx config unset <key>` returns a setting to runx's default.
   whole stream is still read and digested;
 - `max.edit_mb` (8): the most of one file `fs.edit` holds, since an edit
   rewrites its file whole;
+- `max.js_heap_mb` (64) and `max.js_stack_mb` (4): the heap and stack a
+  JavaScript worker invocation runs with where its module tool or script step
+  declares no `memory_mb` or `stack_mb`; its calls go as deep as its stack
+  holds them, 1,024 on the default;
+- `max.js_input_mb` (4): the most of its source, its inputs and its output one
+  invocation holds, and of a value `ctx.read` reads;
 - `purchase.wait_seconds` (600): how long a call waits on a seller's run
   before it holds as pending, which a resume reads again;
 - `profile.sharing` (`configured_model` or `local_only`, default

@@ -536,8 +536,9 @@ fn graceful_stop_reaches_a_worker_that_stopped_reading_requests() -> TestResult 
     use std::process::Stdio;
 
     use runx_contracts::javascript_worker::{
-        MAX_FRAME_BYTES, PROTOCOL_VERSION, WorkerRequest, write_frame,
+        DEFAULT_IO_BYTES, PROTOCOL_VERSION, WorkerRequest, frame_bytes, write_frame,
     };
+    const FRAME: usize = frame_bytes(DEFAULT_IO_BYTES);
 
     let root = crate::support::temp_root("script-reliability-pipe");
     write_skill(
@@ -564,8 +565,9 @@ methods:
         &mut worker.stdin.take().ok_or("worker stdin not piped")?,
         &WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: FRAME,
         },
-        MAX_FRAME_BYTES,
+        FRAME,
     )?;
     let ready = worker.wait_with_output()?;
     assert!(ready.status.success());

@@ -41,14 +41,26 @@ pub enum Size {
     /// `max.http_response_mb`: the most of one response body runx reads
     /// whole, from a connector's provider, a registry or an MCP server.
     HttpResponse,
+    /// `max.js_heap_mb`: the heap a JavaScript worker invocation holds where
+    /// its tool or step declares no `memory_mb`.
+    JsHeap,
+    /// `max.js_stack_mb`: the stack it runs on where its tool or step
+    /// declares no `stack_mb`, which sets how deep its calls may go.
+    JsStack,
+    /// `max.js_input_mb`: the most of its source, its inputs and its output
+    /// one invocation holds, and of a value `ctx.read` reads.
+    JsInput,
 }
 
 impl Size {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::WebRead,
         Self::Edit,
         Self::ProcessOutput,
         Self::HttpResponse,
+        Self::JsHeap,
+        Self::JsStack,
+        Self::JsInput,
     ];
 
     #[must_use]
@@ -58,6 +70,9 @@ impl Size {
             Self::Edit => "max.edit_mb",
             Self::ProcessOutput => "max.process_output_mb",
             Self::HttpResponse => "max.http_response_mb",
+            Self::JsHeap => "max.js_heap_mb",
+            Self::JsStack => "max.js_stack_mb",
+            Self::JsInput => "max.js_input_mb",
         }
     }
 
@@ -66,6 +81,18 @@ impl Size {
             Self::WebRead => 64,
             Self::Edit | Self::ProcessOutput => 8,
             Self::HttpResponse => 32,
+            Self::JsHeap => mib(runx_contracts::javascript_worker::DEFAULT_HEAP_BYTES),
+            Self::JsStack => mib(runx_contracts::javascript_worker::DEFAULT_STACK_BYTES as u64),
+            Self::JsInput => mib(runx_contracts::javascript_worker::DEFAULT_IO_BYTES as u64),
+        }
+    }
+
+    /// The least it may be set to: what a worker needs to start, for its
+    /// heap, else 1 MiB.
+    const fn least_mib(self) -> u64 {
+        match self {
+            Self::JsHeap => mib(runx_contracts::javascript_worker::MIN_HEAP_BYTES),
+            _ => 1,
         }
     }
 
@@ -361,6 +388,9 @@ impl Setting {
             Self::Size(Size::Edit) => "RUNX_MAX_EDIT_MB",
             Self::Size(Size::ProcessOutput) => "RUNX_MAX_PROCESS_OUTPUT_MB",
             Self::Size(Size::HttpResponse) => "RUNX_MAX_HTTP_RESPONSE_MB",
+            Self::Size(Size::JsHeap) => "RUNX_MAX_JS_HEAP_MB",
+            Self::Size(Size::JsStack) => "RUNX_MAX_JS_STACK_MB",
+            Self::Size(Size::JsInput) => "RUNX_MAX_JS_INPUT_MB",
             Self::Count(Count::Concurrency) => "RUNX_MAX_CONCURRENCY",
             Self::Count(Count::ActiveRuns) => "RUNX_MAX_ACTIVE_RUNS",
             Self::Count(Count::ScriptCalls) => "RUNX_MAX_SCRIPT_CALLS",
@@ -396,7 +426,7 @@ impl Setting {
     /// What its value is, in words.
     fn expected(self) -> String {
         match self {
-            Self::Size(_) => "a whole number of MiB, at least 1".to_owned(),
+            Self::Size(size) => format!("a whole number of MiB, at least {}", size.least_mib()),
             Self::Count(_) => "a whole number of at least 1".to_owned(),
             Self::Number(number) => format!("a whole number of at least {}", number.least()),
             Self::Wait(_) => "a whole number of seconds".to_owned(),
@@ -421,7 +451,9 @@ impl Setting {
                 .flatten()
         };
         let value = match self {
-            Self::Size(_) => number().filter(|mib| *mib >= 1 && mib_to_bytes(*mib).is_some()),
+            Self::Size(size) => {
+                number().filter(|mib| *mib >= size.least_mib() && mib_to_bytes(*mib).is_some())
+            }
             Self::Count(_) => number().filter(|count| (1..=u64::from(u32::MAX)).contains(count)),
             Self::Number(row) => number()
                 .filter(|value| (u64::from(row.least())..=u64::from(u32::MAX)).contains(value)),
@@ -655,6 +687,11 @@ pub struct SettingError {
     pub named: String,
     pub expected: String,
     pub value: String,
+}
+
+/// `bytes` in whole MiB.
+const fn mib(bytes: u64) -> u64 {
+    bytes / (1024 * 1024)
 }
 
 fn mib_to_bytes(mib: u64) -> Option<usize> {

@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use runx_contracts::javascript_worker::{
-    InvocationLimits, MAX_FRAME_BYTES, PROTOCOL_VERSION, ScriptCallOutcome, ScriptEnding,
+    DEFAULT_IO_BYTES, InvocationLimits, PROTOCOL_VERSION, ScriptCallOutcome, ScriptEnding,
     ScriptPassRequest, ScriptSettleRequest, ScriptSettlement, WorkerRequest, WorkerResponse,
-    read_frame, write_frame,
+    frame_bytes, read_frame, write_frame,
 };
 
 /// A batch's size, as the script step's contract measures it.
@@ -56,6 +56,7 @@ impl Worker {
         };
         match worker.exchange(&WorkerRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
+            frame_bytes: frame_bytes(DEFAULT_IO_BYTES),
         })? {
             WorkerResponse::Ready { .. } => Ok(worker),
             other => Err(format!("the worker didn't greet: {other:?}").into()),
@@ -63,9 +64,9 @@ impl Worker {
     }
 
     fn exchange(&mut self, request: &WorkerRequest) -> Result<WorkerResponse> {
-        write_frame(&mut self.input, request, MAX_FRAME_BYTES)?;
+        write_frame(&mut self.input, request, frame_bytes(DEFAULT_IO_BYTES))?;
         self.input.flush()?;
-        read_frame(&mut self.output, MAX_FRAME_BYTES)?
+        read_frame(&mut self.output, frame_bytes(DEFAULT_IO_BYTES))?
             .ok_or_else(|| "the worker closed its output".into())
     }
 

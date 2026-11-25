@@ -868,6 +868,7 @@ fn javascript_invocation(root: &Path, inputs: JsonObject) -> SkillInvocation {
             export: None,
             cpu_seconds: None,
             memory_mb: None,
+            stack_mb: None,
             paged_input: None,
             environment: Default::default(),
         }),
