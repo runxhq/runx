@@ -84,7 +84,7 @@ Extract only what the supplied objective requests. The value's output
 contract carries the caller's schema. When the document cannot satisfy it,
 return null with the missing fields; never invent values to fill the schema.
 Return one `extraction` object with `value`, `citations` and `missing_fields`.
-Each non-null scalar needs a JSON Pointer and an exact supporting quotation.
+Each non-null scalar needs a JSON Pointer and an exact supporting quotation. A field whose value is a choice among options, such as `disposition`, needs one too: quote the words that make it that choice.
 When a requested field is missing, put its pointer in `missing_fields`.
 A pointer is into `value`, never the whole answer: `value`'s field
 `disposition` has pointer `/disposition`, not `/value/disposition`.

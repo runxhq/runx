@@ -183,10 +183,14 @@ pub fn run_context(request: &Value) -> Option<Value> {
     let opening = text("user").unwrap_or_default();
     let (_, rest) = system.split_once("<task name=\"")?;
     let (task, _) = rest.split_once('"')?;
-    let inputs = blocks(opening, "given")
+    let mut inputs = blocks(opening, "given")
         .next()
         .and_then(|given| serde_json::from_str::<Value>(given).ok())
         .unwrap_or_else(|| json!({}));
+    // A text input of several lines is given whole in a block of its own.
+    for (name, text) in named_texts(opening) {
+        inputs[name] = json!(text);
+    }
     let rules = blocks(opening, "rules")
         .flat_map(|rules| rules.lines().skip(1))
         .filter_map(|line| line.strip_prefix("- "))
@@ -212,6 +216,29 @@ pub fn run_context(request: &Value) -> Option<Value> {
         "rules": rules,
         "current_context": current_context,
     }))
+}
+
+/// Each `<given name="...">` block in `text`: its name and its text as
+/// written.
+fn named_texts(text: &str) -> Vec<(String, &str)> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once("<given name=\"") {
+        let Some((name, after)) = after.split_once("\">\n") else {
+            break;
+        };
+        let Some((block, next)) = after.split_once("\n</given>") else {
+            break;
+        };
+        let name = name
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        found.push((name, block));
+        rest = next;
+    }
+    found
 }
 
 /// Each `<tag>` block's text in `text`, in order.
