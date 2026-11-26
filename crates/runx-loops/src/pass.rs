@@ -1553,7 +1553,12 @@ impl Loops {
     ) -> Result<runx_runtime::LaunchSetup, LoopError> {
         Self::ended(name, file, now)?;
         let bound = self.bind(&file.calls).map_err(LoopError::Refused)?;
-        self.check_bound_setup(name, file, &bound, connections, now, true)
+        // A loop starts with all it may need, since it runs when nobody's
+        // there to connect an account. The conversation runs only on the
+        // person's message, so it starts with what its steps run, and a call
+        // its turn makes that lacks a connection asks them for it there.
+        let activating = self.conversation() != Some(name);
+        self.check_bound_setup(name, file, &bound, connections, now, activating)
     }
 
     fn check_bound_setup(

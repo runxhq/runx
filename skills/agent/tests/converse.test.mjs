@@ -10,10 +10,7 @@ const digest = "sha256:" + "a".repeat(64);
 const context = (question) => ({
   context: { current: [
     {type: "runx.loop.message", data: {messages: [{text: question, about: "orders"}]}},
-    {type: "runx.loop.about", data: {
-      loop: "orders",
-      view: {workspace: "ws", summary: {last: {run}}, wakes: [{run}]},
-    }},
+    {type: "runx.loop.about", sources: [uri], data: {loop: "orders", last: {run}}},
   ]},
 });
 
@@ -59,10 +56,10 @@ test("recall reads where the run works and where each loop it's told about works
   const ctx = {
     context: { current: [
       {type: "runx.loop.message", data: {messages: [{text: "Keep to the 50 to 500 staff criterion.", about: "shipwright"}]}},
-      {type: "runx.loop.about", data: {loop: "shipwright", view: {file: {reads_memory: [
+      {type: "runx.loop.about", data: {loop: "shipwright", reads_memory: [
         {level: "personal"}, {level: "workspace"}, {level: "brand", brand: "shipwright"},
-      ]}}}},
-      {type: "runx.loop.about", data: {loop: "tidy", view: {file: {reads_memory: [{level: "brand", brand: "tidy"}]}}}},
+      ]}},
+      {type: "runx.loop.about", data: {loop: "tidy", reads_memory: [{level: "brand", brand: "tidy"}]}},
     ]},
     skill: async (ref, inputs) => {
       asked.push({ref, inputs});
@@ -78,7 +75,7 @@ test("recall reads where the run works and where each loop it's told about works
   asked.length = 0;
   await recall({...ctx, context: {current: [
     {type: "runx.loop.message", data: {messages: [{text: "Hello", about: "runx"}]}},
-    {type: "runx.loop.about", data: {loop: "runx", view: {file: {reads_memory: [{level: "brand", brand: "*"}]}}}},
+    {type: "runx.loop.about", data: {loop: "runx", reads_memory: [{level: "brand", brand: "*"}]}},
   ]}}, {place: [{level: "personal"}]});
   assert.deepEqual(asked.find(({ref}) => ref === "runx/memory#index").inputs.levels, [{level: "personal"}],
     "every brand is no one stream to read");

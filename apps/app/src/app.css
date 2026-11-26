@@ -79,6 +79,8 @@ span.tile.md, img.tile.md, .row > .tile, .mlist .tile { width: 28px; height: 28p
 span.tile.lg, img.tile.lg { width: 34px; height: 34px; border-radius: 9px; font-size: 13px; }
 span.tile.xl, img.tile.xl { width: 40px; height: 40px; border-radius: 10.5px; font-size: 15px; }
 span.tile.xxl, img.tile.xxl { width: 56px; height: 56px; border-radius: 14px; font-size: 20px; }
+span.tile.talk { background: var(--term); color: var(--term-ink); }
+span.tile.talk > .ic { width: 72%; height: 72%; }
 .chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; background: color-mix(in oklch, var(--text) 6.5%, transparent); color: var(--sec); white-space: nowrap; }
 .chip.you, .chip.waiting, .chip.said { background: var(--orange-soft); color: var(--orange-ink); }
 .chip.failing, .chip.failed, .chip.couldnt_run, .chip.declined { background: var(--bad-soft); color: var(--bad); }
@@ -1440,7 +1442,7 @@ img.tile { background: var(--raise); }
 
 /* A run's result, as runx recorded it when it sealed the run: not in round 9, whose runs were all a loop's. */
 .run-result { grid-column: 1 / -1; padding: 16px var(--gut); border-bottom: 1px solid var(--line); min-width: 0; }
-.run-result header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.run-result > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .run-result h2 { font-size: 15px; font-weight: 600; }
 .run-result pre { max-height: 250px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sec); font: 12px/1.55 var(--mono); }
 @media (max-width: 900px) {

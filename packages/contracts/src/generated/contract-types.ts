@@ -2113,15 +2113,16 @@ export type LoopSummaryContract = {
   readonly why?: string;
 };
 
-/** `runx loops --json`: every loop of a workspace. */
+/** `runx loops --json`: every loop of a workspace, and its conversation beside them. */
 export type LoopsViewContract = {
   readonly at: {
     readonly [key: string]: number;
   };
-  /** The loop "Talk to runx" messages: the workspace's conversation, which runx makes the first time anything is said to it. */
-  readonly conversation: string;
+  /** What "Talk to runx" messages: the workspace's conversation, by its name and how it stands. runx makes it the first time anything is said to it, and starts it each time it's told something, so it's never started, stopped, run or removed by anyone. */
+  readonly conversation: LoopSummaryContract;
   /** Whether the always-on runx is on to wake them. */
   readonly host: HostStatusContract;
+  /** The person's loops. The conversation isn't one of them. */
   readonly loops: readonly LoopSummaryContract[];
   readonly schema: LoopsViewSchemaContract;
   /** The workspace's id, which runx minted for it. */

@@ -390,6 +390,11 @@ fn skills(home: &dyn Home) -> Result<SkillsView, String> {
         let (store, sequence) = loops.position().map_err(|error| error.to_string())?;
         at.insert(store, sequence);
         for name in loops.names().map_err(|error| error.to_string())? {
+            // The conversation isn't one of the person's loops, so no skill
+            // is called by it here.
+            if loops.conversation() == Some(&name) {
+                continue;
+            }
             let state = loops.state(&name).map_err(|error| error.to_string())?;
             // A loop whose file doesn't read calls nothing yet; its own view
             // says why.

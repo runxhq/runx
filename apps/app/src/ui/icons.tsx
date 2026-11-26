@@ -1,6 +1,9 @@
 /* The app's icons: 16-unit strokes in the text's colour, drawn from fixed
    markup the app owns. */
 
+/** A lock: what a key opens, and what a run's setup asks for. */
+const LOCK = '<path d="M5 7V5a3 3 0 0 1 6 0v2"/><rect x="3" y="7" width="10" height="6.5" rx="1.6"/>';
+
 const ICON: Record<string, string> = {
   message: '<rect x="2" y="3.5" width="12" height="9" rx="1.6"/><path d="m2.6 5 5.4 4 5.4-4"/>',
   command: '<path d="m3 5 3 3-3 3M8.5 11.5H13"/>',
@@ -27,7 +30,8 @@ const ICON: Record<string, string> = {
   chevron: '<path d="m6 4 4 4-4 4"/>',
   up: '<path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/>',
   search: '<circle cx="7" cy="7" r="3.8"/><path d="m10 10 3 3"/>',
-  key: '<path d="M5 7V5a3 3 0 0 1 6 0v2"/><rect x="3" y="7" width="10" height="6.5" rx="1.6"/>',
+  key: LOCK,
+  setup: LOCK,
   check: '<path d="M3 8.5 6.5 12 13 4.5"/>',
   cross: '<path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6"/>',
   moon: '<path d="M8 2a4 4 0 0 0 6 6 6 6 0 1 1-6-6z"/>',

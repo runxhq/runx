@@ -125,6 +125,16 @@ test("a removal the conversation proposes is the person's to accept, and its dec
   await expect(t.foot.getByRole("button", { name: /^Manage/ })).toHaveCount(0);
 });
 
+test("what came of an answer to the conversation names Talk to runx, never its code name", async ({ page, open }) => {
+  await open("heavy");
+  const t = today(page);
+  await t.row("skills/rate-check/SKILL.md").click();
+  await t.foot.getByRole("button", { name: /^Decline/ }).click();
+  await t.history.click();
+  await t.row("skills/rate-check/SKILL.md").click();
+  await expect(t.panel.locator(".then")).toHaveText(/^Talk to runx /);
+});
+
 test("a run the person stops is in History as stopped", async ({ page, open }) => {
   await open("mixed");
   const t = today(page);

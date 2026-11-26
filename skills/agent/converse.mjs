@@ -67,15 +67,16 @@ function ordinaryTime(value) {
 function renderReply(ctx, reply, message) {
   const wanted = wantedReferences(message);
   const names = new Map();
-  for (const { type, data } of ctx.context?.current ?? []) {
+  for (const { type, data, sources } of ctx.context?.current ?? []) {
     if (type !== "runx.loop.about" || !data?.loop) continue;
     const name = data.loop;
-    const last = data.view?.summary?.last?.run;
+    const last = data.last?.run;
     if (last) names.set(last, `the latest ${name} run`);
-    for (const { run } of data.view?.wakes ?? []) {
-      if (run !== last) names.set(run, `a recorded ${name} run`);
+    const live = data.live?.run;
+    if (live && live !== last) names.set(live, `the ${name} run under way`);
+    for (const source of sources ?? []) {
+      if (source.startsWith("runx://loops/")) names.set(source, `the ${name} loop`);
     }
-    if (data.view?.workspace) names.set(`runx://loops/${data.view.workspace}/${name}`, `the ${name} loop`);
   }
 
   return reply.replace(references, (match, label, link, aside, noun, code, bare) => {
@@ -116,7 +117,7 @@ function levelsOf(ctx, place) {
   const levels = [...(Array.isArray(place) ? place : [])];
   for (const { type, data } of ctx.context?.current ?? []) {
     if (type !== "runx.loop.about" || !about.has(data?.loop)) continue;
-    for (const level of data.view?.file?.reads_memory ?? []) {
+    for (const level of data.reads_memory ?? []) {
       const name = level?.brand ?? level?.project;
       if (name !== "*") levels.push(level);
     }

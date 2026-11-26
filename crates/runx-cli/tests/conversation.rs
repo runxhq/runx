@@ -60,7 +60,7 @@ methods:
         script: {module: boss.mjs, export: act}
         calls:
           operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.edit, runx/loop.new]
-        max_calls: 11
+        max_calls: 12
         outputs:
           said: {type: array, items: {type: string}}
 "#,
@@ -103,6 +103,14 @@ methods:
     said.push("echo proposed");
   } catch (error) {
     said.push(`echo refused: ${error.message}`);
+  }
+  // Talk to runx isn't one of the person's loops: a run that names it is
+  // told to name the loop meant.
+  try {
+    await ctx.operation("runx/loop.run_now", { loop: "runx" }, { idempotency_key: "boss:talk" });
+    said.push("woke the conversation");
+  } catch (error) {
+    said.push(`conversation refused: ${error.message}`);
   }
   return { said };
 }
@@ -317,6 +325,11 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         output.contains("echo refused: ")
             && output.contains("it changes nothing")
             && !output.contains(&refusal("authority")),
+        "{output}"
+    );
+    assert!(
+        output.contains("conversation refused: ")
+            && output.contains("runx is this conversation, Talk to runx, not one of the person's loops: name the loop they mean"),
         "{output}"
     );
     assert!(
@@ -637,16 +650,51 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
             "{file}"
         );
     }
-    let runx = runx_loops::LoopName::new("runx")?;
-    let loops = loops(&root)?.conversing(runx.clone());
-    let state = loops.state(&runx)?;
+    let talk = runx_loops::LoopName::new("runx")?;
+    let loops = loops(&root)?.conversing(talk.clone());
+    let state = loops.state(&talk)?;
     assert_eq!(state.status, runx_loops::Status::New);
+    // Its start waits only on a model: a first message asks for no
+    // connector, whatever its turns may reach.
+    let needs = state.setup.values().flatten().collect::<Vec<_>>();
     assert!(
-        state.setup.values().flatten().any(|requirement| matches!(
-            requirement,
-            runx_contracts::SetupRequirement::Model { .. }
-        ))
+        !needs.is_empty()
+            && needs.iter().all(|requirement| matches!(
+                requirement,
+                runx_contracts::SetupRequirement::Model { .. }
+            )),
+        "{needs:?}"
     );
+    // It isn't one of the person's loops: it's served beside them, told
+    // things and nothing else, and what a loop takes is refused it.
+    let listed: serde_json::Value =
+        serde_json::from_slice(&runx(&root, &["loops", "--json"])?.stdout)?;
+    assert_eq!(listed["conversation"]["name"], "runx", "{listed}");
+    assert_eq!(
+        listed["conversation"]["can"],
+        serde_json::json!(["message"]),
+        "{listed}"
+    );
+    let names = listed["loops"]
+        .as_array()
+        .ok_or("no loops")?
+        .iter()
+        .map(|loop_| loop_["name"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert!(!names.is_empty() && !names.contains(&"runx"), "{listed}");
+    assert!(
+        !String::from_utf8_lossy(&runx(&root, &["loops"])?.stdout).contains("runx/agent#converse")
+    );
+    for act in [&["start", "runx"][..], &["stop", "runx"], &["run", "runx"]] {
+        let refused = runx(&root, act)?;
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned()
+            + &String::from_utf8_lossy(&refused.stdout);
+        assert!(!refused.status.success(), "{act:?}: {said}");
+        assert!(
+            said.contains("runx is Talk to runx, not one of your loops"),
+            "{act:?}: {said}"
+        );
+    }
     let now = runx_loops::now();
     let range = runx_loops::Range {
         from: now - chrono::Duration::days(1),

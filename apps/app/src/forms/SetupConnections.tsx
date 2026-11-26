@@ -6,6 +6,7 @@ import { draftValue, forgetDrafts, readDraft, writeDraft } from "./setupDrafts.j
 import { useApp, useCore, useTool } from "../store/app.js";
 import { Btn, Confirm } from "../ui/kit.js";
 import { Icon } from "../ui/icons.js";
+import { connectorWords as words } from "../ui/labels.js";
 import { loopHref } from "../ui/runs.js";
 import { inWorkspace } from "../ui/skills.js";
 import { Control, useForm } from "./Form.js";
@@ -22,7 +23,6 @@ type ConnectionDraft = {
   readonly parameters: Readonly<Record<string, unknown>>;
 };
 type PendingConnection = Extract<ConnectionResult, { status: "pending" }>;
-const words = (id: string) => id.replace(/[\/_.-]+/g, " ").replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
 const progressOf = ({ binding, uses, skill_scope, target, scopes }: AccessCheck["setup"]) =>
   JSON.stringify([binding.connector, skill_scope, uses?.length ? uses : [target, scopes]]);
 

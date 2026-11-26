@@ -165,8 +165,8 @@ const needsSetup = (connector: string, operation: string, scope: string): SetupR
       binding: { connector, connector_digest: setupRevision, manifest_digest: setupRevision },
       reason: "missing_instance",
       scopes: [scope],
-      uses: connector === "calendar" ? ["calendar=calendar", "feed#calendar=calendar"] : ["mail=mail"],
-      choices: connector === "mail" ? [{ kind: "bind_credential", credential: "token" }] : [{ kind: "begin_connect" }],
+      uses: connector === "calendar" ? ["calendar=calendar", "feed#calendar=calendar"] : [`${connector}=${connector}`],
+      choices: connector === "calendar" ? [{ kind: "begin_connect" }] : [{ kind: "bind_credential", credential: connector === "mail" ? "token" : "api_key" }],
     },
   },
 });
@@ -357,8 +357,10 @@ export class World {
     const waiting = this.openRequests().filter((q) => holds(q) && this.runOf(q)?.loop === loop.name).length;
     const why = loop.fails?.failure.reason ?? (loop.state === "couldnt_run" ? this.raw.down?.failure.reason : undefined);
     const state = this.state(loop);
-    const can: LoopSummary["can"] = [...(!this.pendingControls.has(loop.name) && (state === "running" || state === "failing" || state === "couldnt_run") ? [] : ["start" as const]),
-      ...(state === "stopped" || state === "new" ? [] : ["stop" as const]), "run_now", "message",
+    // The conversation is told things and nothing else: runx starts it each time.
+    const talk = loop.name === CONVERSATION;
+    const can: LoopSummary["can"] = [...(talk || (!this.pendingControls.has(loop.name) && (state === "running" || state === "failing" || state === "couldnt_run")) ? [] : ["start" as const]),
+      ...(talk || state === "stopped" || state === "new" ? [] : ["stop" as const]), ...(talk ? [] : ["run_now" as const]), "message",
       ...(state === "paused" ? ["retry" as const] : []), ...(state === "paused" && !live ? ["skip" as const] : [])];
     return {
       name: loop.name, calls: loop.calls, brief: loop.brief.split("\n")[0], state, ...(why ? { why } : {}), can,
@@ -382,8 +384,13 @@ export class World {
   /** One loops document per workspace runx serves, as runx serves them. */
   loops(): LoopsView[] {
     const s = this.raw.settings.runx;
-    return this.workspaces().map((workspace) => ({ schema: "runx.loops.v1", workspace, at: this.at(), conversation: CONVERSATION, host: { on: s.on, status: s.on ? `on since ${this.iso(s.since)}` : "off" },
-      loops: this.raw.loops.filter((loop) => (loop.workspace ?? WORKSPACE) === workspace).map((loop) => this.summary(loop)) }));
+    return this.workspaces().map((workspace) => {
+      const here = this.raw.loops.filter((loop) => (loop.workspace ?? WORKSPACE) === workspace), talk = here.find((loop) => loop.name === CONVERSATION);
+      // The conversation goes beside the person's loops, as it stands before anything is said to it too.
+      return { schema: "runx.loops.v1", workspace, at: this.at(), host: { on: s.on, status: s.on ? `on since ${this.iso(s.since)}` : "off" },
+        conversation: talk ? this.summary(talk) : { name: CONVERSATION, state: "new", can: ["message"], waiting: 0, wakes_on: [] },
+        loops: here.filter((loop) => loop !== talk).map((loop) => this.summary(loop)) };
+    });
   }
 
   /** What wakes a loop, as its file writes it: what the person wrote, else round 9's triggers in the file's words. */
@@ -531,6 +538,7 @@ export class World {
       case "question": return { kind: "input", id: q.id, questions: [{ id: "answer", prompt: w.text, type: "choice", required: true, options: q.options.map((o) => ({ label: o.label })) },
         ...(w.note ? [{ id: "note", prompt: "Anything to say with it?", description: "Kept with your answer, in your words.", type: "text", required: false, free_text: true as const }] : [])] };
       case "retry": return { kind: "retry", id: q.id, reason: w.failure.reason, retry_after_seconds: 600 };
+      case "setup": return { kind: "setup", id: q.id, requirements: [needsSetup(w.connector, w.operation, w.scope)] };
       default: throw new Refused(`no request for ${w.type}`);
     }
   }
@@ -907,6 +915,9 @@ export class World {
     let said: string;
     // The conversation is there to be told before it's made: runx makes it with the first message.
     if (a.loop && !(tool === "loop_message" && a.loop === CONVERSATION) && (!loop || this.wsOf(loop.name) !== a.workspace)) throw new Refused(`no loop ${a.loop} in ${a.workspace}`);
+    // As runx refuses them: the conversation isn't one of the person's loops.
+    if (a.loop === CONVERSATION && ["loop_start", "loop_stop", "loop_run_now", "loop_run", "loop_remove"].includes(tool))
+      throw new Refused(`${CONVERSATION} is Talk to runx, not one of your loops: it answers what you tell it, and runx starts it each time`);
     if (tool === "loop_run") {
       const id = "r" + hex(prng(loop!.name + a.method + this.runs.length));
       this.runs.push({ id, loop: loop!.name, calls: `${loop!.calls.split("#")[0]}#${a.method}`, method: a.method,

@@ -101,9 +101,9 @@ function indexOf(lanes: readonly ScheduleLane[]) {
 
 /** The runs a run woke or retried, each under its loop as that loop's history has it. */
 function Woke({ workspace, lanes, run }: Of & { readonly run: string }) {
-  const { now } = useApp(), woken = indexOf(lanes).woke.get(`${workspace} ${run}`) ?? [];
+  const { now } = useApp(), { hrefOf, nameOf } = useCore(), woken = indexOf(lanes).woke.get(`${workspace} ${run}`) ?? [];
   if (!woken.length) return null;
-  return <ul class="t-woke">{woken.map(({ lane, wake }) => <li key={wake.run}><a class="t-loop" href={loopHref(workspace, lane.name)}><LoopTile workspace={workspace} name={lane.name} />{lane.name}</a><ol class="log"><WakeLine workspace={workspace} wake={wake} now={now.value} /></ol></li>)}</ul>;
+  return <ul class="t-woke">{woken.map(({ lane, wake }) => <li key={wake.run}><a class="t-loop" href={hrefOf(workspace, lane.name)}><LoopTile workspace={workspace} name={lane.name} />{nameOf(workspace, lane.name)}</a><ol class="log"><WakeLine workspace={workspace} wake={wake} now={now.value} /></ol></li>)}</ul>;
 }
 
 /** What a run asks of the person, its requests and its proposals, each answered where it's drawn. A run waiting on them
@@ -142,7 +142,7 @@ function Decisions({ items }: { readonly items?: readonly DecidedItem[] }) {
 export function Answer({ workspace, lanes, message, decided }: Of & { readonly message: LoopMessage; readonly decided?: readonly DecidedItem[] }) {
   const { now } = useApp(), { loopsDocs, today, loopAt } = useCore(), t = now.value, a = message.answer;
   if (!a) {
-    const conversation = loopsDocs?.find((doc) => doc.workspace === workspace)?.conversation;
+    const conversation = loopsDocs?.find((doc) => doc.workspace === workspace)?.conversation.name;
     if (!conversation) return null;
     const loop = loopAt(workspace, conversation), overdue = today?.overdue.find((o) => o.workspace === workspace && o.loop === conversation);
     // A turn still open holds the next message until it ends, so what that turn waits on is why this one waits.

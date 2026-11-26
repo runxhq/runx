@@ -362,6 +362,11 @@ pub(crate) fn drive_limits(env: &BTreeMap<String, String>) -> Result<DriveLimits
     })
 }
 
+/// The most a context entry's data may be for a turn to be given it whole
+/// where its model's window isn't known; past it, the turn is given its
+/// locator and reads it.
+pub const INLINE_ENTRY_BYTES: usize = 2048;
+
 /// Space for the conversation and workspace evidence a loop collects before
 /// it opens a turn. The driver measures these entries with its actual tools
 /// and may leave them behind locators if the whole opening is larger.
@@ -371,6 +376,9 @@ pub struct ConversationRoom {
     pub workspace: usize,
     /// What the latest run of a loop the person's message is about returned.
     pub returned: usize,
+    /// A loop the person's message is about, what it returned among it: as
+    /// much as a turn is given whole.
+    pub about: usize,
 }
 
 impl ConversationRoom {
@@ -397,6 +405,7 @@ impl ConversationRoom {
             exchange_text: (exchange_share / 3).max(480),
             workspace: (bytes / 8).max(1_600),
             returned: (bytes / 8).max(1_600),
+            about: (bytes / 8).max(INLINE_ENTRY_BYTES),
         }
     }
 }

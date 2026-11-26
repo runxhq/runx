@@ -38,6 +38,8 @@ export type What =
   | { type: "command"; argv: string[]; cwd: string; method: string; network: string[]; writes: string[] }
   | { type: "question"; text: string; note?: boolean }
   | { type: "retry"; target: string; arg: string; attempts: number; failure: Failure }
+  /** A connection a run's call needs and doesn't have, asked at the call. */
+  | { type: "setup"; connector: string; operation: string; scope: string }
   | { type: "proposal"; target: string; validated: boolean; checks: string[]; changes: { field: string; before: string; after: string }[] }
   /** A start or a removal of a loop the conversation's run proposes, which only the person's accept does. */
   | { type: "start" | "remove"; target: string }

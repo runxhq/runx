@@ -1,6 +1,7 @@
 /* Talk to runx, as the person uses it: one conversation with runx, each thing said answered by a run, with what that run
    did and what it asks drawn where it is; and one box for it, from anywhere. */
 import { expect, test } from "./app.js";
+import { overlapping } from "./layout.js";
 
 test("the thread is what was said and, under each, the run that answered: how it worked, what it woke, what it said", async ({ page, open }) => {
   await open("mixed", "#talk");
@@ -102,6 +103,18 @@ test("a skill runx makes for itself is saved on the person's approval, its files
   await expect(install.locator(".asked")).toHaveCount(0);
 });
 
+test("a search the conversation makes asks for its account where it's made, in the thread", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const asked = page.locator(".thread .t-turn").filter({ hasText: "Rust 2024 edition" }).locator(".asked");
+  await expect(asked).toContainText("Connect Exa");
+  await expect(asked.getByRole("button", { name: "Use an API key" })).toBeVisible();
+  await expect(asked.getByRole("button", { name: "Continue run" })).toBeVisible();
+  // What the card folds is drawn clear of what follows it once it's open.
+  await asked.getByText("Review permissions").click();
+  await expect(asked).toContainText("search.read");
+  expect(await overlapping(page)).toEqual([]);
+});
+
 test("Stop ends the turn answering, which then says it was stopped; a turn the model failed says why", async ({ page, open }) => {
   await open("mixed", "#talk");
   const turns = page.locator(".thread .t-turn");
@@ -122,12 +135,14 @@ test("the conversation is Talk to runx's, never one of the person's loops, and i
   await page.evaluate(() => { location.hash = "#loops"; });
   await expect(page.locator("section.page.loops .tr .lname b.nm")).not.toHaveCount(0);
   await expect(page.locator("section.page.loops .tr .lname b.nm", { hasText: /^runx/ })).toHaveCount(0);
-  // Its runs open from its lane on the day, and lead back to the conversation.
+  // Its lane on the day opens Talk to runx itself, and so does an address of it as a loop: it has no loop page.
   await page.evaluate(() => { location.hash = "#today"; });
   await page.locator(".chart .lane a.ll", { hasText: "Talk to runx" }).click();
-  await expect(page.locator(".lline .crumb").first()).toHaveText("Talk to runx");
-  await page.locator(".lline .crumb").first().click();
   await expect(page.locator("section.page.talk")).toBeVisible();
+  await page.evaluate(() => { location.hash = "#today"; });
+  await page.evaluate(() => { location.hash = "#loop/ws_7c21e0a94f3b8d6c1e5a2f907b4d3c18/runx"; });
+  await expect(page.locator("section.page.talk")).toBeVisible();
+  await expect(page).toHaveURL(/#talk$/);
 });
 
 test("⌘K goes to Talk to runx from anywhere, and Esc goes back where the person was", async ({ page, open }) => {

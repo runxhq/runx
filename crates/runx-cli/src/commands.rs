@@ -170,6 +170,51 @@ fn propose_start_or_removal(
         })
 }
 
+/// The loop `command` acts on as one of the person's loops, and what it
+/// does: what the conversation, Talk to runx, never takes. It's told
+/// things, and runx starts it each time, so no one starts, stops, runs or
+/// removes it, a new loop never takes its name, and no run changes it.
+fn as_a_loop<'a>(command: &'a Command, giver: &Giver) -> Option<(&'a str, &'static str)> {
+    let (name, act) = match command {
+        Command::LoopStart(LoopStartArgs { name, .. }) => (name, "start"),
+        Command::LoopStop(StopArgs { name, .. }) => (name, "stop"),
+        Command::LoopRunNow(LoopArgs { name }) | Command::LoopRun(RunArgs { name, .. }) => {
+            (name, "run")
+        }
+        Command::LoopRemove(LoopRemoveArgs { name, .. }) => (name, "remove"),
+        Command::LoopNew(NewArgs { name, .. }) => (name, "make"),
+        Command::LoopEdit(EditArgs { name, .. }) if matches!(giver, Giver::Run(_)) => {
+            (name, "change")
+        }
+        _ => return None,
+    };
+    Some((name.0.as_str(), act))
+}
+
+/// Why the conversation is refused `act`, said to whoever gave it.
+fn not_a_loop(name: &str, act: &str, giver: &Giver) -> String {
+    match giver {
+        // A run's model was asked about a loop and named this
+        // conversation: what fixes it is the loop the person means.
+        Giver::Run(_) => format!(
+            "{name} is this conversation, Talk to runx, not one of the person's loops: name the loop they mean, as loop.list gives it, or ask them which"
+        ),
+        Giver::Person(_) | Giver::Agent(_) => not_one_of_yours(name, act),
+    }
+}
+
+/// Why the person is refused `act` of the conversation `name`.
+pub(crate) fn not_one_of_yours(name: &str, act: &str) -> String {
+    if act == "make" {
+        return format!(
+            "{name} is Talk to runx's name, so a loop can't take it: give the loop another name"
+        );
+    }
+    format!(
+        "{name} is Talk to runx, not one of your loops: it answers what you tell it, `runx loop message {name} <words>`, and runx starts it each time, so there's nothing to {act}"
+    )
+}
+
 /// Give `command` in `workspace`, from whom its channel vouches for, at
 /// `now`.
 ///
@@ -206,6 +251,16 @@ pub(crate) fn execute(
     let mut setup = Vec::new();
     let mut setup_revision = None;
     let mut connection = None;
+    if let Some((name, act)) = as_a_loop(command, &giver)
+        && loops
+            .conversation()
+            .is_some_and(|conversation| conversation.as_str() == name)
+    {
+        return Err(ControlRefusal {
+            why: not_a_loop(name, act, &giver),
+            field: Some("/loop".to_owned()),
+        });
+    }
     let said = match command {
         Command::LoopNew(NewArgs {
             name,

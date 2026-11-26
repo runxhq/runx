@@ -565,6 +565,13 @@ function heavy() {
       { target: "runx/skill-lab#build", arg: "rate-check", ms: 48000, result: "3 files" },
       { target: "runx/skill-lab#test", arg: "rate-check", ms: 9400, result: "4 of 4 cases pass" }],
     options: [{ id: "approve", label: "Save the skill", primary: true }, { id: "decline", label: "Decline" }] });
+  // Asked something only the web knows, the conversation's run searches it, and web-search's first call waits for the
+  // person to connect its account: the conversation starts with nothing set up but a model, so a call asks at the call.
+  s.messages.push({ loop: "runx", who: "you", text: "what changed in the Rust 2024 edition?", at: H(13, 30) });
+  s.requests.push({ id: "q46", kind: "setup", loop: "runx", run: ["runx", H(13, 30)], since: H(13, 31), digest: "9c4f1e07a3b2d856", proof: false,
+    what: { type: "setup", connector: "exa", operation: "search.query", scope: "search.read" },
+    trail: [{ target: "runx/web-search#search", arg: "Rust 2024 edition changes", result: "needs a connection", waiting: true }],
+    options: [] });
   // Asked to install a skill, the conversation's run gives runx/skill.install, which waits on the person's approval.
   s.messages.push({ loop: "runx", who: "you", text: "install the redact-pii skill", at: H(13, 5) });
   s.requests.push({ id: "q43", kind: "approval", loop: "runx", run: ["runx", H(13, 5)], since: H(13, 6), digest: "7d02c9e1b84a5f36", proof: false,

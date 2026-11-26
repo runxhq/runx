@@ -200,9 +200,11 @@ pub(crate) fn open(workspace: &WorkspaceEnv) -> Result<Loops, String> {
 }
 
 /// Before the person's message goes to loop `to`: when it's the
-/// conversation and the workspace has none, make it from its skill's
-/// template and start it, as `by`. One the person stopped stays stopped: the
-/// message waits in its inbox until they start it.
+/// conversation, make it from its skill's template if the workspace has
+/// none, and start it, as `by`, unless it runs or waits on them. No one else
+/// starts it: it's told things, and starts as it's told one. What a start
+/// still needs set up, such as a model, is said, and the next message starts
+/// it once that's done.
 pub(crate) fn converse(
     loops: &Loops,
     workspace: &WorkspaceEnv,
@@ -210,12 +212,25 @@ pub(crate) fn converse(
     by: &runx_contracts::Actor,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<runx_contracts::views::LoopSetup>, String> {
-    if loops.conversation() != Some(to) || to.path(workspace.cwd()).exists() {
+    if loops.conversation() != Some(to) {
         return Ok(None);
     }
-    loops
-        .from_template(CONVERSATION_SKILL, to, runx_contracts::JsonObject::new())
-        .map_err(|error| error.to_string())?;
+    if !to.path(workspace.cwd()).exists() {
+        loops
+            .from_template(CONVERSATION_SKILL, to, runx_contracts::JsonObject::new())
+            .map_err(|error| error.to_string())?;
+    }
+    // Paused, it waits on the person's retry or skip of the turn that
+    // paused it, which a start would pass over.
+    let state = loops.state(to).map_err(|error| error.to_string())?;
+    let started = match state.status {
+        runx_loops::Status::Paused { .. } => true,
+        runx_loops::Status::Running => state.pending.is_none(),
+        _ => false,
+    };
+    if started {
+        return Ok(None);
+    }
     match loops.start(to, by, now) {
         Ok(_) => {
             crate::always_on::serve_workspace(workspace)?;
@@ -291,6 +306,16 @@ fn name(text: &str) -> Result<LoopName, String> {
     LoopName::new(text).map_err(|error| error.to_string())
 }
 
+/// Refuses `act` of loop `name` when it's the conversation, which isn't one
+/// of the person's loops (`commands::as_a_loop`, for the acts given as
+/// commands).
+fn one_of_yours(loops: &Loops, name: &LoopName, act: &str) -> Result<(), String> {
+    if loops.conversation() == Some(name) {
+        return Err(crate::commands::not_one_of_yours(name.as_str(), act));
+    }
+    Ok(())
+}
+
 fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     use runx_contracts::control::{
         AcceptArgs, Command, DeclineArgs, LoopArgs, LoopStartArgs, MessageArgs, StopArgs,
@@ -306,8 +331,10 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         } => {
             let inputs = serde_json::from_value(Value::Object(inputs.clone()))
                 .map_err(|error| format!("--inputs: {error}"))?;
+            let made = name(loop_name)?;
+            one_of_yours(&loops, &made, "make")?;
             let path = loops
-                .from_template(skill, &name(loop_name)?, inputs)
+                .from_template(skill, &made, inputs)
                 .map_err(|error| error.to_string())?;
             // A first loop makes its directory a workspace: read it again as
             // one.
@@ -340,6 +367,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         } => {
             // A person's run of a method runs here, at their terminal.
             let loop_name = name(loop_name)?;
+            one_of_yours(&loops, &loop_name, "run")?;
             let result = loops
                 .person_run(
                     &loop_name,

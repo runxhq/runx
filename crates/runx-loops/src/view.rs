@@ -56,20 +56,37 @@ pub fn loops_view(
     host: &Host,
     now: DateTime<Utc>,
 ) -> Result<LoopsView, LoopError> {
-    let (at, summaries) = summaries(loops, host, now)?;
+    let named = loops.conversation().ok_or_else(|| {
+        LoopError::Invalid("the loops' host names no conversation to show".to_owned())
+    })?;
+    let (at, mut summaries) = summaries(loops, host, now)?;
+    // The conversation goes beside the person's loops, as it stands before
+    // anything is said to it too.
+    let conversation = match summaries
+        .iter()
+        .position(|summary| summary.name.as_str() == named.as_str())
+    {
+        Some(at) => summaries.remove(at),
+        None => {
+            let state = loops.state(named)?;
+            let (file, invalid) = runs(loops, named, &state)?;
+            summary(
+                loops,
+                named,
+                &state,
+                (file.as_ref(), invalid.as_deref()),
+                host,
+                now,
+            )?
+        }
+    };
     Ok(LoopsView {
         schema: LoopsViewSchema::V1,
         workspace: workspace.into(),
         at,
         loops: summaries,
         host: host.status.clone(),
-        conversation: loops
-            .conversation()
-            .ok_or_else(|| {
-                LoopError::Invalid("the loops' host names no conversation to show".to_owned())
-            })?
-            .as_str()
-            .into(),
+        conversation,
     })
 }
 
@@ -298,7 +315,7 @@ fn summary(
             .collect::<Result<_, LoopError>>()?,
         open,
         waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
-        can: can(state, startable),
+        can: can(state, startable, loops.conversation() == Some(name)),
         goal: runs.and_then(|file| goal(state, file)),
         ends: runs.map(ends).transpose()?.flatten(),
     })
@@ -504,16 +521,20 @@ fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Fail
 }
 
 /// What a person may do with the loop at `state`, as its acts allow:
-/// `startable` when its file, as written, validates.
-fn can(state: &LoopState, startable: bool) -> Vec<LoopAction> {
+/// `startable` when its file, as written, validates. The conversation is
+/// told things and nothing else: runx starts it each time.
+fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction> {
     let mut can = Vec::new();
-    if startable && (state.status != Status::Running || state.pending.is_some()) {
-        can.push(LoopAction::Start);
+    if !conversation {
+        if startable && (state.status != Status::Running || state.pending.is_some()) {
+            can.push(LoopAction::Start);
+        }
+        if matches!(state.status, Status::Running | Status::Paused { .. }) {
+            can.push(LoopAction::Stop);
+        }
+        can.push(LoopAction::RunNow);
     }
-    if matches!(state.status, Status::Running | Status::Paused { .. }) {
-        can.push(LoopAction::Stop);
-    }
-    can.extend([LoopAction::RunNow, LoopAction::Message]);
+    can.push(LoopAction::Message);
     if matches!(state.status, Status::Paused { .. }) {
         can.push(LoopAction::Retry);
         if state.live.is_none() {

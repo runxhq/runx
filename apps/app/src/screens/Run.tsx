@@ -20,10 +20,10 @@ import { inline } from "../ui/inline.js";
 type Part = { readonly step: Step; readonly round?: number; readonly calls: readonly Call[]; readonly mc: NonNullable<Step["rounds"]>[number]["model_calls"] };
 
 export function Run({ workspace, id }: { readonly workspace: string; readonly id: string }) {
-  const { now, ui } = useApp(), { today, isConversation } = useCore(), { data: view, error } = useView<RunView>(uri.run(workspace, id));
+  const { now, ui } = useApp(), { today, homeOf } = useCore(), { data: view, error } = useView<RunView>(uri.run(workspace, id));
   // A run is named by its skill and method, which only its view says: until then it's a run, never its id.
   if (!view) return <Unread title="Run" error={error} />;
-  const run = view.run, loop = view.wake?.loop, t = now.value;
+  const run = view.run, loop = view.wake?.loop, home = homeOf(workspace, loop), t = now.value;
   const waiting = view.waiting.length > 0 && run.state !== "sealed";
   const cls = waiting ? "waiting" : run.state === "running" ? "running" : run.outcome === "completed" ? "done" : run.outcome ?? "running";
   // Its own steps, each round of one a part. A run one of them started is drawn under what started it, inside its time.
@@ -53,8 +53,8 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   const go = () => { const w = (today?.waiting ?? []).find((x) => x.run === run.run_id); if (w) { pickToday(ui, waitingSel(w)); location.hash = "#today"; } };
   return <section class="page run">
     <header class="rhead">
-      <div class="crumbs">{loop && isConversation(workspace, loop) ? <a class="crumb" href="#talk">{TALK}</a>
-        : <><a class="crumb" href={loop ? "#loops" : "#skills"}>{loop ? "Loops" : "Skills"}</a>{loop && <a class="crumb" href={loopHref(workspace, loop)}>{loop}</a>}</>}<span class="crumb line" title={run.run_id}>{when(started, t)}</span></div>
+      <div class="crumbs">{home === "talk" ? <a class="crumb" href="#talk">{TALK}</a>
+        : <><a class="crumb" href={`#${home}`}>{home === "loops" ? "Loops" : "Skills"}</a>{loop && <a class="crumb" href={loopHref(workspace, loop)}>{loop}</a>}</>}<span class="crumb line" title={run.run_id}>{when(started, t)}</span></div>
       <div class="rt"><LoopTile workspace={workspace} name={loop ?? skillOf(run.skill)} cls="xl" /><h1><code>{`${run.skill}#${run.method}`}</code></h1><Chip text={OUTCOME[cls] ?? cls} cls={cls} /></div>
       {view.line ? <p class={`brief${run.why?.trim() === view.line ? " bad" : ""}`}>{inline(view.line)}</p> : null}
       <Facts rows={[view.wake && ["Woken by", wokenWords(view.wake.woken_by)], view.wake?.late && ["Due", `${clock(instant(view.wake.late.due))}${view.wake.late.away ? ` · runx was off until ${clock(instant(view.wake.late.away.until))}` : ""}`, "late"], [waiting && view.waiting.some(({ request }) => request.kind === "setup") ? "Requested" : "Started", when(started, t)],

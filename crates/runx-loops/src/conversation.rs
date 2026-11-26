@@ -21,6 +21,10 @@ use crate::{LoopError, Loops, context};
 /// The most exchanges a wake that answers the person is given.
 const EXCHANGES: usize = 40;
 
+/// What `returned` adds to a loop's entry around its result: its key, the
+/// run's id, and the object holding them.
+const RETURNED_WRAP: usize = 96;
+
 /// Where a message went: the loop whose run answers it, and the loop it's
 /// about when that's another.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,14 +214,19 @@ impl Loops {
         if let Some(workspace) = workspace {
             for loop_name in about {
                 let view = crate::view::loop_view(self, workspace, loop_name, &host, now)?;
+                let data = context::about_loop(loop_name.as_str(), &view)?;
                 // What the loop found is what a person asks of it most, so
-                // its last run's result comes with its view.
+                // its last run's result comes with it, in the room the loop
+                // leaves: the entry is given whole, or it's only named.
+                let left = room
+                    .about
+                    .saturating_sub(data.to_string().len() + RETURNED_WRAP);
                 let returned = match view.summary.last.as_ref() {
                     Some(last) => runx_runtime::run_record::returned(
                         &self.env,
                         &self.cwd,
                         last.run.as_str(),
-                        room.returned,
+                        room.returned.min(left),
                     )
                     .map_err(|error| LoopError::Runtime(error.to_string()))?
                     .map(|returned| (last.run.as_str(), returned)),
@@ -226,7 +235,7 @@ impl Loops {
                 entries.push(context::about(
                     loop_name.as_str(),
                     workspace,
-                    &view,
+                    data,
                     returned,
                     &now_text,
                 )?);

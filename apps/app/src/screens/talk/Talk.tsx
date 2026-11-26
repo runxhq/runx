@@ -19,7 +19,7 @@ import { Thread } from "./Thread.js";
 export function Talk() {
   const { ui, commands: actions } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries(), scroll = useRef<HTMLDivElement>(null);
   const docs = loopsDocs ?? [], doc = docs.find((served) => served.workspace === ui.talk.workspace.value) ?? docs[0];
-  const workspace = doc?.workspace ?? "", conversation = doc?.conversation;
+  const workspace = doc?.workspace ?? "", conversation = doc?.conversation.name;
   const { data: view } = useView<LoopView>(conversation ? uri.loop(workspace, conversation) : null);
   const plan = view?.setup;
   const messages = (conversation ? laneOf(month, workspace, conversation)?.messages : undefined) ?? [];
@@ -37,9 +37,9 @@ export function Talk() {
       <h1>{TALK}</h1>
       {docs.length > 1 ? <div class="scope"><Seg<string> options={docs.map((served) => [served.workspace, wsName(served.workspace)] as const)} value={workspace} pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; }} /></div> : null}
     </header>
+    {/* What it still needs set up: once it's done, the next thing said starts it. */}
     {conversation && plan ? <section class="pad">
       <SetupConnections workspace={workspace} requirements={plan.requirements} subject={{ kind: "loop", loop: conversation, revision: plan.revision }} />
-      <Btn onClick={() => void actions.run("loop_start", { workspace, loop: conversation, expected_revision: plan.revision })}>Start conversation</Btn>
     </section> : null}
     <div class="t-scroll" ref={scroll}>{messages.length ? <Thread workspace={workspace} lanes={month?.lanes ?? []} messages={messages} /> : null}</div>
     <footer class="t-foot">

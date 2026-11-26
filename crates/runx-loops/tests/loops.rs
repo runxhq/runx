@@ -525,10 +525,10 @@ methods:
   const order = workspace.loops.map((line) => line.split(/[ :(]/)[0]);
   const loops = [...order, ...(workspace.also ?? [])];
   const text = said.map((message) => message.text).join(" / ");
-  // Each loop what they said is about, as its view: given whole.
+  // Each loop what they said is about, as a turn acts on it: given whole.
   const given = entries
     .filter((entry) => entry.type === "runx.loop.about")
-    .map((entry) => ({ loop: entry.data.loop, calls: entry.data.view.summary.calls, runs: (entry.data.view.wakes ?? []).length, counted: entry.data.returned?.result?.count ?? null }));
+    .map((entry) => ({ loop: entry.data.loop, calls: entry.data.written?.calls ?? null, ran: Boolean(entry.data.last), counted: entry.data.returned?.result?.count ?? null }));
   const said_before = (exchange) => {
     if (exchange.proposed) return `${exchange.from} proposed a ${exchange.proposal.kind} to ${exchange.proposal.loop}${exchange.waits ? ", waiting" : ""}`;
     if (exchange.answered) return `${exchange.from} ${exchange.accepted ? "accepted" : "declined"} it: ${exchange.words}`;
@@ -808,16 +808,16 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         serde_json::json!(["person: hello", "runx: you said: hello"])
     );
     assert_eq!(said["about"], serde_json::json!(["tidy"]));
-    // What's said about a loop is given that loop, whole, as its view, and
-    // its line leads the workspace's.
+    // What's said about a loop is given that loop, whole, as a turn acts on
+    // it, and its line leads the workspace's.
     assert_eq!(
         said["given"],
-        serde_json::json!([{"loop": "tidy", "calls": "./skills/quiet#count", "runs": 0, "counted": null}])
+        serde_json::json!([{"loop": "tidy", "calls": "./skills/quiet#count", "ran": false, "counted": null}])
     );
     assert_eq!(said["order"][0], "tidy", "{said}");
 
     // So is a loop they only name, in their own words, by its whole name:
-    // "acmes" names none. Its view holds the runs it has made.
+    // "acmes" names none. It holds its last run.
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, start + Duration::seconds(3))?;
     loops.message(&runx, &kam(), "And how is Acme doing? Not the acmes.")?;
@@ -830,7 +830,7 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     // With what its last run returned: what it found.
     assert_eq!(
         said["given"],
-        serde_json::json!([{"loop": "acme", "calls": "./skills/ticker#tick", "runs": 1, "counted": 1}])
+        serde_json::json!([{"loop": "acme", "calls": "./skills/ticker#tick", "ran": true, "counted": 1}])
     );
     assert_eq!(said["order"][0], "acme", "{said}");
 

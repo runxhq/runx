@@ -14,7 +14,7 @@ import { Icon } from "../../ui/icons.js";
 import { Btn, Chip, Seg, Unread } from "../../ui/kit.js";
 import { ASKS, MANY, OUTCOME, STATE, UNREADY } from "../../ui/labels.js";
 import { comingSel, Track, Usage } from "../../ui/marks.js";
-import { loopHref, proposalTitle, runHref, skillOf, wakeClass, wakeWord } from "../../ui/runs.js";
+import { proposalTitle, runHref, skillOf, wakeClass, wakeWord } from "../../ui/runs.js";
 import { useMonth, useSchedule } from "../../ui/schedule.js";
 import { LoopName, LoopTile, SkillTile } from "../../ui/tiles.js";
 import { wakeLine } from "../../ui/wakes.js";
@@ -62,7 +62,7 @@ function Timeline({ today, only, loops: among, narrow }: { readonly today: Today
   const [d0, d1] = spanOf(range, at, t), width = d1 - d0;
   // While a span is read, its loops are drawn by name with nothing on them, and the model's use isn't counted: a
   // span not yet read isn't a span where nothing ran.
-  const { loops } = useCore(), read = useSchedule(d0, d1);
+  const { loops, hrefOf } = useCore(), read = useSchedule(d0, d1);
   const every = read?.lanes ?? loops.map((loop): ScheduleLane => ({ name: loop.name, workspace: loop.workspace, calls: loop.calls, state: loop.state, listens: false, wakes: [] }));
   // A count that names no loop, a store that can't be read, narrows the list alone.
   const lanes = among?.size ? every.filter((lane) => among.has(`${lane.workspace}/${lane.name}`)) : every;
@@ -89,7 +89,7 @@ function Timeline({ today, only, loops: among, narrow }: { readonly today: Today
     <div class="chart">
       <div class="tl-head"><span class="ll" /><div class="ruler">{ruler}</div></div>
       <div class="lanes">{lanes.map((lane) => <div class="lane">
-        <a class="ll" href={loopHref(lane.workspace, lane.name)}><LoopTile workspace={lane.workspace} name={lane.name} /><LoopName workspace={lane.workspace} name={lane.name} />{lane.wakes.some((w) => wakeClass(w) === "running") ? <i class="dot live" /> : null}{lane.state === "running" ? null : <Chip text={STATE[lane.state]} cls={lane.state} />}</a>
+        <a class="ll" href={hrefOf(lane.workspace, lane.name)}><LoopTile workspace={lane.workspace} name={lane.name} /><LoopName workspace={lane.workspace} name={lane.name} />{lane.wakes.some((w) => wakeClass(w) === "running") ? <i class="dot live" /> : null}{lane.state === "running" ? null : <Chip text={STATE[lane.state]} cls={lane.state} />}</a>
         <Track lane={lane} d0={d0} d1={d1} marked />
       </div>)}</div>
       {read ? <Usage wakes={lanes.flatMap((lane) => lane.wakes)} d0={d0} d1={d1} n={({ "6h": 72, day: 96, week: 168, month: 336 } as Record<string, number>)[range]} fold={(m) => (m - d0) / width} /> : null}

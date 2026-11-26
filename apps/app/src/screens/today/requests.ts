@@ -7,7 +7,7 @@ import type {
   Call, Changed, Content, Decided, FailingLoop, NextWake, Overdue, Request, RunAfter, ScheduleLane, TodayView, Unready, Wake, WaitingProposal, WaitingRequest, WaitingRun,
 } from "../../runx/views.js";
 import type { Count } from "../../store/ui.js";
-import { APPROVE, ASKS, KIND, OUTCOME, proposedWords, SAID } from "../../ui/labels.js";
+import { APPROVE, ASKS, connectorWords, KIND, OUTCOME, proposedWords, SAID } from "../../ui/labels.js";
 import { proposalTitle, targetOf, wakeClass } from "../../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../../ui/time.js";
 import { qid } from "../../ui/marks.js";
@@ -172,7 +172,7 @@ export function titleOf(r: Request, trail?: readonly Call[]): string {
     case "table": return `${c.rows?.length ?? 0}`;
   }
   if (r.kind === "approval") return r.gate.reason;
-  if (r.kind === "setup") return "Connect the accounts this run needs";
+  if (r.kind === "setup") { const named = [...new Set(r.requirements.flatMap((req) => (req.kind === "connector" ? [req.readiness.setup?.binding.connector ?? req.readiness.connector] : [])).filter(Boolean))]; return named.length ? `Connect ${named.map((id) => connectorWords(String(id))).join(" and ")}` : "Connect the accounts this run needs"; }
   if (r.kind === "input") return r.questions[0]?.prompt ?? "";
   if (r.kind === "retry") { const failed = trail?.at(-1); return failed ? [targetOf(failed), failed.subject].filter(Boolean).join(" · ") : r.reason; }
   if (r.kind === "purchase") return money(r.purchase.amount_minor, r.purchase.currency);

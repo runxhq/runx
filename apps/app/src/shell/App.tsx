@@ -4,7 +4,8 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useErrorBoundary, useRef } from "preact/hooks";
 
-import { AppContext, RunxContext, useApp, useCore, useRunx, type App } from "../store/app.js";
+import { AppContext, RunxContext, useApp, useCore, useRunx, useView, type App } from "../store/app.js";
+import { uri, type RunView } from "../runx/views.js";
 import { parseRoute, pickToday, toggleTheme } from "../store/ui.js";
 import { Loop } from "../screens/Loop.js";
 import { Loops } from "../screens/Loops.js";
@@ -45,9 +46,16 @@ function Guard({ children }: { readonly children: ComponentChildren }) {
 }
 
 function Shell() {
-  const { ui } = useApp(), { today } = useCore(), route = ui.route.value;
+  const { ui } = useApp(), { today, isConversation, homeOf } = useCore(), route = ui.route.value;
   useAddress();
   useKeys();
+  // The conversation isn't one of the person's loops: an address of it as one opens Talk to runx.
+  const talking = (route.name === "loop" || route.name === "setup") && isConversation(route.workspace, route.id);
+  useEffect(() => {
+    if (!talking) return;
+    ui.talk.workspace.value = route.workspace;
+    location.replace("#talk");
+  }, [talking, route]);
   // A notification's address: a run that waits opens on Today with its requests picked, else the run itself.
   useEffect(() => {
     if (route.name !== "wait" || !today) return;
@@ -55,8 +63,12 @@ function Shell() {
     if (run) { pickToday(ui, waitingSel(run)); location.replace("#today"); }
     else location.replace(runHref(route.workspace, route.id));
   }, [route, today]);
-  const at = route.name === "loop" || route.name === "setup" || route.name === "run" ? "loops" : route.name === "skill" || route.name === "install" ? "skills" : SCREENS.has(route.name) ? route.name : "today";
+  // A run's page is marked where its crumb leads. Only its view says where, so until it's read the run is under Loops.
+  const ran = useView<RunView>(route.name === "run" ? uri.run(route.workspace, route.id) : null).data;
+  const of = ran ? homeOf(route.workspace, ran.wake?.loop) : "loops";
+  const at = talking ? "talk" : route.name === "run" ? of : route.name === "loop" || route.name === "setup" ? "loops" : route.name === "skill" || route.name === "install" ? "skills" : SCREENS.has(route.name) ? route.name : "today";
   const screen = route.name === "loops" ? <Loops />
+    : talking ? <Talk />
     : route.name === "loop" || route.name === "setup" ? <Loop key={`${route.workspace}/${route.id}`} workspace={route.workspace} name={route.id} resume={route.name === "setup"} />
     : route.name === "run" ? <Run key={`${route.workspace}/${route.id}`} workspace={route.workspace} id={route.id} />
     : route.name === "skills" ? <Skills />

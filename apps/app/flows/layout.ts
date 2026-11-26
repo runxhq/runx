@@ -23,7 +23,9 @@ export function overlapping(page: Page) {
   return page.evaluate(() => {
     // Words are compared within the layer they're drawn in: the page, or what floats over it (a fixed panel or bar, a
     // sticky heading), each its own. What floats over other words on purpose, and the chart, aren't compared.
-    const skipped = (el: Element) => !!el.closest(".tl, #toast, #tip");
+    // What a closed disclosure folds isn't drawn, though the browser still lays it out: only its summary shows.
+    const folded = (el: Element) => { const shut = el.closest("details:not([open])"); return !!shut && !shut.querySelector(":scope > summary")?.contains(el); };
+    const skipped = (el: Element) => !!el.closest(".tl, #toast, #tip") || folded(el);
     const layer = (el: Element | null): Element | null => { for (let at = el; at; at = at.parentElement) { const p = getComputedStyle(at).position; if (p === "fixed" || p === "sticky") return at; } return null; };
     const words: { box: DOMRect; text: string; el: Element; layer: Element | null }[] = [];
     const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);

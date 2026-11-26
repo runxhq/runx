@@ -21,7 +21,7 @@ import { LiveTab } from "../../ui/browser.js";
 import { Icon } from "../../ui/icons.js";
 import { Block, Btn, Chip, Facts, type Fact } from "../../ui/kit.js";
 import { templateFacts } from "../../ui/goal.js";
-import { KIND, MANY, OUTCOME, PAUSED, proposedWords, SAID, STATE, STATE_NOW, UNREADY } from "../../ui/labels.js";
+import { KIND, MANY, OUTCOME, PAUSED, proposedWords, SAID, STATE, STATE_NOW, TALK, UNREADY } from "../../ui/labels.js";
 import { History, qid, Track, waitingSel } from "../../ui/marks.js";
 import { endedAs, loopHref, proposalTitle, proposedFor, runHref, wakeClass, wakeWord, whyOf, wokenWords } from "../../ui/runs.js";
 import { laneOf, useMonth } from "../../ui/schedule.js";
@@ -55,7 +55,7 @@ function InspHead({ kind, cls, children }: { readonly kind: ComponentChildren; r
   const { ui } = useApp();
   return <header class="ih"><button type="button" class="back" aria-label="Back" onClick={() => { ui.picked.value = false; }}><Icon name="arrow" /></button><span class={`ik ${cls}`}>{kind}</span><span class="im">{children}</span></header>;
 }
-const LoopLink = ({ workspace, name }: { readonly workspace: string; readonly name: string }) => <a class="ll" href={loopHref(workspace, name)}><LoopTile workspace={workspace} name={name} /><LoopName workspace={workspace} name={name} tag="span" /></a>;
+const LoopLink = ({ workspace, name }: { readonly workspace: string; readonly name: string }) => <a class="ll" href={useCore().hrefOf(workspace, name)}><LoopTile workspace={workspace} name={name} /><LoopName workspace={workspace} name={name} tag="span" /></a>;
 /** The run behind an item, by the method it runs: its id is the link's, and its title's. */
 const RunLink = ({ run }: { readonly run: { readonly workspace: string; readonly run: string; readonly skill: string; readonly method: string } }) => <a href={runHref(run.workspace, run.run)} title={run.run}>{`${run.skill}#${run.method}`}</a>;
 const Age = ({ since }: { readonly since: string }) => { const { now } = useApp(); return <span class="age"><b>{ago(now.value - instant(since))}</b><i>{` since ${when(instant(since), now.value)}`}</i></span>; };
@@ -316,6 +316,7 @@ function ProposalInsp({ p }: { readonly p: WaitingProposal }) {
     conversation asks in its thread, and what's answered there leaves what waits as it does from here. */
 export function Asked({ run, q }: { readonly run: WaitingRun; readonly q: WaitingRequest }) {
   const r = q.waited.request, key = qid(run, q);
+  if (r.kind === "setup") return <div class="asked"><SetupWait workspace={run.workspace} run={run.run} waited={q.waited} /></div>;
   if (r.kind === "input" && !byChoice(r)) return <AskedQuestions key={key} run={run} q={q} />;
   return <div class="asked"><Exhibit r={r} rkey={key} run={run} /><Foot run={run} qs={[q]} /></div>;
 }
@@ -342,7 +343,7 @@ function Answered({ r, value, at }: { readonly r: Extract<Request, { kind: "inpu
 
 /** What came of an answer: how its run stands since, in a sentence, with its line or why it stopped. */
 function After({ d, w }: { readonly d: Decided; readonly w: DecidedAnswer }) {
-  const { now } = useApp(), t = now.value, a = w.after, who = d.loop ?? w.skill;
+  const { now } = useApp(), { nameOf } = useCore(), t = now.value, a = w.after, who = d.loop ? nameOf(d.workspace, d.loop) : w.skill;
   const head = a.as === "running" ? `${who} is going on with it.` : a.as === "waiting" ? `${who} went on, and asks you something again.`
     : a.outcome === "completed" ? `${who} finished at ${when(instant(a.at), t)}.` : w.said === "declined" ? `${who} stopped there, at ${when(instant(a.at), t)}.` : `${who} ended ${afterWords(a)} at ${when(instant(a.at), t)}.`;
   const bad = wentWrong(d);
@@ -355,11 +356,11 @@ function After({ d, w }: { readonly d: Decided; readonly w: DecidedAnswer }) {
 
 /** Something the person decided today: what was asked, as they answered it, and what came of it. */
 function DecidedInsp({ d }: { readonly d: Decided }) {
-  const { now, ui, commands } = useApp(), { today, loopAt } = useCore(), t = now.value, no = saidNo(d);
+  const { now, ui, commands } = useApp(), { today, loopAt, hrefOf, isConversation } = useCore(), t = now.value, no = saidNo(d);
   const head = (kind: string, run: string, calls?: string) => <InspHead kind={[<Icon name={no ? "cross" : "check"} />, kind]} cls={no ? "" : "ok"}>
     {d.loop && <LoopLink workspace={d.workspace} name={d.loop} />}<a href={runHref(d.workspace, run)} title={run}>{calls ?? "its run"}</a><span class="age">{`you, ${when(instant(d.at), t)}`}</span>
   </InspHead>;
-  const openLoop = d.loop ? <Btn onClick={() => { location.hash = loopHref(d.workspace, d.loop!); }}>Manage loop</Btn> : null;
+  const openLoop = d.loop ? <Btn onClick={() => { location.hash = hrefOf(d.workspace, d.loop!); }}>{isConversation(d.workspace, d.loop) ? `Open ${TALK}` : "Manage loop"}</Btn> : null;
   if (d.what.kind === "proposal") {
     const w: DecidedProposal = d.what, pr = w.proposal.proposal, words = proposedWords(pr.kind), target = proposedFor(d.loop ?? "Its loop", pr);
     // A change, a start or a removal acts on the loop it names, as it stands now: gone once removed.
@@ -415,13 +416,14 @@ function DecidedInsp({ d }: { readonly d: Decided }) {
   </article>;
 }
 
-/** A loop at a glance: its state, brief, today and last two weeks. */
+/** A loop at a glance: its state, brief, today and last two weeks. Talk to runx has none: nobody starts or stops it,
+    what it calls is runx's own, and the panel's head already leads to it. */
 function Glance({ workspace, name }: { readonly workspace: string; readonly name: string }) {
-  const { now } = useApp(), { loopAt } = useCore(), month = useMonth(), loop = loopAt(workspace, name);
-  if (!loop) return null;
+  const { now } = useApp(), { loopAt, hrefOf, isConversation } = useCore(), month = useMonth(), loop = loopAt(workspace, name);
+  if (!loop || isConversation(workspace, name)) return null;
   const lane = laneOf(month, workspace, name), d0 = dayStart(now.value);
   return <div class="glance">
-    <a class="gh" href={loopHref(workspace, name)}><LoopTile workspace={workspace} name={name} /><LoopName workspace={workspace} name={name} /><code>{loop.calls}</code><Chip text={STATE[loop.state]} cls={loop.state} /></a>
+    <a class="gh" href={hrefOf(workspace, name)}><LoopTile workspace={workspace} name={name} /><LoopName workspace={workspace} name={name} /><code>{loop.calls}</code><Chip text={STATE[loop.state]} cls={loop.state} /></a>
     {loop.brief && <p class="brief">{loop.brief}</p>}
     <div class="gt"><span>Today</span><Track lane={lane} d0={d0} d1={dayAfter(d0, 1)} cls="mini" /></div>
     <div class="gt"><span>14 days</span><History lane={lane} /></div>
@@ -472,9 +474,9 @@ function unsettled(wakes: readonly Wake[]): [string, number][] {
 }
 
 export function Inspector({ item }: { readonly item: Item | undefined }) {
-  const { now, commands } = useApp(), { loopAt } = useCore(), t = now.value;
+  const { now, commands } = useApp(), { loopAt, hrefOf, isConversation, nameOf } = useCore(), t = now.value;
   if (!item) return <Ran />;
-  const open = (at: At) => <Btn onClick={() => { location.hash = loopHref(at.workspace, at.loop); }}>Manage loop</Btn>;
+  const open = (at: At) => <Btn onClick={() => { location.hash = hrefOf(at.workspace, at.loop); }}>{isConversation(at.workspace, at.loop) ? `Open ${TALK}` : "Manage loop"}</Btn>;
   const runNow = (at: At) => { const loop = loopAt(at.workspace, at.loop); return loop?.can.includes("run_now") ? <Btn kbd="R" onClick={() => void commands.run("loop_run_now", { workspace: at.workspace, loop: at.loop })}>Run now</Btn> : null; };
   switch (item.type) {
     case "request": return <RequestInsp run={item.run} q={item.q} />;
@@ -488,8 +490,8 @@ export function Inspector({ item }: { readonly item: Item | undefined }) {
       // being in it; a folder that doesn't load names each whose file is still there, by a name alone, since none of
       // them has a page while it doesn't.
       if (u.what === "store" || u.what === "workspace") return <FactsInsp icon="failing" kind="Not ready" cls="bad" at={null} rows={[["Why", inline(u.why), "bad"], path ? ["Where", <code>{path}</code>] : ["Workspace", <code>{u.name}</code>],
-        u.loops.length > 0 && ["Loops", <span class="cl">{u.loops.map((full) => <i>{full.slice(full.lastIndexOf("/") + 1)}</i>)}</span>]]} />;
-      return <FactsInsp icon="failing" kind="Not ready" cls="bad" at={null} rows={[["Why", u.why, "bad"], [UNREADY[u.what], u.name], ["Since", when(instant(u.since), t)], ["Loops", <span class="cl">{u.loops.map((full) => { const cut = full.indexOf("/"), name = full.slice(cut + 1); return <a href={loopHref(full.slice(0, cut), name)}>{name}</a>; })}</span>]]}><Btn onClick={() => { location.hash = "#settings"; }}>Open settings</Btn></FactsInsp>; }
+        u.loops.length > 0 && ["Loops", <span class="cl">{u.loops.map((full) => { const cut = full.lastIndexOf("/"); return <i>{nameOf(full.slice(0, cut), full.slice(cut + 1))}</i>; })}</span>]]} />;
+      return <FactsInsp icon="failing" kind="Not ready" cls="bad" at={null} rows={[["Why", u.why, "bad"], [UNREADY[u.what], u.name], ["Since", when(instant(u.since), t)], ["Loops", <span class="cl">{u.loops.map((full) => { const cut = full.indexOf("/"), name = full.slice(cut + 1); return <a href={hrefOf(full.slice(0, cut), name)}>{nameOf(full.slice(0, cut), name)}</a>; })}</span>]]}><Btn onClick={() => { location.hash = "#settings"; }}>Open settings</Btn></FactsInsp>; }
     case "failing": {
       const f = item.f, loop = loopAt(f.workspace, f.loop), at = { workspace: f.workspace, loop: f.loop };
       // A loop runx paused waits on the person: it runs again when they retry, or moves past its batch when they skip.

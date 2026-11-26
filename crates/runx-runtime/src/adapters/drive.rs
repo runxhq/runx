@@ -1222,8 +1222,31 @@ impl<'a> PromptFile<'a> {
     }
 }
 
-const INLINE_ENTRY_BYTES: usize = 2048;
+const INLINE_ENTRY_BYTES: usize = crate::agent_config::INLINE_ENTRY_BYTES;
 const INLINE_CONTEXT_BYTES: usize = 4096;
+
+/// The entries given whole where the window isn't known: each that fits the
+/// entry cap, while the context cap lasts, by `context_priority` and then in
+/// their order, as `select_opening` spends a known window.
+fn within_caps(entries: &[ContextEntry]) -> Result<BTreeSet<usize>, DriveError> {
+    let mut inline = BTreeSet::new();
+    let mut remaining = INLINE_CONTEXT_BYTES;
+    for priority in 0..3 {
+        for (index, entry) in entries.iter().enumerate() {
+            if context_priority(entry) != priority
+                || entry.origin.size_bytes > INLINE_ENTRY_BYTES as u64
+            {
+                continue;
+            }
+            let size = context_json(&entry.data)?.len();
+            if size <= INLINE_ENTRY_BYTES && size <= remaining {
+                remaining -= size;
+                inline.insert(index);
+            }
+        }
+    }
+    Ok(inline)
+}
 
 impl<'a> AgentPromptContext<'a> {
     fn new(
@@ -1231,28 +1254,28 @@ impl<'a> AgentPromptContext<'a> {
         envelope: &'a runx_contracts::AgentContextEnvelope,
         inline: Option<&BTreeSet<usize>>,
     ) -> Result<Self, DriveError> {
-        let mut remaining = INLINE_CONTEXT_BYTES;
+        // The host has already checked that this model can read the
+        // envelope. Size determines which admitted entries need a read: where
+        // the window isn't known, within today's caps, spent as a known
+        // window is, in priority order, so the person's own words are never
+        // the entry crowded out.
+        let capped;
+        let inline = match inline {
+            Some(inline) => inline,
+            None => {
+                capped = within_caps(&envelope.current_context)?;
+                &capped
+            }
+        };
         let current_context = envelope
             .current_context
             .iter()
             .enumerate()
-            .map(|(index, entry)| {
-                let line = PromptContextLine::of(TurnLocator::Current(index), entry);
-                let mut data = None;
-                // The host has already checked that this model can read the
-                // envelope. Size determines which admitted entries need a read.
-                if let Some(inline) = inline {
-                    data = inline.contains(&index).then_some(&entry.data);
-                } else if entry.origin.size_bytes <= INLINE_ENTRY_BYTES as u64 {
-                    let size = context_json(&entry.data)?.len();
-                    if size <= INLINE_ENTRY_BYTES && size <= remaining {
-                        remaining -= size;
-                        data = Some(&entry.data);
-                    }
-                }
-                Ok(PromptContextEntry { line, data })
+            .map(|(index, entry)| PromptContextEntry {
+                line: PromptContextLine::of(TurnLocator::Current(index), entry),
+                data: inline.contains(&index).then_some(&entry.data),
             })
-            .collect::<Result<Vec<_>, DriveError>>()?;
+            .collect();
         Ok(Self {
             task,
             act: envelope.act.as_ref(),

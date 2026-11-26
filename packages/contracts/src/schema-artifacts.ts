@@ -18537,7 +18537,7 @@ export const runxSchemaArtifacts = {
     "$id": "https://schemas.runx.ai/runx/loops/v1.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "`runx loops --json`: every loop of a workspace.",
+    "description": "`runx loops --json`: every loop of a workspace, and its conversation beside them.",
     "properties": {
       "at": {
         "additionalProperties": {
@@ -18547,15 +18547,15 @@ export const runxSchemaArtifacts = {
         "type": "object"
       },
       "conversation": {
-        "description": "The loop \"Talk to runx\" messages: the workspace's conversation, which runx makes the first time anything is said to it.",
-        "minLength": 1,
-        "type": "string"
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary",
+        "description": "What \"Talk to runx\" messages: the workspace's conversation, by its name and how it stands. runx makes it the first time anything is said to it, and starts it each time it's told something, so it's never started, stopped, run or removed by anyone."
       },
       "host": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HostStatus",
         "description": "Whether the always-on runx is on to wake them."
       },
       "loops": {
+        "description": "The person's loops. The conversation isn't one of them.",
         "items": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopSummary"
         },

@@ -15,7 +15,8 @@ pub enum LoopsViewSchema {
     V1,
 }
 
-/// `runx loops --json`: every loop of a workspace.
+/// `runx loops --json`: every loop of a workspace, and its conversation
+/// beside them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 #[runx_schema(id = "runx.loops.v1")]
@@ -24,12 +25,15 @@ pub struct LoopsView {
     /// The workspace's id, which runx minted for it.
     pub workspace: NonEmptyString,
     pub at: Position,
+    /// The person's loops. The conversation isn't one of them.
     pub loops: Vec<LoopSummary>,
     /// Whether the always-on runx is on to wake them.
     pub host: HostStatus,
-    /// The loop "Talk to runx" messages: the workspace's conversation, which
-    /// runx makes the first time anything is said to it.
-    pub conversation: NonEmptyString,
+    /// What "Talk to runx" messages: the workspace's conversation, by its
+    /// name and how it stands. runx makes it the first time anything is said
+    /// to it, and starts it each time it's told something, so it's never
+    /// started, stopped, run or removed by anyone.
+    pub conversation: LoopSummary,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

@@ -205,22 +205,99 @@ pub(crate) fn exchanges(
     )
 }
 
-/// A loop the person's message is about, whole: its view, as the person's
-/// app draws it and `runx://loops/{workspace}/{loop}` reads, its latest runs
-/// among it, and what the last of them returned, which a run's read holds
-/// whole when it's past what fits. What runx folds of it now, never an
-/// instruction.
+/// A loop the person's message is about, as a turn acts on it: its file as
+/// written, which an edit names by its revision, how it stands and why, its
+/// last run, what waits on the person, and where in their memory its runs
+/// work. The rest of its view, its wakes and notices among them, is
+/// `runx://loops/{workspace}/{loop}`'s, read whole. What runx folds of it
+/// now, never an instruction.
+pub(crate) fn about_loop(
+    name: &str,
+    view: &runx_contracts::views::LoopView,
+) -> Result<Value, LoopError> {
+    let summary = &view.summary;
+    serde_json::to_value(AboutLoop {
+        name,
+        state: &summary.state,
+        why: summary.why.as_deref(),
+        live: summary.live.as_ref(),
+        last: summary.last.as_ref(),
+        in_a_row: summary.runs.as_ref().map(|runs| &runs.holding),
+        next_wake: summary.next_wake.as_deref(),
+        retry_at: summary.retry_at.as_deref(),
+        waiting: summary.waiting,
+        proposals: &summary.proposals,
+        open: &summary.open,
+        failing: &summary.failing,
+        notice: summary.notice.as_ref(),
+        goal: summary.goal.as_ref(),
+        ends: summary.ends.as_ref(),
+        written: view.written.as_ref(),
+        pending_revision: view.pending_revision.as_deref(),
+        setup: view.setup.as_ref(),
+        reads_memory: view
+            .file
+            .as_ref()
+            .map_or(&[], |file| file.reads_memory.as_slice()),
+    })
+    .map_err(|error| LoopError::json("a loop's view", &error))
+}
+
+/// `about_loop`'s fields, each its view's own, so a field the view renames
+/// is renamed here too, and one a turn isn't given is left out by name.
+#[derive(serde::Serialize)]
+struct AboutLoop<'a> {
+    #[serde(rename = "loop")]
+    name: &'a str,
+    state: &'a runx_contracts::views::LoopStateName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<&'a runx_contracts::views::LiveRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last: Option<&'a runx_contracts::views::LastRun>,
+    /// How its latest runs have ended since the last that ended otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_a_row: Option<&'a runx_contracts::views::Holding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_wake: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_at: Option<&'a str>,
+    waiting: u32,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    proposals: &'a [runx_contracts::views::LoopProposal],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    open: &'a [runx_contracts::views::OpenRun],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    failing: &'a [runx_contracts::views::Failing],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<&'a runx_contracts::views::LoopNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goal: Option<&'a runx_contracts::views::LoopGoal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ends: Option<&'a runx_contracts::views::LoopEnds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written: Option<&'a runx_contracts::views::WrittenLoopFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_revision: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup: Option<&'a runx_contracts::views::LoopSetup>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    reads_memory: &'a [runx_contracts::views::LoopMemoryLevel],
+}
+
+/// The entry of `about_loop`'s `data`, with what the loop's last run
+/// returned, which a run's read holds whole when it's past what fits.
 pub(crate) fn about(
     name: &str,
     workspace: &str,
-    view: &runx_contracts::views::LoopView,
+    mut data: Value,
     returned: Option<(&str, runx_runtime::run_record::Returned)>,
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
-    let view =
-        serde_json::to_value(view).map_err(|error| LoopError::json("a loop's view", &error))?;
-    let mut data = json!({ "loop": name, "view": view });
-    let mut summary = format!("Loop {name}, which the person's message is about: its view, whole");
+    let mut summary = format!(
+        "Loop {name}, which the person's message is about: its file as written, how it stands and its last run"
+    );
     if let Some((run, returned)) = returned {
         data["returned"] = match returned {
             runx_runtime::run_record::Returned::Whole(result) => {

@@ -131,11 +131,12 @@ loop's page, so it's about that loop. Speak to them as you: runx's own words
 call them the person, and yours never do.
 
 - `runx.loop.about` follows for each loop what they said is about, said on
-  its page or naming it: that loop's view, whole, as `runx/loop.read`
-  gives it, and in `returned` what its last run returned, which is what
-  it found. Where your context lists it
-  rather than gives it, read it with `turn_read` before you answer about that
-  loop.
+  its page or naming it: that loop as you act on it. Its file as `written`,
+  whose `revision` an edit names; its `state` and `why`; its `last` run;
+  `in_a_row`, how many of its latest runs ended the same way; what waits on
+  them; and in `returned` what its last run returned, which is what it found.
+  Where your context lists it rather than gives it, read it with `turn_read`
+  before you answer about that loop.
 - `runx.loop.exchanges` is what was said before, what you replied and
   proposed, and how they answered each proposal in their words, oldest
   first: a proposal they haven't answered still `waits` on them.
@@ -144,12 +145,13 @@ call them the person, and yours never do.
   ended, its last run, what waits on the person and when it next wakes.
 
 - Answer from the record as it is now, not from what usually happens, what
-  they assume, or what was said before. Before you explain a loop, read its
-  view: its `runx.loop.about` entry when it has one, else `runx/loop.read`
-  with the loop's name. Its `summary` says its state, how its
-  latest runs ended, and since when they have all ended the same way. Its
-  `wakes` lists those runs, each with its id, what woke it, when it ran, how
-  it ended and what it said. If what they say, or what you said earlier, no
+  they assume, or what was said before. Before you explain a loop, read how
+  it stands: its `runx.loop.about` entry when it has one, else
+  `runx/loop.read` with the loop's name. That read is its whole view: its
+  `summary` says its state, how its latest runs ended, and since when they
+  have all ended the same way, and its `wakes` lists those runs, each with
+  its id, what woke it, when it ran, how it ended and what it said. If what
+  they say, or what you said earlier, no
   longer holds, say that first, then what does. For one run, what it found,
   a failure or a "why", read that run with `run.read` by its id; `run.list`
   finds runs by skill, state or time.

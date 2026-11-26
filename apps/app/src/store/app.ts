@@ -8,6 +8,7 @@ import { useContext, useEffect, useMemo } from "preact/hooks";
 import { answered, type Args, type Executed, type Source, type Tool } from "../runx/source.js";
 import { uri, type LoopsView, type LoopSummary, type MemoryView, type SettingsView, type Skill, type SkillsView, type StartCard, type TodayView } from "../runx/views.js";
 import { TALK } from "../ui/labels.js";
+import { loopHref } from "../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../ui/time.js";
 import type { Notify } from "../notify/cloud.js";
 import type { Push } from "../notify/push.js";
@@ -139,12 +140,12 @@ export function useRunx() {
   const today = day.data, loopsDocs = loopsRead.docs, skills = skillsRead.data, memory = memoryRead.data, settings = settingsRead.data;
   // Why runx couldn't read a view a screen stands on, while nothing of it is kept: the screen says so, never blank.
   const unread = { today: day.error, loops: loopsRead.error, skills: skillsRead.error, memory: memoryRead.error, settings: settingsRead.error };
-  // Every loop runx serves, and the person's among them: all but each workspace's conversation, which is Talk to runx's,
-  // reached from there and never listed as one of theirs.
+  // The person's loops, and every loop runx serves: theirs and each workspace's conversation, which runx serves beside
+  // them, Talk to runx's, reached from there and never one of theirs.
   const [every, loops, conversations] = useMemo<[Loop[], Loop[], ReadonlySet<string>]>(() => {
-    const conversations = new Set((loopsDocs ?? []).map((doc) => `${doc.workspace}/${doc.conversation}`));
-    const all = (loopsDocs ?? []).flatMap((doc) => doc.loops.map((loop) => ({ ...loop, workspace: doc.workspace })));
-    return [all, all.filter((loop) => !conversations.has(`${loop.workspace}/${loop.name}`)), conversations];
+    const docs = loopsDocs ?? [], conversations = new Set(docs.map((doc) => `${doc.workspace}/${doc.conversation.name}`));
+    const theirs = docs.flatMap((doc) => doc.loops.map((loop) => ({ ...loop, workspace: doc.workspace })));
+    return [[...theirs, ...docs.map((doc) => ({ ...doc.conversation, workspace: doc.workspace }))], theirs, conversations];
   }, [loopsDocs]);
   return useMemo(() => {
     const loopAt = (workspace: string, name: string) => every.find((loop) => loop.workspace === workspace && loop.name === name);
@@ -152,13 +153,17 @@ export function useRunx() {
     const isConversation = (workspace: string, name: string) => conversations.has(`${workspace}/${name}`);
     /** A loop's name in words, as the person knows it. */
     const nameOf = (workspace: string, name: string) => (isConversation(workspace, name) ? TALK : name);
+    /** Where a loop's name leads: its page, or Talk to runx for the conversation, which isn't one of the person's loops. */
+    const hrefOf = (workspace: string, name: string) => (isConversation(workspace, name) ? "#talk" : loopHref(workspace, name));
+    /** Where a run belongs: Talk to runx for the conversation's, Loops for a loop's, Skills for one a person ran. */
+    const homeOf = (workspace: string, loop: string | undefined): "talk" | "loops" | "skills" => (!loop ? "skills" : isConversation(workspace, loop) ? "talk" : "loops");
     /** A workspace as the person named it: its directory's name. */
     const wsName = (id: string) => settings?.workspaces?.find((w) => w.id === id)?.name ?? id;
     /** The skill a name means here: a workspace's own before one runx bundles. */
     const skillNamed = (name: string): Skill | undefined => { const all = skills?.skills.filter((skill) => skill.name === name) ?? []; return all.find((skill) => skill.workspace) ?? all[0]; };
     /** Who it is: its publisher, or the workspace that holds it. */
     const publisherOf = (skill: Skill) => (skill.workspace ? wsName(skill.workspace) : skill.package.split("/")[0]);
-    return { today, loopsDocs, loops, skills, memory, settings, unread, loopAt, isConversation, nameOf, wsName, skillNamed, publisherOf, served: loopsDocs !== undefined };
+    return { today, loopsDocs, loops, skills, memory, settings, unread, loopAt, isConversation, nameOf, hrefOf, homeOf, wsName, skillNamed, publisherOf, served: loopsDocs !== undefined };
   }, [today, loopsDocs, every, loops, conversations, skills, memory, settings, unread.today, unread.loops, unread.skills, unread.memory, unread.settings]);
 }
 export type Runx = ReturnType<typeof useRunx>;

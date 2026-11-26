@@ -5,6 +5,8 @@ import type { Actor, LoopProposal, LoopSummary, Unready } from "../runx/views.js
 
 /** The workspace's conversation, by the name the person talks to runx through, wherever its loop would be named. */
 export const TALK = "Talk to runx";
+/** A connector by the name the person reads it by: `exa` is Exa, `google-calendar` is Google Calendar. */
+export const connectorWords = (id: string) => id.replace(/[\/_.-]+/g, " ").replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
 export const KIND: Record<string, string> = { approval: "Approval", input: "Question", retry: "Retry", purchase: "Purchase", setup: "Setup", proposal: "Proposal" };
 /** What each way on from a paused loop does, said where its button is pointed at: runx calls the second a skip. */
 export const PAUSED = { retry: "Try what failed again", skip: "Leave what failed, and run again from its next wake" } as const;
