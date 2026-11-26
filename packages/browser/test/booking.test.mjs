@@ -223,8 +223,15 @@ async function filled(call, action) {
 
 test("a form posts as a person's does, with the site's own values, and its record opens", async t => {
   const { call, action } = await session(t, "open");
-  const done = await action(await filled(call, action), '"Book"', "click");
-  assert.deepEqual(done.sent, [{ method: "POST", destination: origin + "/booking", bytes: done.sent[0].bytes }]);
+  const ready = await filled(call, action);
+  const [form] = ready.forms;
+  assert.equal(form.destination, origin + "/booking");
+  assert.equal(form.method, "post");
+  assert.deepEqual(Object.fromEntries(form.fields.map(({ name, value }) => [name, value])),
+    { "guest[name]": "Morgan Test", time: "19:00" });
+  const done = await action(ready, '"Book"', "click");
+  assert.deepEqual(done.sent, [{ method: "POST", destination: origin + "/booking", bytes: done.sent[0].bytes,
+    status: 201, confirmation_url: origin + "/records/R-1" }]);
   assert.deepEqual(records.get("R-1"), {
     authenticity_token: "csrf-1", "cf-turnstile-response": "answer-1", "guest[name]": "Morgan Test", time: "19:00",
   });

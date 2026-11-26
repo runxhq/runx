@@ -169,8 +169,14 @@ export async function browserSession(context, policy, existingTab, guestId) {
     // What the agent's action sends goes once, as the page made it: a lost
     // answer never sends it again.
     if (ours && writes && acting) {
-      acting.sent.push(sent(request, url));
-      return forward(route).catch(() => {});
+      const entry = sent(request, url);
+      acting.sent.push(entry);
+      const answer = await forward(route).catch(() => undefined);
+      // The site's answer, as the record of what the action sent.
+      entry.status = answer?.status ?? null;
+      entry.confirmation_url = answer?.location && URL.canParse(answer.location, url)
+        ? new URL(answer.location, url).href : null;
+      return;
     }
     return route.continue();
   });

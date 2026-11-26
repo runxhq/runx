@@ -7,7 +7,10 @@ provider when the profile is signed in there. The agent sees the URL,
 accessibility tree and fresh control references on each call, and can follow
 a link, click, fill, choose an option, press a key, hover or scroll, a submit
 button, Enter in a search box and a "Sign in with ..." button included. Each action's result lists what it sent
-that changes something on a site (`sent`). If the page exceeds the response
+that changes something on a site, with the site's status and any
+confirmation address it gave (`sent`). An observation's `forms` give each
+form's destination and method and each field's current value, so a caller
+can check a form holds exactly what it means to send before clicking it. If the page exceeds the response
 limit, pass its `next_offset` and `snapshot` to `page.read`. If a page or
 account changes, inspect it again before issuing an action.
 
