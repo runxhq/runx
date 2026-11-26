@@ -94,6 +94,8 @@ separate read before the run can claim provider readback.
 
 ## Agent task: moltbook-scan
 
+Uses: [Stop conditions](#stop-conditions).
+
 Identify at most one useful opportunity from the admitted feed index. Return
 the opportunity, source-bound outline, moderation notes, and follow-up plan.
 Use exact source references and return `not_worth_posting` when current evidence

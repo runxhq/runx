@@ -379,6 +379,8 @@ the act caps bound each run.
 
 ## Agent task: twitter-plan
 
+Uses: [What this skill does](#what-this-skill-does), [Procedure](#procedure), [Edge cases and stop conditions](#edge-cases-and-stop-conditions).
+
 Follow the `plan` procedure and act vocabulary above. Return one
 plan containing `decision`, `objective`, `principal`, typed `acts`,
 approval gates, evidence locators, open questions, blockers, and a truthful success

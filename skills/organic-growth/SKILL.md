@@ -167,6 +167,8 @@ all downstream effect gates.
 
 ## Agent task: organic-growth-analyze
 
+Uses: [Evidence comes first](#evidence-comes-first), [Reading the combined signal](#reading-the-combined-signal), [SEO and answer-engine work](#seo-and-answer-engine-work), [The brief](#the-brief).
+
 Return `growth_candidate` with `decision: ready`, the exact objective and
 site_url, executive_summary, observations, hypotheses, opportunities,
 recommended_actions, geo_review, measurement_plan, claims, risks,
@@ -180,6 +182,8 @@ do not invent metrics or causes, and do not claim a change, publication,
 provider call, ranking result, or AI citation occurred.
 
 ## Agent task: organic-growth-collect
+
+Uses: [Direct collection and reuse](#direct-collection-and-reuse), [Evidence comes first](#evidence-comes-first).
 
 Acquire relevant missing evidence for the exact objective/site, using the named
 read-only skill defaults and native asks if a genuine selector is missing. Do

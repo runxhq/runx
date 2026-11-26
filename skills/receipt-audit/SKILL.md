@@ -96,6 +96,8 @@ findings and actual readbacks forward. Do not run the original action again.
 
 ## Agent task: receipt-audit
 
+Uses: [Evidence and assurance](#evidence-and-assurance), [Procedure](#procedure).
+
 Return `receipt_audit` using the existing packet's inner assessment shape. Use
 `supplied_evidence` when present, otherwise `receipt_evidence`. Identify the
 exact receipt and baseline, inspect only relevant records, and separate facts

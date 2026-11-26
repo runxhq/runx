@@ -91,11 +91,15 @@ other admitted evidence establishes that fact. Posting requires the separate
 
 ## Agent task: github-issue-triage-discover
 
+Uses: [Evidence and provider boundary](#evidence-and-provider-boundary), [Stop conditions](#stop-conditions).
+
 Rank only issues in the supplied index. Return bounded candidates and the
 selection rationale an operator needs to review the ranking. Never invent issue
 ids, provider state, promises, or completed work.
 
 ## Agent task: github-issue-triage-respond
+
+Uses: [Evidence and provider boundary](#evidence-and-provider-boundary), [Stop conditions](#stop-conditions).
 
 Judge the maintainer's next action from the admitted issue evidence: the
 issue's profile, the response's stance and the follow-up actions. Preserve

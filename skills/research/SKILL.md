@@ -97,6 +97,8 @@ that gap changes the recommendation.
 
 ## Agent task: research-acquire
 
+Uses: [How it works](#how-it-works), [Stop conditions](#stop-conditions).
+
 Acquire evidence for the stated question, not an answer from memory. Read the
 provided URLs or local paths directly. For local paths use fs_read_bundle with
 the current workspace as root, bounded bytes and on_missing: report; do not

@@ -146,6 +146,8 @@ steps means the newsletter was approved or sent.
 
 ## Agent task: ghostwrite-draft
 
+Uses: [Writing standard](#writing-standard), [Context applicability judgment](#context-applicability-judgment).
+
 When `revision` is supplied, correct only the problems in its `findings`
 using the same evidence and writing rules. Remove unnecessary claims. Do not
 add facts or commitments to rescue the draft.
@@ -263,6 +265,8 @@ Only `evidence_context.writing_contexts` supplies admitted writing packets for
 
 
 ## Agent task: ghostwrite-reader
+
+Uses: [Writing standard](#writing-standard).
 
 Read `draft` as its reader would, and decide whether it's ready for the
 sender to review. Read the actual words against the objective, the admitted

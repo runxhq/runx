@@ -104,6 +104,8 @@ separate downstream capabilities.
 
 ## Agent task: github-issue-to-pr-host-work
 
+Uses: [The implementation turn](#the-implementation-turn).
+
 Do the requested repository work, following its actual instructions and authority.
 Inspect before editing; select appropriate checks; report their real outcome and
 evidence. Return a useful summary and concrete blockers. Never invent a commit,

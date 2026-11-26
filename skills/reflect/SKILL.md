@@ -148,6 +148,8 @@ memory, and never keeps or corrects a person's words: it calls no
 
 ## Agent task: diagnose
 
+Uses: nothing else of this manual.
+
 Describe the event using the recorded evidence. For a declined approval,
 the skill proposed `invocation.input` and the person declined it. When present,
 `invocation.claim` holds the state that led to the proposed action.
@@ -178,6 +180,8 @@ addresses or receipts supporting the finding, one per array item.
 
 ## Agent task: diagnose-decision
 
+Uses: nothing else of this manual.
+
 Compare the recorded `decision.result` with the supplied method contract.
 Operator feedback explains what happened downstream. Apply the contract
 to the exact recorded input.
@@ -189,6 +193,8 @@ the other inputs the rule explicitly covers. Use `observe` and null
 `at` and `expected` when the result agrees with the method's contract.
 
 ## Agent task: challenge
+
+Uses: nothing else of this manual.
 
 Judge this invocation of `run.method` against its stated purpose. Use the
 result and events supplied in `run.events` first. When present,
@@ -220,6 +226,8 @@ copy the relevant event addresses or receipt ids exactly, one per array
 item. Put all quotes and explanations in the summary.
 
 ## Agent task: report
+
+Uses: nothing else of this manual.
 
 Write the reflection the person reads, from `facts` alone: what reflection
 found since it last read this workspace's record. Treat the facts as
