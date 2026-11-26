@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -67,24 +67,11 @@ pub const SESSION_WORDS_BYTES: usize = 1_500;
 pub fn agent_task_sections(markdown: &str) -> Result<BTreeMap<&str, Range<usize>>, String> {
     // Every heading of level one or two outside code: where it starts, and
     // the task it names, if it is a task's.
-    let mut headings: Vec<(usize, Option<&str>)> = Vec::new();
-    let mut fence: Option<&str> = None;
-    let mut offset = 0;
-    for raw in markdown.split_inclusive('\n') {
-        let line = raw.trim_end_matches(['\n', '\r']);
-        let marker = ["```", "~~~"]
-            .into_iter()
-            .find(|marker| line.starts_with(marker));
-        match (marker, fence) {
-            (Some(marker), None) => fence = Some(marker),
-            (Some(marker), Some(fenced)) if marker == fenced => fence = None,
-            (_, None) if is_section_heading(line) => {
-                headings.push((offset, line.strip_prefix(AGENT_TASK_HEADING).map(str::trim)))
-            }
-            _ => {}
-        }
-        offset += raw.len();
-    }
+    let headings = outside_code(markdown)
+        .into_iter()
+        .filter(|(_, line)| is_section_heading(line))
+        .map(|(offset, line)| (offset, line.strip_prefix(AGENT_TASK_HEADING).map(str::trim)))
+        .collect::<Vec<_>>();
     let ends = headings
         .iter()
         .skip(1)
@@ -114,6 +101,78 @@ pub fn agent_task_sections(markdown: &str) -> Result<BTreeMap<&str, Range<usize>
 /// `Uses: [Writing standard](#writing-standard), [Stop conditions](#stop-conditions).`
 pub const USES: &str = "Uses:";
 
+/// The `Uses:` line of a task that needs no other section of its manual.
+pub const USES_NOTHING: &str = "Uses: nothing else of this manual.";
+
+/// A code fence's mark, its length and what follows it, where `line` is
+/// one: up to three spaces, then three or more backticks or tildes.
+fn fence_of(line: &str) -> Option<(u8, usize, &str)> {
+    let fenced = line.trim_start_matches(' ');
+    if line.len() - fenced.len() > 3 {
+        return None;
+    }
+    let mark = *fenced.as_bytes().first()?;
+    if mark != b'`' && mark != b'~' {
+        return None;
+    }
+    let length = fenced.bytes().take_while(|byte| *byte == mark).count();
+    (length >= 3).then(|| (mark, length, &fenced[length..]))
+}
+
+/// Each line of `markdown` outside its front matter and its code, with the
+/// byte it starts at: the lines a manual's headings and `Uses:` lines are
+/// read from. A block of code ends at a fence of its own mark at least as
+/// long as the one that opened it, with nothing after it.
+fn outside_code(markdown: &str) -> Vec<(usize, &str)> {
+    let mut lines = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut front = markdown.starts_with("---\n") || markdown.starts_with("---\r\n");
+    let mut offset = 0;
+    for (number, raw) in markdown.split_inclusive('\n').enumerate() {
+        let at = offset;
+        offset += raw.len();
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if front {
+            front = number == 0 || line != "---";
+            continue;
+        }
+        match (fence_of(line), fence) {
+            (Some((mark, length, _)), None) => fence = Some((mark, length)),
+            (Some((mark, length, rest)), Some((opened, least)))
+                if mark == opened && length >= least && rest.trim().is_empty() =>
+            {
+                fence = None;
+            }
+            (_, None) => lines.push((at, line)),
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// A section's first line of prose: what it says first, past its heading,
+/// a comment for its maintainers, a heading of its own and any code. None
+/// when it says nothing in prose.
+#[must_use]
+pub fn first_prose(section: &str) -> Option<&str> {
+    let mut comment = false;
+    outside_code(section)
+        .into_iter()
+        .skip(1)
+        .map(|(_, line)| line.trim())
+        .find(|line| {
+            if comment {
+                comment = !line.contains("-->");
+                return false;
+            }
+            if line.starts_with("<!--") {
+                comment = !line.contains("-->");
+                return false;
+            }
+            !line.is_empty() && !line.starts_with('#') && fence_of(line).is_none()
+        })
+}
+
 /// One section of a manual: a heading of level one or two outside code, and
 /// everything up to the next, its own `###` headings among it. What comes
 /// before the first heading, front matter included, is no section.
@@ -122,7 +181,8 @@ pub struct ManualSection {
     /// The heading's words, without its marks.
     pub heading: String,
     /// The anchor a link names it by: its words as a slug, the second
-    /// section of the same words `-1`, the third `-2`.
+    /// section of the same words `-1`, the third `-2`, each the first not
+    /// already another section's.
     pub anchor: String,
     /// The bytes it spans.
     pub span: Range<usize>,
@@ -132,41 +192,29 @@ pub struct ManualSection {
 
 /// A manual's sections, in order.
 pub fn manual_sections(markdown: &str) -> Vec<ManualSection> {
-    let mut starts = Vec::new();
-    let mut fence: Option<&str> = None;
-    let mut offset = 0;
-    for raw in markdown.split_inclusive('\n') {
-        let line = raw.trim_end_matches(['\n', '\r']);
-        let marker = ["```", "~~~"]
-            .into_iter()
-            .find(|marker| line.starts_with(marker));
-        match (marker, fence) {
-            (Some(marker), None) => fence = Some(marker),
-            (Some(marker), Some(fenced)) if marker == fenced => fence = None,
-            (_, None) if is_section_heading(line) => starts.push((offset, line)),
-            _ => {}
-        }
-        offset += raw.len();
-    }
+    let starts = outside_code(markdown)
+        .into_iter()
+        .filter(|(_, line)| is_section_heading(line))
+        .collect::<Vec<_>>();
     let ends = starts
         .iter()
         .skip(1)
         .map(|(start, _)| *start)
         .chain([markdown.len()]);
-    let mut seen = BTreeMap::<String, usize>::new();
+    // Each anchor names one section: a heading whose slug is taken is given
+    // the first `-<n>` after it that isn't.
+    let mut taken = BTreeSet::<String>::new();
     starts
         .iter()
         .zip(ends)
         .map(|((start, line), end)| {
             let heading = line.trim_start_matches('#').trim().to_owned();
             let slug = slug(&heading);
-            let times = seen.entry(slug.clone()).or_insert(0);
-            let anchor = if *times == 0 {
-                slug
-            } else {
-                format!("{slug}-{times}")
-            };
-            *times += 1;
+            let anchor = std::iter::once(slug.clone())
+                .chain((1..).map(|times| format!("{slug}-{times}")))
+                .find(|anchor| !taken.contains(anchor))
+                .unwrap_or_default();
+            taken.insert(anchor.clone());
             ManualSection {
                 task: line
                     .strip_prefix(AGENT_TASK_HEADING)
@@ -195,54 +243,109 @@ fn slug(heading: &str) -> String {
 }
 
 /// The `Uses:` line of a task's section, outside code: where it lies in the
-/// section, and the anchors it links.
-fn uses_line(section: &str) -> Option<(Range<usize>, Vec<String>)> {
-    let mut fence: Option<&str> = None;
-    let mut offset = 0;
-    for raw in section.split_inclusive('\n') {
-        let line = raw.trim_end_matches(['\n', '\r']);
-        let marker = ["```", "~~~"]
-            .into_iter()
-            .find(|marker| line.starts_with(marker));
-        match (marker, fence) {
-            (Some(marker), None) => fence = Some(marker),
-            (Some(marker), Some(fenced)) if marker == fenced => fence = None,
-            (_, None) if line.trim_start().starts_with(USES) => {
-                let anchors = line
-                    .split("](#")
-                    .skip(1)
-                    .filter_map(|rest| rest.split_once(')').map(|(anchor, _)| anchor.to_owned()))
-                    .collect();
-                return Some((offset..offset + raw.len(), anchors));
-            }
-            _ => {}
-        }
-        offset += raw.len();
+/// section, and the anchors it links, none for [`USES_NOTHING`].
+///
+/// # Errors
+///
+/// Returns an error for a line that is neither: links to sections of the
+/// manual, `[Heading](#anchor)`, each after a comma but the first, ending
+/// with a full stop.
+fn uses_line(section: &str) -> Result<Option<UsesLine>, String> {
+    let Some((at, line)) = outside_code(section)
+        .into_iter()
+        .find(|(_, line)| line.trim_start().starts_with(USES))
+    else {
+        return Ok(None);
+    };
+    let end = section[at..]
+        .find('\n')
+        .map_or(section.len(), |newline| at + newline + 1);
+    let said = line.trim();
+    if said == USES_NOTHING {
+        return Ok(Some(UsesLine {
+            span: at..end,
+            anchors: Vec::new(),
+        }));
     }
-    None
+    let malformed = || {
+        format!(
+            "\"{said}\" is no Uses: line: it is \"{USES_NOTHING}\", or links to the manual's sections, as \"{USES} [Writing standard](#writing-standard), [Stop conditions](#stop-conditions).\""
+        )
+    };
+    let links = said
+        .strip_prefix(USES)
+        .and_then(|links| links.trim().strip_suffix('.'))
+        .ok_or_else(malformed)?;
+    // Each link is `[words](#anchor)`, its words holding no `](`, and the
+    // next follows a comma and a space.
+    let mut anchors = Vec::new();
+    let mut rest = links;
+    loop {
+        let (words, after) = rest
+            .strip_prefix('[')
+            .and_then(|link| link.split_once("](#"))
+            .ok_or_else(malformed)?;
+        let (anchor, after) = after.split_once(')').ok_or_else(malformed)?;
+        if words.trim().is_empty()
+            || anchor.is_empty()
+            || anchor.contains(|letter: char| letter.is_whitespace() || "()[]#".contains(letter))
+        {
+            return Err(malformed());
+        }
+        anchors.push(anchor.to_owned());
+        if after.is_empty() {
+            break;
+        }
+        rest = after.strip_prefix(", ").ok_or_else(malformed)?;
+    }
+    Ok(Some(UsesLine {
+        span: at..end,
+        anchors,
+    }))
+}
+
+/// A task's `Uses:` line: the bytes it spans in its section, and the
+/// anchors it links.
+struct UsesLine {
+    span: Range<usize>,
+    anchors: Vec<String>,
 }
 
 /// Whether any task of the manual says what it uses. A manual whose tasks
 /// say nothing is given as runx has always given it.
-fn declared(markdown: &str, sections: &[ManualSection]) -> bool {
-    sections.iter().any(|section| {
-        section.task.is_some() && uses_line(&markdown[section.span.clone()]).is_some()
-    })
-}
-
-/// The sections task `task`'s section says it uses, in the manual's order.
 ///
 /// # Errors
 ///
-/// Returns an error when a link names no section of the manual, or another
-/// task's.
+/// Returns an error for a malformed `Uses:` line.
+fn declared(markdown: &str, sections: &[ManualSection]) -> Result<bool, String> {
+    for section in sections.iter().filter(|section| section.task.is_some()) {
+        if uses_line(&markdown[section.span.clone()])?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The sections task `task`'s section says it uses, in the manual's order,
+/// in a manual whose tasks say what they use.
+///
+/// # Errors
+///
+/// Returns an error when the task says nothing of what it uses, its line is
+/// malformed, or a link names no section of the manual, or another task's.
 fn used<'a>(
     markdown: &str,
     sections: &'a [ManualSection],
     own: &ManualSection,
 ) -> Result<Vec<&'a ManualSection>, String> {
-    let Some((_, anchors)) = uses_line(&markdown[own.span.clone()]) else {
-        return Ok(Vec::new());
+    let task = own.task.as_deref().unwrap_or_default();
+    let Some(UsesLine { anchors, .. }) = uses_line(&markdown[own.span.clone()])? else {
+        if task == SESSION_TASK {
+            return Ok(Vec::new());
+        }
+        return Err(format!(
+            "the \"{AGENT_TASK_HEADING}{task}\" section says nothing of what it uses, and its manual's other tasks do: give it a Uses: line, or \"{USES_NOTHING}\""
+        ));
     };
     for anchor in &anchors {
         match sections.iter().find(|section| &section.anchor == anchor) {
@@ -267,14 +370,18 @@ fn used<'a>(
         .collect())
 }
 
-/// Every task's `Uses:` line names sections of the manual that are no
-/// task's.
+/// Where any task of the manual says what it uses, every task does, each
+/// `Uses:` line well formed and naming sections of the manual that are no
+/// task's. A session's section is its words alone, and needs none.
 ///
 /// # Errors
 ///
-/// Returns the first link that doesn't.
+/// Returns the first task or line that doesn't.
 pub fn check_uses(markdown: &str) -> Result<(), String> {
     let sections = manual_sections(markdown);
+    if !declared(markdown, &sections)? {
+        return Ok(());
+    }
     for own in sections.iter().filter(|section| section.task.is_some()) {
         used(markdown, &sections, own)?;
     }
@@ -305,7 +412,7 @@ pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, S
         return session_words(&markdown[own.clone()]).map(Some);
     }
     let sections = manual_sections(markdown);
-    if declared(markdown, &sections) {
+    if declared(markdown, &sections)? {
         let Some(own) = sections
             .iter()
             .find(|section| section.task.as_deref() == Some(task))
@@ -317,8 +424,8 @@ pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, S
         for section in &sections {
             if section == own {
                 let text = &markdown[own.span.clone()];
-                match uses_line(text) {
-                    Some((line, _)) => {
+                match uses_line(text)? {
+                    Some(UsesLine { span: line, .. }) => {
                         // The line is the parser's; the blank line after it
                         // goes with it.
                         let rest = &text[line.end..];
@@ -368,7 +475,7 @@ pub fn manual_reference(markdown: &str, task: &str) -> Result<Vec<ManualSection>
         return Ok(Vec::new());
     }
     let sections = manual_sections(markdown);
-    if !declared(markdown, &sections) {
+    if !declared(markdown, &sections)? {
         return Ok(Vec::new());
     }
     let Some(own) = sections
@@ -456,11 +563,11 @@ mod tests {
         manual_reference, manual_sections,
     };
 
-    const DECLARED: &str = "---\nname: ghost\ndescription: Ghost.\n---\n# Ghost\n\nWhat the skill is.\n\n## Writing standard\n\nLead with the reader.\n\n### Tone\n\nPlain.\n\n## Inputs and result\n\nFor callers.\n\n## Agent task: draft\n\nUses: [Writing standard](#writing-standard).\n\nDraft it.\n\n## Agent task: read\n\nRead it.\n";
+    const DECLARED: &str = "---\nname: ghost\ndescription: Ghost.\n---\n# Ghost\n\nWhat the skill is.\n\n## Writing standard\n\nLead with the reader.\n\n### Tone\n\nPlain.\n\n## Inputs and result\n\nFor callers.\n\n## Agent task: draft\n\nUses: [Writing standard](#writing-standard).\n\nDraft it.\n\n## Agent task: read\n\nUses: nothing else of this manual.\n\nRead it.\n";
 
     /// A task that says what it uses is given those sections and its own,
-    /// once and in the manual's order; a task of the same manual that says
-    /// nothing is given its own alone.
+    /// once and in the manual's order; a task that uses nothing else is
+    /// given its own alone.
     #[test]
     fn a_task_is_given_the_sections_it_says_it_uses_and_its_own() -> Result<(), String> {
         assert_eq!(
@@ -491,7 +598,9 @@ mod tests {
     /// nothing left to read.
     #[test]
     fn a_manual_whose_tasks_say_nothing_has_no_reference() -> Result<(), String> {
-        let manual = DECLARED.replace("Uses: [Writing standard](#writing-standard).\n\n", "");
+        let manual = DECLARED
+            .replace("Uses: [Writing standard](#writing-standard).\n\n", "")
+            .replace("Uses: nothing else of this manual.\n\n", "");
         assert!(manual_reference(&manual, "draft")?.is_empty());
         let draft = agent_task_manual(&manual, "draft")?.unwrap_or_default();
         assert!(
@@ -515,16 +624,62 @@ mod tests {
         assert_eq!(check_uses(DECLARED), Ok(()));
     }
 
-    /// Two headings of the same words are two sections, by place, as GitHub
-    /// anchors them; a heading in code is none.
+    /// Once one task says what it uses, each does, and a line that isn't
+    /// links to sections or the words for none is refused, never read as
+    /// using nothing.
+    #[test]
+    fn every_task_says_what_it_uses_in_a_line_runx_can_read() {
+        let silent = DECLARED.replace("Uses: nothing else of this manual.\n\n", "");
+        let refused = check_uses(&silent).err().unwrap_or_default();
+        assert!(
+            refused.contains("says nothing of what it uses"),
+            "{refused}"
+        );
+        assert!(agent_task_manual(&silent, "read").is_err());
+        // A heading's words may hold a comma.
+        let comma = DECLARED
+            .replace("## Writing standard", "## Writing, standard")
+            .replace(
+                "[Writing standard](#writing-standard)",
+                "[Writing, standard](#writing-standard)",
+            );
+        assert_eq!(check_uses(&comma), Ok(()));
+        for line in [
+            "Uses: [Rules](rules.md).",
+            "Uses: [Writing standard](#writing-standard)",
+            "Uses: the writing standard.",
+            "Uses: [Writing standard](#writing-standard) and [Inputs and result](#inputs-and-result).",
+            "Uses: nothing.",
+        ] {
+            let manual = DECLARED.replace("Uses: [Writing standard](#writing-standard).", line);
+            let refused = check_uses(&manual).err().unwrap_or_default();
+            assert!(refused.contains("is no Uses: line"), "{line}: {refused}");
+        }
+    }
+
+    /// Two headings of the same words are two sections, by place, each its
+    /// own anchor; a heading in code or front matter is none, and code ends
+    /// only at a fence as long as its own.
     #[test]
     fn sections_are_anchored_by_place_and_never_in_code() {
-        let manual = "# Skill\n\n## Example\n\nOne.\n\n```markdown\n## Not a heading\n```\n\n## Example\n\nTwo.\n";
+        let manual = "---\nname: skill\n# Example\n---\n# Skill\n\n## Example\n\nOne.\n\n````markdown\n```\n## Not a heading\n```\n````\n\n## Example\n\nTwo.\n\n## Example-1\n\nThree.\n";
         let anchors = manual_sections(manual)
             .into_iter()
             .map(|section| section.anchor)
             .collect::<Vec<_>>();
-        assert_eq!(anchors, ["skill", "example", "example-1"]);
+        assert_eq!(anchors, ["skill", "example", "example-1", "example-1-1"]);
+    }
+
+    /// A section's first line of prose is past its heading, comments, its
+    /// own headings and code.
+    #[test]
+    fn a_sections_first_line_of_prose_is_prose() {
+        let section = "## Stop conditions\n\n<!-- For maintainers:\nkeep this list short. -->\n\n### When\n\n```text\nnot prose\n```\n\nStop when the evidence is private.\n";
+        assert_eq!(
+            super::first_prose(section),
+            Some("Stop when the evidence is private.")
+        );
+        assert_eq!(super::first_prose("## Empty\n\n```\ncode\n```\n"), None);
     }
 
     /// A caller reads the skill without its turns' instructions.

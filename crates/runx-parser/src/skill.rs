@@ -13,7 +13,8 @@ pub use connectors::ConnectorRequirement;
 pub(crate) use connectors::{bind_operation_steps, connector_requirements};
 pub use markdown::{
     AGENT_SKILL, ManualSection, SESSION_TASK, USES, agent_task_manual, agent_task_sections,
-    caller_manual, check_uses, manual_reference, manual_sections, parse_skill_markdown,
+    caller_manual, check_uses, first_prose, manual_reference, manual_sections,
+    parse_skill_markdown,
 };
 pub use method_definition::validate_input_examples;
 pub use types::{
