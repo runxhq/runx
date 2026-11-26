@@ -1179,6 +1179,122 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     Ok(())
 }
 
+/// A turn whose manual says what it uses is given those sections and its
+/// own; every other section of the manual is a line of its index, which it
+/// reads whole by its locator when it helps.
+#[test]
+fn a_turn_reads_the_rest_of_its_manual_by_locator() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: fixture-writer\ndescription: fixture-writer fixture.\n---\n# Fixture\n\nWhat the skill is, for its callers.\n\n## Writing standard\n\nLead with the reader's problem.\n\n## Stop conditions\n\nStop when the evidence runs out.\n\nNever guess a fact.\n\n## Agent task: write\n\nUses: [Writing standard](#writing-standard).\n\nWrite the note.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  write:\n    steps:\n      - id: write\n        agent: write\n        inputs: $input\n        outputs:\n          note: {type: string}\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"current:1\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"note\":\"hello\"}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::new(),
+            env,
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(3))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(&result.output)?;
+    assert_eq!(output["status"], "sealed", "{output}");
+    let requests = finish_server(server)?;
+    let text = |role: &str| {
+        requests[0]["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|message| message["role"] == role)
+            .and_then(|message| message["content"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (system, opening) = (text("system"), text("user"));
+    assert!(
+        system.contains("Lead with the reader's problem.") && system.contains("Write the note."),
+        "{system}"
+    );
+    for left in [
+        "for its callers",
+        "Stop when the evidence runs out.",
+        "Uses:",
+    ] {
+        assert!(!system.contains(left), "{left} in {system}");
+    }
+    // Each other section is a line: what it is and its locator.
+    assert!(
+        opening.contains("\"current:0\"")
+            && opening.contains("fixture-writer's manual, Fixture: What the skill is"),
+        "{opening}"
+    );
+    assert!(
+        opening.contains("\"current:1\"")
+            && opening.contains("fixture-writer's manual, Stop conditions"),
+        "{opening}"
+    );
+    assert!(!opening.contains("Never guess a fact."), "{opening}");
+    let read = requests[1]["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|message| message["tool_call_id"] == "call-read")
+        })
+        .ok_or("the read's result is replayed")?;
+    assert!(
+        read["content"]
+            .as_str()
+            .is_some_and(|content| content
+                .contains("Stop when the evidence runs out.\\n\\nNever guess a fact.")),
+        "{read}"
+    );
+    Ok(())
+}
+
 /// A model reads a digest by its start, and names one by its start: runx takes
 /// it back whole before the answer is checked, so an answer that must hold
 /// the whole digest holds it, and the model never copies 64 characters.

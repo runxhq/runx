@@ -162,7 +162,18 @@ pub trait Turn {
         let entry = |entries: &[runx_contracts::ContextEntry], index: usize| {
             entries
                 .get(index)
-                .map(|entry| JsonValue::Object(projection::brief::shown(entry).into_owned()))
+                .map(|entry| {
+                    // A section of the turn's manual reads as its words.
+                    match entry.data.get("text") {
+                        Some(JsonValue::String(text))
+                            if entry.r#type.as_str()
+                                == crate::execution::skill_context::MANUAL_SECTION_TYPE =>
+                        {
+                            JsonValue::String(text.clone())
+                        }
+                        _ => JsonValue::Object(projection::brief::shown(entry).into_owned()),
+                    }
+                })
         };
         let mut value = match &named {
             TurnLocator::Current(index) => entry(&envelope.current_context, *index),

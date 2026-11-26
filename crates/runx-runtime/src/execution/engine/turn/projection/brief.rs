@@ -80,12 +80,20 @@ pub(crate) fn brief(
     can_read: bool,
 ) -> Result<Brief, String> {
     let prompt_context = AgentPromptContext::new(task, envelope, can_read);
-    let inline_current = prompt_context
+    let inline_current = envelope
         .current_context
         .iter()
         .enumerate()
-        .filter_map(|(index, entry)| entry.data.is_some().then_some(index))
+        .filter(|(_, entry)| {
+            entry.r#type.as_str() != crate::execution::skill_context::MANUAL_SECTION_TYPE
+        })
+        .map(|(index, _)| index)
         .collect::<BTreeSet<_>>();
+    let lines = !prompt_context.historical_context.is_empty()
+        || prompt_context
+            .current_context
+            .iter()
+            .any(|entry| entry.data.is_none());
     let context = context_json(&prompt_context)?;
     let mut manuals = String::new();
     let mut made = String::new();
@@ -150,7 +158,7 @@ pub(crate) fn brief(
         .as_ref()
         .map(|act| format!("{}\n\n", act.purpose))
         .unwrap_or_default();
-    let index = if !inline_current.is_empty() && !prompt_context.historical_context.is_empty() {
+    let index = if !inline_current.is_empty() && lines {
         INLINE_CONTEXT_NOTE
     } else {
         ""
@@ -360,13 +368,19 @@ impl<'a> AgentPromptContext<'a> {
         // envelope. Every current entry is one the turn needs, so each is
         // given whole, whatever its size: a turn is never left to find the
         // person's rules or what its step named behind a read.
+        // The sections of its own manual it isn't given are lines of its
+        // index, read when they help, and only where it can read.
+        let reference = |entry: &ContextEntry| {
+            entry.r#type.as_str() == crate::execution::skill_context::MANUAL_SECTION_TYPE
+        };
         let current_context = envelope
             .current_context
             .iter()
             .enumerate()
+            .filter(|(_, entry)| can_read || !reference(entry))
             .map(|(index, entry)| PromptContextEntry {
                 line: PromptContextLine::of(TurnLocator::Current(index), entry),
-                data: Some(Cow::Owned(for_model(entry))),
+                data: (!reference(entry)).then(|| Cow::Owned(for_model(entry))),
             })
             .collect();
         let historical_context = if can_read {

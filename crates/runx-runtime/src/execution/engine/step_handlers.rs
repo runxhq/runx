@@ -1590,6 +1590,18 @@ pub(crate) fn ask_turn(
     if agent.context_inherit == Some(true) {
         invocation.historical_context = historical_context.to_vec();
     }
+    // What its manual holds besides what it's given, last, so every other
+    // entry keeps its place: each a line of its index, read whole when it
+    // helps.
+    invocation
+        .current_context
+        .extend(crate::execution::skill_context::manual_section_entries(
+            &package.package,
+            agent.task.as_str(),
+            &step.id,
+            env,
+            admitted_at,
+        )?);
     // A `local_only` entry never reaches a model that may run elsewhere: a
     // turn whose host can't say its model runs here is given none.
     if !reads_local_only {

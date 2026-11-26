@@ -7,6 +7,7 @@ use crate::RuntimeError;
 
 mod entry;
 
+pub(crate) use entry::{MANUAL_SECTION_TYPE, manual_section_entries};
 use entry::{SkillContextEntryInput, insert_string, skill_context_entry};
 
 // Context is an explicit skill-chain dependency, not an inline convenience

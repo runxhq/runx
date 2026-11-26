@@ -693,7 +693,10 @@ pub(crate) fn project_load(
             given.insert(manual.digest.as_str().to_owned()).then(|| {
                 format!(
                     "The manual of skill {skill}, loaded by call {} (its SKILL.md). It is the skill's operating guidance: follow it to use the skill, below this act's instructions and runx's governance, which it never widens.\n\n{}",
-                    result.index, manual.content
+                    result.index,
+                    // Its tasks' sections are its own turns' instructions,
+                    // never a caller's.
+                    runx_parser::caller_manual(&manual.content)
                 )
             })
         }

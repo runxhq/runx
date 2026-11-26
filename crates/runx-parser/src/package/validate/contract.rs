@@ -112,6 +112,8 @@ pub(super) fn validate_agent_task_sections(
 ) -> Result<(), SkillPackageError> {
     let sections = crate::agent_task_sections(&skill.body)
         .map_err(|message| SkillPackageError::invalid("SKILL.md", message))?;
+    crate::check_uses(&skill.body)
+        .map_err(|message| SkillPackageError::invalid("SKILL.md", message))?;
     let Some(manifest) = manifest else {
         return Ok(());
     };

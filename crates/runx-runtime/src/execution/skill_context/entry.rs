@@ -77,3 +77,80 @@ fn non_empty(value: impl Into<String>) -> Result<NonEmptyString, RuntimeError> {
         message: "skill context artifact included an empty required field".to_owned(),
     })
 }
+
+/// The type of a section of a turn's own manual it isn't given and may read.
+pub(crate) const MANUAL_SECTION_TYPE: &str = "runx.skill.section";
+
+/// The sections of `package`'s manual a turn of `task` isn't given and may
+/// read, one entry each, in the manual's order: what the section is, by its
+/// heading and the start of its first line, for the turn's index, and its
+/// words as its data, which a read gives whole (`plans/0.12/contracts/brief.md`).
+///
+/// # Errors
+///
+/// Returns why the manual's sections can't be read.
+pub(crate) fn manual_section_entries(
+    package: &runx_parser::ValidatedSkillPackage,
+    task: &str,
+    step_id: &str,
+    env: &BTreeMap<String, String>,
+    created_at: &str,
+) -> Result<Vec<ContextEntry>, RuntimeError> {
+    let markdown = &package.manual_markdown;
+    let sections = runx_parser::manual_reference(markdown, task)
+        .map_err(|message| RuntimeError::step_failed(step_id.to_owned(), message))?;
+    let skill = package.skill.name.as_str();
+    sections
+        .into_iter()
+        .map(|section| {
+            let text = &markdown[section.span.clone()];
+            let opening = text
+                .lines()
+                .skip(1)
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or_default();
+            let opening = match opening.char_indices().nth(160) {
+                Some((at, _)) => format!("{}…", &opening[..at]),
+                None => opening.to_owned(),
+            };
+            let summary = if opening.is_empty() {
+                format!("{skill}'s manual, {}", section.heading)
+            } else {
+                format!("{skill}'s manual, {}: {opening}", section.heading)
+            };
+            let mut data = JsonObject::new();
+            insert_string(&mut data, "section", &section.heading);
+            insert_string(&mut data, "text", text);
+            let digest = sha256_prefixed(text.as_bytes());
+            Ok(ContextEntry {
+                schema: ContextEntrySchema::V1,
+                r#type: non_empty(MANUAL_SECTION_TYPE)?,
+                summary: Some(non_empty(summary)?),
+                data,
+                labels: ContextLabels {
+                    purpose: ContextPurpose::Procedure,
+                    trust: ContextTrust::SkillInstructions,
+                    sharing: ContextSharing::ConfiguredModel,
+                },
+                sources: vec![non_empty(format!("{skill}/SKILL.md#{}", section.anchor))?],
+                origin: ContextOrigin {
+                    artifact_id: non_empty(format!("{skill}/SKILL.md#{}", section.anchor))?,
+                    run_id: Some(non_empty(
+                        env.get(crate::execution::engine::RUNX_RUN_ID_ENV)
+                            .map(String::as_str)
+                            .unwrap_or(PENDING_RUN_ID),
+                    )?),
+                    step_id: Some(non_empty(step_id)?),
+                    producer: ContextProducer {
+                        skill: non_empty(CONTEXT_PRODUCER_SKILL)?,
+                        method: non_empty("manual-section")?,
+                    },
+                    created_at: non_empty(created_at)?,
+                    digest: non_empty(digest)?,
+                    size_bytes: text.len() as u64,
+                },
+            })
+        })
+        .collect()
+}

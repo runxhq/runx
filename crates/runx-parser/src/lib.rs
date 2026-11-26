@@ -41,9 +41,10 @@ pub use packet::{
 pub use registry_ref::{REGISTRY_REF_PREFIX, registry_ref};
 pub use skill::{
     AGENT_SKILL, Answers, ArtifactPageFraming, ArtifactPageInput, ArtifactPageSource,
-    ConnectorRequirement, InputMode, OutputArtifacts, RawSkillIr, SESSION_TASK, SkillInput,
-    SkillMethodDefinition, ValidateSkillMode, ValidateSkillOptions, ValidatedSkill,
-    agent_task_manual, agent_task_sections, constrained_input_schema, parse_skill_markdown,
+    ConnectorRequirement, InputMode, ManualSection, OutputArtifacts, RawSkillIr, SESSION_TASK,
+    SkillInput, SkillMethodDefinition, USES, ValidateSkillMode, ValidateSkillOptions,
+    ValidatedSkill, agent_task_manual, agent_task_sections, caller_manual, check_uses,
+    constrained_input_schema, manual_reference, manual_sections, parse_skill_markdown,
     validate_input_examples, validate_skill, validate_skill_with_options,
 };
 pub use test_fixture::{

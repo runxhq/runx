@@ -110,26 +110,234 @@ pub fn agent_task_sections(markdown: &str) -> Result<BTreeMap<&str, Range<usize>
     Ok(sections)
 }
 
-/// The manual a turn performing `task` is given: all of it, with every other
-/// task's section left out. So the turn reads the skill's shared procedure
-/// and its own task, and never another task's instructions. A turn of the
-/// [`SESSION_TASK`] is given its section's words alone. None when the manual
-/// has no section for `task`.
+/// The line a task's section names the other sections its turn needs with:
+/// `Uses: [Writing standard](#writing-standard), [Stop conditions](#stop-conditions).`
+pub const USES: &str = "Uses:";
+
+/// One section of a manual: a heading of level one or two outside code, and
+/// everything up to the next, its own `###` headings among it. What comes
+/// before the first heading, front matter included, is no section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManualSection {
+    /// The heading's words, without its marks.
+    pub heading: String,
+    /// The anchor a link names it by: its words as a slug, the second
+    /// section of the same words `-1`, the third `-2`.
+    pub anchor: String,
+    /// The bytes it spans.
+    pub span: Range<usize>,
+    /// The task it is the section of, if it's a task's.
+    pub task: Option<String>,
+}
+
+/// A manual's sections, in order.
+pub fn manual_sections(markdown: &str) -> Vec<ManualSection> {
+    let mut starts = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut offset = 0;
+    for raw in markdown.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| line.starts_with(marker));
+        match (marker, fence) {
+            (Some(marker), None) => fence = Some(marker),
+            (Some(marker), Some(fenced)) if marker == fenced => fence = None,
+            (_, None) if is_section_heading(line) => starts.push((offset, line)),
+            _ => {}
+        }
+        offset += raw.len();
+    }
+    let ends = starts
+        .iter()
+        .skip(1)
+        .map(|(start, _)| *start)
+        .chain([markdown.len()]);
+    let mut seen = BTreeMap::<String, usize>::new();
+    starts
+        .iter()
+        .zip(ends)
+        .map(|((start, line), end)| {
+            let heading = line.trim_start_matches('#').trim().to_owned();
+            let slug = slug(&heading);
+            let times = seen.entry(slug.clone()).or_insert(0);
+            let anchor = if *times == 0 {
+                slug
+            } else {
+                format!("{slug}-{times}")
+            };
+            *times += 1;
+            ManualSection {
+                task: line
+                    .strip_prefix(AGENT_TASK_HEADING)
+                    .map(|name| name.trim().to_owned()),
+                heading,
+                anchor,
+                span: *start..end,
+            }
+        })
+        .collect()
+}
+
+/// A heading's words as a link names them, as GitHub writes an anchor:
+/// lowercase, its spaces as hyphens, and nothing but letters, digits,
+/// hyphens and underscores.
+fn slug(heading: &str) -> String {
+    heading
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|letter| match letter {
+            ' ' => Some('-'),
+            letter if letter.is_alphanumeric() || letter == '-' || letter == '_' => Some(letter),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `Uses:` line of a task's section, outside code: where it lies in the
+/// section, and the anchors it links.
+fn uses_line(section: &str) -> Option<(Range<usize>, Vec<String>)> {
+    let mut fence: Option<&str> = None;
+    let mut offset = 0;
+    for raw in section.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| line.starts_with(marker));
+        match (marker, fence) {
+            (Some(marker), None) => fence = Some(marker),
+            (Some(marker), Some(fenced)) if marker == fenced => fence = None,
+            (_, None) if line.trim_start().starts_with(USES) => {
+                let anchors = line
+                    .split("](#")
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once(')').map(|(anchor, _)| anchor.to_owned()))
+                    .collect();
+                return Some((offset..offset + raw.len(), anchors));
+            }
+            _ => {}
+        }
+        offset += raw.len();
+    }
+    None
+}
+
+/// Whether any task of the manual says what it uses. A manual whose tasks
+/// say nothing is given as runx has always given it.
+fn declared(markdown: &str, sections: &[ManualSection]) -> bool {
+    sections.iter().any(|section| {
+        section.task.is_some() && uses_line(&markdown[section.span.clone()]).is_some()
+    })
+}
+
+/// The sections task `task`'s section says it uses, in the manual's order.
+///
+/// # Errors
+///
+/// Returns an error when a link names no section of the manual, or another
+/// task's.
+fn used<'a>(
+    markdown: &str,
+    sections: &'a [ManualSection],
+    own: &ManualSection,
+) -> Result<Vec<&'a ManualSection>, String> {
+    let Some((_, anchors)) = uses_line(&markdown[own.span.clone()]) else {
+        return Ok(Vec::new());
+    };
+    for anchor in &anchors {
+        match sections.iter().find(|section| &section.anchor == anchor) {
+            None => {
+                return Err(format!(
+                    "the \"{AGENT_TASK_HEADING}{}\" section uses #{anchor}, which is no section of SKILL.md",
+                    own.task.as_deref().unwrap_or_default()
+                ));
+            }
+            Some(section) if section.task.is_some() => {
+                return Err(format!(
+                    "the \"{AGENT_TASK_HEADING}{}\" section uses #{anchor}, another task's section: a task's turn reads its own task alone",
+                    own.task.as_deref().unwrap_or_default()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(sections
+        .iter()
+        .filter(|section| anchors.contains(&section.anchor))
+        .collect())
+}
+
+/// Every task's `Uses:` line names sections of the manual that are no
+/// task's.
+///
+/// # Errors
+///
+/// Returns the first link that doesn't.
+pub fn check_uses(markdown: &str) -> Result<(), String> {
+    let sections = manual_sections(markdown);
+    for own in sections.iter().filter(|section| section.task.is_some()) {
+        used(markdown, &sections, own)?;
+    }
+    Ok(())
+}
+
+/// The manual a turn performing `task` is given. Where the manual's tasks
+/// say what they use, it is its task's section and the sections it uses,
+/// each once, in the manual's order, its `Uses:` line left out: everything
+/// else is the manual's reference, which [`manual_reference`] gives. Where
+/// they don't, it is all of it with every other task's section left out, so
+/// the turn reads the skill's shared procedure and its own task, and never
+/// another task's instructions. A turn of the [`SESSION_TASK`] is given its
+/// section's words alone. None when the manual has no section for `task`.
 ///
 /// # Errors
 ///
 /// Returns an error when the manual's sections are malformed, as
-/// [`agent_task_sections`] says, or a session's words are empty or longer
-/// than [`SESSION_WORDS_BYTES`].
+/// [`agent_task_sections`] says, a `Uses:` link names no section or another
+/// task's, or a session's words are empty or longer than
+/// [`SESSION_WORDS_BYTES`].
 pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, String> {
-    let sections = agent_task_sections(markdown)?;
-    let Some(own) = sections.get(task) else {
+    let tasks = agent_task_sections(markdown)?;
+    let Some(own) = tasks.get(task) else {
         return Ok(None);
     };
     if task == SESSION_TASK {
         return session_words(&markdown[own.clone()]).map(Some);
     }
-    let mut others = sections
+    let sections = manual_sections(markdown);
+    if declared(markdown, &sections) {
+        let Some(own) = sections
+            .iter()
+            .find(|section| section.task.as_deref() == Some(task))
+        else {
+            return Ok(None);
+        };
+        let used = used(markdown, &sections, own)?;
+        let mut manual = String::new();
+        for section in &sections {
+            if section == own {
+                let text = &markdown[own.span.clone()];
+                match uses_line(text) {
+                    Some((line, _)) => {
+                        // The line is the parser's; the blank line after it
+                        // goes with it.
+                        let rest = &text[line.end..];
+                        manual.push_str(&text[..line.start]);
+                        manual.push_str(
+                            rest.strip_prefix("\r\n")
+                                .or_else(|| rest.strip_prefix('\n'))
+                                .unwrap_or(rest),
+                        );
+                    }
+                    None => manual.push_str(text),
+                }
+            } else if used.contains(&section) {
+                manual.push_str(&markdown[section.span.clone()]);
+            }
+        }
+        return Ok(Some(manual.trim_end().to_owned() + "\n"));
+    }
+    let mut others = tasks
         .into_iter()
         .filter(|(name, _)| *name != task)
         .map(|(_, span)| span)
@@ -143,6 +351,53 @@ pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, S
     }
     manual.push_str(&markdown[kept_from..]);
     Ok(Some(manual))
+}
+
+/// The sections of the manual a turn performing `task` isn't given and may
+/// read, where the manual's tasks say what they use: every section that is
+/// no task's and that `task` doesn't use, as its heading and its text, in
+/// the manual's order. None are where they don't, since the turn is given
+/// them all.
+///
+/// # Errors
+///
+/// Returns an error when the manual's sections are malformed, as
+/// [`agent_task_manual`] says.
+pub fn manual_reference(markdown: &str, task: &str) -> Result<Vec<ManualSection>, String> {
+    if task == SESSION_TASK {
+        return Ok(Vec::new());
+    }
+    let sections = manual_sections(markdown);
+    if !declared(markdown, &sections) {
+        return Ok(Vec::new());
+    }
+    let Some(own) = sections
+        .iter()
+        .find(|section| section.task.as_deref() == Some(task))
+    else {
+        return Ok(Vec::new());
+    };
+    let used = used(markdown, &sections, own)?;
+    Ok(sections
+        .iter()
+        .filter(|section| section.task.is_none() && !used.contains(section))
+        .cloned()
+        .collect())
+}
+
+/// The manual as a caller of the skill reads it: all of it but its tasks'
+/// sections, which are its own turns' instructions.
+#[must_use]
+pub fn caller_manual(markdown: &str) -> String {
+    let sections = manual_sections(markdown);
+    let mut manual = String::with_capacity(markdown.len());
+    let mut kept_from = 0;
+    for section in sections.iter().filter(|section| section.task.is_some()) {
+        manual.push_str(&markdown[kept_from..section.span.start]);
+        kept_from = section.span.end;
+    }
+    manual.push_str(&markdown[kept_from..]);
+    manual
 }
 
 /// A session section's words: all of it but its heading, within its bound.
@@ -196,7 +451,91 @@ fn capture_string(captures: &regex::Captures<'_>, index: usize) -> Result<String
 
 #[cfg(test)]
 mod tests {
-    use super::{SESSION_WORDS_BYTES, agent_task_manual, agent_task_sections};
+    use super::{
+        SESSION_WORDS_BYTES, agent_task_manual, agent_task_sections, caller_manual, check_uses,
+        manual_reference, manual_sections,
+    };
+
+    const DECLARED: &str = "---\nname: ghost\ndescription: Ghost.\n---\n# Ghost\n\nWhat the skill is.\n\n## Writing standard\n\nLead with the reader.\n\n### Tone\n\nPlain.\n\n## Inputs and result\n\nFor callers.\n\n## Agent task: draft\n\nUses: [Writing standard](#writing-standard).\n\nDraft it.\n\n## Agent task: read\n\nRead it.\n";
+
+    /// A task that says what it uses is given those sections and its own,
+    /// once and in the manual's order; a task of the same manual that says
+    /// nothing is given its own alone.
+    #[test]
+    fn a_task_is_given_the_sections_it_says_it_uses_and_its_own() -> Result<(), String> {
+        assert_eq!(
+            agent_task_manual(DECLARED, "draft")?.as_deref(),
+            Some(
+                "## Writing standard\n\nLead with the reader.\n\n### Tone\n\nPlain.\n\n## Agent task: draft\n\nDraft it.\n"
+            )
+        );
+        assert_eq!(
+            agent_task_manual(DECLARED, "read")?.as_deref(),
+            Some("## Agent task: read\n\nRead it.\n")
+        );
+        let headings = |task| -> Result<Vec<String>, String> {
+            Ok(manual_reference(DECLARED, task)?
+                .into_iter()
+                .map(|section| section.heading)
+                .collect())
+        };
+        assert_eq!(headings("draft")?, ["Ghost", "Inputs and result"]);
+        assert_eq!(
+            headings("read")?,
+            ["Ghost", "Writing standard", "Inputs and result"]
+        );
+        Ok(())
+    }
+
+    /// A manual whose tasks say nothing is given as it always was, with
+    /// nothing left to read.
+    #[test]
+    fn a_manual_whose_tasks_say_nothing_has_no_reference() -> Result<(), String> {
+        let manual = DECLARED.replace("Uses: [Writing standard](#writing-standard).\n\n", "");
+        assert!(manual_reference(&manual, "draft")?.is_empty());
+        let draft = agent_task_manual(&manual, "draft")?.unwrap_or_default();
+        assert!(
+            draft.contains("For callers.") && !draft.contains("Read it."),
+            "{draft}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_uses_only_sections_the_manual_has_that_are_no_tasks() {
+        for (uses, says) in [
+            ("[Missing](#missing)", "#missing, which is no section"),
+            ("[Read](#agent-task-read)", "another task's section"),
+        ] {
+            let manual = DECLARED.replace("[Writing standard](#writing-standard)", uses);
+            let refused = check_uses(&manual).err().unwrap_or_default();
+            assert!(refused.contains(says), "{refused}");
+            assert!(agent_task_manual(&manual, "draft").is_err());
+        }
+        assert_eq!(check_uses(DECLARED), Ok(()));
+    }
+
+    /// Two headings of the same words are two sections, by place, as GitHub
+    /// anchors them; a heading in code is none.
+    #[test]
+    fn sections_are_anchored_by_place_and_never_in_code() {
+        let manual = "# Skill\n\n## Example\n\nOne.\n\n```markdown\n## Not a heading\n```\n\n## Example\n\nTwo.\n";
+        let anchors = manual_sections(manual)
+            .into_iter()
+            .map(|section| section.anchor)
+            .collect::<Vec<_>>();
+        assert_eq!(anchors, ["skill", "example", "example-1"]);
+    }
+
+    /// A caller reads the skill without its turns' instructions.
+    #[test]
+    fn a_caller_reads_the_manual_without_its_tasks() {
+        let page = caller_manual(DECLARED);
+        assert!(page.contains("For callers.") && page.contains("Lead with the reader."));
+        assert!(
+            !page.contains("Draft it.") && !page.contains("Read it.") && !page.contains("Uses:")
+        );
+    }
 
     const MANUAL: &str = "---\nname: review\n---\n# Review\n\nThe shared procedure.\n\n## Agent task: draft\n\nYou write drafts.\n\n### Voice\n\nPlain.\n\n```md\n## Agent task: not-a-task\n# not a heading\n```\n\n## Agent task: check\n\nYou check drafts.\n\n## Notes\n\nFor every task.\n";
 
