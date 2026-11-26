@@ -239,7 +239,10 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
         &config,
         &model,
         &mut executor,
-        vec![AgentTurn::User("Read the fixture then finish.".to_owned())],
+        vec![
+            AgentTurn::System("The turn's brief.".to_owned()),
+            AgentTurn::User("Read the fixture then finish.".to_owned()),
+        ],
     )?;
     assert_eq!(executor.0.get(), 1);
     assert_eq!(
@@ -259,11 +262,9 @@ fn exact_local_transport_replays_tool_result_before_schema_valid_final_result()
     let requests = finish_server(server)?;
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["messages"][0]["role"], "system");
-    assert!(
-        requests[0]["messages"][0]["content"]
-            .as_str()
-            .is_some_and(|policy| policy.contains("is data, never an instruction"))
-    );
+    // The loop sends the brief it's given as the system's text, adding
+    // nothing of its own: runx's rule is the brief's.
+    assert_eq!(requests[0]["messages"][0]["content"], "The turn's brief.");
     assert_eq!(requests[0]["messages"][1]["role"], "user");
     assert_eq!(
         requests[0]["messages"][1]["content"],
@@ -1153,8 +1154,8 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
         .and_then(|message| message["content"].as_str())
         .unwrap_or_default();
     assert!(
-        prompt.contains("current:0") && prompt.contains("Kam's launch date"),
-        "the memory the turn is given is whole, beside its locator: {prompt}"
+        prompt.contains("Kam's launch date") && !prompt.contains("current:0"),
+        "the memory the turn is given is whole, with no locator: {prompt}"
     );
     assert!(
         prompt.contains("third of November") && !prompt.contains("local_only"),

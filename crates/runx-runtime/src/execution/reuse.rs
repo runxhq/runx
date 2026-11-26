@@ -529,6 +529,7 @@ fn turn_unchanged(
         current_context: &today.current_context,
         historical_context: &today.options.historical_context,
         rules: &today.options.rules,
+        goal: today.options.goal.as_ref(),
         admitted_at: &today.options.clock.now(),
         package: &package,
         act: today.act,

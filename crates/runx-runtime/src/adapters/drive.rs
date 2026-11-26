@@ -22,7 +22,7 @@ use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
     AgentLoopConfig, AgentTurn, CallUsage, ModelCaller, ModelMeterError, ModelReply, PromptParts,
-    ToolExecutor, ToolOutcome, Unresolved, Waiter, opening_policy, run_agent_loop,
+    ToolExecutor, ToolOutcome, Unresolved, Waiter, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use crate::RuntimeError;
@@ -263,7 +263,6 @@ impl Drive {
             _ => runx_contracts::output_value_schema(envelope.output.as_ref()),
         };
         let single_round = max_rounds == Some(1);
-        let policy_bytes = opening_policy(max_rounds).len() as u64 + 2;
         let final_result_output = envelope.output.clone();
         let final_result_schema = envelope.output_schema.clone();
         let holds = turn.holds();
@@ -297,7 +296,12 @@ impl Drive {
                 &invocation.envelope,
                 &earlier,
                 &mut given,
-                !single_round,
+                brief::Shape {
+                    can_read: !single_round,
+                    rounds: max_rounds,
+                    by_tool: !(single_round
+                        && config.dialect == ModelDialect::ChatCompletionsSchema),
+                },
             )
             .map_err(&fail)?;
             calls.inline_current.clone_from(&prompt.inline_current);
@@ -315,7 +319,7 @@ impl Drive {
             } else {
                 prompt.parts.sent(calls.offered.map(), &prompt.turns)
             };
-            let bytes = sent.total().saturating_add(policy_bytes);
+            let bytes = sent.total();
             (prompt, bytes, can_work, sent)
         };
         let mut counted = None;
@@ -328,8 +332,7 @@ impl Drive {
             // Its server is asked to count only where the bound alone says
             // the opening doesn't fit: elsewhere nothing more is sent.
             if !fits_first_call(window, can_work, bytes, None) {
-                counted =
-                    opening_count(&config, window, &calls, &prompt, (single_round, max_rounds));
+                counted = opening_count(&config, window, &calls, &prompt, single_round);
             }
             if !fits_first_call(window, can_work, bytes, counted) {
                 let needs = super::window::needs(bytes, counted);
@@ -338,7 +341,7 @@ impl Drive {
                 } else {
                     window.refusal(needs)
                 };
-                let reason = format!("{reason}. {}", opening_parts(&sent, policy_bytes));
+                let reason = format!("{reason}. {}", opening_parts(&sent));
                 return Err(fail(DriveError::sanitized(reason).next(next)));
             }
         }
@@ -964,7 +967,7 @@ fn opening_count(
     window: super::window::ModelWindow,
     calls: &TurnCalls<'_>,
     base: &Prompt,
-    (single_round, max_rounds): (bool, Option<u32>),
+    single_round: bool,
 ) -> Option<(u64, u64)> {
     use sha2::{Digest, Sha256};
     use std::sync::{Mutex, OnceLock};
@@ -991,7 +994,7 @@ fn opening_count(
         return None;
     };
     let turns = [
-        AgentTurn::System(format!("{}\n\n{system}", opening_policy(max_rounds))),
+        AgentTurn::System(system.clone()),
         AgentTurn::User(String::new()),
     ];
     let mut key = Sha256::new();
@@ -1038,9 +1041,9 @@ fn opening_count(
 
 /// What a turn's opening is made of, in tokens by the bound, largest first,
 /// for a refusal to say what didn't fit.
-fn opening_parts(sent: &runx_contracts::ModelCallSent, policy: u64) -> String {
+fn opening_parts(sent: &runx_contracts::ModelCallSent) -> String {
     let mut parts = [
-        ("runx's own words", sent.policy.saturating_add(policy)),
+        ("runx's own words", sent.policy),
         ("its instructions", sent.instructions),
         ("the manuals it loaded", sent.manuals),
         ("its inputs and context", sent.context),
@@ -1063,10 +1066,9 @@ fn build_prompt(
     envelope: &runx_contracts::AgentContextEnvelope,
     calls: &[&TurnCallResult],
     given: &mut BTreeSet<String>,
-    can_read: bool,
+    shape: brief::Shape,
 ) -> Result<Prompt, DriveError> {
-    let brief =
-        brief::brief(task, envelope, calls, given, can_read).map_err(DriveError::sanitized)?;
+    let brief = brief::brief(task, envelope, calls, given, shape).map_err(DriveError::sanitized)?;
     Ok(Prompt {
         parts: PromptParts {
             instructions: brief.instructions_bytes,
@@ -1153,16 +1155,21 @@ mod tests {
             &envelope,
             &[],
             &mut BTreeSet::new(),
-            true,
+            brief::Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+            },
         )?;
         assert_eq!(prompt.inline_current, BTreeSet::from([0, 1, 2]));
         let [AgentTurn::System(instructions), AgentTurn::User(open)] = prompt.turns.as_slice()
         else {
             return Err(DriveError::sanitized("prompt roles changed"));
         };
-        assert!(open.contains(&"x".repeat(16_000)));
+        // A skill's guidance is given whole beside the task, whatever its size.
+        assert_eq!(instructions.matches(&"x".repeat(16_000)).count(), 1);
         // With nothing left to read, nothing says how to read it.
-        assert!(!open.contains("full contents"), "{open}");
+        assert!(!open.contains(TURN_READ_TOOL), "{open}");
         assert!(!instructions.contains(TURN_READ_TOOL), "{instructions}");
         Ok(())
     }
@@ -1177,7 +1184,11 @@ mod tests {
                 &envelope,
                 &[],
                 &mut BTreeSet::new(),
-                can_read,
+                brief::Shape {
+                    can_read,
+                    rounds: None,
+                    by_tool: true,
+                },
             )?;
             Ok(prompt
                 .turns
@@ -1190,12 +1201,11 @@ mod tests {
                 .join("\n"))
         };
         let reads = opening(true)?;
-        assert!(reads.contains("\"historical:0\"") && reads.contains(TURN_READ_TOOL));
-        assert!(reads.contains("full contents"));
+        assert!(reads.contains("<earlier>") && reads.contains("- historical:0: "));
+        assert!(reads.contains(TURN_READ_TOOL));
         let cannot = opening(false)?;
         assert!(!cannot.contains("historical"), "{cannot}");
         assert!(!cannot.contains(TURN_READ_TOOL), "{cannot}");
-        assert!(!cannot.contains("full contents"), "{cannot}");
         Ok(())
     }
 
@@ -1210,7 +1220,7 @@ mod tests {
             tools: 2_000,
             transcript: 0,
         };
-        let said = opening_parts(&sent, 0);
+        let said = opening_parts(&sent);
         let context = said.find("its inputs and context").unwrap_or(usize::MAX);
         let instructions = said.find("its instructions").unwrap_or(usize::MAX);
         let tools = said.find("its tools").unwrap_or(usize::MAX);
@@ -1262,12 +1272,16 @@ mod tests {
             &envelope,
             &[],
             &mut BTreeSet::new(),
-            true,
+            brief::Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+            },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
         };
-        assert!(instructions.contains("Triage") && instructions.contains(TURN_COMPLETE_TOOL));
+        assert!(instructions.contains("<task name=\"classify\">\nTriage\n</task>"));
         assert!(!instructions.contains("bug report") && !instructions.contains("issue_title"));
         assert!(!prompt.contains("Triage"));
         assert!(
@@ -1275,11 +1289,12 @@ mod tests {
             "the answer schema travels only on turn_complete"
         );
         assert!(
-            prompt.contains("\"task\":\"classify\"")
-                && prompt.contains("issue_title")
-                && prompt.contains("bug report"),
-            "prompt should carry the instructions, the final-result directive, and the inputs JSON; got: {prompt:?}"
+            prompt.starts_with("<given>\n{\"issue_title\":\"bug report\"}\n</given>"),
+            "{prompt:?}"
         );
+        assert!(prompt.ends_with(&format!(
+            "Do the task in <task> on what is given here, and answer with {TURN_COMPLETE_TOOL}."
+        )));
         Ok(())
     }
 
@@ -1343,28 +1358,46 @@ mod tests {
             &envelope,
             &[],
             &mut BTreeSet::new(),
-            true,
+            brief::Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+            },
         )?;
 
         assert_eq!(inline, BTreeSet::from([0, 1]));
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
         };
-        assert!(prompt.starts_with("Review the product using the supplied taste profile.\n\n"));
+        // What's asked first, apart; the project's files and what's known
+        // in the person's turn; guidance and runx's rule in the system's.
+        assert!(prompt.starts_with(
+            "<asked>\nReview the product using the supplied taste profile.\n</asked>\n\n<given>"
+        ));
         assert!(!instructions.contains("Review the product using the supplied taste profile."));
         assert!(!instructions.contains("Remember the product constraint."));
         assert!(!instructions.contains("Prefer typed boundaries."));
         assert!(!instructions.contains("Write with direct clarity."));
-        assert!(!prompt.contains(crate::adapters::agent_loop::CONTEXT_POLICY));
-        assert!(prompt.contains("runx.skill.context"));
-        assert!(prompt.contains("\"current:0\"") && prompt.contains("\"historical:0\""));
-        assert!(prompt.contains("Context skill taste-profile"));
-        assert_eq!(prompt.matches("Prefer clear hierarchy.").count(), 1);
+        assert!(instructions.ends_with(&format!("<runx>\n{}\n</runx>", brief::CONTEXT_POLICY)));
+        assert!(!prompt.contains(brief::CONTEXT_POLICY));
+        assert!(instructions.contains(
+            "<guidance>\nWhat it is: Context skill taste-profile: the product's taste in layout\n"
+        ));
+        assert_eq!(instructions.matches("Prefer clear hierarchy.").count(), 1);
+        assert!(!prompt.contains("Prefer clear hierarchy."));
+        assert!(!prompt.contains("current:0") && !instructions.contains("current:0"));
+        assert!(prompt.contains("<earlier>") && prompt.contains("- historical:0: "));
         assert!(!prompt.contains("An older note."));
-        assert!(prompt.contains("Large note"));
-        assert!(instructions.contains(TURN_READ_TOOL));
-        assert!(prompt.contains("Remember the product constraint."));
-        assert!(prompt.contains("Prefer typed boundaries."));
+        assert!(instructions.contains("Large note"));
+        assert!(prompt.contains(TURN_READ_TOOL));
+        assert!(prompt.contains(
+            "<project path=\"MEMORY.md\">\nRemember the product constraint.\n</project>"
+        ));
+        assert!(
+            prompt.contains(
+                "<project path=\"CONVENTIONS.md\">\nPrefer typed boundaries.\n</project>"
+            )
+        );
         // runx drives the turn, so it is its host: its model reads the
         // project's instructions, once.
         assert_eq!(
@@ -1389,7 +1422,7 @@ mod tests {
         ] {
             assert!(!prompt.contains(kept), "{kept} in {prompt}");
         }
-        assert!(instructions.contains(TURN_COMPLETE_TOOL));
+        assert!(prompt.ends_with("Answer what was asked in <asked>, working as <task> says."));
         assert!(!prompt.contains("Calls already made"));
 
         // A turn holding nothing to read isn't offered turn_read, so its
@@ -1399,7 +1432,11 @@ mod tests {
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
             &[],
             &mut BTreeSet::new(),
-            true,
+            brief::Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+            },
         )?;
         assert!(
             bare.iter().all(|turn| match turn {
@@ -1443,7 +1480,11 @@ mod tests {
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
             &[&call, &long],
             &mut BTreeSet::new(),
-            true,
+            brief::Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+            },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err(DriveError::sanitized("prompt roles changed"));
@@ -1503,7 +1544,11 @@ mod tests {
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
             &[&load(0)?, &load(1)?],
             &mut given,
-            true,
+            brief::Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+            },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
             return Err("prompt roles changed".into());

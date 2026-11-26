@@ -500,14 +500,8 @@ fn an_eval_run_grades_each_attempt_and_decides_its_verdict() -> TestResult {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(marker);
-        for message in request["messages"].as_array().into_iter().flatten() {
-            if message["role"] != "user" {
-                continue;
-            }
-            if let Some(text) = message["content"].as_str()
-                && let Some(start) = text.find("\n{")
-                && let Ok(context) = serde_json::from_str::<Value>(&text[start + 1..])
-            {
+        {
+            if let Some(context) = runx_runtime::scripted_model::run_context(request) {
                 let mut supplied = context["inputs"]["attempt"].clone();
                 supplied["offered_schema"] = request["tools"]
                     .as_array()

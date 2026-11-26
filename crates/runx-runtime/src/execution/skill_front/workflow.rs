@@ -139,6 +139,7 @@ impl BoundRun {
             current: request.current_context.clone(),
             historical: request.historical_context.clone(),
             rules: Vec::new(),
+            goal: None,
         };
         // A new run reads the person's standing rules where it works, under
         // the authority its host gives it, and holds them for its life;
@@ -155,6 +156,14 @@ impl BoundRun {
                     "the person's standing rules can't be read: {error}"
                 ))
             })?;
+            // And its goal, from what started it, held for its life as the
+            // rules are.
+            request_context.goal = crate::run_goal::run_goal(
+                &request.current_context,
+                request.act.as_ref(),
+                &crate::time::now_iso8601(),
+            )
+            .map_err(invalid)?;
         }
         let javascript = self.overrides.javascript.clone().unwrap_or_default();
         let (workflow_inputs, run_act, run_context, run_authority, prepared, started) =
@@ -625,6 +634,7 @@ impl BoundRun {
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
             rules: context.rules,
+            goal: context.goal,
             workspace: Some(self.workspace.paths().clone()),
             max_concurrency: self.max_concurrency,
             max_receipts: self.max_receipts,

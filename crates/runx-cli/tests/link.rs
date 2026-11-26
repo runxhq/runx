@@ -1294,22 +1294,7 @@ fn backlog_request(listener: &TcpListener) -> TestResult<(String, TcpStream)> {
     let (mut stream, _) = accepted?;
     stream.set_nonblocking(false)?;
     let request = runx_runtime::scripted_model::read_chat_request(&mut stream)?;
-    let prompt = request["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|message| message["role"] == "user")
-        .and_then(|message| message["content"].as_str())
-        .ok_or("no prompt")?;
-    let context = prompt
-        .split_once("Run context (JSON)")
-        .and_then(|(_, rest)| rest.split_once(":\n"))
-        .ok_or("no run context")?
-        .1;
-    let context = serde_json::Deserializer::from_str(context)
-        .into_iter::<Value>()
-        .next()
-        .ok_or("no context JSON")??;
+    let context = runx_runtime::scripted_model::run_context(&request).ok_or("no run context")?;
     let ticket = context["inputs"]["ticket"].as_str().ok_or("no ticket")?;
     Ok((ticket.to_owned(), stream))
 }

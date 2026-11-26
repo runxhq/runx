@@ -820,6 +820,10 @@ pub(crate) struct CallerContext {
     /// a continuation's host brings none of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<ContextEntry>,
+    /// Why the run exists, in the person's words, which runx read from what
+    /// started it (`run_goal`), never the caller's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ContextEntry>,
 }
 
 /// An answer a step consumed: who gave it, and the request it was bound to.
@@ -1958,10 +1962,11 @@ impl RunLog {
     ) -> Result<(), RunRecordError> {
         let setup = setup.map(Blob::json).transpose()?;
         let inputs = Blob::json(started.inputs)?;
-        let context = (!started.context.current.is_empty()
-            || !started.context.historical.is_empty())
-        .then(|| Blob::json(started.context))
-        .transpose()?;
+        // Any of it the run holds is kept, so a continuation holds the same:
+        // the person's rules and its goal too, though its host gave none.
+        let context = (started.context != &CallerContext::default())
+            .then(|| Blob::json(started.context))
+            .transpose()?;
         let event = Started {
             skill: started.skill.to_owned(),
             skill_path: started.skill_path.to_owned(),

@@ -363,6 +363,10 @@ pub struct RuntimeOptions {
     /// beside the instruction files, but for a stream whose rules the turn's
     /// own step recalled.
     pub(crate) rules: Vec<runx_contracts::ContextEntry>,
+    /// Why the run exists, in the person's words (`run_goal`): read when its
+    /// root run starts and held for its life, its child runs' too, and given
+    /// to every turn of it.
+    pub(crate) goal: Option<runx_contracts::ContextEntry>,
     /// The workspace the run runs in, whose id `$run.workspace_id` reads; a
     /// child run runs in its parent's. None for a runtime no workspace's run
     /// made, as a test replay.
@@ -586,6 +590,7 @@ impl RuntimeOptions {
             chain: Vec::new(),
             reads: RunReads::default(),
             rules: Vec::new(),
+            goal: None,
             workspace: None,
             max_concurrency: crate::settings::Count::Concurrency.default_count(),
             max_receipts: None,

@@ -413,16 +413,7 @@ fn reflect_as(root: &Path, endpoint: &str, reader: &str) -> TestResult<serde_jso
 /// The inputs a turn was given, from the context its request carries.
 #[cfg(all(feature = "agent", feature = "scripted-model"))]
 fn turn_inputs(request: &serde_json::Value) -> serde_json::Value {
-    request["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|message| message["role"] == "user")
-        .filter_map(|message| message["content"].as_str())
-        .find_map(|text| {
-            let start = text.find("\n{")?;
-            serde_json::from_str::<serde_json::Value>(&text[start + 1..]).ok()
-        })
+    runx_runtime::scripted_model::run_context(request)
         .map(|context| context["inputs"].clone())
         .unwrap_or_default()
 }

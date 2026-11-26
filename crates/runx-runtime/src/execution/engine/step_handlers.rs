@@ -871,6 +871,7 @@ where
         stream_scope: parent.stream_scope.clone(),
         reads: parent.reads.clone(),
         rules: parent.rules.clone(),
+        goal: parent.goal.clone(),
         workspace: parent.workspace.clone(),
         max_concurrency: parent.max_concurrency,
         max_receipts: parent.max_receipts,
@@ -1489,6 +1490,8 @@ pub(crate) struct TurnAsk<'a> {
     /// The person's standing rules where the run works, read as its root
     /// started (memory-scope.md).
     pub rules: &'a [ContextEntry],
+    /// Why its run exists, read as its root started (`run_goal`).
+    pub goal: Option<&'a ContextEntry>,
     /// When its run was admitted, which dates the act's context skills.
     pub admitted_at: &'a str,
     /// The package its run admitted, whose manual instructs the act.
@@ -1521,6 +1524,7 @@ pub(crate) fn ask_turn(
         current_context,
         historical_context,
         rules,
+        goal,
         admitted_at,
         package,
         act,
@@ -1583,6 +1587,20 @@ pub(crate) fn ask_turn(
         .filter(|rule| !context_entries.iter().any(|entry| same(entry, rule)))
         .cloned()
         .collect::<Vec<_>>();
+    // Its goal comes first, from runx alone: a step that hands a turn an
+    // entry of the goal's type is refused, as its run's caller is.
+    if let Some(entry) = context_entries.iter().find(|entry| {
+        entry.r#type.as_str() == crate::execution::engine::turn::projection::brief::GOAL_TYPE
+    }) {
+        return Err(RuntimeError::step_failed(
+            step.id.clone(),
+            format!(
+                "its context holds an entry of type {}, from {}, and that type is runx's own, for the run's goal",
+                entry.r#type, entry.origin.artifact_id
+            ),
+        ));
+    }
+    invocation.current_context.splice(0..0, goal.cloned());
     invocation.current_context.extend(rules);
     // Selected entries belong to this step. By default a turn also receives
     // the run's current context (including its wake). An isolated turn gets
@@ -1706,6 +1724,7 @@ where
         current_context: &runtime.options.current_context,
         historical_context: &runtime.options.historical_context,
         rules: &runtime.options.rules,
+        goal: runtime.options.goal.as_ref(),
         admitted_at: &admitted_at,
         package: &package,
         act: act.as_ref(),

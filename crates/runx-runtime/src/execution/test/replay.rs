@@ -106,6 +106,7 @@ impl TestOptions {
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
             rules: Vec::new(),
+            goal: None,
             workspace: None,
             max_concurrency,
             max_receipts,

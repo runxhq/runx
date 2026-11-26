@@ -62,6 +62,7 @@ pub mod process_invocation;
 mod provider_operations;
 pub mod receipts;
 pub mod registry;
+mod run_goal;
 pub mod secrets;
 mod services;
 pub mod settings;

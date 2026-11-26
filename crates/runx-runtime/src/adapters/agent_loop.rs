@@ -38,8 +38,6 @@ pub use runx_contracts::ModelCallUsage as CallUsage;
 
 pub(crate) const UNRECOGNIZED_MODEL_TOOL: &str = "unrecognized_tool";
 
-pub(crate) use crate::execution::engine::turn::projection::brief::CONTEXT_POLICY;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentLoopFailureReason {
     ProviderFailed,
@@ -1009,17 +1007,6 @@ fn telemetry(
     }
 }
 
-pub(super) fn opening_policy(rounds: Option<u32>) -> String {
-    match rounds {
-        Some(rounds) => format!(
-            "{CONTEXT_POLICY}\n\nYou have at most {rounds} rounds. Submit the answer in the form offered. Make any calls needed for it before the final round."
-        ),
-        None => format!(
-            "{CONTEXT_POLICY}\n\nSubmit the answer in the form offered, once the calls it needs have returned."
-        ),
-    }
-}
-
 /// Run the bounded tool-use loop. Earlier rounds can call tools or finish.
 /// The last round accepts only the result because no round remains to use
 /// another tool's reply. A call waiting on a human pauses the pass.
@@ -1036,16 +1023,19 @@ where
     M: ModelCaller + ?Sized,
     T: ToolExecutor + ?Sized,
 {
-    let mut instructions = opening_policy(config.max_rounds);
+    // The system's text is the turn's brief, which holds runx's own rule
+    // (`projection::brief`); system turns join as one, first.
+    let mut instructions = Vec::new();
     transcript.retain(|turn| match turn {
-        AgentTurn::System(guidance) => {
-            instructions.push_str("\n\n");
-            instructions.push_str(guidance);
+        AgentTurn::System(text) => {
+            instructions.push(text.clone());
             false
         }
         _ => true,
     });
-    transcript.insert(0, AgentTurn::System(instructions));
+    if !instructions.is_empty() {
+        transcript.insert(0, AgentTurn::System(instructions.join("\n\n")));
+    }
     // A manual the pass loads joins its instructions, and is counted there.
     let mut parts = config.prompt;
     let (mut model_calls, mut usage) = executor.prior_model_usage();

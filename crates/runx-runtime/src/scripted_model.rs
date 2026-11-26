@@ -164,20 +164,63 @@ pub fn drive_env(endpoint: &str, model: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// Decode the run context in a captured chat-completions request.
+/// A turn's task, what it was asked and given, the person's rules and what
+/// else it was given, read back out of a captured chat-completions request
+/// as its brief lays them out (`projection::brief`): `task`, `asked`,
+/// `inputs`, `rules` (each rule's line) and `current_context`, each block
+/// of guidance or of what's known as `{summary, weight, data}`. None for a
+/// request no brief opened.
 #[must_use]
 pub fn run_context(request: &Value) -> Option<Value> {
-    let text = request["messages"]
-        .as_array()?
-        .iter()
-        .find(|message| message["role"] == "user")?["content"]
-        .as_str()?;
-    let (_, rest) = text.split_once("Run context (JSON)")?;
-    let (_, context) = rest.split_once(":\n")?;
-    serde_json::Deserializer::from_str(context)
-        .into_iter()
-        .next()?
-        .ok()
+    let messages = request["messages"].as_array()?;
+    let text = |role: &str| {
+        messages
+            .iter()
+            .find(|message| message["role"] == role)
+            .and_then(|message| message["content"].as_str())
+    };
+    let system = text("system").unwrap_or_default();
+    let opening = text("user").unwrap_or_default();
+    let (_, rest) = system.split_once("<task name=\"")?;
+    let (task, _) = rest.split_once('"')?;
+    let inputs = blocks(opening, "given")
+        .next()
+        .and_then(|given| serde_json::from_str::<Value>(given).ok())
+        .unwrap_or_else(|| json!({}));
+    let rules = blocks(opening, "rules")
+        .flat_map(|rules| rules.lines().skip(1))
+        .filter_map(|line| line.strip_prefix("- "))
+        .collect::<Vec<_>>();
+    let current_context = blocks(system, "guidance")
+        .chain(blocks(opening, "known"))
+        .filter_map(|block| {
+            let mut lines = block.splitn(3, '\n');
+            let summary = lines.next()?.strip_prefix("What it is: ")?;
+            let weight = lines.next()?;
+            let data = serde_json::from_str::<Value>(lines.next()?).ok()?;
+            Some(json!({"summary": summary, "weight": weight, "data": data}))
+        })
+        .collect::<Vec<_>>();
+    Some(json!({
+        "task": task,
+        "asked": blocks(opening, "asked").next(),
+        "inputs": inputs,
+        "rules": rules,
+        "current_context": current_context,
+    }))
+}
+
+/// Each `<tag>` block's text in `text`, in order.
+fn blocks<'a>(text: &'a str, tag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    let open = format!("<{tag}>\n");
+    let close = format!("\n</{tag}>");
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let (_, after) = rest.split_once(open.as_str())?;
+        let (block, next) = after.split_once(close.as_str())?;
+        rest = next;
+        Some(block)
+    })
 }
 
 /// A scripted reader of `runx/memory`, for a turn offered memory's search
