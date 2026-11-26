@@ -428,7 +428,9 @@ fn weight(entry: &ContextEntry) -> &'static str {
 }
 
 /// A run's goal, in the person's words: why the work exists, and how it's
-/// measured where they said.
+/// measured where they said. A turn serves it and is told no one task has to
+/// reach it: told only the goal, a writer withheld a first email because one
+/// email can't win three design partners.
 pub(crate) struct GoalWords {
     pub(crate) words: String,
     pub(crate) measure: Option<String>,
@@ -436,13 +438,15 @@ pub(crate) struct GoalWords {
 
 impl GoalWords {
     fn text(&self) -> String {
-        match &self.measure {
-            Some(measure) => format!(
-                "The person's goal for this work: {}\nHow it's measured: {measure}",
-                self.words
-            ),
-            None => format!("The person's goal for this work: {}", self.words),
-        }
+        let measure = self
+            .measure
+            .as_ref()
+            .map(|measure| format!("\nHow they measure it: {measure}"))
+            .unwrap_or_default();
+        format!(
+            "The person's goal, which this work serves: {}{measure}\nNo single task has to reach it: do this one well.",
+            self.words
+        )
     }
 }
 
@@ -682,7 +686,7 @@ mod tests {
         assert_eq!(
             built.system,
             format!(
-                "<goal>\nThe person's goal for this work: Win three design partners.\nHow it's measured: Three positive replies a day.\n</goal>\n\n\
+                "<goal>\nThe person's goal, which this work serves: Win three design partners.\nHow they measure it: Three positive replies a day.\nNo single task has to reach it: do this one well.\n</goal>\n\n\
                  <task name=\"match\">\nSay why a person fits.\n</task>\n\n\
                  <manual>\n{MANUAL_NOTE}\n\n# Outreach\n\nFind teams.\n\n## Stop conditions\n\nStop on a guess.\n</manual>\n\n\
                  <runx>\n{CONTEXT_POLICY}\n</runx>"

@@ -126,7 +126,7 @@ fn made(
     serde_json::from_value(json!({
         "schema": "runx.context_entry.v1",
         "type": GOAL_TYPE,
-        "summary": "The person's goal for this work",
+        "summary": "The person's goal, which this work serves",
         "data": data,
         "labels": { "purpose": "mandate", "trust": "person_confirmed", "sharing": sharing },
         "sources": sources,
