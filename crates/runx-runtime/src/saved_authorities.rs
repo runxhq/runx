@@ -74,6 +74,10 @@ pub enum SavedAuthorityError {
         "this workspace's standing authority is {other}; remove it with runx authority remove {other} first"
     )]
     StandingTaken { other: String },
+    #[error(
+        "a saved authority doesn't say where its runs work in memory: a loop's file does, in its memory's read"
+    )]
+    StatesMemory,
     #[error(transparent)]
     WorkspaceId(#[from] WorkspaceIdError),
     #[error("{path} {fault}")]
@@ -110,6 +114,10 @@ pub fn save(
         return Err(SavedAuthorityError::HomeFellBack);
     }
     let file = authority_file(&paths, name)?;
+    // Where a run works in memory is said once, by a loop's file.
+    if authority.memory.is_some() {
+        return Err(SavedAuthorityError::StatesMemory);
+    }
     if standing && !own_data(&authority) {
         return Err(SavedAuthorityError::NotOwnData);
     }
@@ -236,10 +244,16 @@ pub fn show(paths: &RunxPaths, name: &str) -> Result<SavedAuthority, SavedAuthor
         .ok_or_else(|| SavedAuthorityError::NotSaved {
             name: name.to_owned(),
         })?;
-    serde_json::from_slice(&bytes).map_err(|error| SavedAuthorityError::Malformed {
-        path: file.display().to_string(),
-        message: error.to_string(),
-    })
+    let saved: SavedAuthority =
+        serde_json::from_slice(&bytes).map_err(|error| SavedAuthorityError::Malformed {
+            path: file.display().to_string(),
+            message: error.to_string(),
+        })?;
+    // A file written past `save` is held to what `save` holds.
+    if saved.authority.memory.is_some() {
+        return Err(SavedAuthorityError::StatesMemory);
+    }
+    Ok(saved)
 }
 
 /// Remove the authority saved as `name`.

@@ -1683,15 +1683,14 @@ methods:
             "mode".to_owned(),
             runx_contracts::JsonValue::String("preview".to_owned()),
         )]);
-        let workflow =
-            crate::execution::workflow::bind_run_inputs(
-                workflow,
-                &inputs,
-                None,
-                "run",
-                crate::execution::workflow::RunPlace::default(),
-            )
-                .expect("the run input binds");
+        let workflow = crate::execution::workflow::bind_run_inputs(
+            workflow,
+            &inputs,
+            None,
+            "run",
+            crate::execution::workflow::RunPlace::default(),
+        )
+        .expect("the run input binds");
         let skipped = when_skipped_steps(&workflow, &[], &BTreeSet::new());
 
         assert_eq!(skipped, BTreeSet::from(["apply".to_owned()]));

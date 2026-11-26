@@ -270,7 +270,10 @@ impl Sqlite {
     /// Every standing key of `stream`, by its newest event, oldest commit
     /// first, from the keys table's own index: the person's rules there,
     /// which a run reads whole as it starts.
-    pub(super) fn standing_keys(&self, stream: &str) -> Result<Vec<(String, EventRecord)>, StoreError> {
+    pub(super) fn standing_keys(
+        &self,
+        stream: &str,
+    ) -> Result<Vec<(String, EventRecord)>, StoreError> {
         let mut statement = self
             .connection
             .prepare(&format!(

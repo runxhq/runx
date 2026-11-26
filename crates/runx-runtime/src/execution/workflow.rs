@@ -1340,7 +1340,14 @@ methods:
             serde_json::json!({"schema": {"type": "not-a-type"}}),
         ] {
             assert!(
-                bind_run_inputs(workflow(source)?, &object(inputs), None, "run", RunPlace::default()).is_err()
+                bind_run_inputs(
+                    workflow(source)?,
+                    &object(inputs),
+                    None,
+                    "run",
+                    RunPlace::default()
+                )
+                .is_err()
             );
         }
         for schema in [serde_json::json!(true), serde_json::json!(false)] {
@@ -1611,8 +1618,14 @@ methods:
 "#;
         let inputs = object(serde_json::json!({"seconds": 3600}));
         let key = |run_id: &str| -> Result<Option<JsonValue>, String> {
-            let bound = bind_run_inputs(workflow(source)?, &inputs, None, run_id, RunPlace::default())
-                .map_err(|error| error.to_string())?;
+            let bound = bind_run_inputs(
+                workflow(source)?,
+                &inputs,
+                None,
+                run_id,
+                RunPlace::default(),
+            )
+            .map_err(|error| error.to_string())?;
             assert!(
                 bound.steps[0].bindings.is_empty(),
                 "the run's id binds before the step runs"

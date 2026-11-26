@@ -267,7 +267,10 @@ fn the_runs_memory_is_a_value_and_never_a_condition() {
         "when.value",
     )
     .unwrap_err();
-    assert!(error.to_string().contains("a literal decides nothing"), "{error}");
+    assert!(
+        error.to_string().contains("a literal decides nothing"),
+        "{error}"
+    );
     let error = parse_call(
         &object(serde_json::json!({"levels": "$run.memory.0"})),
         &steps(&[]),

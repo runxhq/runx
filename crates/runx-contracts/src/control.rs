@@ -265,6 +265,13 @@ pub struct NewArgs {
     /// Needed unless it starts as a skill's loop.
     #[serde(default)]
     pub on: Option<Vec<WakeText>>,
+    /// The person's memory its runs read and keep, as a loop's file writes it,
+    /// `{read: [personal, workspace, {brand: <name>}], keep: [said, observed]}`,
+    /// in place of the memory a skill's loop ships with: where its runs work,
+    /// said once, as the loop is made. A loop that reads more waits for the
+    /// person to start it.
+    #[serde(default)]
+    pub memory: Option<JsonObject>,
     /// Why, in the person's terms: a run's new loop waits for them with it.
     #[serde(default)]
     pub why: Option<NonEmptyString>,

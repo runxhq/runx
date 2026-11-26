@@ -831,6 +831,10 @@ const EVERY: &str = "*";
 /// The package whose streams hold the person's memory: the one runx bundles.
 pub(crate) const MEMORY_PACKAGE: &str = "runx/memory";
 
+/// The person's own code, which reads their memory wherever a run of theirs
+/// composes it: runx's packages and the workspace's.
+const OWN_CODE: [&str; 2] = ["runx/*", "project:*"];
+
 /// The longest name memory takes for a brand or a project.
 const MEMORY_NAME_LENGTH: usize = 64;
 
@@ -839,7 +843,10 @@ const MEMORY_NAME_LENGTH: usize = 64;
 fn memory_name(name: &str) -> bool {
     name == EVERY
         || (name.len() <= MEMORY_NAME_LENGTH
-            && name.chars().next().is_some_and(|first| first.is_ascii_alphanumeric())
+            && name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphanumeric())
             && name
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character)))
@@ -957,12 +964,24 @@ impl Memory {
     }
 
     /// The terms on the private store that let a run of package `owner`, and
-    /// memory as it calls it, read and keep what this declares, in the
-    /// workspace whose id is `workspace`: never another workspace's, and,
-    /// with none, the person's own alone. None when it declares nothing.
+    /// the person's own code it composes, read and keep what this declares,
+    /// in the workspace whose id is `workspace`: never another workspace's,
+    /// and, with none, the person's own alone. None when it declares nothing.
+    /// The person's own code is runx's and the workspace's (`runx/*`,
+    /// `project:*`), at any depth: a writer composed three skills down reads
+    /// their memory as the loop's own skill does. Another publisher's package
+    /// reads it only as the loop's own skill, which the person chose.
     #[must_use]
     pub fn terms(&self, owner: &str, workspace: Option<&str>) -> Vec<Value> {
-        let packages = serde_json::json!([owner, MEMORY_PACKAGE]);
+        let mut packages = OWN_CODE.to_vec();
+        if !OWN_CODE.iter().any(|own| {
+            runx_contracts::PackagePattern::new(*own)
+                .zip(runx_contracts::PackagePattern::new(owner))
+                .is_some_and(|(own, owner)| own.covers(&owner))
+        }) {
+            packages.insert(0, owner);
+        }
+        let packages = serde_json::json!(packages);
         let read: Vec<String> = self
             .read
             .iter()
@@ -987,7 +1006,9 @@ impl Memory {
             kept.extend(
                 self.read
                     .iter()
-                    .filter(|level| matches!(level, MemoryLevel::Brand(_) | MemoryLevel::Project(_)))
+                    .filter(|level| {
+                        matches!(level, MemoryLevel::Brand(_) | MemoryLevel::Project(_))
+                    })
                     .filter_map(|level| level.target("observed", workspace)),
             );
         }

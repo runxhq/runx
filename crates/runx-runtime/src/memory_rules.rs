@@ -49,8 +49,7 @@ pub(crate) fn standing_rules(
     let Some(authority) = authority else {
         return Ok(Vec::new());
     };
-    let workspace =
-        crate::workspace_ids::known_id(paths).map_err(|error| error.to_string())?;
+    let workspace = crate::workspace_ids::known_id(paths).map_err(|error| error.to_string())?;
     let place = authority
         .memory
         .clone()
@@ -116,7 +115,10 @@ fn reads(authority: &RunAuthority, stream: &str, now: &str) -> bool {
 
 /// The purpose the person's words were kept with.
 fn purpose(event: &OwnedEvent) -> Option<&str> {
-    event.data.get("purpose").and_then(|purpose| purpose.as_str())
+    event
+        .data
+        .get("purpose")
+        .and_then(|purpose| purpose.as_str())
 }
 
 /// The rules, as memory's index gives them: an entry per stream and purpose.
@@ -127,7 +129,10 @@ fn entries(streams: &[String], rules: &[OwnedEvent]) -> Result<Vec<ContextEntry>
             .iter()
             .filter(|rule| &rule.stream == stream)
             .collect::<Vec<_>>();
-        let keys = held.iter().map(|rule| rule.key.as_str()).collect::<Vec<_>>();
+        let keys = held
+            .iter()
+            .map(|rule| rule.key.as_str())
+            .collect::<Vec<_>>();
         for kept_as in STANDING {
             let group = held
                 .iter()
@@ -165,7 +170,8 @@ fn entry(
         .chain(lines)
         .collect::<Vec<_>>()
         .join("\n");
-    let data = json!({ "entries": group.iter().map(|rule| data_of(stream, rule)).collect::<Vec<_>>() });
+    let data =
+        json!({ "entries": group.iter().map(|rule| data_of(stream, rule)).collect::<Vec<_>>() });
     let mut sources = Vec::new();
     for rule in group {
         let named = sources_of(stream, rule);
@@ -180,7 +186,9 @@ fn entry(
         .map(|rule| rule.committed_at.as_str())
         .max()
         .unwrap_or_default();
-    let size = serde_json::to_vec(&data).map_err(|error| error.to_string())?.len();
+    let size = serde_json::to_vec(&data)
+        .map_err(|error| error.to_string())?
+        .len();
     serde_json::from_value(json!({
         "schema": "runx.context_entry.v1",
         "type": "memory.said",
@@ -316,16 +324,36 @@ mod tests {
     #[test]
     fn a_stream_is_read_only_where_a_call_could_read_it() {
         let authority = reading(&["runx/memory/said:brand:ws_1:*"]);
-        assert!(reads(&authority, "said:brand:ws_1:shipwright", "2026-11-26T00:00:00Z"));
-        assert!(!reads(&authority, "said:workspace:ws_1", "2026-11-26T00:00:00Z"));
-        assert!(!reads(&authority, "said:brand:ws_2:shipwright", "2026-11-26T00:00:00Z"));
-        let writing: RunAuthority = serde_json::from_value(json!({"delegations": [{"connector": "private", "terms": [{
-            "verbs": ["write"],
-            "bounds": {"operations": ["private/*"], "scopes": ["store.read"], "targets": ["*"]},
-        }]}]}))
-        .unwrap_or_default();
-        assert!(!reads(&writing, "said:personal", "2026-11-26T00:00:00Z"), "a write term reads nothing");
-        assert!(!reads(&RunAuthority::default(), "said:personal", "2026-11-26T00:00:00Z"));
+        assert!(reads(
+            &authority,
+            "said:brand:ws_1:shipwright",
+            "2026-11-26T00:00:00Z"
+        ));
+        assert!(!reads(
+            &authority,
+            "said:workspace:ws_1",
+            "2026-11-26T00:00:00Z"
+        ));
+        assert!(!reads(
+            &authority,
+            "said:brand:ws_2:shipwright",
+            "2026-11-26T00:00:00Z"
+        ));
+        let writing: RunAuthority =
+            serde_json::from_value(json!({"delegations": [{"connector": "private", "terms": [{
+                "verbs": ["write"],
+                "bounds": {"operations": ["private/*"], "scopes": ["store.read"], "targets": ["*"]},
+            }]}]}))
+            .unwrap_or_default();
+        assert!(
+            !reads(&writing, "said:personal", "2026-11-26T00:00:00Z"),
+            "a write term reads nothing"
+        );
+        assert!(!reads(
+            &RunAuthority::default(),
+            "said:personal",
+            "2026-11-26T00:00:00Z"
+        ));
     }
 
     /// One entry per stream and purpose, mandates first, each rule oldest
@@ -344,7 +372,10 @@ mod tests {
         assert_eq!(mandates["type"], "memory.said");
         assert_eq!(mandates["labels"]["purpose"], "mandate");
         assert_eq!(mandates["labels"]["trust"], "person_confirmed");
-        assert_eq!(mandates["origin"]["artifact_id"], "memory:said:brand:ws_1:shipwright");
+        assert_eq!(
+            mandates["origin"]["artifact_id"],
+            "memory:said:brand:ws_1:shipwright"
+        );
         assert_eq!(
             mandates["summary"],
             "memory:said:brand:ws_1:shipwright\naaaaaaaa11@1 2026-11-26 Rule aaaaaaaa11\naaaaaaaa12@1 2026-11-26 Rule aaaaaaaa12"

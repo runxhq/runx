@@ -328,13 +328,17 @@ test("a draft states only numbers something admitted holds", () => {
   assert.deepEqual(inventedNumbers(scaled, draft("One engineer, one hour, in one day.")), ["one day"]);
 });
 
-test("a draft recalls from memory only when it's given levels, focused on what it answers", () => {
+test("a draft recalls what memory holds of what it's about, where the run works", () => {
+  const place = [{ level: "personal" }, { level: "workspace" }, { level: "brand", brand: "acme" }];
   assert.deepEqual(recallPlan({}), { memory_recall: { path: "none" } });
-  assert.deepEqual(recallPlan({ memory: [], focus: "their question" }), { memory_recall: { path: "none" } });
+  assert.deepEqual(recallPlan({ place, focus: " lee@example.org " }), { memory_recall: { path: "index", inputs: { levels: place, focus: "lee@example.org" } } });
   const levels = [{ level: "brand", brand: "acme" }];
-  assert.deepEqual(recallPlan({ memory: levels, focus: " their question " }), { memory_recall: { path: "index", inputs: { levels, focus: "their question" } } });
-  assert.deepEqual(recallPlan({ memory: levels }), { memory_recall: { path: "index", inputs: { levels, standing_only: true } } });
-  assert.deepEqual(recallPlan({ memory: levels, replying_to: "Their reply" }), { memory_recall: { path: "index", inputs: { levels, standing_only: true } } });
+  assert.deepEqual(recallPlan({ memory: levels, place, focus: "their question" }), { memory_recall: { path: "index", inputs: { levels, focus: "their question" } } }, "a caller narrows it");
+  assert.deepEqual(recallPlan({ memory: [], place, focus: "their question" }), { memory_recall: { path: "none" } }, "or turns it off");
+  // The person's rules come with every turn, so a draft about nothing in
+  // particular, or answering a message, recalls nothing.
+  assert.deepEqual(recallPlan({ place }), { memory_recall: { path: "none" } });
+  assert.deepEqual(recallPlan({ place, focus: "lee@example.org", replying_to: "Their reply" }), { memory_recall: { path: "none" } });
 });
 
 test("a reader's hold is revised once, then withholds the draft", () => {

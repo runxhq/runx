@@ -68,9 +68,11 @@ published. It calls a method of its own that runs as a loop, its goal's
 check and revise are its own methods, and it names no authority, which is
 the person's. `loop.new` with `from: <skill>` makes a loop from it, and so
 does `runx loop new <skill> <name> [--inputs <json>]`: its file is the
-skill's loop, its methods named as that skill, with the brief, wakes and
-each input given in place of its own, and its goal, end and commands as the
-package writes them. A run's `loop.new` from a skill waits for the person
+skill's loop, its methods named as that skill, with the brief, wakes,
+memory and each input given in place of its own, and its goal, end and
+commands as the package writes them. A `memory` given is where its runs work,
+said once as it's made, so a setup for one company names that company's
+brand there. A run's `loop.new` from a skill waits for the person
 with that whole file, and accepting it writes what they read. `loop.new`
 takes no goal of its own: a loop's goal comes from a skill's loop the
 person accepts, or from their own `loop.edit`.
@@ -79,8 +81,10 @@ person accepts, or from their own `loop.edit`.
   `memory: {read: [personal, workspace, {brand: shipwright}], keep: [said,
   observed]}`. A level is the person's own, the workspace's, or a brand's or
   a project's in the workspace, `*` naming every one. runx makes it the run's
-  terms on memory's streams in this workspace alone, for the loop's own skill
-  and memory alone. The levels are where its runs work: what a read of memory
+  terms on memory's streams in this workspace alone, for the person's own code:
+  runx's packages and the workspace's (`runx/*`, `project:*`) at any depth, and
+  the loop's own skill when another publisher's. A saved authority never says
+  where runs work. The levels are where its runs work: what a read of memory
   takes when it names no level (`$run.memory`), and whose standing rules every
   turn of the run is given, beside the project's instruction files, read as
   the run starts. The person's words are kept only as memory asks them to

@@ -6,7 +6,7 @@ category: growth
 shared_inputs:
   memory:
     type: array
-    description: The memory levels the draft recalls the person's standing writing rules from, and what memory holds about the recipient unless recipient_memory is false.
+    description: The memory levels the draft recalls what's held about the recipient from, narrowing where the run works ($run.memory), which it reads without them. The person's standing rules come with every turn.
     minItems: 1
     maxItems: 8
     items: {type: object, additionalProperties: true}

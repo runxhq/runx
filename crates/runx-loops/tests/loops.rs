@@ -579,7 +579,9 @@ fn a_loops_memory_is_its_runs_terms_for_its_package_and_memory_alone() -> TestRe
     let file = runx_loops::LoopFile::parse(
         b"calls: runx/agent#converse\nbrief: Answer.\nmemory:\n  read: [personal, workspace]\n  keep: [said, observed]\n",
     )?;
-    let packages = serde_json::json!(["runx/agent", "runx/memory"]);
+    // The person's own code, runx's and the workspace's, at any depth: the
+    // loop's own skill is runx's here, so it needs no naming of its own.
+    let packages = serde_json::json!(["runx/*", "project:*"]);
     assert_eq!(
         serde_json::json!(file.memory.terms("runx/agent", Some("ws_1"))),
         serde_json::json!([
@@ -641,6 +643,13 @@ fn a_loops_memory_names_a_brand_or_every_one_in_its_workspace() -> TestResult {
             "runx/memory/observed:brand:ws_1:shipwright",
         ])
     );
+    // Another publisher's skill reads it only as the loop's own skill, which
+    // the person chose; a writer it composes is the person's own code.
+    let theirs = serde_json::json!(file.memory.terms("acme/outreach", Some("ws_1")));
+    assert_eq!(
+        theirs[0]["bounds"]["packages"],
+        serde_json::json!(["acme/outreach", "runx/*", "project:*"])
+    );
     let every = runx_loops::LoopFile::parse(
         b"calls: runx/agent#converse\nbrief: Answer.\nmemory: {read: [personal, workspace, {brand: \"*\"}, {project: \"*\"}], keep: [said]}\n",
     )?;
@@ -648,20 +657,26 @@ fn a_loops_memory_names_a_brand_or_every_one_in_its_workspace() -> TestResult {
     assert_eq!(
         serde_json::json!(every.memory.terms("runx/agent", Some("ws_1")))[0]["bounds"]["targets"],
         serde_json::json!([
-            "runx/memory/said:personal", "runx/memory/observed:personal",
-            "runx/memory/said:workspace:ws_1", "runx/memory/observed:workspace:ws_1",
-            "runx/memory/said:brand:ws_1:*", "runx/memory/observed:brand:ws_1:*",
-            "runx/memory/said:project:ws_1:*", "runx/memory/observed:project:ws_1:*",
+            "runx/memory/said:personal",
+            "runx/memory/observed:personal",
+            "runx/memory/said:workspace:ws_1",
+            "runx/memory/observed:workspace:ws_1",
+            "runx/memory/said:brand:ws_1:*",
+            "runx/memory/observed:brand:ws_1:*",
+            "runx/memory/said:project:ws_1:*",
+            "runx/memory/observed:project:ws_1:*",
         ])
     );
     for wrong in ["{brand: \"Ship wright\"}", "brand", "{team: shipwright}"] {
         let refused = runx_loops::LoopFile::parse(
-            format!("calls: runx/agent#converse\nbrief: Answer.\nmemory: {{read: [{wrong}]}}\n").as_bytes(),
+            format!("calls: runx/agent#converse\nbrief: Answer.\nmemory: {{read: [{wrong}]}}\n")
+                .as_bytes(),
         )
         .err()
         .ok_or_else(|| format!("{wrong} was read as a level of memory"))?;
         assert!(
-            refused.to_string().contains("level of memory") || refused.to_string().contains("brand's or a project's name"),
+            refused.to_string().contains("level of memory")
+                || refused.to_string().contains("brand's or a project's name"),
             "{wrong}: {refused}"
         );
     }
@@ -2225,6 +2240,38 @@ fn a_loop_starts_as_a_skills_own_loop_with_what_is_asked_in_its_place() -> TestR
         serde_json::json!({"label": "asked", "keep": "kept"})
     );
     assert_eq!(file.on.len(), 1);
+    // Where its runs work in memory is said as it's made, in place of the
+    // memory its skill's loop ships with, and checked as its file is.
+    let branded = LoopName::new("branded")?;
+    let mut with_memory = asked(serde_json::json!({}))?;
+    with_memory.name = "branded".to_owned();
+    with_memory.memory = Some(serde_json::from_value(serde_json::json!({
+        "read": ["personal", "workspace", {"brand": "acme"}],
+        "keep": ["said", "observed"],
+    }))?);
+    loops.create(&branded, loops.asked_loop(with_memory.clone())?)?;
+    let file = runx_loops::LoopFile::parse(&std::fs::read(branded.path(root))?)?;
+    assert_eq!(
+        serde_json::json!(
+            file.memory
+                .place()
+                .iter()
+                .map(runx_loops::MemoryLevel::as_memory)
+                .collect::<Vec<_>>()
+        ),
+        serde_json::json!([{"level": "personal"}, {"level": "workspace"}, {"level": "brand", "brand": "acme"}])
+    );
+    with_memory.name = "wrongly".to_owned();
+    with_memory.memory = Some(serde_json::from_value(
+        serde_json::json!({"read": [{"team": "acme"}]}),
+    )?);
+    let wrongly = loops.create(&LoopName::new("wrongly")?, loops.asked_loop(with_memory)?);
+    assert!(
+        wrongly
+            .err()
+            .is_some_and(|error| error.to_string().contains("level of memory")),
+        "a level memory doesn't have is refused"
+    );
 
     let field = |made: Result<runx_loops::NewLoop, runx_loops::LoopError>| {
         made.err()

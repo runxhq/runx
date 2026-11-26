@@ -150,7 +150,11 @@ impl BoundRun {
                 request.run_authority.as_ref(),
                 &crate::time::now_iso8601(),
             )
-            .map_err(|error| invalid(format!("the person's standing rules can't be read: {error}")))?;
+            .map_err(|error| {
+                invalid(format!(
+                    "the person's standing rules can't be read: {error}"
+                ))
+            })?;
         }
         let javascript = self.overrides.javascript.clone().unwrap_or_default();
         let (workflow_inputs, run_act, run_context, run_authority, prepared, started) =

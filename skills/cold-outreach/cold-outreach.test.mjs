@@ -32,6 +32,7 @@ test("admission returns the brief it judged and what ghostwrite is given to writ
     facts: value.facts,
     quoted: [value.offer],
     footer: value.required_footer,
+    focus: value.prospect.email,
   });
 });
 
@@ -76,13 +77,13 @@ test("requires a supported draft and the exact footer before review readiness", 
   assert.deepEqual(review({ ...valid, draft: { title: "A useful review", body: "Useful offer." } }).blockers, ["the exact required footer is missing"]);
 });
 
-test("a draft recalls standing rules, and recipient facts unless the caller admits its own, at the levels the caller names", () => {
+test("a draft recalls what memory holds of its recipient where the run works, unless the caller admits its own", () => {
+  const { writing } = admitContact(inputs());
+  assert.equal(writing.focus, "operator@example.org");
+  assert.equal("memory" in writing, false, "where the run works is the run's, not a level the caller names");
   const levels = [{ level: "personal" }];
-  const { writing } = admitContact({ ...inputs(), memory: levels });
-  assert.deepEqual({ memory: writing.memory, focus: writing.focus }, { memory: levels, focus: "operator@example.org" });
-  // ghostwrite recalls only standing rules without a focus.
-  assert.equal("focus" in admitContact({ ...inputs(), memory: levels, recipient_memory: false }).writing, false);
-  assert.equal("memory" in admitContact(inputs()).writing, false);
+  assert.deepEqual(admitContact({ ...inputs(), memory: levels }).writing.memory, levels, "a caller may narrow it");
+  assert.equal("focus" in admitContact({ ...inputs(), recipient_memory: false }).writing, false);
 });
 
 test("a withheld draft stays held when its recorded reasons exceed the review packet bounds", () => {

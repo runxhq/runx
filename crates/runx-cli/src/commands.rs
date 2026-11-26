@@ -214,6 +214,7 @@ pub(crate) fn execute(
             brief,
             inputs,
             on,
+            memory,
             why,
         }) => {
             // A run's new loop waits for the person, so it says why.
@@ -236,6 +237,7 @@ pub(crate) fn execute(
                     on: on
                         .as_ref()
                         .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
+                    memory: memory.clone(),
                     why,
                 })
                 .map_err(fail)?;

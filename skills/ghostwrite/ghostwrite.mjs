@@ -1,14 +1,16 @@
 /**
- * Whether the draft recalls from memory first: the levels it was given, and
- * what it's about as the index's focus. Nothing is recalled without levels.
- * What memory holds about something comes only when the draft says what it's
- * about, and never for a message it answers, which speaks for itself;
- * otherwise only the person's standing rules are recalled.
+ * Whether the draft recalls from memory first: what memory holds about what
+ * the draft is about, its focus, where the run works, `place`, or at the
+ * levels its caller narrows it to. A draft that says what it's about recalls
+ * it, and one that answers a message doesn't, since the message speaks for
+ * itself. The person's standing rules aren't recalled here: every turn of the
+ * run is given them already.
  */
-export function recallPlan({ memory, focus, replying_to }) {
-  if (!Array.isArray(memory) || memory.length === 0) return { memory_recall: { path: "none" } };
+export function recallPlan({ memory, place, focus, replying_to }) {
+  const levels = Array.isArray(memory) ? memory : Array.isArray(place) ? place : [];
   const about = typeof focus === "string" && focus.trim() && !(typeof replying_to === "string" && replying_to.trim());
-  return { memory_recall: { path: "index", inputs: { levels: memory, ...(about ? { focus: focus.trim() } : { standing_only: true }) } } };
+  if (!about || levels.length === 0) return { memory_recall: { path: "none" } };
+  return { memory_recall: { path: "index", inputs: { levels, focus: focus.trim() } } };
 }
 
 export function selectEvidence({ evidence_pack, facts }) {

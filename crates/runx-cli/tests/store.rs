@@ -1440,10 +1440,11 @@ fn a_delegation_with_two_terms_admits_each_and_refuses_what_neither_covers() -> 
         Some(&memory),
     )?;
     assert!(!kept.status.success(), "{}", printed(&kept));
-    // Each term says what it lacks, so the one the host meant says so.
+    // The term the host meant for a write says what it lacks; the one for
+    // reads says nothing a write needs, so it isn't said.
     assert!(
         printed(&kept).contains(
-            "no term covers this call: term 0 of the run's delegation on private: its verbs [read] don't cover [write]; term 1 of the run's delegation on private: its targets [project:notes/observed:*] don't cover [project:notes/said:personal]"
+            "no term covers this call: term 1 of the run's delegation on private: its targets [project:notes/observed:*] don't cover [project:notes/said:personal]"
         ),
         "{}",
         printed(&kept)
@@ -1906,6 +1907,16 @@ fn a_standing_authority_gives_its_workspace_the_persons_own_data_unnamed() -> Te
             printed(&refused)
         );
     }
+    // Where runs work in memory is a loop's file's to say, never a saved
+    // authority's, standing or not.
+    let mut placed = memory_authority();
+    placed["memory"] = json!(["personal", {"brand": "acme"}]);
+    let refused = standing("placed", &placed)?;
+    assert!(
+        !refused.status.success() && printed(&refused).contains("a loop's file does"),
+        "{}",
+        printed(&refused)
+    );
     let saved = json(&standing("mine", &memory_authority())?, 0)?;
     assert_eq!(saved["standing"], true, "{saved}");
 

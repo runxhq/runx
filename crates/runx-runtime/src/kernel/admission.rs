@@ -566,8 +566,10 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
             .err()
         })
         .collect::<Vec<_>>();
-    // When the host's delegation refuses it under every term, each term says
-    // why, so the one the host meant says what it lacks.
+    // When the host's delegation refuses it under every term, each term the
+    // host meant for this kind of call, one whose verbs hold the call's,
+    // says what it lacks; a term for another verb says nothing it needs.
+    // With none of them, every term says why.
     if paths.len() > 1
         && probed.iter().all(|refusal| {
             refusal
@@ -575,12 +577,25 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
                 .is_some_and(|refusal| matches!(refusal.parent, DerivationParent::Delegation(_)))
         })
     {
-        let why = probed
-            .iter()
-            .flatten()
-            .map(|refusal| format!("{}: {}", refusal.by, refusal.why))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let meant = |path: &Delegations| {
+            path.terms
+                .last()
+                .is_some_and(|term| probe.verbs.iter().all(|verb| term.verbs.contains(verb)))
+        };
+        let pick = |meant_only: bool| {
+            paths
+                .iter()
+                .zip(&probed)
+                .filter(|(path, _)| !meant_only || meant(path))
+                .filter_map(|(_, refusal)| refusal.as_ref())
+                .map(|refusal| format!("{}: {}", refusal.by, refusal.why))
+                .collect::<Vec<_>>()
+        };
+        let mut why = pick(true);
+        if why.is_empty() {
+            why = pick(false);
+        }
+        let why = why.join("; ");
         return Err(reasons.refuse(
             AdmissionCheck::Delegation,
             format!("no term covers this call: {why}"),

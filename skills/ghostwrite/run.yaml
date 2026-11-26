@@ -125,7 +125,7 @@ methods:
       taste_context: {}
       memory:
         type: array
-        description: The memory levels to recall what's known from before the draft is written, as runx/memory#index takes them. What it recalls reaches the writing turn as context, never as evidence a claim may cite. Without them nothing is recalled, and without a focus only the person's standing rules are.
+        description: The memory levels to recall what's known about the draft's focus from, as runx/memory#index takes them, narrowing where the run works ($run.memory), which it reads without them; an empty list recalls nothing. What it recalls reaches the writing turn as context, never as evidence a claim may cite. The person's standing rules aren't recalled here, since every turn of the run is given them.
         minItems: 1
         maxItems: 8
         items:
@@ -139,7 +139,7 @@ methods:
         optional: true
       focus:
         type: string
-        description: What the draft answers or is about, so what memory holds about it is recalled first.
+        description: What the draft is about, such as the person it's written to, so what memory holds about it is recalled. Without one, nothing is.
         minLength: 1
         maxLength: 512
         optional: true
@@ -181,6 +181,7 @@ methods:
         tool: {module: ghostwrite.mjs, export: recallPlan}
         inputs:
           memory: $input.memory
+          place: $run.memory
           focus: $input.focus
           replying_to: $input.replying_to
         outputs:

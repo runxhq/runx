@@ -80,8 +80,9 @@ export function admitContact({
   const thread = follows ? { earlier: follows.earlier, history: history(follows, prospect) } : null;
   // ghostwrite writes it: the objective says who writes to whom and why,
   // a follow-up gets the sequence it follows, and the offer and footer are
-  // the sender's own words. Standing rules are recalled, and what memory
-  // holds about the recipient unless the caller admits its own evidence of them.
+  // the sender's own words. What memory holds about the recipient is
+  // recalled where the run works, unless the caller admits its own evidence
+  // of them; the person's standing rules come with every turn.
   const them = addressee(prospect);
   const writing = {
     objective: follows
@@ -96,7 +97,8 @@ export function admitContact({
     quoted: [offer],
     footer: required_footer,
     ...(thread ? { follows: thread } : {}),
-    ...(memory ? { memory, ...(recipient_memory === false ? {} : { focus: prospect.email }) } : {}),
+    ...(memory ? { memory } : {}),
+    ...(recipient_memory === false ? {} : { focus: prospect.email }),
   };
   return {
     writing,

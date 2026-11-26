@@ -89,6 +89,10 @@ pub struct AskedLoop {
     pub brief: Option<String>,
     pub inputs: JsonObject,
     pub on: Option<Vec<JsonValue>>,
+    /// The person's memory its runs read and keep, as a loop's file writes
+    /// it, in place of the memory a skill's loop ships with: where its runs
+    /// work, said once, as the loop is made.
+    pub memory: Option<JsonObject>,
     pub why: String,
 }
 
@@ -567,8 +571,16 @@ impl Loops {
             brief,
             inputs,
             on,
+            memory,
             why,
         } = asked;
+        // Where its runs work in memory, as the loop's file writes it.
+        let with_memory = |mut template: JsonObject| {
+            if let Some(memory) = &memory {
+                template.insert("memory".to_owned(), JsonValue::Object(memory.clone()));
+            }
+            template
+        };
         let Some(from) = from else {
             let needed = |field: &str, says: &str| {
                 LoopError::at(
@@ -585,7 +597,7 @@ impl Loops {
                 inputs,
                 why,
                 from: None,
-                template: JsonObject::new(),
+                template: with_memory(JsonObject::new()),
             });
         };
         let skill = self
@@ -632,7 +644,7 @@ impl Loops {
             on: on.unwrap_or(shipped_on),
             why,
             from: Some(from),
-            template,
+            template: with_memory(template),
         })
     }
 
