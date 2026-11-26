@@ -226,6 +226,9 @@ const server = createServer(async (req, res) => {
   const operation = req.url?.slice(1);
   if (req.method !== "POST" || !operations.has(operation))
     return response(404, { refused: "Unknown operation." });
+  // A caller that hangs up ends any wait on the site, such as its bot check.
+  const ended = new AbortController();
+  res.once("close", () => { if (!res.writableEnded) ended.abort(); });
   let held;
   try {
     let length = 0;
@@ -248,7 +251,7 @@ const server = createServer(async (req, res) => {
     if (operation === "session" && !policy.account)
       return response(200, await principal());
     const driver = await sessionFor(scope, operation, input.session_run);
-    response(200, await driver.call({ ...input, connector_operation: operation }));
+    response(200, await driver.call({ ...input, connector_operation: operation }, ended.signal));
   } catch (error) {
     if (error instanceof Refused)
       return response(409, { refused: error.message });

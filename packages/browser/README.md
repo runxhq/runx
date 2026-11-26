@@ -108,9 +108,17 @@ proposal cannot release a form after restart. If reconciliation establishes
 that another submission is needed, prepare the current form and obtain
 approval for its new proposal.
 
-For a human challenge, suspend the agent step with the native human handoff.
-The operator works in the open browser. Observe the current page afresh when
-the run resumes. Headed operation requires access to the renderer's display.
+When Cloudflare's managed challenge stands in for a page, `page.open` and
+`follow` admit the challenge's own traffic (Cloudflare's challenge hosts and
+the site's `/cdn-cgi/challenge-platform/` path), tick its checkbox once if it
+shows one, and return the page Cloudflare releases. The site's clearance
+cookie then serves later pages in the same run. If Cloudflare challenges again
+after the click, the operation refuses and the challenge stays open in the
+window. Suspend the agent step with the native human handoff, let the person
+clear it in the open browser, then open the page again. Actions on a page
+with an open challenge are refused. Headed operation requires access to the
+renderer's display. On a server, run the executor headed (`headless: false`)
+under a virtual display such as `xvfb-run`.
 
 Browser routing scopes ordinary page requests. Run public browsing inside a
 disposable machine with network controls that deny access to other tenants,

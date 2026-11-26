@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { formSubmission, matchesSubmission, observedForms } from "./form.mjs";
 import { httpUrl, requireThat } from "./protocol.mjs";
@@ -8,6 +9,11 @@ export { Refused } from "./protocol.mjs";
 const TIMEOUT = 7_000;
 const MAX_TREE = 24_000;
 const ASSET_TYPES = new Set(["stylesheet", "script", "image", "font"]);
+// Cloudflare's managed challenge stands in for a page with a 403. It runs
+// from Cloudflare's challenge hosts and the site's challenge path, nowhere else.
+const CHALLENGE_HOST = "challenges.cloudflare.com";
+const CHALLENGE_PATH = "/cdn-cgi/challenge-platform/";
+const SAMPLE = 250;
 
 function digest(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -37,6 +43,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
   const page = existingTab ?? await context.newPage();
   page.setDefaultTimeout(TIMEOUT);
   const navigation = new Map();
+  const challenges = new Map();
   let staged;
   let sending;
   let revision = 0;
@@ -56,8 +63,13 @@ export async function browserSession(context, policy, existingTab, guestId) {
     try { frame = request.frame(); }
     catch { return route.abort("blockedbyclient"); }
     const tab = frame.page();
+    let url;
+    try { url = httpUrl(request.url()); }
+    catch { return route.abort("blockedbyclient"); }
+    const challenge = challenges.get(tab);
+    if (challenge && challengeTraffic(challenge, url, request, frame === tab.mainFrame()))
+      return route.continue();
     if (frame !== tab.mainFrame()) return route.abort("blockedbyclient");
-    const url = httpUrl(request.url());
     const scope = navigation.get(tab);
     if (scope && ["GET", "HEAD"].includes(request.method()) && admitted(url) &&
         (request.isNavigationRequest() ? url.href === scope.href :
@@ -95,16 +107,19 @@ export async function browserSession(context, policy, existingTab, guestId) {
     }
   });
 
-  async function navigate(tab, address) {
+  async function navigate(tab, address, signal) {
     const url = httpUrl(address);
     requireThat(admitted(url), "The address is outside the bound browser scope.");
+    endChallenge(tab);
     // Playwright request routes apply only to the first hop. The browser's
     // response-stage hook prevents additional navigation from a redirect.
     const client = await context.newCDPSession(tab);
     client.on("Fetch.requestPaused", event => {
       const status = event.responseStatusCode;
-      const isRedirect = status >= 300 && status < 400 &&
-        event.responseHeaders?.some(header => header.name.toLowerCase() === "location");
+      const location = event.responseHeaders?.find(header => header.name.toLowerCase() === "location");
+      const challenge = challenges.get(tab);
+      const isRedirect = status >= 300 && status < 400 && location !== undefined &&
+        !(challenge && challengeDocument(challenge, location.value, event.request.url));
       const method = isRedirect ? "Fetch.failRequest" : "Fetch.continueRequest";
       const arguments_ = { requestId: event.requestId };
       if (isRedirect) arguments_.errorReason = "BlockedByClient";
@@ -114,13 +129,87 @@ export async function browserSession(context, policy, existingTab, guestId) {
     await client.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Response" }] });
     navigation.set(tab, url);
     try {
-      const response = await tab.goto(url.href, { waitUntil: "domcontentloaded", timeout: TIMEOUT });
+      let response = await tab.goto(url.href, { waitUntil: "domcontentloaded", timeout: TIMEOUT });
+      if (response?.headers()["cf-mitigated"] === "challenge") {
+        response = await passChallenge(tab, url, client, signal);
+        await tab.waitForLoadState("domcontentloaded", { timeout: TIMEOUT });
+      }
       requireThat(response?.ok() && new URL(tab.url()).origin === url.origin,
         "The site did not return the admitted page.");
     } finally {
       navigation.delete(tab);
+      if (challenges.get(tab)?.client !== client) await client.detach().catch(() => {});
+    }
+  }
+
+  // Let the challenge's own traffic through and tick its checkbox once, when
+  // it shows one. The page Cloudflare then releases is the admitted page. A
+  // fresh challenge after that click means Cloudflare refused this browser.
+  // The challenge then stays open in the window for the person to clear.
+  async function passChallenge(tab, url, client, signal) {
+    const challenge = { origin: url.origin, pathname: url.pathname, client };
+    challenges.set(tab, challenge);
+    let clicked = false;
+    let released;
+    let refused = false;
+    const watch = response => {
+      if (response.frame() !== tab.mainFrame() || !response.request().isNavigationRequest() ||
+          !challengeDocument(challenge, response.url())) return;
+      if (response.headers()["cf-mitigated"] !== "challenge") released = response;
+      else if (clicked) refused = true;
+    };
+    tab.on("response", watch);
+    try {
+      for (;;) {
+        if (released) {
+          challenges.delete(tab);
+          return released;
+        }
+        requireThat(!refused,
+          "Cloudflare did not accept this browser. Hand off to the person to clear the check in the open window, then open the page again.");
+        requireThat(!signal?.aborted && !tab.isClosed(),
+          "The operation ended before the site's check cleared. Inspect the page again.");
+        if (!clicked) {
+          const point = await challengeCheckbox(tab).catch(() => null);
+          if (point) {
+            await tab.mouse.click(point.x, point.y);
+            clicked = true;
+          }
+        }
+        await delay(SAMPLE);
+      }
+    } finally {
+      tab.off("response", watch);
+    }
+  }
+
+  async function challengeCheckbox(tab) {
+    const frame = tab.frames().find(child => child.parentFrame() === tab.mainFrame() &&
+      URL.canParse(child.url()) && challengeHost(new URL(child.url())));
+    if (!frame) return null;
+    const owner = await (await frame.frameElement()).boundingBox();
+    if (!owner) return null;
+    // The checkbox sits in a closed shadow root that page scripts cannot
+    // reach. The frame's DOM, read over CDP, includes it.
+    const client = await context.newCDPSession(frame);
+    try {
+      const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
+      const box = findCheckbox(root);
+      if (!box) return null;
+      const { model } = await client.send("DOM.getBoxModel", { nodeId: box.nodeId });
+      if (!model.width || !model.height) return null;
+      const [left, top, , , right, bottom] = model.content;
+      return { x: owner.x + (left + right) / 2, y: owner.y + (top + bottom) / 2 };
+    } finally {
       await client.detach().catch(() => {});
     }
+  }
+
+  function endChallenge(tab) {
+    const challenge = challenges.get(tab);
+    if (!challenge) return;
+    challenges.delete(tab);
+    void challenge.client.detach().catch(() => {});
   }
 
   async function principal() {
@@ -158,6 +247,8 @@ export async function browserSession(context, policy, existingTab, guestId) {
   }
 
   async function current(input) {
+    requireThat(!challenges.has(page),
+      "The site's check is still open. Once the person clears it, open the page again.");
     const view = await observe();
     requireThat(view.url === input.url && view.snapshot === input.snapshot,
       "The page or account changed. Observe it again.");
@@ -173,13 +264,13 @@ export async function browserSession(context, policy, existingTab, guestId) {
     return target;
   }
 
-  async function act(input, view) {
+  async function act(input, view, signal) {
     const target = await control(input, view);
     let perform;
     if (input.action === "follow") {
       const href = await target.evaluate(el => el instanceof HTMLAnchorElement ? el.href : null);
       requireThat(href, "Follow needs a rendered link.");
-      perform = () => navigate(page, href);
+      perform = () => navigate(page, href, signal);
     } else if (input.action === "click") {
       const submits = await target.evaluate(el => Boolean(el.form && el.type === "submit"));
       requireThat(!submits, "Prepare the form before asking runx to submit it.");
@@ -246,28 +337,28 @@ export async function browserSession(context, policy, existingTab, guestId) {
     } finally { sending = undefined; }
   }
 
-  async function handle(input) {
+  async function handle(input, signal) {
     switch (input.connector_operation) {
       case "session": return principal();
       case "page.open":
         staged = undefined;
         revision++;
-        await navigate(page, input.url);
+        await navigate(page, input.url, signal);
         return publicView(await observe());
       case "page.read": {
         const view = await observe(input.offset);
         if (input.offset) requireThat(input.snapshot === view.snapshot, "Read the changed page from the beginning.");
         return publicView(view);
       }
-      case "page.act": return act(input, await current(input));
+      case "page.act": return act(input, await current(input), signal);
       case "page.prepare": return prepare(input, await current(input));
       case "page.release": return release(input);
       default: requireThat(false, "Unknown browser operation.");
     }
   }
 
-  return { call(input) {
-    const next = tail.then(() => handle(input));
+  return { call(input, signal) {
+    const next = tail.then(() => handle(input, signal));
     tail = next.catch(() => {});
     return next;
   }};
@@ -275,4 +366,40 @@ export async function browserSession(context, policy, existingTab, guestId) {
 
 function publicView({ tree, ...value }) {
   return value;
+}
+
+// The page the challenge stands in for, with whatever query the challenge adds.
+function challengeDocument(challenge, address, base) {
+  try {
+    const url = new URL(address, base);
+    return url.origin === challenge.origin && url.pathname === challenge.pathname;
+  } catch {
+    return false;
+  }
+}
+
+function challengeHost(url) {
+  return url.protocol === "https:" &&
+    (url.hostname === CHALLENGE_HOST || url.hostname.endsWith("." + CHALLENGE_HOST));
+}
+
+function challengeTraffic(challenge, url, request, top) {
+  const navigates = top && request.isNavigationRequest();
+  if (challengeHost(url)) return !navigates;
+  if (url.origin !== challenge.origin) return false;
+  if (url.pathname.startsWith(CHALLENGE_PATH)) return !navigates;
+  return navigates && url.pathname === challenge.pathname;
+}
+
+function findCheckbox(node) {
+  if (!node) return null;
+  const attributes = node.nodeName === "INPUT" ? node.attributes ?? [] : [];
+  for (let index = 0; index < attributes.length; index += 2) {
+    if (attributes[index] === "type" && attributes[index + 1] === "checkbox") return node;
+  }
+  for (const child of [...node.children ?? [], ...node.shadowRoots ?? [], node.contentDocument]) {
+    const found = findCheckbox(child);
+    if (found) return found;
+  }
+  return null;
 }
