@@ -625,10 +625,10 @@ through. `runx config unset <key>` returns a setting to runx's default.
   charges: within a money limit the session states, or, `unbounded`, with
   none where it states none;
 - `browser.network` (`open` or `held`, default `open`): what a browser
-  binding's pages may send. `open` lets them reach the network as a person's
-  browser does. `held` does too until the agent first clicks, fills or
-  selects on a page; from then that page sends nothing but its loading
-  assets and Cloudflare's check until runx releases an approved submission.
+  binding's pages may send. `open` lets them send what a person's browser
+  would. `held` does too until the agent first clicks, fills or selects on a
+  page; from then each request that page makes that would change something
+  waits, and `browser/page.release` sends it once on the person's approval.
 
 `driver.skill.<skill>` and `driver.skill.<skill>#<method>`, set to
 `default`, name runx's own driver for one skill's children, or one method's,

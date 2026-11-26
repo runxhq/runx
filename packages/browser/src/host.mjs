@@ -44,8 +44,10 @@ const options = {
     ? { executablePath: config.executablePath }
     : { channel: config.channel ?? "chromium" }),
 };
-if (config.profile && (!/^[a-z0-9_-]{1,64}$/.test(config.profile) || !policy.account)) {
-  throw Error("A dedicated profile needs a valid name and site account probe.");
+// A dedicated profile brings its sign-ins. A site account probe, when the
+// binding names one, pins which account it is.
+if (config.profile && !/^[a-z0-9_-]{1,64}$/.test(config.profile)) {
+  throw Error("A dedicated profile needs a valid name.");
 }
 
 async function chromiumForBinding() {
@@ -72,6 +74,9 @@ async function readProfile() {
   });
   try {
     const state = await source.storageState({ indexedDB: true });
+    // A binding that names no sites goes where a person's browser does, so
+    // it brings the whole signed-in profile: a provider's sign-in included.
+    if (!policy.origins) return state;
     const hosts = [...policy.origins].map(origin => new URL(origin).hostname);
     return {
       cookies: state.cookies.filter(({ domain }) => {

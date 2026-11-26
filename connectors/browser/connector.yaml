@@ -18,7 +18,7 @@ placements:
     auth: [session]
 operations:
   page.open:
-    description: Open a URL in the bound origins and read the rendered page and its control references.
+    description: Open a URL and read the rendered page, its control references, its open tabs and any held writes. Without listed sites the browser goes where a person's would, signed in as its profile is.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]
@@ -29,10 +29,10 @@ operations:
       required: [url]
       properties:
         url: {type: string, format: uri, maxLength: 2048}
-    result_fields: [url, snapshot, page, forms, next_offset]
+    result_fields: [url, snapshot, page, forms, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}
   page.read:
-    description: Observe the current rendered page. Pass next_offset and snapshot to read another part.
+    description: Observe the current rendered page, the newest tab the run opened. Pass next_offset and snapshot to read another part.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]
@@ -43,10 +43,10 @@ operations:
       properties:
         offset: {type: integer, minimum: 0}
         snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
-    result_fields: [url, snapshot, page, forms, next_offset]
+    result_fields: [url, snapshot, page, forms, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}
   page.act:
-    description: Use the current page URL, snapshot and control reference from the same observation. Follow opens a rendered link from that page. Click, fill, select and scroll explore without submission authority.
+    description: Use the current page URL, snapshot and control reference from the same observation. Follow opens a rendered link. Click, fill, select and scroll work as a person's do, a submit button and a sign-in included; sent lists what the action sent that changes something. On a held page those wait in pending for page.release.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]
@@ -61,26 +61,10 @@ operations:
         ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
         action: {enum: [follow, click, fill, select, scroll]}
         value: {type: string, maxLength: 2048}
-    result_fields: [url, snapshot, page, forms, next_offset]
-    implementation: {process: {tool: browser.session}}
-  page.prepare:
-    description: Read the exact destination, terms and the site's own hidden values of a rendered HTML submit control so runx can approve them.
-    verb: read
-    cost: {usd_micro: 0, per: request, source: observed}
-    scopes: [browser.read]
-    target: {template: {$argument: /url}}
-    input_schema:
-      type: object
-      additionalProperties: false
-      required: [url, snapshot, ref]
-      properties:
-        url: {type: string, format: uri, maxLength: 2048}
-        snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
-        ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
-    result_fields: [url, snapshot, ref, destination, terms, hidden, proposal]
+    result_fields: [url, snapshot, page, forms, next_offset, tabs, pending, sent]
     implementation: {process: {tool: browser.session}}
   page.release:
-    description: Perform exactly one approved form submission. The HTTP acknowledgement alone does not verify the site outcome. Read its confirmation separately.
+    description: On a page runx's browser.network setting holds, send one held write, exactly as the page made it, once the person approves it. The HTTP acknowledgement alone does not verify the site outcome. Read its confirmation separately.
     verb: write
     cost: {usd_micro: 0, per: request, source: observed}
     approval: required
@@ -90,14 +74,9 @@ operations:
     input_schema:
       type: object
       additionalProperties: false
-      required: [url, snapshot, ref, destination, terms, proposal]
+      required: [write, destination]
       properties:
-        url: {type: string, format: uri, maxLength: 2048}
-        snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
-        ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
+        write: {type: string, pattern: '^w[0-9]{1,12}$'}
         destination: {type: string, format: uri, maxLength: 2048}
-        terms: {type: object, maxProperties: 24, additionalProperties: {type: string, maxLength: 2048}}
-        hidden: {type: object, maxProperties: 24, additionalProperties: {type: string, maxLength: 512}}
-        proposal: {type: string, pattern: '^[0-9a-f]{64}$'}
-    result_fields: [destination, terms, response_status, confirmation_url]
+    result_fields: [destination, method, request_digest, response_status, confirmation_url, url, snapshot, page, forms, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}

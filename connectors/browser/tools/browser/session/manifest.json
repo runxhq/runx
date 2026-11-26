@@ -42,10 +42,6 @@
       "type": "string",
       "optional": true
     },
-    "terms": {
-      "type": "object",
-      "optional": true
-    },
     "operation": {
       "type": "string",
       "optional": true
@@ -73,16 +69,12 @@
       "type": "string",
       "optional": true
     },
-    "proposal": {
-      "type": "string",
-      "optional": true
-    },
     "session_network": {
       "type": "string",
       "optional": true
     },
-    "hidden": {
-      "type": "object",
+    "write": {
+      "type": "string",
       "optional": true
     }
   }

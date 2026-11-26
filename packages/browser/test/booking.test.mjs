@@ -16,6 +16,8 @@ import { liveView } from "../src/view.mjs";
 
 let site;
 let origin;
+let provider;
+let idp;
 let browser;
 let records;
 let lost;
@@ -24,8 +26,40 @@ let forged;
 let accepted;
 let slow;
 let pinged;
-let guarded;
+let consents;
+
+const body = async request => {
+  let data = "";
+  for await (const part of request) data += part;
+  return data;
+};
+
 before(async () => {
+  // An identity provider on its own origin: a signed-in person consents,
+  // and it sends them back to the site with a code.
+  provider = createServer(async (request, response) => {
+    response.setHeader("content-type", "text/html");
+    const url = new URL(request.url, "http://provider");
+    if (url.pathname === "/authorize") {
+      if (!request.headers.cookie?.includes("idp_session=morgan")) return response.end("<h1>Sign in to Provider</h1><input type=password>");
+      return response.end(`<form method="post" action="/consent">
+        <input type="hidden" name="redirect" value="${url.searchParams.get("redirect")}">
+        <p>Share your name with the site?</p><button>Allow</button></form>`);
+    }
+    if (url.pathname === "/consent" && request.method === "POST") {
+      consents++;
+      const redirect = new URLSearchParams(await body(request)).get("redirect");
+      return response.writeHead(302, { location: redirect + "&code=morgan" }).end();
+    }
+    if (url.pathname === "/landing") {
+      outside++;
+      return response.end("Provider landing");
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
+  idp = "http://127.0.0.1:" + provider.address().port;
+
   site = createServer(async (request, response) => {
     response.setHeader("content-type", "text/html");
     const { url, method } = request;
@@ -38,24 +72,30 @@ before(async () => {
       return response.end(request.headers.cookie?.includes("workflow=first") ? "First workflow" : "Empty workflow");
     }
     if (url === "/redirect") return response.writeHead(302, { location: "/outside" }).end();
+    if (url === "/away") return response.writeHead(302, { location: idp + "/landing" }).end();
+    if (url === "/signin") {
+      return response.end(`<button id="popup">Sign in with Provider</button><p id="who">Signed out</p><script>
+        popup.onclick = () => window.open('${idp}/authorize?redirect=' + encodeURIComponent(location.origin + '/callback?mode=popup'), 'idp', 'width=500,height=600');
+        addEventListener('message', event => { if (event.origin === location.origin) who.textContent = 'Signed in as ' + event.data; });
+      </script>`);
+    }
+    if (url === "/login") {
+      return response.writeHead(302, { location: idp + "/authorize?redirect=" + encodeURIComponent(origin + "/callback?mode=page") }).end();
+    }
+    if (url.startsWith("/callback?mode=popup")) {
+      return response.end(`<script>opener.postMessage('Morgan', location.origin); window.close();</script>`);
+    }
+    if (url.startsWith("/callback?mode=page&code=morgan")) {
+      return response.writeHead(302, { location: "/account", "set-cookie": "site_session=morgan; Path=/" }).end();
+    }
+    if (url === "/account") {
+      return response.end(request.headers.cookie?.includes("site_session=morgan") ? "<h1>Signed in as Morgan</h1>" : "<h1>Signed out</h1>");
+    }
     if (url === "/live") {
       return response.end(`<p id="load">Loading</p><button id="ping">Ping</button><p id="sent"></p><script>
         fetch('/pinged').then(() => load.textContent = 'Loaded');
-        ping.onclick = () => fetch('/unexpected').then(() => sent.textContent = 'Sent', () => sent.textContent = 'Held');
+        ping.onclick = () => fetch('/unexpected', { method: 'POST' }).then(() => sent.textContent = 'Sent', () => sent.textContent = 'Dropped');
       </script>`);
-    }
-    if (url === "/guarded" && method === "GET") {
-      return response.end(`<form method="post" action="/guarded">
-        <input type="hidden" name="authenticity_token" value="csrf-1">
-        <input type="hidden" name="cf-turnstile-response" id="answer">
-        <label>Guest <input name="guest[name]" required></label><button>Book</button>
-      </form><script>answer.value = 'answer-' + Math.random();</script>`);
-    }
-    if (url === "/guarded" && method === "POST") {
-      let data = "";
-      for await (const part of request) data += part;
-      guarded = Object.fromEntries(new URLSearchParams(data));
-      return response.writeHead(201).end("Booked");
     }
     if (url === "/drag") {
       return response.end(`<div id="knob" style="position:absolute;left:0;top:0;width:40px;height:40px;background:#333"></div>
@@ -65,7 +105,7 @@ before(async () => {
         onmouseup = event => {
           if (from === undefined) return;
           moved.textContent = 'Dragged ' + Math.round(event.clientX - from);
-          fetch('/pinged');
+          fetch('/pinged', { method: 'POST' });
         };
       </script>`);
     }
@@ -91,25 +131,35 @@ before(async () => {
     }
     if (["/booking", "/booking?prefill"].includes(url) && method === "GET") {
       return response.end(`<form method="post" action="/booking">
-        <label>Guest <input name="guest" required value="${url.endsWith("?prefill") ? "Morgan Test" : ""}"></label>
+        <input type="hidden" name="authenticity_token" value="csrf-1">
+        <input type="hidden" name="cf-turnstile-response" id="answer">
+        <label>Guest <input name="guest[name]" required value="${url.endsWith("?prefill") ? "Morgan Test" : ""}"></label>
         <label>Time <select name="time"><option>18:00</option><option>19:00</option></select></label>
         <button>Book</button>
-      </form>
-      <button id="explore">Explore nearby times</button>
-      <script>explore.onclick = () => {
-        fetch('/unexpected').catch(() => {});
-        document.body.insertAdjacentHTML('beforeend', '<p>Nearby times</p>');
-      };</script>`);
+      </form><script>answer.value = 'answer-1';</script>`);
     }
     if (url === "/booking" && method === "POST") {
-      let data = "";
-      for await (const part of request) data += part;
       const id = 'R-' + (records.size + 1);
-      records.set(id, Object.fromEntries(new URLSearchParams(data)));
+      records.set(id, Object.fromEntries(new URLSearchParams(await body(request))));
       accepted?.();
       if (lost) return response.destroy();
       response.writeHead(201, { location: '/records/' + id });
       return response.end(`<a href="/records/${id}">View reservation</a>`);
+    }
+    if (url === "/script") {
+      return response.end(`<button id="book">Book</button><p id="out"></p><script>
+        book.onclick = async () => {
+          const answer = await fetch('/api/book', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ guest: 'Morgan Test', time: '19:00' }) });
+          out.textContent = 'Booked ' + (await answer.json()).id;
+        };
+      </script>`);
+    }
+    if (url === "/api/book" && method === "POST") {
+      const id = 'R-' + (records.size + 1);
+      records.set(id, JSON.parse(await body(request)));
+      response.setHeader("content-type", "application/json");
+      return response.end(JSON.stringify({ id }));
     }
     if (url.startsWith("/records/") && records.has(url.split("/").at(-1))) {
       const id = url.split("/").at(-1);
@@ -123,8 +173,10 @@ before(async () => {
 });
 after(async () => {
   await browser?.close();
-  site?.closeAllConnections();
-  if (site) await new Promise(resolve => site.close(resolve));
+  for (const server of [site, provider]) {
+    server?.closeAllConnections();
+    if (server) await new Promise(resolve => server.close(resolve));
+  }
 });
 
 function reference(view, name) {
@@ -135,102 +187,140 @@ function reference(view, name) {
   return ref;
 }
 
-async function visit(t) {
+/** A session on its own context, its calls under runx's `network` setting. */
+async function session(t, network, sites = { readOrigins: [origin, idp] }) {
   records = new Map();
   outside = 0;
   forged = 0;
+  pinged = 0;
+  consents = 0;
   lost = false;
   const context = await browser.newContext({ serviceWorkers: "block" });
   t.after(() => context.close());
-  const session = await browserSession(context, sitePolicy({ origin, submitOrigins: [origin] }));
-  const call = (op, args = {}) => session.call({ ...args, connector_operation: op, session_network: "held" });
-  return { ...await prepare(call), context };
-}
-
-async function prepare(call) {
-  const begin = await call("page.open", { url: origin + "/" });
+  const driver = await browserSession(context, sitePolicy(sites));
+  const call = (op, args = {}) => driver.call({ ...args, connector_operation: op, session_network: network });
   const action = (view, name, action, value) => call("page.act", {
     url: view.url, snapshot: view.snapshot, ref: reference(view, name), action, value,
   });
-  const form = await action(begin, '"Find a slot"', "follow");
-  const filled = await action(form, '"Guest"', "fill", "Morgan Test");
-  const selected = await action(filled, '"Time"', "select", "19:00");
-  const proposal = await call("page.prepare", {
-    url: selected.url, snapshot: selected.snapshot, ref: reference(selected, '"Book"'),
-  });
-  const identity = await call("session");
-  return { call, action, selected, proposal,
-    approved: { ...proposal, phase: "perform", session_account: identity.login } };
+  const read = async pattern => {
+    for (;;) {
+      const view = await call("page.read");
+      if (pattern.test(view.page)) return view;
+      await delay(50);
+    }
+  };
+  return { context, driver, call, action, read };
 }
 
-test("a fresh generic form is approved once and its record can be opened independently", async t => {
-  const { call, approved } = await visit(t);
-  assert.equal(records.size, 0);
-  assert.deepEqual(approved.terms, { guest: "Morgan Test", time: "19:00" });
-  const [accepted, duplicate] = await Promise.allSettled([
-    call("page.release", approved), call("page.release", approved),
-  ]);
-  assert.equal(accepted.status, "fulfilled");
-  assert.equal(duplicate.status, "rejected");
-  assert.equal(records.size, 1);
-  assert.equal(accepted.value.response_status, 201);
-  const readback = await call("page.open", { url: accepted.value.confirmation_url });
-  assert.match(readback.page, /R-1/);
-  assert.match(readback.page, /19:00/);
+/** The booking form, opened from the site's front page and filled. */
+async function filled(call, action) {
+  const begin = await call("page.open", { url: origin + "/" });
+  const form = await action(begin, '"Find a slot"', "follow");
+  const guest = await action(form, '"Guest"', "fill", "Morgan Test");
+  return action(guest, '"Time"', "select", "19:00");
+}
+
+test("a form posts as a person's does, with the site's own values, and its record opens", async t => {
+  const { call, action } = await session(t, "open");
+  const done = await action(await filled(call, action), '"Book"', "click");
+  assert.deepEqual(done.sent, [{ method: "POST", destination: origin + "/booking", bytes: done.sent[0].bytes }]);
+  assert.deepEqual(records.get("R-1"), {
+    authenticity_token: "csrf-1", "cf-turnstile-response": "answer-1", "guest[name]": "Morgan Test", time: "19:00",
+  });
+  const record = await action(done, '"View reservation"', "follow");
+  assert.match(record.page, /R-1/);
+  assert.match(record.page, /19:00/);
 });
 
-test("changing the visible terms or destination invalidates the exact proposal", async t => {
-  const { call, approved, context } = await visit(t);
-  await assert.rejects(call("page.release", { ...approved, destination: origin + "/outside" }),
-    /different/);
-  await context.pages()[0].locator("select").selectOption({ label: "18:00" });
-  await assert.rejects(call("page.release", approved), /changed/);
-  assert.equal(records.size, 0);
-  assert.equal(outside, 0);
-});
-
-test("exploration clicks cannot submit or fetch an unreviewed effect route", async t => {
-  const { action, selected, call, approved } = await visit(t);
-  await assert.rejects(action(selected, '"Book"', "click"), /Prepare/);
-  assert.equal((await call("page.read")).snapshot, selected.snapshot);
-  const fresh = await action(selected, '"Explore nearby times"', "click");
-  assert.match(fresh.page, /Nearby times/);
-  assert.notEqual(fresh.snapshot, selected.snapshot);
-  await assert.rejects(call("page.release", approved), /changed/);
-  assert.equal(records.size, 0);
-  assert.equal(forged, 0);
-});
-
-test("an open page sends as a person's browser does, and a held page stops once the agent acts", async t => {
+test("a script's submission goes as a person's does on an open page and waits on a held one", async t => {
   for (const network of ["open", "held"]) {
-    forged = 0;
-    pinged = 0;
-    const context = await browser.newContext({ serviceWorkers: "block" });
-    t.after(() => context.close());
-    const session = await browserSession(context, sitePolicy({ origin }));
-    const call = (op, args = {}) => session.call({ ...args, connector_operation: op, session_network: network });
-    const read = async pattern => {
-      for (;;) {
-        const view = await call("page.read");
-        if (pattern.test(view.page)) return view;
-        await delay(50);
-      }
-    };
+    const { call, action, read } = await session(t, network);
     await call("page.open", { url: origin + "/live" });
     const loaded = await read(/Loaded/);
     assert.equal(pinged, 1);
-    await call("page.act", { url: loaded.url, snapshot: loaded.snapshot, ref: reference(loaded, '"Ping"'), action: "click" });
-    await read(network === "open" ? /Sent/ : /Held/);
-    assert.equal(forged, network === "open" ? 1 : 0);
+    const clicked = await action(loaded, '"Ping"', "click");
+    if (network === "open") {
+      await read(/Sent/);
+      assert.equal(forged, 1);
+      assert.equal(clicked.sent[0].destination, origin + "/unexpected");
+    } else {
+      assert.equal(forged, 0);
+      assert.deepEqual(clicked.pending.map(({ method, destination }) => ({ method, destination })),
+        [{ method: "POST", destination: origin + "/unexpected" }]);
+      // Anything but a release drops what waited.
+      await call("page.open", { url: origin + "/live" });
+      assert.equal(forged, 0);
+    }
   }
+  const { call, action, read } = await session(t, "open");
+  const booked = await call("page.open", { url: origin + "/script" });
+  await action(booked, '"Book"', "click");
+  await read(/Booked R-1/);
+  assert.deepEqual(records.get("R-1"), { guest: "Morgan Test", time: "19:00" });
+});
+
+test("a held page sends what it would change only on an approved release, once", async t => {
+  const { call, action } = await session(t, "held", { readOrigins: [origin], submitOrigins: [origin] });
+  const clicked = await action(await filled(call, action), '"Book"', "click");
+  assert.equal(records.size, 0);
+  const [write] = clicked.pending;
+  assert.equal(write.destination, origin + "/booking");
+  assert.equal(write.carries["guest[name]"], "Morgan Test");
+  const login = (await call("session")).login;
+  const release = () => call("page.release", { write: write.write, destination: write.destination, phase: "perform", session_account: login });
+  const [sent, again] = await Promise.allSettled([release(), release()]);
+  assert.equal(sent.status, "fulfilled");
+  assert.equal(again.status, "rejected");
+  assert.equal(records.size, 1);
+  assert.equal(sent.value.response_status, 201);
+  assert.match(sent.value.page, /View reservation/);
+
+  // A lost acknowledgement stays unknown, and nothing sends it again.
+  lost = true;
+  const retried = await action(await filled(call, action), '"Book"', "click");
+  const [held] = retried.pending;
+  await assert.rejects(call("page.release", { write: held.write, destination: held.destination, phase: "perform", session_account: login }), /outcome unknown/);
+  assert.equal(records.size, 2);
+  await assert.rejects(call("page.release", { write: held.write, destination: held.destination, phase: "perform", session_account: login }));
+  assert.equal(records.size, 2);
+
+  // Another context never holds this one's writes.
+  const other = await session(t, "held");
+  await assert.rejects(other.call("page.release", { write: held.write, destination: held.destination, phase: "perform", session_account: login }), /isn't held/);
+});
+
+test("the tab follows redirects within its sites and goes nowhere else", async t => {
+  const listed = await session(t, "open", { readOrigins: [origin] });
+  assert.match((await listed.call("page.open", { url: origin + "/redirect" })).page, /External destination/);
+  await assert.rejects(listed.call("page.open", { url: origin + "/away" }));
+  await assert.rejects(listed.call("page.open", { url: idp + "/landing" }), /outside the binding's sites/);
+  assert.equal(outside, 1);
+  // Without a list, anywhere public: never a loopback or private address.
+  const anywhere = await session(t, "open", {});
+  await assert.rejects(anywhere.call("page.open", { url: origin + "/" }), /outside the binding's sites/);
+});
+
+test("a signed-in profile signs in to a site through its provider, by popup and by redirect", async t => {
+  const { context, call, action, read } = await session(t, "open");
+  await context.addCookies([{ name: "idp_session", value: "morgan", url: idp }]);
+  const opened = await call("page.open", { url: origin + "/signin" });
+  const consent = await action(opened, '"Sign in with Provider"', "click");
+  assert.equal(consent.tabs, 2);
+  assert.match(consent.url, /\/authorize/);
+  await action(consent, '"Allow"', "click");
+  const back = await read(/Signed in as Morgan/);
+  assert.equal(back.tabs, 1);
+  assert.equal(back.url, origin + "/signin");
+
+  const page = await call("page.open", { url: origin + "/login" });
+  const signedIn = await action(page, '"Allow"', "click");
+  assert.equal(signedIn.url, origin + "/account");
+  assert.match(signedIn.page, /Signed in as Morgan/);
+  assert.equal(consents, 2);
 });
 
 test("the live view shows the person the run's tab, carries their drag, and the agent takes the tab back", async t => {
-  pinged = 0;
-  const context = await browser.newContext({ serviceWorkers: "block" });
-  t.after(() => context.close());
-  const driver = await browserSession(context, sitePolicy({ origin }));
-  const call = (op, args = {}) => driver.call({ ...args, connector_operation: op, session_network: "held" });
+  const { context, driver, call } = await session(t, "held");
   await call("page.open", { url: origin + "/drag" });
   const scope = "a".repeat(64);
   const routes = liveView(new Map([[scope, { context, driver, run: { id: "root" } }]]));
@@ -250,60 +340,12 @@ test("the live view shows the person the run's tab, carries their drag, and the 
   await input({ type: "move", ...at(170, 20) });
   await input({ type: "move", ...at(320, 20) });
   await input({ type: "up", ...at(320, 20) });
-  // The page was held, but the person's own request goes out as theirs.
+  // The page is held, but the person's own request goes out as theirs.
   while (pinged !== 1) await delay(50);
   const next = await (await fetch(base + scope + "?after=" + first.frame)).json();
   assert.ok(next.frame > first.frame);
   const view = await call("page.read");
   assert.match(view.page, /Dragged 300/);
-});
-
-test("a form's own hidden values are shown and bound, and a bot check's answer rides along", async t => {
-  guarded = undefined;
-  const context = await browser.newContext({ serviceWorkers: "block" });
-  t.after(() => context.close());
-  const driver = await browserSession(context, sitePolicy({ origin, submitOrigins: [origin] }));
-  const call = (op, args = {}) => driver.call({ ...args, connector_operation: op, session_network: "held" });
-  const opened = await call("page.open", { url: origin + "/guarded" });
-  const filled = await call("page.act", {
-    url: opened.url, snapshot: opened.snapshot, ref: reference(opened, '"Guest"'), action: "fill", value: "Morgan Test",
-  });
-  const prepare = () => call("page.prepare", { url: filled.url, snapshot: filled.snapshot, ref: reference(filled, '"Book"') });
-  const proposal = await prepare();
-  assert.deepEqual(proposal.terms, { "guest[name]": "Morgan Test" });
-  assert.deepEqual(proposal.hidden, { authenticity_token: "csrf-1" });
-  const login = (await call("session")).login;
-  await driver.page.evaluate(() => { document.querySelector("[name=authenticity_token]").value = "csrf-2"; });
-  await assert.rejects(call("page.release", { ...proposal, phase: "perform", session_account: login }), /changed/);
-  await driver.page.evaluate(() => { document.querySelector("[name=authenticity_token]").value = "csrf-1"; });
-  const result = await call("page.release", { ...await prepare(), phase: "perform", session_account: login });
-  assert.equal(result.response_status, 201);
-  assert.equal(guarded.authenticity_token, "csrf-1");
-  assert.equal(guarded["guest[name]"], "Morgan Test");
-  assert.match(guarded["cf-turnstile-response"], /^answer-/);
-});
-
-test("a lost acknowledgement remains unknown with one record and no replay", async t => {
-  const { call, approved } = await visit(t);
-  lost = true;
-  await assert.rejects(call("page.release", approved), /outcome unknown/);
-  assert.equal(records.size, 1);
-  await assert.rejects(call("page.release", approved));
-  assert.equal(records.size, 1);
-});
-
-test("the browser denies automatic redirects before the target receives traffic", async t => {
-  const { call } = await visit(t);
-  await assert.rejects(call("page.open", { url: origin + "/redirect" }));
-  assert.equal(outside, 0);
-});
-
-test("a new browser context cannot submit an earlier context's approval", async t => {
-  const earlier = await visit(t);
-  const replacement = await visit(t);
-  assert.notEqual(earlier.approved.snapshot, replacement.approved.snapshot);
-  await assert.rejects(replacement.call("page.release", earlier.approved));
-  assert.equal(records.size, 0);
 });
 
 async function executor(t, runtime, maxContexts) {
@@ -342,9 +384,7 @@ async function executor(t, runtime, maxContexts) {
   const client = (scope, id = scope) => (operation, input = {}) => new Promise((resolve, reject) => {
     const job = request({ socketPath, path: "/" + operation, method: "POST" }, response => {
       void (async () => {
-        let data = "";
-        for await (const part of response) data += part;
-        const value = JSON.parse(data);
+        const value = JSON.parse(await body(response));
         if (response.statusCode !== 200) throw Error(value.refused ?? value.error);
         resolve(value);
       })().catch(reject);
@@ -368,8 +408,11 @@ test("isolates workflows, allows independent concurrency and recovers after the 
   assert.match((await second("page.open", { url: origin + "/state" })).page, /Empty workflow/);
   assert.match((await first("page.open", { url: origin + "/state" })).page, /First workflow/);
 
-  const { approved } = await prepare(first);
-  await assert.rejects(second("page.release", approved));
+  const action = call => (view, name, action, value) => call("page.act", {
+    url: view.url, snapshot: view.snapshot, ref: reference(view, name), action, value,
+  });
+  const ready = await filled(first, action(first));
+  await assert.rejects(action(second)(ready, '"Book"', "click"), /changed/);
   assert.equal(records.size, 0);
   for (let index = 0; index < 10; index++) {
     const task = client(index.toString(16).padStart(64, "0"));
@@ -386,7 +429,7 @@ test("isolates workflows, allows independent concurrency and recovers after the 
   assert.match((await reading).page, /Slow workflow/);
 
   accepted = () => child.kill("SIGKILL");
-  await assert.rejects(first("page.release", approved), /socket hang up|ECONNRESET|could not|did not complete/);
+  await assert.rejects(action(first)(ready, '"Book"', "click"), /socket hang up|ECONNRESET|could not|did not complete/);
   assert.equal((await exited)[1], "SIGKILL");
   assert.equal((await lstat(socketPath)).isSocket(), true);
   assert.equal(records.size, 1);
@@ -396,7 +439,7 @@ test("isolates workflows, allows independent concurrency and recovers after the 
   const readback = await first("page.open", { url: origin + "/records/R-1" });
   assert.match(readback.page, /R-1/);
   assert.match(readback.page, /19:00/);
-  await assert.rejects(first("page.release", approved), /changed|Prepare|prepared/i);
+  await assert.rejects(action(first)(ready, '"Book"', "click"), /changed/);
   assert.equal(records.size, 1);
 });
 
@@ -414,7 +457,7 @@ test("browser observations bind unnamed forms and external fields to their DOM o
   ]);
 });
 
-test("native root sealing releases browser contexts while an approval survives a runx restart", {
+test("native root sealing releases browser contexts while a held write's approval survives a runx restart", {
   skip: !runtime, timeout: 60_000,
 }, async t => {
   records = new Map();
@@ -448,22 +491,25 @@ methods:
       - id: open
         operation: browser/page.open
         inputs: {url: ${bookingUrl}}
-      - id: prepare
-        operation: browser/page.prepare
+      - id: click
+        operation: browser/page.act
         inputs:
           url: $steps.open.provider_operation.result.url
           snapshot: $steps.open.provider_operation.result.snapshot
           ref: ${submit}
+          action: click
       - id: release
         operation: browser/page.release
-        inputs: $steps.prepare.provider_operation.result
-        idempotency_key: $steps.prepare.provider_operation.result.proposal
+        inputs:
+          write: $steps.click.provider_operation.result.pending.0.write
+          destination: $steps.click.provider_operation.result.pending.0.destination
+        idempotency_key: $steps.click.provider_operation.result.snapshot
       - id: verify
         operation: browser/page.open
         inputs: {url: $steps.release.provider_operation.result.confirmation_url}
 `);
   const env = {
-    HOME: home, RUNX_HOME: home, RUNX_CWD: workspace,
+    HOME: home, RUNX_HOME: home, RUNX_CWD: workspace, RUNX_BROWSER_NETWORK: "held",
     PATH: [fake, dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
   };
   const exec = promisify(execFile);
@@ -496,6 +542,7 @@ methods:
   assert.ok(approval, JSON.stringify(history.run));
   const before = await client(id)("page.read");
   assert.match(before.page, /Morgan Test/);
+  assert.equal(before.pending.length, 1);
   assert.equal(records.size, 0);
 
   const roots = ["reader-1", "reader-2", "reader-3", "reader-4"];
@@ -530,7 +577,7 @@ methods:
     request_digest: approval.request_digest, approved: true, reason: "Approve the local fixture booking.",
   } } }));
   await run("resume", id, answer);
-  assert.deepEqual(records.get("R-1"), { guest: "Morgan Test", time: "18:00" });
+  assert.equal(records.get("R-1")["guest[name]"], "Morgan Test");
   assert.equal(records.size, 1);
   await expectReclaimed(client(id));
 });

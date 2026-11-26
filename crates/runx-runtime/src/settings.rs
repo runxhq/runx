@@ -315,8 +315,8 @@ pub enum Choice {
     DriverSpend,
     /// `browser.network`: what a browser binding's pages may send. As a
     /// person's browser does (`open`), or, `held`, as such until the agent
-    /// first clicks, fills or selects on a page, and from then nothing but
-    /// its loading assets and Cloudflare's check until an approved release.
+    /// first clicks, fills or selects on a page, and from then each request
+    /// that would change something waits for its approved release.
     BrowserNetwork,
 }
 

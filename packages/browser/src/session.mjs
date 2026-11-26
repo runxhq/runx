@@ -1,73 +1,122 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
-import { formSubmission, matchesSubmission, observedForms, shownHidden } from "./form.mjs";
-import { httpUrl, requireThat } from "./protocol.mjs";
+import { observedForms } from "./form.mjs";
+import { httpUrl, Refused, requireThat } from "./protocol.mjs";
 
 export { Refused } from "./protocol.mjs";
 
-const TIMEOUT = 7_000;
+// How long a control may take to become ready for a click, fill or select.
+const READY = 7_000;
 const MAX_TREE = 24_000;
-const ASSET_TYPES = new Set(["stylesheet", "script", "image", "font"]);
 // Cloudflare's managed challenge stands in for a page with a 403. It runs
 // from Cloudflare's challenge hosts and the site's challenge path, nowhere else.
 const CHALLENGE_HOST = "challenges.cloudflare.com";
 const CHALLENGE_PATH = "/cdn-cgi/challenge-platform/";
 const SAMPLE = 250;
+const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function digest(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function sha256(text) {
-  return createHash("sha256").update(text).digest("hex");
-}
-
-export function sitePolicy(raw) {
-  const origins = raw.readOrigins ?? [raw.origin];
-  requireThat(Array.isArray(origins) && origins.length > 0 && origins.length <= 32,
-    "Choose up to 32 exact browser origins.");
-  for (const value of origins) {
-    requireThat(httpUrl(value).origin === value, "Use exact browser origins.");
+/**
+ * Where a binding's browser goes. Without `readOrigins` (or `origin`), any
+ * public site, as a person's browser does; with them, those alone.
+ * `submitOrigins` bounds what a held page may release.
+ */
+export function sitePolicy(raw = {}) {
+  const listed = raw.readOrigins ?? (raw.origin === undefined ? undefined : [raw.origin]);
+  if (listed !== undefined) {
+    requireThat(Array.isArray(listed) && listed.length > 0 && listed.length <= 32,
+      "Choose up to 32 exact browser origins.");
+    for (const value of listed) requireThat(httpUrl(value).origin === value, "Use exact browser origins.");
   }
-  const submitOrigins = raw.submitOrigins ?? [];
-  requireThat(Array.isArray(submitOrigins) && submitOrigins.every(origin => origins.includes(origin)),
-    "Submit origins must be among the bound origins.");
+  const submitOrigins = raw.submitOrigins;
+  if (submitOrigins !== undefined) {
+    requireThat(Array.isArray(submitOrigins) && submitOrigins.every(origin =>
+      httpUrl(origin).origin === origin && (!listed || listed.includes(origin))),
+      "Submit origins must be exact origins, among the bound ones when the binding lists them.");
+  }
   const account = raw.account;
   if (account) {
-    requireThat(origins.length === 1 && typeof account.path === "string" &&
+    requireThat(listed?.length === 1 && typeof account.path === "string" &&
       account.path.startsWith("/") && typeof account.id === "string" &&
-      typeof account.login === "string", "The account probe needs a route, id and login.");
+      typeof account.login === "string", "The account probe needs one bound origin, a route, an id and a login.");
   }
-  return { origins: new Set(origins), submitOrigins: new Set(submitOrigins), account };
+  return {
+    origins: listed && new Set(listed),
+    submitOrigins: submitOrigins && new Set(submitOrigins),
+    account,
+  };
 }
 
 export async function browserSession(context, policy, existingTab, guestId) {
   const id = randomUUID();
-  const page = existingTab ?? await context.newPage();
-  page.setDefaultTimeout(TIMEOUT);
-  const navigation = new Map();
+  const first = existingTab ?? await context.newPage();
+  // The tabs the agent works, the newest last: a popup or a link that opens a
+  // tab becomes the page, and closing it returns to the tab that opened it.
+  const tabs = [];
   const challenges = new Map();
   const touched = new Set();
   const sockets = new Set();
+  const pending = new Map();
+  // Writes the browser has issued and not yet settled, sent or held.
+  const flying = new Set();
+  // Each tab's last read, and the reads waiting on a held form post.
+  const seen = new WeakMap();
+  const holding = new Set();
   // runx's browser.network setting, sent with each operation.
   let network = "open";
   let attended = false;
-  let staged;
-  let sending;
+  let acting;
+  let written = 0;
   let revision = 0;
   let tail = Promise.resolve();
+  const page = () => tabs.at(-1);
 
   function admitted(url) {
-    return policy.origins.has(url.origin);
+    if (policy.origins) return policy.origins.has(url.origin);
+    return !privateHost(url.hostname);
   }
 
-  // What a page may send besides moving the tab. Open, as a person's
-  // browser does. Held, the same until the agent first acts on the page, then
-  // only a bot check's own traffic, so a form's check keeps working.
-  function sends(tab, url) {
-    return network === "open" || !touched.has(tab) || checkTraffic(url);
+  function track(tab) {
+    tabs.push(tab);
+    tab.setDefaultTimeout(READY);
+    tab.on("popup", popup => { revision++; track(popup); });
+    tab.on("close", () => {
+      const at = tabs.indexOf(tab);
+      if (at > 0) { tabs.splice(at, 1); revision++; }
+    });
+    // A new document is a page the agent hasn't touched.
+    tab.on("domcontentloaded", () => touched.delete(tab));
+    void guardRedirects(tab);
   }
+
+  // A redirect leaves for an admitted site alone. Playwright's routes see a
+  // navigation's first hop; this sees each hop's response.
+  async function guardRedirects(tab) {
+    const client = await context.newCDPSession(tab).catch(() => null);
+    if (!client) return;
+    client.on("Fetch.requestPaused", event => {
+      const status = event.responseStatusCode;
+      const location = event.responseHeaders?.find(header => header.name.toLowerCase() === "location");
+      let leaves = false;
+      if (status >= 300 && status < 400 && location) {
+        try { leaves = !admitted(httpUrl(location.value, event.request.url)); }
+        catch { leaves = true; }
+      }
+      void client.send(leaves ? "Fetch.failRequest" : "Fetch.continueRequest",
+        { requestId: event.requestId, ...(leaves && { errorReason: "BlockedByClient" }) }).catch(() => {});
+    });
+    await client.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }],
+    }).catch(() => {});
+  }
+  track(first);
+  const land = request => flying.delete(request);
+  context.on("request", request => { if (!READS.has(request.method())) flying.add(request); });
+  context.on("requestfinished", land);
+  context.on("requestfailed", land);
 
   function touch(tab) {
     touched.add(tab);
@@ -76,115 +125,127 @@ export async function browserSession(context, policy, existingTab, guestId) {
     sockets.clear();
   }
 
-  // The host also enforces its network boundary outside the browser. The
-  // tab moves only within the bound origins, and a held page's assets load
-  // only while runx navigates it.
   await context.routeWebSocket("**/*", socket => {
     let url;
     try { url = httpUrl(socket.url().replace(/^ws/, "http")); }
     catch { return socket.close(); }
-    if (!attended && !sends(page, url)) return socket.close();
+    if (network === "held" && !attended && touched.has(page()) && !checkTraffic(url)) return socket.close();
     socket.connectToServer();
     sockets.add(socket);
   });
   await context.route("**/*", async route => {
     const request = route.request();
-    let frame;
-    try { frame = request.frame(); }
-    catch { return route.abort("blockedbyclient"); }
-    const tab = frame.page();
     let url;
     try { url = httpUrl(request.url()); }
     catch { return route.abort("blockedbyclient"); }
-    // The person working the live view acts for themselves.
-    if (attended && tab === page) return route.continue();
+    let frame;
+    try { frame = request.frame(); }
+    catch {
+      // A popup's first navigation comes before its frame does.
+      return request.isNavigationRequest() && admitted(url) ? route.continue() : route.abort("blockedbyclient");
+    }
+    const tab = frame.page();
     const top = frame === tab.mainFrame();
+    // The tab goes where a person's would, within the binding's sites.
+    if (top && request.isNavigationRequest() && !admitted(url)) return route.abort("blockedbyclient");
+    const ours = tabs.includes(tab);
+    // The person working the live view acts for themselves.
+    if (attended && ours) return route.continue();
     const challenge = challenges.get(tab);
     if (challenge && challengeTraffic(challenge, url, request, top)) return route.continue();
-    if (!(top && request.isNavigationRequest()) && sends(tab, url)) return route.continue();
-    if (!top) return route.abort("blockedbyclient");
-    const scope = navigation.get(tab);
-    if (scope && ["GET", "HEAD"].includes(request.method()) && admitted(url) &&
-        (request.isNavigationRequest() ? url.href === scope.href :
-          url.origin === scope.origin && ASSET_TYPES.has(request.resourceType()))) {
-      return route.continue();
+    const writes = !READS.has(request.method());
+    // Held: once the agent has clicked, filled or selected on a page, what
+    // it would change waits for a released, approved write. Everything else
+    // goes as it would for a person.
+    if (network === "held" && ours && writes && touched.has(tab) && !checkTraffic(url)) {
+      const write = { id: `w${++written}`, route, request, tab, url,
+        body: request.postDataBuffer() ?? Buffer.alloc(0) };
+      pending.set(write.id, write);
+      if (request.isNavigationRequest()) for (const wake of holding) wake();
+      return;
     }
-    const action = sending;
-    if (tab !== page || !action || action.dispatched || request.method() !== "POST" ||
-        url.href !== action.destination || !request.isNavigationRequest() || !matchesSubmission(request, action)) {
-      return route.abort("blockedbyclient");
+    // What the agent's action sends goes once, as the page made it: a lost
+    // answer never sends it again.
+    if (ours && writes && acting) {
+      acting.sent.push(sent(request, url));
+      return forward(route).catch(() => {});
     }
-    action.dispatched = true;
-    try {
-      // Chromium may resend a POST after a lost connection. Forward only
-      // the held request, with transport retries and redirects disabled.
-      const response = await route.fetch({ maxRetries: 0, maxRedirects: 0, timeout: TIMEOUT });
-      try {
-        const status = response.status();
-        const location = response.headers().location;
-        if (status >= 200 && status < 400) {
-          action.acknowledgement = { status, confirmation_url: null };
-          if (location) {
-            const receipt = httpUrl(location, url);
-            if (receipt.origin === url.origin && admitted(receipt))
-              action.acknowledgement.confirmation_url = receipt.href;
-          }
-        }
-        if (status >= 300 && status < 400) return await route.abort("blockedbyclient");
-        return await route.fulfill({ response });
-      } finally {
-        await response.dispose();
-      }
-    } catch {
-      await route.abort("failed").catch(() => {});
-    }
+    return route.continue();
   });
 
-  async function navigate(tab, address, signal) {
-    const url = httpUrl(address);
-    requireThat(admitted(url), "The address is outside the bound browser scope.");
-    endChallenge(tab);
-    touched.delete(tab);
-    if (tab === page) sockets.clear();
-    // Playwright request routes apply only to the first hop. The browser's
-    // response-stage hook prevents additional navigation from a redirect.
-    const client = await context.newCDPSession(tab);
-    client.on("Fetch.requestPaused", event => {
-      const status = event.responseStatusCode;
-      const location = event.responseHeaders?.find(header => header.name.toLowerCase() === "location");
-      const challenge = challenges.get(tab);
-      const isRedirect = status >= 300 && status < 400 && location !== undefined &&
-        !(challenge && challengeDocument(challenge, location.value, event.request.url));
-      const method = isRedirect ? "Fetch.failRequest" : "Fetch.continueRequest";
-      const arguments_ = { requestId: event.requestId };
-      if (isRedirect) arguments_.errorReason = "BlockedByClient";
-      void client.send(method, arguments_).catch(() => {});
-    });
-    await client.send("Network.setBypassServiceWorker", { bypass: true });
-    await client.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Response" }] });
-    navigation.set(tab, url);
+  async function forward(route) {
+    let response;
+    try { response = await route.fetch({ maxRetries: 0, maxRedirects: 0, timeout: 0 }); }
+    catch {
+      await route.abort("failed");
+      return undefined;
+    }
     try {
-      let response = await tab.goto(url.href, { waitUntil: "domcontentloaded", timeout: TIMEOUT });
-      if (response?.headers()["cf-mitigated"] === "challenge") {
-        response = await passChallenge(tab, url, client, signal);
-        await tab.waitForLoadState("domcontentloaded", { timeout: TIMEOUT });
-      }
-      const refused = [403, 429].includes(response?.status());
-      requireThat(response?.ok() && new URL(tab.url()).origin === url.origin, refused
-        ? "The site refused this browser. If its page asks for a person, hand off to the person to clear it in the live view, then read the page again."
-        : "The site did not return the admitted page.");
+      const answer = { status: response.status(), location: response.headers().location };
+      await route.fulfill({ response });
+      return answer;
     } finally {
-      navigation.delete(tab);
-      if (challenges.get(tab)?.client !== client) await client.detach().catch(() => {});
+      await response.dispose();
     }
   }
 
+  // An action's writes have each been sent or held: what it set off has
+  // reached the site, or waits for a release.
+  async function landed(tab) {
+    // A turn of the page's own task queue, so what its click set off is under
+    // way. Over CDP, since Playwright's evaluate waits out a navigation, a
+    // held one never commits, and a page with a navigation pending paints no
+    // frames.
+    const client = await context.newCDPSession(tab).catch(() => null);
+    await client?.send("Runtime.evaluate", {
+      expression: "new Promise(resolve => setTimeout(() => setTimeout(resolve)))",
+      awaitPromise: true,
+    }).catch(() => {});
+    // Detaching waits out a pending navigation too, so it goes on its own.
+    void client?.detach().catch(() => {});
+    const held = () => new Set([...pending.values()].map(write => write.request));
+    while ([...flying].some(request => !held().has(request) && tabOf(request) && tabs.includes(tabOf(request)))) {
+      await delay(SAMPLE / 5);
+    }
+  }
+
+  // The page settled enough to read: its writes landed and its document
+  // loaded, or the caller hung up. Reading again while it still moves.
+  async function steady(tab, signal) {
+    if (!tab.isClosed()) {
+      await landed(tab);
+      if (network !== "held" || !pending.size) await until(tab.waitForLoadState("domcontentloaded", { timeout: 0 }), signal).catch(() => {});
+    }
+    for (;;) {
+      try { return await observe(); }
+      catch (error) {
+        if (!(error instanceof Refused) || !/changed during observation/.test(error.message) || signal?.aborted) throw error;
+        await delay(SAMPLE);
+      }
+    }
+  }
+
+  async function navigate(tab, address, signal) {
+    const url = httpUrl(address);
+    requireThat(admitted(url), "The address is outside the binding's sites.");
+    endChallenge(tab);
+    let response = await until(tab.goto(url.href, { waitUntil: "domcontentloaded", timeout: 0 }), signal);
+    if (response?.headers()["cf-mitigated"] === "challenge") {
+      response = await passChallenge(tab, url, signal);
+      await until(tab.waitForLoadState("domcontentloaded", { timeout: 0 }), signal);
+    }
+    const refused = [403, 429].includes(response?.status());
+    requireThat(response?.ok() && admitted(httpUrl(tab.url())), refused
+      ? "The site refused this browser. If its page asks for a person, hand off to the person to clear it in the live view, then read the page again."
+      : "The site did not return the page.");
+  }
+
   // Let the challenge's own traffic through and tick its checkbox once, when
-  // it shows one. The page Cloudflare then releases is the admitted page. A
-  // fresh challenge after that click means Cloudflare refused this browser.
-  // The challenge then stays open in the window for the person to clear.
-  async function passChallenge(tab, url, client, signal) {
-    const challenge = { origin: url.origin, pathname: url.pathname, client };
+  // it shows one. The page Cloudflare then releases is the page. A fresh
+  // challenge after that click means Cloudflare refused this browser: the
+  // challenge stays open for the person to clear in the live view.
+  async function passChallenge(tab, url, signal) {
+    const challenge = { origin: url.origin, pathname: url.pathname };
     challenges.set(tab, challenge);
     let clicked = false;
     let released;
@@ -203,7 +264,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
           return released;
         }
         requireThat(!refused,
-          "Cloudflare did not accept this browser. Hand off to the person to clear the check in the open window, then open the page again.");
+          "Cloudflare did not accept this browser. Hand off to the person to clear the check in the live view, then open the page again.");
         requireThat(!signal?.aborted && !tab.isClosed(),
           "The operation ended before the site's check cleared. Inspect the page again.");
         if (!clicked) {
@@ -243,10 +304,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
   }
 
   function endChallenge(tab) {
-    const challenge = challenges.get(tab);
-    if (!challenge) return;
     challenges.delete(tab);
-    void challenge.client.detach().catch(() => {});
   }
 
   async function principal() {
@@ -264,27 +322,64 @@ export async function browserSession(context, policy, existingTab, guestId) {
     } finally { await probe.close(); }
   }
 
+  const heldPost = tab => [...pending.values()].some(write => write.tab === tab && write.request.isNavigationRequest());
+
+  // A held form post leaves its page as it was, and Playwright reads a page
+  // only once its navigation commits, which a held one never does: the last
+  // read stands for it, from the moment the post is held.
   async function observe(offset = 0) {
-    const url = page.url();
-    requireThat(url !== "about:blank" && admitted(httpUrl(url)), "Open a scoped page first.");
-    const tree = await page.ariaSnapshot({ mode: "ai", timeout: TIMEOUT });
+    const tab = page();
+    if (!heldPost(tab)) {
+      let stop;
+      const posted = new Promise(resolve => { stop = resolve; holding.add(stop); });
+      try {
+        const read = await Promise.race([readTab(tab, offset), posted.then(() => undefined)]);
+        if (read) return read;
+      } finally {
+        holding.delete(stop);
+      }
+    }
+    const last = seen.get(tab) ?? { url: tab.url(), tree: "", forms: [] };
+    return {
+      ...last,
+      snapshot: digest([id, revision, tabs.length, last.url, last.tree, last.forms, [...pending.keys()]]),
+      page: last.tree.slice(offset, offset + MAX_TREE),
+      next_offset: offset + MAX_TREE < last.tree.length ? offset + MAX_TREE : null,
+      tabs: tabs.length,
+      pending: [...pending.values()].map(held),
+    };
+  }
+
+  async function readTab(tab, offset) {
+    const url = tab.url();
+    requireThat(url !== "about:blank" && admitted(httpUrl(url)), "Open a page first.");
+    // A tab that closes or moves on mid-read, as a popup does once it's
+    // done, is a page that changed.
+    const moving = error => {
+      if (tab.isClosed() || page() !== tab || tab.url() !== url) throw new Refused("The page changed during observation.");
+      throw error;
+    };
+    const tree = await tab.ariaSnapshot({ mode: "ai", timeout: 0 }).catch(moving);
     requireThat(Number.isSafeInteger(offset) && offset >= 0 && offset <= tree.length, "Invalid offset.");
     const end = offset + MAX_TREE;
-    const forms = await observedForms(page, tree.slice(0, MAX_TREE));
+    const forms = await observedForms(tab, tree.slice(0, MAX_TREE)).catch(moving);
     const owner = await principal();
-    requireThat(page.url() === url, "The page changed during observation.");
+    requireThat(tab.url() === url && page() === tab, "The page changed during observation.");
+    seen.set(tab, { url, tree, forms });
     return {
       url,
-      snapshot: digest([id, revision, url, tree, forms, owner]),
+      snapshot: digest([id, revision, tabs.length, url, tree, forms, owner]),
       page: tree.slice(offset, end),
       forms,
       next_offset: end < tree.length ? end : null,
+      tabs: tabs.length,
+      pending: [...pending.values()].map(held),
       tree,
     };
   }
 
   async function current(input) {
-    requireThat(!challenges.has(page),
+    requireThat(!challenges.has(page()),
       "The site's check is still open. Once the person clears it, open the page again.");
     const view = await observe();
     requireThat(view.url === input.url && view.snapshot === input.snapshot,
@@ -295,7 +390,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
   async function control(input, view) {
     requireThat(/^(?:f\d{1,8})?e\d{1,8}$/.test(input.ref) && view.tree.includes(`[ref=${input.ref}]`),
       "Use a control reference from the current observation.");
-    const target = page.getByRef(input.ref);
+    const target = page().getByRef(input.ref);
     requireThat(await target.count() === 1 && await target.isVisible(),
       "The referenced control is missing or ambiguous.");
     return target;
@@ -307,11 +402,16 @@ export async function browserSession(context, policy, existingTab, guestId) {
     if (input.action === "follow") {
       const href = await target.evaluate(el => el instanceof HTMLAnchorElement ? el.href : null);
       requireThat(href, "Follow needs a rendered link.");
-      perform = () => navigate(page, href, signal);
+      perform = () => navigate(page(), href, signal);
     } else if (input.action === "click") {
-      const submits = await target.evaluate(el => Boolean(el.form && el.type === "submit"));
-      requireThat(!submits, "Prepare the form before asking runx to submit it.");
-      perform = () => target.click();
+      // A person's click: the mouse at the control's middle, whatever it then
+      // sets off. What follows settles before the page is read again.
+      perform = async () => {
+        await target.scrollIntoViewIfNeeded();
+        const box = await target.boundingBox();
+        requireThat(box, "The referenced control has no place on the page.");
+        await page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      };
     } else if (input.action === "fill") {
       requireThat(typeof input.value === "string", "Fill needs a value.");
       const secret = await target.evaluate(el => ["password", "file"].includes(el.type));
@@ -328,56 +428,49 @@ export async function browserSession(context, policy, existingTab, guestId) {
     // A rejected request leaves the observation intact. Once dispatched, an
     // action may change the page even if its acknowledgement is lost.
     revision++;
-    staged = undefined;
-    if (["click", "fill", "select"].includes(input.action)) touch(page);
-    await perform();
-    return publicView(await observe());
+    const tab = page();
+    if (["click", "fill", "select"].includes(input.action)) touch(tab);
+    acting = { sent: [] };
+    try {
+      await perform();
+      // What the action set off settles before the page is read again.
+      const view = publicView(await steady(tab, signal));
+      return { ...view, sent: acting.sent };
+    } finally {
+      acting = undefined;
+    }
   }
 
-  async function prepare(input, view) {
-    const form = await formSubmission(await control(input, view));
-    const destination = httpUrl(form.destination, view.url);
-    requireThat(destination.origin === httpUrl(view.url).origin &&
-      policy.submitOrigins.has(destination.origin),
-      "This site is outside the binding's submission authority.");
-    // The person approves the terms and the site's own hidden values as
-    // shown. The proposal also binds the hidden values whole and which
-    // bot-check answers must ride along.
-    const shown = { url: view.url, snapshot: view.snapshot, ref: input.ref,
-      destination: destination.href, terms: form.terms, hidden: shownHidden(form.hidden, sha256) };
-    staged = { ...shown, values: form.hidden, tokens: form.tokens };
-    return { ...shown, proposal: digest(staged) };
-  }
-
-  async function release(input) {
-    requireThat(input.phase === "perform", "runx must perform this native write.");
-    const view = await current(input);
+  // A held page's write, released once, on the person's approval.
+  async function release(input, signal) {
+    requireThat(input.phase === "perform", "runx must perform this write.");
     const identity = await principal();
     requireThat(input.session_account === identity.login, "The browser account changed.");
-    requireThat(staged && input.proposal === digest(staged) && input.ref === staged.ref &&
-      input.snapshot === staged.snapshot && input.destination === staged.destination &&
-      isDeepStrictEqual(input.terms, staged.terms) && isDeepStrictEqual(input.hidden ?? {}, staged.hidden),
-      "The approved proposal is unavailable or different.");
-    const button = await control(input, view);
-    const live = await formSubmission(button);
-    requireThat(httpUrl(live.destination, view.url).href === staged.destination &&
-      isDeepStrictEqual(live.terms, staged.terms) && isDeepStrictEqual(live.hidden, staged.values) &&
-      isDeepStrictEqual(live.tokens, staged.tokens), "The form terms or destination changed.");
-    const action = { ...staged, dispatched: false, acknowledgement: undefined };
-    staged = undefined;
-    sending = action;
+    const write = pending.get(input.write);
+    requireThat(write && write.url.href === input.destination,
+      "That write isn't held now. Read the page, and act again if it's still needed.");
+    requireThat(!policy.submitOrigins || policy.submitOrigins.has(write.url.origin),
+      "This site is outside the binding's submit sites.");
+    pending.delete(write.id);
     revision++;
-    try {
-      // A navigation triggered by the submit may itself report an aborted
-      // move if the transport response was lost or required a fresh read.
-      await button.click().catch(() => {});
-      if (!action.acknowledgement) {
-        throw new Error("Submission outcome unknown. Inspect the site before any retry.");
-      }
-      return { destination: action.destination, terms: action.terms,
-        response_status: action.acknowledgement.status,
-        confirmation_url: action.acknowledgement.confirmation_url };
-    } finally { sending = undefined; }
+    // Chromium may resend a write after a lost connection. Forward only the
+    // held request, once, and hand the page its answer as it came.
+    const answer = await forward(write.route).catch(() => undefined);
+    if (!answer) throw new Error("Submission outcome unknown. Inspect the site before any retry.");
+    return {
+      destination: write.url.href,
+      method: write.request.method(),
+      request_digest: createHash("sha256").update(write.body).digest("hex"),
+      response_status: answer.status,
+      confirmation_url: answer.location && URL.canParse(answer.location, write.url)
+        ? new URL(answer.location, write.url).href : null,
+      ...publicView(await steady(write.tab, signal)),
+    };
+  }
+
+  function drop() {
+    for (const write of pending.values()) void write.route.abort("blockedbyclient").catch(() => {});
+    pending.clear();
   }
 
   async function handle(input, signal) {
@@ -390,17 +483,18 @@ export async function browserSession(context, policy, existingTab, guestId) {
       // The agent takes the tab back. The page may hold what the person
       // typed, and its observations are stale.
       attended = false;
-      endChallenge(page);
-      touch(page);
-      staged = undefined;
+      endChallenge(page());
+      touch(page());
       revision++;
     }
+    // Writes a held page set off wait for the agent's next say: a release,
+    // or anything else, which drops them.
+    if (!["page.read", "page.release", "session"].includes(input.connector_operation)) drop();
     switch (input.connector_operation) {
       case "session": return principal();
       case "page.open":
-        staged = undefined;
         revision++;
-        await navigate(page, input.url, signal);
+        await navigate(page(), input.url, signal);
         return publicView(await observe());
       case "page.read": {
         const view = await observe(input.offset);
@@ -408,14 +502,13 @@ export async function browserSession(context, policy, existingTab, guestId) {
         return publicView(view);
       }
       case "page.act": return act(input, await current(input), signal);
-      case "page.prepare": return prepare(input, await current(input));
-      case "page.release": return release(input);
+      case "page.release": return release(input, signal);
       default: requireThat(false, "Unknown browser operation.");
     }
   }
 
   return {
-    page,
+    get page() { return page(); },
     call(input, signal) {
       const next = tail.then(() => handle(input, signal));
       tail = next.catch(() => {});
@@ -429,6 +522,56 @@ export async function browserSession(context, policy, existingTab, guestId) {
 
 function publicView({ tree, ...value }) {
   return value;
+}
+
+/** What a held write sends, as the agent and the person see it. */
+function held(write) {
+  const type = (write.request.headers()["content-type"] ?? "").split(";")[0].trim();
+  const text = write.body.toString("utf8");
+  const carries = type === "application/x-www-form-urlencoded"
+    ? Object.fromEntries([...new URLSearchParams(text)].slice(0, 48)
+      .map(([name, value]) => [name.slice(0, 128), value.length <= 256 ? value : `${value.slice(0, 256)}…`]))
+    : type.includes("json") ? text.slice(0, 2048)
+    : `${type || "no content type"}, ${write.body.length} bytes`;
+  return { write: write.id, method: write.request.method(), destination: write.url.href,
+    bytes: write.body.length, carries };
+}
+
+function tabOf(request) {
+  try { return request.frame().page(); }
+  catch { return undefined; }
+}
+
+/** What an action sent that changes something, for its record. */
+function sent(request, url) {
+  return { method: request.method(), destination: url.href, bytes: request.postDataBuffer()?.length ?? 0 };
+}
+
+/** `work`, or a refusal when the caller hangs up first. */
+function until(work, signal) {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new Refused("The operation ended before the page answered. Read the page again."));
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+// Loopback, private, link-local and metadata addresses, which a binding
+// reaches only by listing them.
+function privateHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") ||
+      host.endsWith(".local") || host === "metadata.google.internal") return true;
+  const v4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return host.includes(":") &&
+    (host === "::1" || host === "::" || /^f[cd]/.test(host) || /^fe[89ab]/.test(host) || host.startsWith("::ffff:"));
 }
 
 // The page the challenge stands in for, with whatever query the challenge adds.

@@ -16,10 +16,13 @@ export function liveView(sessions) {
   const counted = new Map();
 
   async function streamFor(scope, session) {
+    const tab = session.driver.page;
     const open = streams.get(scope);
-    if (open) return open;
-    const client = await session.context.newCDPSession(session.driver.page);
-    const stream = { client, frame: undefined, waiters: new Set(), unread: 0, pressed: false };
+    // The view follows the tab the run works: a popup, then its opener again.
+    if (open?.tab === tab) return open;
+    if (open) end(scope);
+    const client = await session.context.newCDPSession(tab);
+    const stream = { tab, client, frame: undefined, waiters: new Set(), unread: 0, pressed: false };
     client.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
       void client.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
       const number = (counted.get(scope) ?? 0) + 1;

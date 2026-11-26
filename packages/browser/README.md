@@ -1,17 +1,21 @@
 # runx browser connector
 
-Add `browser/page.open`, `browser/page.read` and `browser/page.act` to the existing
-agent step that needs rendered pages. The agent sees the URL, accessibility
-tree and fresh control references on each call. It can follow visible links,
-click, fill, choose a visible option or scroll within the bound origins. If the page exceeds the response limit,
-pass its `next_offset` and `snapshot` to `page.read`. If a page or account
-changes, inspect it again before issuing an action.
+Add `browser/page.open`, `browser/page.read` and `browser/page.act` to the
+agent step that works a site. The browser works as a person's does: pages run
+their scripts, follow redirects, open popups and tabs, and sign in through a
+provider when the profile is signed in there. The agent sees the URL,
+accessibility tree and fresh control references on each call, and can follow
+a link, click, fill, choose an option or scroll, a submit button and a
+"Sign in with ..." button included. Each action's result lists what it sent
+that changes something on a site (`sent`). If the page exceeds the response
+limit, pass its `next_offset` and `snapshot` to `page.read`. If a page or
+account changes, inspect it again before issuing an action.
 
 Use `web/page.read` or the existing search connector for discovery and static
-pages. A browser binding supplies a browser and its permitted sites for one
-task. A host selects the binding on the machine it runs runx on and calls the
-same operations as a local agent. The host keeps the task, and runx keeps
-authority, decisions and receipts.
+pages. A browser binding supplies a browser, and the sites it may reach when
+it names them, for one task. A host selects the binding on the machine it
+runs runx on and calls the same operations as a local agent. The host keeps
+the task, and runx keeps authority, decisions and receipts.
 
 ## Start a browser
 
@@ -28,10 +32,13 @@ Save this config on that machine as `browser.json`.
 {
   "binding": "sources",
   "backend": "local",
-  "headless": true,
-  "site": { "readOrigins": ["https://www.iana.org"] }
+  "headless": true
 }
 ```
+
+A binding with no `site` goes wherever a person's browser goes, apart from
+loopback, private, link-local and metadata addresses, which it reaches only
+by listing them.
 
 Start `node packages/browser/src/host.mjs browser.json` in a supervised
 process and load `connectors/browser` into the runx project. From that
@@ -75,48 +82,35 @@ this connector. The host or browser provider bills any infrastructure separately
 provider lease expiry, and attachment to runx Cloud's hosted connector
 gateway are separate deployment work.
 
-## Scope a site action
+## Sites, sign-ins and submissions
 
-For read-only work, set `site.origin` or enumerate `site.readOrigins`.
-For form submissions, enumerate `site.submitOrigins` as a subset of those
-origins. Where the task uses a signed-in local profile, `site.account` names
-the account page and the visible selectors for its stable ID and login. The
-executor checks that identity when it observes or prepares a page.
-Page observations include rendered submit controls, their DOM-owned fields,
-and visible offer paragraphs. Their references belong to the same snapshot
-as the accessibility text.
+`site.readOrigins` (or `site.origin`) makes the sites the tab may reach an
+allow-list: navigation, redirects and popups go only there. Without it, the
+tab goes where a person's would. A dedicated profile (`profile`) brings its
+sign-ins: every site's cookies and storage, or only the listed sites' when
+the binding lists them. A provider's "Sign in with ..." then completes on its
+own session, by popup or redirect, the consent included, and the popup's tab
+returns the agent to the one that opened it. `site.account` names an account
+page and the visible selectors for its stable ID and login when a binding
+pins which account it is; the executor checks that identity whenever it
+observes a page.
 
-Grant `browser.release` to the task that needs to submit. Add
-`browser/page.prepare` and `browser/page.release` to that agent step. The
-agent prepares a currently rendered submit control and receives its
-destination, terms and proposal digest. runx binds approval to those fields.
-Immediately before submission the executor rechecks the current session,
-snapshot, control and exact terms. It forwards one matching POST without
-retries. The first implementation accepts URL-encoded native HTML forms.
-
-The response reports the HTTP acknowledgement and an eligible confirmation
-URL when the site supplies one. Read the actual record separately and
-corroborate it with other evidence when available. If acknowledgement is
-lost, inspect current site state before deciding whether any further action
-is appropriate. Keep the executor running until confirmation or
-reconciliation is complete.
-
-If the executor crashes, restart the same binding and reopen the site. The
-new context can look for a confirmation or existing record. A prepared form
-and its snapshot belong to the old context, so authorization for that
-proposal cannot release a form after restart. If reconciliation establishes
-that another submission is needed, prepare the current form and obtain
-approval for its new proposal.
+What an action sends goes once, as the page made it: if its answer is lost,
+the browser never sends it again, so inspect the site before acting again.
+Read a submission's own record to confirm it. If the executor crashes,
+restart the same binding and reopen the site; the new context starts fresh.
 
 ## What pages may send
 
-The tab itself only moves within the bound origins. What its pages may send
-is runx's `browser.network` setting, which runx passes with each operation.
-`open`, the default, lets them reach the network as a person's browser does,
-so a site's scripts, frames and bot checks work. `held` does the same until
-the agent first clicks, fills or selects on a page. From then that page sends
-nothing but its loading assets and Cloudflare's check until runx releases an
-approved submission. Set it with `runx config set browser.network held`.
+runx's `browser.network` setting, which runx passes with each operation,
+decides what a page sends. `open`, the default, lets it send what a person's
+browser would. `held` does the same until the agent first clicks, fills or
+selects on a page. From then, each request that page makes that changes
+something, any method but GET, HEAD and OPTIONS, waits: the action's result
+lists it in `pending`, with its destination and what it carries, and
+`page.release` sends exactly that request, once, when the person approves it,
+to `site.submitOrigins` alone when the binding lists them. Anything but a
+release drops what waits. Set it with `runx config set browser.network held`.
 
 ## Bot checks and the person
 
