@@ -1059,8 +1059,9 @@ fn opening_parts(sent: &runx_contracts::ModelCallSent) -> String {
     format!("Its opening is {} tokens", said.join(", "))
 }
 
-/// The act's brief, as runx's driver sends it: the system's text and the
-/// first of the person's turns.
+/// The act's brief, as runx's driver sends it: the system's text, the
+/// conversation's earlier turns where there is one, and the person's turn
+/// now.
 fn build_prompt(
     task: &runx_contracts::schema::NonEmptyString,
     envelope: &runx_contracts::AgentContextEnvelope,
@@ -1069,16 +1070,27 @@ fn build_prompt(
     shape: brief::Shape,
 ) -> Result<Prompt, DriveError> {
     let brief = brief::brief(task, envelope, calls, given, shape).map_err(DriveError::sanitized)?;
+    // The conversation's earlier turns go as its own turns, between the
+    // system's text and the person's turn now.
+    let earlier = brief.earlier.len();
+    let mut turns = Vec::with_capacity(earlier + 2);
+    turns.push(AgentTurn::System(brief.system));
+    turns.extend(brief.earlier.into_iter().map(|said| match said {
+        brief::Said::Person(text) => AgentTurn::User(text),
+        brief::Said::Runx(text) => AgentTurn::Assistant(super::agent_loop::ModelReply {
+            text: Some(text),
+            ..Default::default()
+        }),
+    }));
+    turns.push(AgentTurn::User(brief.opening));
     Ok(Prompt {
         parts: PromptParts {
             instructions: brief.instructions_bytes,
             manuals: brief.manuals_bytes,
             calls: brief.calls_bytes,
+            earlier,
         },
-        turns: vec![
-            AgentTurn::System(brief.system),
-            AgentTurn::User(brief.opening),
-        ],
+        turns,
         inline_current: brief.inline_current,
     })
 }

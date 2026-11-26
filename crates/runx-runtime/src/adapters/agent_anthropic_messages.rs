@@ -93,12 +93,19 @@ fn message_json(turn: &AgentTurn) -> Option<WireValue> {
         AgentTurn::Assistant(reply) => json!({
             "role": "assistant",
             "content": reply.replay.clone().unwrap_or_else(|| {
-                WireValue::Array(reply.tool_uses.iter().map(|use_| json!({
-                    "type": "tool_use",
-                    "id": use_.id,
-                    "name": wire_tool_name(&use_.name),
-                    "input": to_wire(&use_.input),
-                })).collect())
+                WireValue::Array(
+                    reply
+                        .text
+                        .iter()
+                        .map(|text| json!({ "type": "text", "text": text }))
+                        .chain(reply.tool_uses.iter().map(|use_| json!({
+                            "type": "tool_use",
+                            "id": use_.id,
+                            "name": wire_tool_name(&use_.name),
+                            "input": to_wire(&use_.input),
+                        })))
+                        .collect(),
+                )
             }),
         }),
         AgentTurn::ToolResults(results) => json!({

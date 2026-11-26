@@ -71,7 +71,13 @@ impl<T> ChatCompletionsCaller<T> {
                                 "arguments": serde_json::to_string(&use_.input).unwrap_or_else(|_| "null".to_owned()),
                             }
                         })).collect::<Vec<_>>();
-                        json!({"role":"assistant","content":null,"tool_calls":tool_calls})
+                        // What it wrote goes back as it wrote it, and its
+                        // calls beside it when it made any.
+                        let mut message = json!({"role":"assistant","content":reply.text});
+                        if !tool_calls.is_empty() {
+                            message["tool_calls"] = WireValue::Array(tool_calls);
+                        }
+                        message
                     });
                     messages.push(message);
                 }

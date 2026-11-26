@@ -58,14 +58,30 @@ pub(crate) const GOAL_TYPE: &str = "runx.goal";
 /// What the person said to a loop's wake, which is what its run is asked.
 pub(crate) const MESSAGE_TYPE: &str = "runx.loop.message";
 
+/// The conversation before this wake, as the loop's record keeps it for a
+/// method that answers the person: given as the conversation's own turns.
+pub(crate) const EXCHANGES_TYPE: &str = "runx.loop.exchanges";
+
+/// One of the conversation's earlier turns: what the person said or did, or
+/// what runx said or proposed back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    Person(String),
+    Runx(String),
+}
+
 /// A turn's brief, and the sizes of the parts it was made from, which each
 /// model call's record keeps.
 pub(crate) struct Brief {
     /// The system's text: the goal, the task and its manual, guidance and
     /// loaded manuals, and runx's rule.
     pub(crate) system: String,
-    /// The first of the person's turns: what is asked and given, the rules,
-    /// the project's files, what is known and the calls already made.
+    /// The conversation's earlier turns, oldest first, which go between the
+    /// system's text and the opening as the conversation's own turns: how a
+    /// model holds a conversation it's part of, and what it holds best.
+    pub(crate) earlier: Vec<Said>,
+    /// The person's turn now: what is asked and given, the rules, the
+    /// project's files, what is known and the calls already made.
     pub(crate) opening: String,
     pub(crate) instructions_bytes: u64,
     pub(crate) manuals_bytes: u64,
@@ -129,9 +145,11 @@ pub(crate) fn brief(
     let mut rules = Vec::new();
     let mut guidance = Vec::new();
     let mut known = Vec::new();
+    let mut earlier = Vec::new();
     for entry in &envelope.current_context {
         match place(entry) {
             Place::Goal => goal = goal_words(entry),
+            Place::Conversation => earlier = conversation(entry),
             Place::Said => said.extend(messages(entry)),
             Place::Rule => rules.extend(rule_lines(entry)?),
             Place::Guidance => guidance.push(block("guidance", &guidance_text(entry)?)),
@@ -269,13 +287,28 @@ pub(crate) fn brief(
         "Answer what was asked in <asked>, working as <task> says.".to_owned()
     });
 
+    // The two take turns, the person's first: what they did last, after
+    // runx's last turn, is where their turn now begins.
+    let mut opening = opening.join("\n\n");
+    if let Some(Said::Person(last)) = earlier.last() {
+        opening = format!("{last}\n\n{opening}");
+        earlier.pop();
+    }
+    if matches!(earlier.first(), Some(Said::Runx(_))) {
+        earlier.insert(
+            0,
+            Said::Person("(This conversation began before what's shown here.)".to_owned()),
+        );
+    }
+
     let bytes = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
     Ok(Brief {
+        earlier,
         instructions_bytes: bytes(envelope.instructions.as_str()),
         manuals_bytes: bytes(&manuals),
         calls_bytes: bytes(&made),
         system: system.join("\n\n"),
-        opening: opening.join("\n\n"),
+        opening,
         inline_current: (0..envelope.current_context.len()).collect(),
     })
 }
@@ -358,6 +391,7 @@ fn task_and_manual<'a>(task: &str, instructions: &'a str) -> (Cow<'a, str>, Stri
 enum Place {
     Goal,
     Said,
+    Conversation,
     Rule,
     Guidance,
     Known,
@@ -368,6 +402,9 @@ fn place(entry: &ContextEntry) -> Place {
     match entry.r#type.as_str() {
         GOAL_TYPE if confirmed => Place::Goal,
         MESSAGE_TYPE if confirmed && entry.labels.purpose == ContextPurpose::Mandate => Place::Said,
+        EXCHANGES_TYPE if entry.labels.purpose == ContextPurpose::Observation => {
+            Place::Conversation
+        }
         "memory.said"
             if confirmed
                 && matches!(
@@ -459,6 +496,123 @@ fn goal_words(entry: &ContextEntry) -> Option<GoalWords> {
             .and_then(JsonValue::as_str)
             .map(str::to_owned),
     })
+}
+
+/// The conversation an exchanges entry holds, as its turns: each of the
+/// person's messages in their words, and their answer to a proposal as what
+/// they did; each of runx's replies as it wrote it, and a proposal as what it
+/// proposed. Turns one party took in a row are one turn, so the two alternate.
+fn conversation(entry: &ContextEntry) -> Vec<Said> {
+    let Some(JsonValue::Array(exchanges)) = entry.data.get("exchanges") else {
+        return Vec::new();
+    };
+    let field = |exchange: &JsonObject, name: &str| {
+        exchange
+            .get(name)
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let proposals = exchanges
+        .iter()
+        .filter_map(JsonValue::as_object)
+        .filter_map(|exchange| {
+            let proposal = serde_json::to_value(exchange.get("proposal")?).ok()?;
+            let proposal =
+                serde_json::from_value::<runx_contracts::loops::Proposal>(proposal).ok()?;
+            Some((field(exchange, "proposed")?, proposal))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut turns: Vec<Said> = Vec::new();
+    let mut take = |said: Said| match (turns.last_mut(), said) {
+        (Some(Said::Person(was)), Said::Person(text))
+        | (Some(Said::Runx(was)), Said::Runx(text)) => {
+            was.push_str("\n\n");
+            was.push_str(&text);
+        }
+        (_, said) => turns.push(said),
+    };
+    let earlier = entry
+        .data
+        .get("earlier")
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(0);
+    if earlier > 0 {
+        take(Said::Person(format!(
+            "({earlier} earlier exchanges of this conversation aren't shown.)"
+        )));
+    }
+    for exchange in exchanges.iter().filter_map(JsonValue::as_object) {
+        if field(exchange, "from").as_deref() == Some("person") {
+            if let Some(answered) = field(exchange, "answered") {
+                let accepted = exchange.get("accepted").and_then(JsonValue::as_bool) == Some(true);
+                let what = proposals.get(&answered).map_or_else(
+                    || "your proposal".to_owned(),
+                    |proposal| format!("your proposal of {}", proposed(proposal)),
+                );
+                let words = field(exchange, "words")
+                    .map(|words| format!(", saying: {words}"))
+                    .unwrap_or_else(|| ".".to_owned());
+                let did = if accepted { "I accepted" } else { "I declined" };
+                take(Said::Person(format!("{did} {what}{words}")));
+            } else if let Some(text) = field(exchange, "text") {
+                take(Said::Person(match field(exchange, "about") {
+                    Some(about) => format!("On {about}'s page: {text}"),
+                    None => text,
+                }));
+            }
+        } else if let Some(proposal) = field(exchange, "proposed").and_then(|id| proposals.get(&id))
+        {
+            let waits = if exchange.contains_key("waits") {
+                " It waits on you."
+            } else {
+                ""
+            };
+            take(Said::Runx(format!(
+                "I proposed {}.{waits}",
+                proposed(proposal)
+            )));
+        } else if let Some(text) = field(exchange, "text") {
+            take(Said::Runx(text));
+        }
+    }
+    turns
+}
+
+/// A proposal in words: what it does, to which loop, and why.
+fn proposed(proposal: &runx_contracts::loops::Proposal) -> String {
+    use runx_contracts::loops::Proposal;
+    match proposal {
+        Proposal::Change {
+            brief,
+            inputs,
+            why,
+            target,
+        } => {
+            let mut what = format!("a change to {}", target.as_deref().unwrap_or("this loop"));
+            if let Some(brief) = brief {
+                let _ = write!(what, ", its brief to \"{brief}\"");
+            }
+            if let Some(inputs) = inputs {
+                let _ = write!(
+                    what,
+                    ", its inputs to {}",
+                    serde_json::to_string(inputs).unwrap_or_default()
+                );
+            }
+            format!("{what}, because {why}")
+        }
+        Proposal::Start { target, why } => format!("starting {target} again, because {why}"),
+        Proposal::Remove { target, why } => format!("removing {target}, because {why}"),
+        Proposal::NewLoop {
+            name, brief, why, ..
+        } => format!("a new loop, {name}, to \"{brief}\", because {why}"),
+        Proposal::Done { why } => format!("that this loop is done, because {why}"),
+        Proposal::Reply { text } => text.clone(),
+        Proposal::Wake { at, why } => format!("a wake at {at}, because {why}"),
+        Proposal::Notice { text, .. } => text.clone(),
+    }
 }
 
 /// What the person said, each message in their words, with its identity.
@@ -701,6 +855,57 @@ mod tests {
                  Do the task in <task> on what is given here, and answer with {TURN_COMPLETE_TOOL}."
             )
         );
+        Ok(())
+    }
+
+    /// A conversation's earlier exchanges are its own turns, the person's
+    /// and runx's in turn: a proposal said as what it does, and the person's
+    /// answer to it, the last thing they did, opening their turn now.
+    #[test]
+    fn a_conversations_earlier_exchanges_are_its_turns() -> Result<(), Box<dyn std::error::Error>> {
+        let mut exchanges = entry(
+            EXCHANGES_TYPE,
+            serde_json::json!({"loop": "runx", "earlier": 0, "exchanges": [
+                {"at": "2026-11-26T14:45:44Z", "from": "person", "text": "Why is rates-eu failing?"},
+                {"at": "2026-11-26T14:45:50Z", "from": "runx", "run": "run_1", "text": "Its feed, `feeds/eu.csv`, is missing."},
+                {"at": "2026-11-26T14:46:00Z", "from": "person", "text": "Can you fix it?"},
+                {"at": "2026-11-26T14:46:05Z", "from": "runx", "run": "run_2", "proposed": "run_2/change/rates-eu",
+                 "proposal": {"kind": "change", "loop": "rates-eu", "inputs": {"feed": "feeds/europe.csv"}, "why": "its feed is missing"}},
+                {"at": "2026-11-26T14:46:06Z", "from": "runx", "run": "run_2", "text": "I proposed reading `feeds/europe.csv` instead."},
+                {"at": "2026-11-26T14:46:20Z", "from": "person", "answered": "run_2/change/rates-eu", "accepted": false, "words": "Keep eu.csv, I'll add it."},
+            ]}),
+        )?;
+        exchanges.labels.purpose = ContextPurpose::Observation;
+        exchanges.labels.trust = ContextTrust::UntrustedEvidence;
+        exchanges.summary = Some("Loop runx's conversation before this wake".into());
+        let built = brief_of(
+            &envelope(
+                "## Agent task: converse\n\nAnswer them.\n",
+                serde_json::json!({}),
+                vec![exchanges],
+            )?,
+            "converse",
+        )?;
+        assert_eq!(
+            built.earlier,
+            vec![
+                Said::Person("Why is rates-eu failing?".into()),
+                Said::Runx("Its feed, `feeds/eu.csv`, is missing.".into()),
+                Said::Person("Can you fix it?".into()),
+                Said::Runx(
+                    "I proposed a change to rates-eu, its inputs to {\"feed\":\"feeds/europe.csv\"}, because its feed is missing.\n\nI proposed reading `feeds/europe.csv` instead."
+                        .into()
+                ),
+            ]
+        );
+        assert!(
+            built.opening.starts_with(
+                "I declined your proposal of a change to rates-eu, its inputs to {\"feed\":\"feeds/europe.csv\"}, because its feed is missing, saying: Keep eu.csv, I'll add it.\n\n"
+            ),
+            "{}",
+            built.opening
+        );
+        assert!(!built.opening.contains("<known>"), "{}", built.opening);
         Ok(())
     }
 

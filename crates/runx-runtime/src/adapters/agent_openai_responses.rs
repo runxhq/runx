@@ -155,6 +155,9 @@ fn input_json(transcript: &[AgentTurn]) -> Vec<WireValue> {
                 if let Some(items) = reply.replay.as_ref().and_then(WireValue::as_array) {
                     input.extend(items.iter().cloned());
                 } else {
+                    if let Some(text) = &reply.text {
+                        input.push(json!({"role": "assistant", "content": text}));
+                    }
                     input.extend(uses.iter().map(|use_| json!({
                         "type": "function_call",
                         "call_id": use_.id,

@@ -472,6 +472,9 @@ pub struct PromptParts {
     pub instructions: u64,
     pub manuals: u64,
     pub calls: u64,
+    /// How many of the conversation's earlier turns come before the person's
+    /// turn now, which are its context.
+    pub earlier: usize,
 }
 
 impl PromptParts {
@@ -488,10 +491,25 @@ impl PromptParts {
             .map(|tool| tool.name.len() + tool.description.len() + json(&tool.input_schema))
             .sum::<usize>();
         let (mut system, mut opening, mut rounds) = (0_usize, None, 0_usize);
-        for turn in transcript {
+        let mut earlier = 0_usize;
+        let after_system = transcript
+            .iter()
+            .position(|turn| !matches!(turn, AgentTurn::System(_)))
+            .unwrap_or(transcript.len());
+        for (at, turn) in transcript.iter().enumerate() {
+            // The conversation's earlier turns are the prompt's context.
+            if (after_system..after_system + self.earlier).contains(&at) {
+                earlier += match turn {
+                    AgentTurn::User(text) => text.len(),
+                    AgentTurn::Assistant(reply) => reply.text.as_ref().map_or(0, String::len),
+                    _ => 0,
+                };
+                continue;
+            }
             match turn {
                 AgentTurn::System(text) => system += text.len(),
-                // The first of the person's turns is the prompt's own.
+                // The person's turn after the conversation's earlier turns is
+                // the prompt's own.
                 AgentTurn::User(text) if opening.is_none() => opening = Some(text.len()),
                 AgentTurn::User(text) => rounds += text.len(),
                 // A reply goes back as its provider returned it, when it
@@ -499,13 +517,16 @@ impl PromptParts {
                 AgentTurn::Assistant(reply) => {
                     rounds += reply.replay.as_ref().map_or_else(
                         || {
-                            reply
-                                .tool_uses
-                                .iter()
-                                .map(|tool_use| {
-                                    tool_use.id.len() + tool_use.name.len() + json(&tool_use.input)
-                                })
-                                .sum::<usize>()
+                            reply.text.as_ref().map_or(0, String::len)
+                                + reply
+                                    .tool_uses
+                                    .iter()
+                                    .map(|tool_use| {
+                                        tool_use.id.len()
+                                            + tool_use.name.len()
+                                            + json(&tool_use.input)
+                                    })
+                                    .sum::<usize>()
                         },
                         |replay| serde_json::to_string(replay).map_or(0, |text| text.len()),
                     );
@@ -526,7 +547,7 @@ impl PromptParts {
             policy: system - instructions - manuals,
             instructions,
             manuals,
-            context: opening - calls,
+            context: opening - calls + bytes(earlier),
             calls,
             tools: bytes(offered),
             transcript: bytes(rounds),
