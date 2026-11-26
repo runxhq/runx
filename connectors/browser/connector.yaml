@@ -18,7 +18,7 @@ placements:
     auth: [session]
 operations:
   page.open:
-    description: Open a URL and read the rendered page, its control references, its open tabs and any held writes. Without listed sites the browser goes where a person's would, signed in as its profile is.
+    description: Open a URL and read the rendered page, its control references, its open tabs and any held writes. Without listed sites the browser goes where a person's would, signed in as its profile is. A site's person check that stands in for the page is ticked once, as a person does, and one only the person can clear refuses for a handoff; check names one still on the page.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]
@@ -29,7 +29,7 @@ operations:
       required: [url]
       properties:
         url: {type: string, format: uri, maxLength: 2048}
-    result_fields: [url, snapshot, page, forms, next_offset, tabs, pending]
+    result_fields: [url, snapshot, page, forms, check, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}
   page.read:
     description: Observe the current rendered page, the newest tab the run opened. Pass next_offset and snapshot to read another part.
@@ -43,7 +43,7 @@ operations:
       properties:
         offset: {type: integer, minimum: 0}
         snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
-    result_fields: [url, snapshot, page, forms, next_offset, tabs, pending]
+    result_fields: [url, snapshot, page, forms, check, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}
   page.act:
     description: Use the current page URL, snapshot and control reference from the same observation. Follow opens a rendered link. Click, fill, select, press a key, hover and scroll work as a person's do, a submit button, Enter in a search box and a sign-in included; sent lists what the action sent that changes something. On a held page those wait in pending for page.release.
@@ -61,7 +61,7 @@ operations:
         ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
         action: {enum: [follow, click, fill, select, press, hover, scroll]}
         value: {type: string, maxLength: 2048, description: "What fill types, the option label select chooses, or the key press presses: Enter, Tab, Escape, Backspace, Delete, Space, Home, End, PageUp, PageDown or an arrow."}
-    result_fields: [url, snapshot, page, forms, next_offset, tabs, pending, sent]
+    result_fields: [url, snapshot, page, forms, check, next_offset, tabs, pending, sent]
     implementation: {process: {tool: browser.session}}
   page.release:
     description: On a page runx's browser.network setting holds, send one held write, exactly as the page made it, once the person approves it. The HTTP acknowledgement alone does not verify the site outcome. Read its confirmation separately.
@@ -78,5 +78,5 @@ operations:
       properties:
         write: {type: string, pattern: '^w[0-9]{1,12}$'}
         destination: {type: string, format: uri, maxLength: 2048}
-    result_fields: [destination, method, request_digest, response_status, confirmation_url, url, snapshot, page, forms, next_offset, tabs, pending]
+    result_fields: [destination, method, request_digest, response_status, confirmation_url, url, snapshot, page, forms, check, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}

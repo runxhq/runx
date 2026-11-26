@@ -28,7 +28,8 @@ if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077)
 
 const sessions = new Map();
 const inFlight = new Set();
-const contextOptions = { serviceWorkers: "block", acceptDownloads: false };
+// Pages take the window's size, as they do in a person's browser.
+const contextOptions = { serviceWorkers: "block", acceptDownloads: false, viewport: null };
 const runx = process.env.RUNX_BROWSER_RUNTIME || "runx";
 const maximum = config.maxContexts ?? 16;
 if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64)
@@ -38,12 +39,39 @@ let reader;
 let browser;
 let launch;
 let seed;
+let agent;
+const headless = config.headless !== false;
 const options = {
-  headless: config.headless !== false,
+  headless,
   ...(config.executablePath
     ? { executablePath: config.executablePath }
     : { channel: config.channel ?? "chromium" }),
+  // A person's browser, which pages don't see as automated. Headless, it has
+  // no screen of its own: it sits on a desktop of this machine's kind.
+  args: ["--disable-blink-features=AutomationControlled", ...(headless ? desktop() : [])],
 };
+
+function desktop() {
+  return process.platform === "darwin"
+    ? ["--window-size=1512,945", "--screen-info={3024x1964 devicePixelRatio=2 workAreaTop=76}"]
+    : ["--window-size=1920,1048", "--screen-info={1920x1080 workAreaTop=32}"];
+}
+
+// Headless Chrome names itself in its user agent, and sites turn that away.
+// It's the same browser as Chrome in a window, so it says what that one does.
+async function launchLocal() {
+  if (!headless) return chromium.launch(options);
+  agent ??= await windowedAgent();
+  return chromium.launch({ ...options, args: [...options.args, `--user-agent=${agent}`] });
+}
+
+async function windowedAgent() {
+  const probe = await chromium.launch(options);
+  try {
+    const { userAgent } = await (await probe.newBrowserCDPSession()).send("Browser.getVersion");
+    return userAgent.replace("HeadlessChrome/", "Chrome/");
+  } finally { await probe.close(); }
+}
 // A dedicated profile brings its sign-ins. A site account probe, when the
 // binding names one, pins which account it is.
 if (config.profile && !/^[a-z0-9_-]{1,64}$/.test(config.profile)) {
@@ -54,7 +82,7 @@ async function chromiumForBinding() {
   if (browser?.isConnected()) return browser;
   launch ??= config.backend === "cdp"
     ? chromium.connectOverCDP(process.env.RUNX_BROWSER_CDP, { timeout: 10_000 })
-    : chromium.launch(options);
+    : launchLocal();
   try { browser = await launch; }
   finally { launch = undefined; }
   return browser;

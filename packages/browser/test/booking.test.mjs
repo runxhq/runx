@@ -121,6 +121,38 @@ before(async () => {
       forged++;
       return response.end("Unexpected effect");
     }
+    // A person check, drawn as ALTCHA's widget is, by a script that may run
+    // after the page's content: a checkbox that, once ticked, verifies. A
+    // form with no button to press then goes on by itself, a moment later.
+    if (url === "/widget.js") {
+      response.setHeader("content-type", "text/javascript");
+      return response.end(`customElements.define("altcha-widget", class extends HTMLElement {
+        connectedCallback() {
+          this.innerHTML = '<div data-state="unverified"><input type="checkbox" id="box"><label for="box">I am not a robot</label></div>';
+          const state = this.querySelector("[data-state]");
+          const form = this.closest("form");
+          this.querySelector("input").onchange = () => {
+            state.dataset.state = "verifying";
+            setTimeout(() => {
+              state.dataset.state = "verified";
+              document.cookie = "checked=1; path=/";
+              if (form && !form.querySelector("button")) setTimeout(() => form.submit(), 200);
+            });
+          };
+        }
+      });`);
+    }
+    const widget = '<script async src="/widget.js"></script>';
+    if (url.startsWith("/find?")) {
+      const q = new URL(url, origin).searchParams.get("q");
+      if (!request.headers.cookie?.includes("checked=1")) {
+        return response.end(`<h1>Verification required</h1><form action="/find"><input type="hidden" name="q" value="${q}"><altcha-widget></altcha-widget></form>${widget}`);
+      }
+      return response.end(`<input name="q" aria-label="Search" value="${q}"><a href="/result">Result for ${q}</a>`);
+    }
+    if (url === "/gate") return response.end(`<h1>One moment</h1><form action="/find"><input type="hidden" name="q" value="gate"><altcha-widget></altcha-widget><button>Continue</button></form>${widget}`);
+    if (url === "/signup") return response.end(`<form><label>Email <input name="email"></label><altcha-widget></altcha-widget></form>${widget}`);
+    if (url === "/hold") return response.end('<h1>Before we continue</h1><div id="px-captcha">Press and hold</div>');
     if (url === "/" && method === "GET") return response.end('<a href="/booking">Find a slot</a>');
     if (url === "/form-owners") {
       return response.end(`<form id="tour" method="post">
@@ -308,6 +340,22 @@ test("the tab follows redirects within its sites and goes nowhere else", async t
   // Without a list, anywhere public: never a loopback or private address.
   const anywhere = await session(t, "open", {});
   await assert.rejects(anywhere.call("page.open", { url: origin + "/" }), /outside the binding's sites/);
+});
+
+test("a check standing in for a page is ticked once, as a person does, and one only the person can clear says so", async t => {
+  const { call } = await session(t, "open");
+  const found = await call("page.open", { url: origin + "/find?q=rust" });
+  assert.equal(found.url, origin + "/find?q=rust");
+  assert.match(found.page, /Result for rust/);
+  assert.equal(found.check, undefined);
+  // Cleared beside a button, the check leaves the press to whoever works the page.
+  const gate = await call("page.open", { url: origin + "/gate" });
+  assert.deepEqual(gate.check, { by: "ALTCHA", solved: true, stands_in: true });
+  assert.match(gate.page, /button "Continue"/);
+  await assert.rejects(call("page.open", { url: origin + "/hold" }), /The site's check \(HUMAN\) needs a person/);
+  // A check beside a form is the person's to tick when they send it.
+  const signup = await call("page.open", { url: origin + "/signup" });
+  assert.deepEqual(signup.check, { by: "ALTCHA", solved: false, stands_in: false });
 });
 
 test("a signed-in profile signs in to a site through its provider, by popup and by redirect", async t => {

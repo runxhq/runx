@@ -233,6 +233,17 @@ export async function browserSession(context, policy, existingTab, guestId) {
     }
   }
 
+  // The page an opened address leads to, as read: never a check standing in
+  // for it. A page may move on as it loads, as one that writes its own
+  // address does, and a check may draw itself late.
+  async function arrived(signal) {
+    const view = await steady(page(), signal);
+    if (!view.check?.stands_in || view.check.solved) return view;
+    const check = await checkOn(page()).catch(() => null);
+    if (check?.standsIn && !check.solved) await passCheck(page(), check, signal);
+    return steady(page(), signal);
+  }
+
   async function navigate(tab, address, signal) {
     const url = httpUrl(address);
     requireThat(admitted(url), "The address is outside the binding's sites.");
@@ -241,6 +252,20 @@ export async function browserSession(context, policy, existingTab, guestId) {
     if (response?.headers()["cf-mitigated"] === "challenge") {
       response = await passChallenge(tab, url, signal);
       await until(tab.waitForLoadState("domcontentloaded", { timeout: 0 }), signal);
+    }
+    // A check still being drawn is judged once the page has loaded. A page
+    // that moves on as it opens is read once it has.
+    if (await tab.mainFrame().evaluate(marked, MARKS).catch(() => false))
+      await until(tab.waitForLoadState("load", { timeout: 0 }), signal).catch(() => {});
+    const check = await checkOn(tab).catch(() => null);
+    if (check?.standsIn && !check.solved) {
+      const released = await passCheck(tab, check, signal);
+      // The check cleared where it stood: the page in front of the agent is the page.
+      if (!released) {
+        requireThat(admitted(httpUrl(tab.url())), "The site did not return the page.");
+        return;
+      }
+      response = released;
     }
     const refused = [403, 429].includes(response?.status());
     requireThat(response?.ok() && admitted(httpUrl(tab.url())), refused
@@ -292,27 +317,98 @@ export async function browserSession(context, policy, existingTab, guestId) {
   async function challengeCheckbox(tab) {
     const frame = tab.frames().find(child => child.parentFrame() === tab.mainFrame() &&
       URL.canParse(child.url()) && challengeHost(new URL(child.url())));
-    if (!frame) return null;
-    const owner = await (await frame.frameElement()).boundingBox();
-    if (!owner) return null;
-    // The checkbox sits in a closed shadow root that page scripts cannot
-    // reach. The frame's DOM, read over CDP, includes it.
-    const client = await context.newCDPSession(frame);
-    try {
-      const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
-      const box = findCheckbox(root);
-      if (!box) return null;
-      const { model } = await client.send("DOM.getBoxModel", { nodeId: box.nodeId });
-      if (!model.width || !model.height) return null;
-      const [left, top, , , right, bottom] = model.content;
-      return { x: owner.x + (left + right) / 2, y: owner.y + (top + bottom) / 2 };
-    } finally {
-      await client.detach().catch(() => {});
-    }
+    return frame ? turnstileBox(frame) : null;
   }
 
   function endChallenge(tab) {
     challenges.delete(tab);
+  }
+
+  // The person check a tab shows, if any: which one, how a person ticks it,
+  // whether it has cleared, and whether it stands in for the page, as a page
+  // where the check is all there is to do. Throws while the page moves on.
+  async function checkOn(tab) {
+    if (tab.isClosed()) return null;
+    let found;
+    let puzzle = false;
+    for (const frame of tab.frames()) {
+      if (frame === tab.mainFrame() || !URL.canParse(frame.url())) continue;
+      const url = new URL(frame.url());
+      const kind = CHECKS.find(check => check.frame?.(url));
+      const puzzles = PUZZLES(url);
+      if (!kind && !puzzles) continue;
+      const owner = await frame.frameElement().catch(() => null);
+      if (!await owner?.isVisible().catch(() => false)) continue;
+      if (puzzles) puzzle = true;
+      else found ??= { ...kind, frame };
+    }
+    const page = await tab.mainFrame().evaluate(inspectChecks, {
+      elements: CHECKS.flatMap(check => check.element ? [check.element] : []),
+      answers: CHECKS.flatMap(check => check.answer ? [check.answer] : []),
+    });
+    found ??= page.element && CHECKS.find(check => check.element === page.element);
+    if (!found) return null;
+    const state = found.element && page.state;
+    return {
+      by: found.by,
+      tick: found.tick && (() => found.tick(found.frame ?? tab)),
+      decides: Boolean(found.decides),
+      solved: found.answer ? page.answers.includes(found.answer) : state === "verified",
+      busy: state === "verifying",
+      puzzle: puzzle || ["error", "expired"].includes(state),
+      standsIn: page.fields === 0,
+      presses: page.presses,
+    };
+  }
+
+  // A check standing in for the page asked for: tick it once, as a person
+  // does, and return the page it releases, or nothing when it clears where it
+  // stands. A puzzle, or a check again after it, is for the person.
+  async function passCheck(tab, check, signal) {
+    let navigating = false;
+    let released;
+    const main = request => { try { return request.isNavigationRequest() && request.frame() === tab.mainFrame(); } catch { return false; } };
+    const asked = request => { if (main(request)) navigating = true; };
+    const failed = request => { if (main(request)) navigating = false; };
+    const answered = response => { if (main(response.request())) released = response; };
+    tab.on("request", asked);
+    tab.on("requestfailed", failed);
+    tab.on("response", answered);
+    let ticked = false;
+    try {
+      // A page that moves on mid-read is read again, once it has.
+      for (let now = check; ; now = await checkOn(tab).catch(() => now)) {
+        if (released) {
+          await until(tab.waitForLoadState("domcontentloaded", { timeout: 0 }), signal);
+          const again = await checkOn(tab).catch(() => null);
+          requireThat(!again?.standsIn, handOff(again?.by ?? check.by));
+          return released;
+        }
+        requireThat(!signal?.aborted && !tab.isClosed(),
+          "The operation ended before the site's check cleared. Inspect the page again.");
+        // The check left the page without it moving: what's there is the page.
+        if (!now) return undefined;
+        requireThat(!now.puzzle && (now.tick || now.decides), handOff(now.by));
+        if (now.solved) {
+          // What its clearing set off is under way before the page is judged.
+          // Cleared beside a button, the page waits for its press; with none
+          // to press, it goes on by itself.
+          await landed(tab);
+          if (!navigating && now.presses) return undefined;
+        } else if (!ticked && !now.busy && now.tick) {
+          const point = await now.tick().catch(() => null);
+          if (point) {
+            await tab.mouse.click(point.x, point.y);
+            ticked = true;
+          }
+        }
+        await delay(SAMPLE);
+      }
+    } finally {
+      tab.off("request", asked);
+      tab.off("requestfailed", failed);
+      tab.off("response", answered);
+    }
   }
 
   async function principal() {
@@ -371,14 +467,18 @@ export async function browserSession(context, policy, existingTab, guestId) {
     requireThat(Number.isSafeInteger(offset) && offset >= 0 && offset <= tree.length, "Invalid offset.");
     const end = offset + MAX_TREE;
     const forms = await observedForms(tab, tree.slice(0, MAX_TREE)).catch(moving);
+    // A person check on the page, so no caller takes it for the page's content.
+    const found = await checkOn(tab).catch(moving);
+    const check = found ? { by: found.by, solved: found.solved, stands_in: found.standsIn } : undefined;
     const owner = await principal();
     requireThat(tab.url() === url && page() === tab, "The page changed during observation.");
-    seen.set(tab, { url, tree, forms });
+    seen.set(tab, { url, tree, forms, check });
     return {
       url,
       snapshot: digest([id, revision, tabs.length, url, tree, forms, owner]),
       page: tree.slice(offset, end),
       forms,
+      check,
       next_offset: end < tree.length ? end : null,
       tabs: tabs.length,
       pending: [...pending.values()].map(held),
@@ -451,7 +551,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
     try {
       await perform();
       // What the action set off settles before the page is read again.
-      const view = publicView(await steady(tab, signal));
+      const view = publicView(input.action === "follow" ? await arrived(signal) : await steady(tab, signal));
       return { ...view, sent: acting.sent };
     } finally {
       acting = undefined;
@@ -512,7 +612,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
       case "page.open":
         revision++;
         await navigate(page(), input.url, signal);
-        return publicView(await observe());
+        return publicView(await arrived(signal));
       case "page.read": {
         const view = await observe(input.offset);
         if (input.offset) requireThat(input.snapshot === view.snapshot, "Read the changed page from the beginning.");
@@ -621,6 +721,92 @@ function challengeTraffic(challenge, url, request, top) {
   if (url.origin !== challenge.origin) return false;
   if (url.pathname.startsWith(CHALLENGE_PATH)) return !navigates;
   return navigates && url.pathname === challenge.pathname;
+}
+
+async function turnstileBox(frame) {
+  const owner = await (await frame.frameElement()).boundingBox();
+  if (!owner) return null;
+  // The checkbox sits in a closed shadow root that page scripts cannot
+  // reach. The frame's DOM, read over CDP, includes it.
+  const client = await frame.page().context().newCDPSession(frame);
+  try {
+    const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
+    const box = findCheckbox(root);
+    if (!box) return null;
+    const { model } = await client.send("DOM.getBoxModel", { nodeId: box.nodeId });
+    if (!model.width || !model.height) return null;
+    const [left, top, , , right, bottom] = model.content;
+    return { x: owner.x + (left + right) / 2, y: owner.y + (top + bottom) / 2 };
+  } finally {
+    await client.detach().catch(() => {});
+  }
+}
+
+const under = (url, domain) => url.hostname === domain || url.hostname.endsWith("." + domain);
+const recaptcha = (url, part) => url.protocol === "https:" &&
+  ["www.google.com", "www.recaptcha.net"].includes(url.hostname) &&
+  new RegExp(`^/recaptcha/(api2|enterprise)/${part}$`).test(url.pathname);
+const hcaptcha = (url, part) => url.protocol === "https:" && under(url, "hcaptcha.com") &&
+  new URLSearchParams(url.hash.slice(1)).get("frame") === part;
+
+// The person checks sites show: each one by the frame it draws in or the
+// element it is, the mark a page carries for it before it's drawn, the field
+// its answer fills, the checkbox a person ticks, and whether it may clear by
+// itself. One with neither a checkbox nor that is a puzzle for the person, as
+// is the puzzle a ticked one may answer with.
+const CHECKS = [
+  { by: "Cloudflare Turnstile", frame: challengeHost, mark: ".cf-turnstile", answer: "cf-turnstile-response",
+    decides: true, tick: turnstileBox },
+  { by: "reCAPTCHA", frame: url => recaptcha(url, "anchor") && url.searchParams.get("size") !== "invisible",
+    mark: ".g-recaptcha", answer: "g-recaptcha-response", tick: frame => middle(frame.locator("#recaptcha-anchor")) },
+  { by: "hCaptcha", frame: url => hcaptcha(url, "checkbox") && !url.hash.includes("size=invisible"),
+    mark: ".h-captcha", answer: "h-captcha-response", tick: frame => middle(frame.locator("#checkbox")) },
+  { by: "ALTCHA", element: "altcha-widget", tick: tab => middle(tab.locator("altcha-widget input[type=checkbox]")) },
+  { by: "DataDome", frame: url => under(url, "captcha-delivery.com") && url.pathname.startsWith("/interstitial/"), decides: true },
+  { by: "DataDome", frame: url => under(url, "captcha-delivery.com") },
+  { by: "HUMAN", element: "#px-captcha" },
+  { by: "Arkose Labs", frame: url => under(url, "arkoselabs.com") || under(url, "funcaptcha.com") },
+];
+const PUZZLES = url => recaptcha(url, "bframe") || hcaptcha(url, "challenge");
+const MARKS = CHECKS.flatMap(check => [check.mark ?? check.element]).filter(Boolean).join(", ");
+
+// Runs in the page: whether it carries a check's mark, drawn or not.
+function marked(selector) {
+  return document.querySelector(selector) !== null;
+}
+
+function handOff(by) {
+  return `The site's check (${by}) needs a person. Hand off to the person to clear it in the live view, then read the page again.`;
+}
+
+async function middle(control) {
+  if (await control.count() !== 1) return null;
+  const box = await control.boundingBox();
+  return box && { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+// Runs in the page: the first visible check element, an ALTCHA widget's
+// state, which check answers are filled, how many fields a person could type
+// in besides the check, and how many buttons the check's own form has to press.
+function inspectChecks({ elements, answers }) {
+  const visible = el => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const element = elements.find(selector => [...document.querySelectorAll(selector)].some(visible));
+  const widget = document.querySelector("altcha-widget");
+  const state = (widget?.shadowRoot ?? widget)?.querySelector("[data-state]")?.getAttribute("data-state");
+  const fields = [...document.querySelectorAll("input, textarea, select")].filter(el =>
+    !["hidden", "checkbox", "radio", "submit", "button", "image", "reset"].includes(el.type) && visible(el)).length;
+  const parts = [...elements.flatMap(selector => [...document.querySelectorAll(selector)]),
+    ...answers.flatMap(name => [...document.getElementsByName(name)])];
+  const forms = new Set(parts.map(el => el.closest("form")).filter(Boolean));
+  const presses = [...forms].flatMap(form => [...form.elements]).filter(el =>
+    (el.tagName === "BUTTON" || ["submit", "button", "image"].includes(el.type)) && visible(el)).length;
+  return {
+    element,
+    state,
+    answers: answers.filter(name => [...document.getElementsByName(name)].some(el => el.value)),
+    fields,
+    presses,
+  };
 }
 
 function findCheckbox(node) {

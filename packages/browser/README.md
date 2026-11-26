@@ -53,6 +53,9 @@ calls:
   operations: [browser/page.open, browser/page.read, browser/page.act]
 ```
 
+Headless, the executor runs full Chromium without a screen and shows sites
+the browser it is: the user agent the same Chromium sends from a window, no
+automation flag, and a desktop window and screen of the machine's kind.
 Set `headless` to `false` for a window. Set `channel` to `chrome` to use
 installed Chrome, or set `executablePath` to an installed Chromium-compatible
 browser such as Brave. Run one supervised executor per binding. runx gives
@@ -124,9 +127,18 @@ shows one, and return the page Cloudflare releases. The site's clearance
 cookie then serves later pages in the same run. Other checks that score the
 page as it loads run as they would for a person.
 
-A check the browser cannot pass, such as a slider or a site that refuses the
-browser outright, needs the person. The operation refuses and says so, and
-the agent asks the person through the native human handoff. runx's app then
+A site may show its own person check in place of the page: a Turnstile,
+reCAPTCHA, hCaptcha or ALTCHA checkbox on a page with nothing else to fill
+in. `page.open` and `follow` tick it once, as a person does, and return the
+page it releases; cleared beside a Continue button, the page is returned for
+the agent to press it. Every observation names a check still on the page in
+`check`, with whether it has cleared and whether it stands in for the page,
+so a check is never read as the page's content.
+
+A check the browser cannot pass, such as a puzzle, a slider, a press and hold,
+a check asked again after the tick or a site that refuses the browser
+outright, needs the person. The operation refuses and says so, and the agent
+asks the person through the native human handoff. runx's app then
 shows the run's tab live beside the question, wherever the person is: runx
 reads it from this executor's socket and carries it as the view
 `runx://runs/<workspace>/<run>/browser`, over the always-on runx's port or its
