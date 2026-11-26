@@ -28,6 +28,7 @@ use serde::Serialize;
 use super::{TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, script_name};
 use crate::RuntimeError;
 
+pub(crate) mod brief;
 mod tools;
 
 #[cfg(any(feature = "agent", test))]

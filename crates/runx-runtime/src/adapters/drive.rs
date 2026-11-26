@@ -13,9 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use runx_contracts::{
-    AgentContextEnvelope, ContextEntry, ContextPurpose, ContextTrust, JsonObject, JsonValue,
-    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnLocator, TurnOutput,
-    validate_output_schema_value,
+    AgentContextEnvelope, ContextEntry, JsonObject, JsonValue, TurnCallOutcome, TurnCallResult,
+    TurnCallView, TurnCallViewOutcome, TurnOutput, validate_output_schema_value,
 };
 use serde::Serialize;
 
@@ -23,16 +22,17 @@ use super::agent::DriveError;
 use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
-    AgentLoopConfig, AgentTurn, CONTEXT_LABELS, CallUsage, LOADED_MANUALS, ModelCaller,
-    ModelMeterError, ModelReply, PromptParts, ToolExecutor, ToolOutcome, Waiter, opening_policy,
-    run_agent_loop,
+    AgentLoopConfig, AgentTurn, CallUsage, ModelCaller, ModelMeterError, ModelReply, PromptParts,
+    ToolExecutor, ToolOutcome, Waiter, opening_policy, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use crate::RuntimeError;
 use crate::config::{DriveAuthMode, DriveConfig, ModelDialect};
+use crate::execution::engine::turn::projection::brief::{
+    self, INLINE_CONTEXT_NOTE, context_priority,
+};
 use crate::execution::engine::turn::projection::{
-    self, AgentToolNameMap, Offered, SKILL_CALL_TOOL, TurnCaller, call_line, project_load,
-    project_operation,
+    self, AgentToolNameMap, Offered, SKILL_CALL_TOOL, TurnCaller,
 };
 use crate::execution::engine::turn::{
     ModelRequestRecorder, TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, Turn,
@@ -971,8 +971,6 @@ fn opening_count(
     Some((tokens, bytes))
 }
 
-const INLINE_CONTEXT_NOTE: &str = ". Entries with data contain their full contents";
-
 /// Allocate the window in priority order, keeping original locator order in
 /// the rendered prompt. Locators in the base tool schema are an upper bound:
 /// the final menu drops those whose data is already inline.
@@ -999,17 +997,8 @@ fn select_opening(
     Ok(inline)
 }
 
-fn context_priority(entry: &ContextEntry) -> u8 {
-    match (entry.labels.trust, entry.labels.purpose) {
-        (ContextTrust::PersonConfirmed, ContextPurpose::Mandate | ContextPurpose::Procedure) => 0,
-        (ContextTrust::PersonConfirmed, ContextPurpose::ConfirmedMemory)
-        | (ContextTrust::SkillInstructions, _) => 1,
-        _ => 2,
-    }
-}
-
-/// The act's instructions, its loaded manuals, the context projections and
-/// the results already recorded in this turn.
+/// The act's brief, as runx's driver sends it: the system's text and the
+/// first of the person's turns.
 fn build_prompt(
     task: &runx_contracts::schema::NonEmptyString,
     envelope: &runx_contracts::AgentContextEnvelope,
@@ -1018,91 +1007,19 @@ fn build_prompt(
     inline: Option<&BTreeSet<usize>>,
     can_read: bool,
 ) -> Result<Prompt, DriveError> {
-    let prompt_context = AgentPromptContext::new(task, envelope, inline)?;
-    let inline_current = prompt_context
-        .current_context
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| entry.data.is_some().then_some(index))
-        .collect::<BTreeSet<_>>();
-    let context = context_json(&prompt_context)?;
-    let mut manuals = String::new();
-    let mut made = String::new();
-    for call in calls {
-        let mut view = TurnCallView::from(*call);
-        let manual = project_load(call, &mut view, given)
-            .map_err(|error| DriveError::sanitized(format!("a load could not be read: {error}")))?;
-        project_operation(&mut view);
-        if let Some(manual) = manual {
-            manuals.push_str("\n\n");
-            manuals.push_str(&manual);
-        }
-        made.push_str("\n- ");
-        made.push_str(&call_line(&view).map_err(|error| DriveError::sanitized(error.to_string()))?);
-    }
-    let made = if made.is_empty() {
-        String::new()
-    } else if can_read {
-        format!(
-            "\n\nCalls already made in this turn, each with the start of its result; {TURN_READ_TOOL} reads one whole by its locator:{made}"
-        )
-    } else {
-        format!("\n\nCalls already made in this turn, each with the start of its result:{made}")
-    };
-    // turn_read is offered only when the turn holds something it reads, so
-    // only then is it named.
-    let readable = can_read
-        && (inline_current.len() < envelope.current_context.len()
-            || !envelope.historical_context.is_empty()
-            || !calls.is_empty());
-    // What runx says of the turn's context, only where the turn holds what
-    // it speaks of: the labels where it has entries, reading where it has
-    // something to read, and a loaded manual's reach where it loaded one.
-    let mut said = Vec::new();
-    if !envelope.current_context.is_empty() || !envelope.historical_context.is_empty() {
-        said.push(CONTEXT_LABELS.to_owned());
-    }
-    if readable {
-        said.push(format!(
-            "Use context data already included. {TURN_READ_TOOL} reads other entries or \
-             earlier calls by locator, a page at a time from next_offset."
-        ));
-    }
-    let mut instructions = said.join(" ");
-    if !instructions.is_empty() {
-        instructions.push_str("\n\n");
-    }
-    instructions.push_str(&envelope.instructions);
-    if !manuals.is_empty() {
-        instructions.push_str("\n\n");
-        instructions.push_str(LOADED_MANUALS);
-        instructions.push_str(&manuals);
-    }
-    // The answer's way in, last, where a model looks for it: a tool where
-    // tools are offered, the offered form where they aren't.
-    instructions.push_str(&format!(
-        "\n\nWhen tools are offered, {TURN_COMPLETE_TOOL} submits the answer."
-    ));
-    let purpose = envelope
-        .act
-        .as_ref()
-        .map(|act| format!("{}\n\n", act.purpose))
-        .unwrap_or_default();
-    let index = if inline_current.is_empty() {
-        ""
-    } else {
-        INLINE_CONTEXT_NOTE
-    };
-    let data = format!("{purpose}Run context (JSON){index}:\n{context}{made}");
-    let bytes = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let brief = brief::brief(task, envelope, calls, given, inline, can_read)
+        .map_err(DriveError::sanitized)?;
     Ok(Prompt {
         parts: PromptParts {
-            instructions: bytes(envelope.instructions.as_str()),
-            manuals: bytes(&manuals),
-            calls: bytes(&made),
+            instructions: brief.instructions_bytes,
+            manuals: brief.manuals_bytes,
+            calls: brief.calls_bytes,
         },
-        turns: vec![AgentTurn::System(instructions), AgentTurn::User(data)],
-        inline_current,
+        turns: vec![
+            AgentTurn::System(brief.system),
+            AgentTurn::User(brief.opening),
+        ],
+        inline_current: brief.inline_current,
     })
 }
 
@@ -1116,194 +1033,17 @@ struct Prompt {
 }
 
 fn context_json(value: &impl Serialize) -> Result<String, DriveError> {
-    serde_json::to_string(value).map_err(|error| {
-        DriveError::sanitized(format!(
-            "the driven turn's context could not be serialized: {error}"
-        ))
-    })
-}
-
-/// What a driven turn's model is given of its turn, its brief: the turn's
-/// view, with its instructions given apart, as the system's, and its answer
-/// as the tool that ends it. runx drives the turn, so it is the turn's host,
-/// and the project's instructions are given as a host's agent reads them.
-///
-/// It holds only what the model works from. What runx keeps for itself, the
-/// step's id, the skill it runs in, where each input came from and the
-/// receipts behind it, and whom an entry may be shared with, is runx's
-/// record, not the turn's; a host program reads it from the host protocol's
-/// turn view. The task stays: it names the manual's section the turn works.
-#[derive(Serialize)]
-struct AgentPromptContext<'a> {
-    task: &'a runx_contracts::schema::NonEmptyString,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    act: Option<&'a runx_contracts::CallAct>,
-    inputs: &'a JsonObject,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    current_context: Vec<PromptContextEntry<'a>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    historical_context: Vec<PromptContextLine<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    profiles: Option<PromptProfiles<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    voice_profile: Option<PromptFile<'a>>,
-}
-
-/// A model still sees the locator and evidence labels beside any inline data.
-#[derive(Serialize)]
-struct PromptContextEntry<'a> {
-    #[serde(flatten)]
-    line: PromptContextLine<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<&'a JsonObject>,
-}
-
-/// One context entry as its model reads it in the index: its locator, what
-/// it is, what it's labelled as a source, when it was made and how large it
-/// is, the size being what tells a model whether reading it is worth a round.
-#[derive(Serialize)]
-struct PromptContextLine<'a> {
-    locator: String,
-    #[serde(rename = "type")]
-    kind: &'a runx_contracts::schema::NonEmptyString,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<&'a runx_contracts::schema::NonEmptyString>,
-    labels: PromptLabels,
-    created_at: &'a runx_contracts::schema::NonEmptyString,
-    size_bytes: u64,
-}
-
-impl<'a> PromptContextLine<'a> {
-    fn of(locator: TurnLocator, entry: &'a runx_contracts::ContextEntry) -> Self {
-        Self {
-            locator: locator.to_string(),
-            kind: &entry.r#type,
-            summary: entry.summary.as_ref(),
-            labels: PromptLabels {
-                purpose: entry.labels.purpose,
-                trust: entry.labels.trust,
-            },
-            created_at: &entry.origin.created_at,
-            size_bytes: entry.origin.size_bytes,
-        }
-    }
-}
-
-/// An entry's labels as the guard names them: what it's for and whose it is.
-#[derive(Serialize)]
-struct PromptLabels {
-    purpose: ContextPurpose,
-    trust: ContextTrust,
-}
-
-/// The project's files the turn reads, each by its path and what it says.
-#[derive(Serialize)]
-struct PromptProfiles<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    memory: Option<PromptFile<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    conventions: Option<PromptFile<'a>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    instructions: Vec<PromptFile<'a>>,
-}
-
-#[derive(Serialize)]
-struct PromptFile<'a> {
-    path: &'a runx_contracts::schema::NonEmptyString,
-    content: &'a str,
-}
-
-impl<'a> PromptFile<'a> {
-    fn of(file: &'a runx_contracts::ProfileFile) -> Self {
-        Self {
-            path: &file.path,
-            content: &file.content,
-        }
-    }
-}
-
-const INLINE_ENTRY_BYTES: usize = crate::agent_config::INLINE_ENTRY_BYTES;
-const INLINE_CONTEXT_BYTES: usize = 4096;
-
-/// The entries given whole where the window isn't known: each that fits the
-/// entry cap, while the context cap lasts, by `context_priority` and then in
-/// their order, as `select_opening` spends a known window.
-fn within_caps(entries: &[ContextEntry]) -> Result<BTreeSet<usize>, DriveError> {
-    let mut inline = BTreeSet::new();
-    let mut remaining = INLINE_CONTEXT_BYTES;
-    for priority in 0..3 {
-        for (index, entry) in entries.iter().enumerate() {
-            if context_priority(entry) != priority
-                || entry.origin.size_bytes > INLINE_ENTRY_BYTES as u64
-            {
-                continue;
-            }
-            let size = context_json(&entry.data)?.len();
-            if size <= INLINE_ENTRY_BYTES && size <= remaining {
-                remaining -= size;
-                inline.insert(index);
-            }
-        }
-    }
-    Ok(inline)
-}
-
-impl<'a> AgentPromptContext<'a> {
-    fn new(
-        task: &'a runx_contracts::schema::NonEmptyString,
-        envelope: &'a runx_contracts::AgentContextEnvelope,
-        inline: Option<&BTreeSet<usize>>,
-    ) -> Result<Self, DriveError> {
-        // The host has already checked that this model can read the
-        // envelope. Size determines which admitted entries need a read: where
-        // the window isn't known, within today's caps, spent as a known
-        // window is, in priority order, so the person's own words are never
-        // the entry crowded out.
-        let capped;
-        let inline = match inline {
-            Some(inline) => inline,
-            None => {
-                capped = within_caps(&envelope.current_context)?;
-                &capped
-            }
-        };
-        let current_context = envelope
-            .current_context
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| PromptContextEntry {
-                line: PromptContextLine::of(TurnLocator::Current(index), entry),
-                data: inline.contains(&index).then_some(&entry.data),
-            })
-            .collect();
-        Ok(Self {
-            task,
-            act: envelope.act.as_ref(),
-            inputs: &envelope.inputs,
-            current_context,
-            historical_context: envelope
-                .historical_context
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| PromptContextLine::of(TurnLocator::Historical(index), entry))
-                .collect(),
-            profiles: envelope.context.as_ref().map(|profiles| PromptProfiles {
-                memory: profiles.memory.as_ref().map(PromptFile::of),
-                conventions: profiles.conventions.as_ref().map(PromptFile::of),
-                instructions: profiles.instructions.iter().map(PromptFile::of).collect(),
-            }),
-            voice_profile: envelope.voice_profile.as_ref().map(PromptFile::of),
-        })
-    }
+    brief::context_json(value).map_err(DriveError::sanitized)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::execution::engine::turn::projection::{
-        AgentToolDefinition, CALL_START_CHARS, meant,
+        AgentToolDefinition, CALL_START_CHARS, meant, project_load, project_operation,
     };
     use runx_contracts::{CallTarget, LoadedPackage, OutputField, TurnLoad};
+    use runx_contracts::{ContextPurpose, ContextTrust};
 
     #[test]
     fn an_optional_field_a_model_sends_empty_is_one_it_left_out()
