@@ -80,6 +80,10 @@
     "session_network": {
       "type": "string",
       "optional": true
+    },
+    "hidden": {
+      "type": "object",
+      "optional": true
     }
   }
 }

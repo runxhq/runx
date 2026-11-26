@@ -64,7 +64,7 @@ operations:
     result_fields: [url, snapshot, page, forms, next_offset]
     implementation: {process: {tool: browser.session}}
   page.prepare:
-    description: Read the exact destination and values of a rendered HTML submit control so runx can approve them.
+    description: Read the exact destination, terms and the site's own hidden values of a rendered HTML submit control so runx can approve them.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]
@@ -77,7 +77,7 @@ operations:
         url: {type: string, format: uri, maxLength: 2048}
         snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
         ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
-    result_fields: [url, snapshot, ref, destination, terms, proposal]
+    result_fields: [url, snapshot, ref, destination, terms, hidden, proposal]
     implementation: {process: {tool: browser.session}}
   page.release:
     description: Perform exactly one approved form submission. The HTTP acknowledgement alone does not verify the site outcome. Read its confirmation separately.
@@ -96,7 +96,8 @@ operations:
         snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
         ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
         destination: {type: string, format: uri, maxLength: 2048}
-        terms: {type: object, minProperties: 1, maxProperties: 24, additionalProperties: {type: string, maxLength: 2048}}
+        terms: {type: object, maxProperties: 24, additionalProperties: {type: string, maxLength: 2048}}
+        hidden: {type: object, maxProperties: 24, additionalProperties: {type: string, maxLength: 512}}
         proposal: {type: string, pattern: '^[0-9a-f]{64}$'}
     result_fields: [destination, terms, response_status, confirmation_url]
     implementation: {process: {tool: browser.session}}

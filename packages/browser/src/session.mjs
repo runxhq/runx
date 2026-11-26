@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { formSubmission, matchesSubmission, observedForms } from "./form.mjs";
+import { formSubmission, matchesSubmission, observedForms, shownHidden } from "./form.mjs";
 import { httpUrl, requireThat } from "./protocol.mjs";
 
 export { Refused } from "./protocol.mjs";
@@ -17,6 +17,10 @@ const SAMPLE = 250;
 
 function digest(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function sha256(text) {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 export function sitePolicy(raw) {
@@ -60,9 +64,9 @@ export async function browserSession(context, policy, existingTab, guestId) {
 
   // What a page may send besides moving the tab. Open, as a person's
   // browser does. Held, the same until the agent first acts on the page, then
-  // only Cloudflare's check, which keeps working through a form.
+  // only a bot check's own traffic, so a form's check keeps working.
   function sends(tab, url) {
-    return network === "open" || !touched.has(tab) || challengeHost(url);
+    return network === "open" || !touched.has(tab) || checkTraffic(url);
   }
 
   function touch(tab) {
@@ -336,9 +340,13 @@ export async function browserSession(context, policy, existingTab, guestId) {
     requireThat(destination.origin === httpUrl(view.url).origin &&
       policy.submitOrigins.has(destination.origin),
       "This site is outside the binding's submission authority.");
-    staged = { ...form, url: view.url, snapshot: view.snapshot, ref: input.ref,
-      destination: destination.href };
-    return { ...staged, proposal: digest(staged) };
+    // The person approves the terms and the site's own hidden values as
+    // shown. The proposal also binds the hidden values whole and which
+    // bot-check answers must ride along.
+    const shown = { url: view.url, snapshot: view.snapshot, ref: input.ref,
+      destination: destination.href, terms: form.terms, hidden: shownHidden(form.hidden, sha256) };
+    staged = { ...shown, values: form.hidden, tokens: form.tokens };
+    return { ...shown, proposal: digest(staged) };
   }
 
   async function release(input) {
@@ -348,12 +356,13 @@ export async function browserSession(context, policy, existingTab, guestId) {
     requireThat(input.session_account === identity.login, "The browser account changed.");
     requireThat(staged && input.proposal === digest(staged) && input.ref === staged.ref &&
       input.snapshot === staged.snapshot && input.destination === staged.destination &&
-      isDeepStrictEqual(input.terms, staged.terms),
+      isDeepStrictEqual(input.terms, staged.terms) && isDeepStrictEqual(input.hidden ?? {}, staged.hidden),
       "The approved proposal is unavailable or different.");
     const button = await control(input, view);
     const live = await formSubmission(button);
     requireThat(httpUrl(live.destination, view.url).href === staged.destination &&
-      isDeepStrictEqual(live.terms, staged.terms), "The form terms or destination changed.");
+      isDeepStrictEqual(live.terms, staged.terms) && isDeepStrictEqual(live.hidden, staged.values) &&
+      isDeepStrictEqual(live.tokens, staged.tokens), "The form terms or destination changed.");
     const action = { ...staged, dispatched: false, acknowledgement: undefined };
     staged = undefined;
     sending = action;
@@ -435,6 +444,15 @@ function challengeDocument(challenge, address, base) {
 function challengeHost(url) {
   return url.protocol === "https:" &&
     (url.hostname === CHALLENGE_HOST || url.hostname.endsWith("." + CHALLENGE_HOST));
+}
+
+// Cloudflare's, Google's and hCaptcha's checks verify from these alone.
+function checkTraffic(url) {
+  if (url.protocol !== "https:") return false;
+  const under = domain => url.hostname === domain || url.hostname.endsWith("." + domain);
+  return challengeHost(url) || under("hcaptcha.com") ||
+    (["www.google.com", "www.recaptcha.net", "www.gstatic.com"].includes(url.hostname) &&
+      url.pathname.startsWith("/recaptcha/"));
 }
 
 function challengeTraffic(challenge, url, request, top) {

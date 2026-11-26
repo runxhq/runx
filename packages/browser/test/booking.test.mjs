@@ -25,6 +25,7 @@ let forged;
 let accepted;
 let slow;
 let pinged;
+let guarded;
 before(async () => {
   site = createServer(async (request, response) => {
     response.setHeader("content-type", "text/html");
@@ -43,6 +44,19 @@ before(async () => {
         fetch('/pinged').then(() => load.textContent = 'Loaded');
         ping.onclick = () => fetch('/unexpected').then(() => sent.textContent = 'Sent', () => sent.textContent = 'Held');
       </script>`);
+    }
+    if (url === "/guarded" && method === "GET") {
+      return response.end(`<form method="post" action="/guarded">
+        <input type="hidden" name="authenticity_token" value="csrf-1">
+        <input type="hidden" name="cf-turnstile-response" id="answer">
+        <label>Guest <input name="guest[name]" required></label><button>Book</button>
+      </form><script>answer.value = 'answer-' + Math.random();</script>`);
+    }
+    if (url === "/guarded" && method === "POST") {
+      let data = "";
+      for await (const part of request) data += part;
+      guarded = Object.fromEntries(new URLSearchParams(data));
+      return response.writeHead(201).end("Booked");
     }
     if (url === "/drag") {
       return response.end(`<div id="knob" style="position:absolute;left:0;top:0;width:40px;height:40px;background:#333"></div>
@@ -247,6 +261,31 @@ test("the live view streams the tab to the person, carries their drag, and the a
   const view = await call("page.read");
   assert.match(view.page, /Dragged 300/);
   await reader.cancel();
+});
+
+test("a form's own hidden values are shown and bound, and a bot check's answer rides along", async t => {
+  guarded = undefined;
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  t.after(() => context.close());
+  const driver = await browserSession(context, sitePolicy({ origin, submitOrigins: [origin] }));
+  const call = (op, args = {}) => driver.call({ ...args, connector_operation: op, session_network: "held" });
+  const opened = await call("page.open", { url: origin + "/guarded" });
+  const filled = await call("page.act", {
+    url: opened.url, snapshot: opened.snapshot, ref: reference(opened, '"Guest"'), action: "fill", value: "Morgan Test",
+  });
+  const prepare = () => call("page.prepare", { url: filled.url, snapshot: filled.snapshot, ref: reference(filled, '"Book"') });
+  const proposal = await prepare();
+  assert.deepEqual(proposal.terms, { "guest[name]": "Morgan Test" });
+  assert.deepEqual(proposal.hidden, { authenticity_token: "csrf-1" });
+  const login = (await call("session")).login;
+  await driver.page.evaluate(() => { document.querySelector("[name=authenticity_token]").value = "csrf-2"; });
+  await assert.rejects(call("page.release", { ...proposal, phase: "perform", session_account: login }), /changed/);
+  await driver.page.evaluate(() => { document.querySelector("[name=authenticity_token]").value = "csrf-1"; });
+  const result = await call("page.release", { ...await prepare(), phase: "perform", session_account: login });
+  assert.equal(result.response_status, 201);
+  assert.equal(guarded.authenticity_token, "csrf-1");
+  assert.equal(guarded["guest[name]"], "Morgan Test");
+  assert.match(guarded["cf-turnstile-response"], /^answer-/);
 });
 
 test("a lost acknowledgement remains unknown with one record and no replay", async t => {
