@@ -432,6 +432,18 @@ pub fn read_run_scope(
     Ok(started.stream_scope)
 }
 
+/// The model root run `run_id`'s turns are worked on, as it recorded when it
+/// started: the default for a run started before runx kept it.
+pub fn worked_on(
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run_id: &str,
+) -> Result<crate::ModelName, RunRecordError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let store = KernelStore::for_project(&paths)?;
+    Ok(readable_start(&store, validate_run_id(run_id)?)?.model)
+}
+
 /// Compare a retry with the original invocation without reading its history
 /// or exposing the recorded inputs to the caller.
 pub fn run_has_inputs(

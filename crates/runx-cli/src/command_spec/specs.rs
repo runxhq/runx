@@ -123,18 +123,18 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "config",
-        top_level_usage: &[
-            "runx config set|get <provider|dialect|model|secret|endpoint-url|serve> [value] | list | unset endpoint-url|dialect|secret|serve [-j|--json]",
-        ],
+        top_level_usage: &["runx config set|get <key> [value] | list | unset <key> [-j|--json]"],
         usage: &[
             "runx config set <key> <value> [-j|--json]",
             "runx config get <key> [-j|--json]",
             "runx config list [-j|--json]",
-            "runx config unset endpoint-url|dialect|secret|serve|workspace.profile [-j|--json]",
+            "runx config unset <key> [-j|--json]",
         ],
         notes: &[
             "`serve` is the command that serves the model at its loopback endpoint, as you'd type it, such as `mlx_lm.server --model <model> --port 8080`. While runx is on, it starts the command when nothing answers there and starts it again when it fails.",
             "Short keys: provider, dialect, model, secret, endpoint-url, serve and auth-mode. Fully qualified config keys are also accepted, among them how a driven turn holds up: agent.retries, agent.output_tokens, agent.max_output_tokens, agent.request_timeout_seconds, agent.rounds, and agent.context_tokens, the tokens a request may take where the model's server doesn't say. Config holds settings, never a secret.",
+            "Named models sit beside the default, which agent.* sets up: model.<name>.provider, model.<name>.model, model.<name>.secret and every other field the default has, set up the same way. driver.skill.<package> <model>, or driver.skill.<package>#<method>, chooses the model runx's driver works that skill's turns on, `default` or a named one; a skill's own name is taken where only one skill here has it. `runx config unset model.<name>` removes a named model no skill is worked on. model.<name>.serve is refused: runx keeps one local model up, the default's.",
+            "`runx config unset` clears a key whose absence means something: a setting, which returns to runx's default; endpoint-url, dialect, secret or serve; a price; a skill's model; a named model; or workspace.profile. A provider, a model, an auth mode and thinking are set to another value instead.",
             "`workspace.profile` is this workspace's confirmed setup information. Set it to a JSON object with optional person and company records, each with fields such as name, email or site. Skills can suggest only the fields their input schema requests.",
             "agent.input_price, agent.output_price and agent.cached_input_price are what the model costs, in US dollars per million tokens, such as 0.30. They're kept with the model they were set for, so a changed model is unpriced until it's priced. A priced model's calls are held against a run's money limit and recorded with what they cost. A loop's wake runs only on a model runx can bound: priced, or served on this machine, and, when it charges, within the loop's policy.spend.per_day_usd.",
             "`secret` names the secret holding the model key, kept with `runx secret set <name>`. RUNX_AGENT_API_KEY or the provider's own variable (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY) also supplies it; two places holding different keys are refused.",

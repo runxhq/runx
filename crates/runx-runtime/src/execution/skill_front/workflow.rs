@@ -170,6 +170,7 @@ impl BoundRun {
                     )?;
                     host.check_driver(log.run_id(), started.driver)?;
                     host.work.working.driver = started.driver;
+                    host.work.working.model = started.model.clone();
                     if started.is_session() {
                         host.work.session = Some(self.session_children());
                     }
@@ -190,11 +191,23 @@ impl BoundRun {
                 }
                 None => {
                     // A new run is worked as it records it: runx's where it
-                    // drives the run, else its host's.
+                    // drives the run, on the model the person chose for its
+                    // package and method, else its host's.
                     host.work.working.driver = if request.drive.is_inline() {
                         RunDriver::Managed
                     } else {
                         RunDriver::Attached
+                    };
+                    host.work.working.model = if request.drive.is_inline() {
+                        crate::agent_config::chosen_model(
+                            self.workspace.env(),
+                            self.workspace.cwd(),
+                            &self.package()?,
+                            &self.method.name,
+                        )
+                        .map_err(|error| invalid(error.to_string()))?
+                    } else {
+                        crate::ModelName::Default
                     };
                     let inputs = request
                         .inputs
@@ -246,11 +259,8 @@ impl BoundRun {
                         context: &request_context,
                         run_authority: run_authority.as_ref(),
                         act: run_act.as_ref(),
-                        driver: if request.drive.is_inline() {
-                            RunDriver::Managed
-                        } else {
-                            RunDriver::Attached
-                        },
+                        driver: host.work.working.driver,
+                        model: &host.work.working.model,
                         prepared: prepared.as_ref(),
                         purchase: self.purchase(),
                         implementation: &crate::implementation::runtime_alone(),
@@ -392,6 +402,7 @@ impl BoundRun {
                     run_authority: request.run_authority.as_ref(),
                     act: request.act.as_ref(),
                     driver: host.work.working.driver,
+                    model: &host.work.working.model,
                     prepared: prepared.as_ref(),
                     purchase: self.purchase(),
                     implementation: &start.implementation,
@@ -698,6 +709,22 @@ impl BoundRun {
 
     /// The record of the run this binding drives: one log for every pass,
     /// which reads again only what the run committed since it last read.
+    /// The package the run's skill runs as, `runx/<name>`,
+    /// `<publisher>/<name>` or `project:<name>`, which the model its turns
+    /// are worked on is chosen by.
+    fn package(&self) -> Result<String, SkillRunError> {
+        let root = self
+            .packages
+            .get(&self.skill_dir)
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok(match self.packages.identity(&root.package_root) {
+            Some(identity) => identity.name(),
+            None => crate::identity::skill_identity(&root, self.workspace.env())
+                .map_err(invalid)?
+                .name(),
+        })
+    }
+
     /// The name that lets a continuation reopen the bundled bytes it bound.
     fn bundled(&self) -> Option<String> {
         let root = self.packages.get(&self.skill_dir).ok()?;
@@ -1344,17 +1371,21 @@ impl Host for RunHost {
         ))
     }
 
-    fn child_driver(&self, skill: &str, method: &str) -> Result<Option<RunDriver>, RuntimeError> {
-        self.work.child_driver(skill, method).map(Some)
+    fn child_driver(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<Option<crate::host::ChildDriver>, RuntimeError> {
+        self.work.child_driver(package, method).map(Some)
     }
 
     fn enter_child(
         &mut self,
-        driver: Option<RunDriver>,
-        skill: &str,
+        driver: Option<crate::host::ChildDriver>,
+        package: &str,
         method: &str,
     ) -> Option<crate::host::Working> {
-        Some(self.work.enter_child(driver, skill, method))
+        Some(self.work.enter_child(driver, package, method))
     }
 
     fn leave_child(&mut self, parent: Option<crate::host::Working>) {
@@ -1695,6 +1726,7 @@ methods:
                 run_authority: None,
                 act: None,
                 driver: RunDriver::Managed,
+                model: &crate::ModelName::Default,
                 prepared: None,
                 purchase: None,
                 implementation: &runx_contracts::RunImplementation {

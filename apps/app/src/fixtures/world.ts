@@ -748,9 +748,9 @@ export class World {
     return {
       schema: "runx.settings.v1", at: this.at(),
       runx: { on: s.runx.on, version: s.runx.version, port: s.runx.port, since: this.iso(s.runx.since), at_login: s.runx.at_login },
-      model: { provider: m.provider, dialect: "chat_completions", model: m.model, endpoint: m.endpoint, output_cap: m.output_cap,
+      models: [{ name: "default", provider: m.provider, dialect: "chat_completions", model: m.model, endpoint: m.endpoint, output_cap: m.output_cap,
         ...(m.price_in || m.price_out ? { prices: { input: m.price_in * 1e6, output: m.price_out * 1e6, cached_input: m.price_in * 1e6 } } : {}),
-        ...(called ? { last_call: { at: this.iso(called.end ?? called.at), answered: called.outcome !== "couldnt_run", ms: called.outcome === "couldnt_run" ? 40000 : m.ms ?? Math.round(called.secs * 380), workspace: this.wsOf(called.loop), run: called.id } } : {}) },
+        ...(called ? { last_call: { at: this.iso(called.end ?? called.at), answered: called.outcome !== "couldnt_run", ms: called.outcome === "couldnt_run" ? 40000 : m.ms ?? Math.round(called.secs * 380), workspace: this.wsOf(called.loop), run: called.id } } : {}) }],
       connections: s.connections.map((c) => ({ workspace: WORKSPACE, connector: c.connector, instance: `${c.connector}-1`, ...(c.binding.includes("@") ? { account: c.binding } : {}), selected: true })),
       clients: (s.clients as { name: string; paired: string; agent?: boolean; revoked?: string }[]).filter((c) => !c.agent && !c.revoked).map((c, i) => ({ id: `c_${i + 1}`, name: c.name, linked_at: new Date(Date.parse(c.paired)).toISOString() })),
       link: { relay: "https://runx.ai", connected_since: this.iso(s.runx.since) },

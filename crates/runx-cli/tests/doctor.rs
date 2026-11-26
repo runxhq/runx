@@ -201,8 +201,12 @@ fn config_cli_switches_from_local_model_to_anthropic_and_doctor_accepts_it()
 
     let config_env =
         BTreeMap::from([("RUNX_HOME".to_owned(), home.to_string_lossy().into_owned())]);
-    let loaded = runx_runtime::load_drive_config(&config_env, &workspace)?
-        .ok_or("managed configuration should load")?;
+    let loaded = runx_runtime::load_drive_config(
+        &config_env,
+        &workspace,
+        &runx_runtime::ModelName::Default,
+    )?
+    .ok_or("managed configuration should load")?;
     assert_eq!(loaded.provider.as_str(), "anthropic");
     assert_eq!(loaded.endpoint_url, "https://api.anthropic.com/v1/messages");
     assert!(loaded.api_key.is_some());

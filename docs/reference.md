@@ -294,9 +294,10 @@ host, and its model reads the same brief, the project's instructions included.
 
 A skill a session calls runs as a child run, whose turns are worked only by a
 driver the person set for it, so a skill the host calls is never worked by
-another model unasked. `runx config set driver.skill.<skill> default`, or
-`driver.skill.<skill>#<method>` for one method, gives that skill's turns to
-runx's own driver, the model `agent.*` sets up; `runx config set
+another model unasked. `runx config set driver.skill.<package> <model>`, or
+`driver.skill.<package>#<method>` for one method, gives that skill's turns to
+runx's own driver, on `default`, the model `agent.*` sets up, or on a model
+the person named (see the models, below); `runx config set
 driver.attached default` gives it every skill nothing names one for. Each is
 read only from a home `RUNX_HOME` or the person's home directory names, never
 from a workspace's `.runx`, and applies to the calls made after it: a child's
@@ -618,9 +619,9 @@ through. `runx config unset <key>` returns a setting to runx's default.
 - `profile.sharing` (`configured_model` or `local_only`, default
   `configured_model`): who a project file may be sent to;
 - `driver.attached` (`none` or `default`, default `none`): who works the
-  turns of an attached session's child where no `driver.skill.<skill>` names
-  one: nobody, so its call ends saying so, or runx's own driver (see an
-  attached session, below);
+  turns of an attached session's child where no `driver.skill.<package>`
+  names one: nobody, so its call ends saying so, or runx's own driver on the
+  default model (see an attached session, below);
 - `driver.spend` (`bounded` or `unbounded`, default `bounded`): how runx's
   driver spends working an attached session's children on a model that
   charges: within a money limit the session states, or, `unbounded`, with
@@ -631,10 +632,16 @@ through. `runx config unset <key>` returns a setting to runx's default.
   page; from then each request that page makes that would change something
   waits, and `browser/page.release` sends it once on the person's approval.
 
-`driver.skill.<skill>` and `driver.skill.<skill>#<method>`, set to
-`default`, name runx's own driver for one skill's children, or one method's,
-before `driver.attached`. They're kept in the home's config alone, as the
-settings are, and `runx config list` shows each one set.
+`driver.skill.<package>` and `driver.skill.<package>#<method>`, set to
+`default` or a named model, choose the model runx's own driver works one
+skill's turns on, or one method's, wherever it works them: a run it drives, a
+loop's wake, the conversation, and an attached session's child, before
+`driver.attached`. A skill is named by its package, `runx/<name>`,
+`<publisher>/<name>` or `project:<name>`; `runx config set` takes a skill's
+own name where only one skill here has it, and puts its package in its place.
+A run's model is fixed as it starts and recorded on it, so a resume works it
+on the same model. They're kept in the home's config alone, as the settings
+are, and `runx config list` shows each one set.
 
 A size the work states is its own, of any size: `fs.read` and
 `fs.read_bundle`'s `max_bytes`, a worker's `memory_mb`, a process tool's
@@ -692,7 +699,18 @@ is not a general text heuristic and never removes URLs or unrelated operator
 diagnostics.
 
 With `agent.provider`, `agent.model` and a key configured, runx can drive a
-run's turns itself with `--drive`. Deterministic tools, approvals, and required human
+run's turns itself with `--drive`. That's the default model, `default`. The
+person may set up others beside it, each with a name of lower-case letters,
+digits, `-` and `_`, and every field the default has under its own keys,
+`model.<name>.<field>`: `runx config set model.lite.provider gemini`, then
+`model.lite.model`, `model.lite.secret` and its prices, and choose which
+skills it works with `driver.skill.<package> lite`. A named model reads no
+`RUNX_AGENT_*` variable, which set the default alone; it reads its provider's
+own key variable as the default does. `model.<name>.serve` is refused: runx
+keeps one local model up, the default's. `runx config unset model.<name>`
+removes one no skill is worked on. `runx config list` shows every model, each
+field with where its value came from, whether it makes a drive, and the
+skills worked on it; `runx doctor` checks each. Deterministic tools, approvals, and required human
 inputs keep their existing local behavior. `anthropic`, `openai` and `gemini`
 are built-in providers, each reading its own key variable when `agent.secret`
 is unset; `openai` speaks OpenAI's Responses API. runx names no model of its
@@ -700,7 +718,11 @@ own: every provider sets `agent.model`, and a managed run refuses without one.
 Any other provider sets `agent.dialect` (`chat_completions`, `chat_completions_schema`,
 `anthropic_messages` or `openai_responses`) and `agent.endpoint_url` too, and
 reads only `agent.secret` or `RUNX_AGENT_API_KEY`; a local OpenAI-compatible
-server is such a provider, speaking `chat_completions`. A provider's refusal
+server is such a provider, speaking `chat_completions`. `agent.auth_mode` is
+`api_key`, the default, or `local_none` for a model on this machine that
+takes no key, at an exact loopback `agent.endpoint_url`. `agent.serve` is the
+command that serves that model, as you'd type it: while runx is on, it keeps
+it up. A provider's refusal
 reaches the receipt as its status and its own error message, never its raw
 body or the key.
 

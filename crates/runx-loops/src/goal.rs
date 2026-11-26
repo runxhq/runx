@@ -136,7 +136,14 @@ impl Loops {
         )
         .map_err(refuse)?
         {
-            match self.bounded_model() {
+            let model = runx_runtime::chosen_model(
+                &self.env,
+                &self.cwd,
+                &bound.owner,
+                &goal.evaluator.method,
+            )
+            .map_err(|error| refuse(error.to_string()))?;
+            match self.bounded_model(&model) {
                 Ok(pricing) if pricing == runx_runtime::Pricing::default() => {}
                 Ok(_) => {
                     return Err(refuse(

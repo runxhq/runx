@@ -509,11 +509,12 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
     assert_eq!(ran[0]["wake"]["woken_by"]["kind"], "manual", "{}", ran[0]);
     assert!(ran[0]["waiting_since"].is_string(), "{}", ran[0]);
 
-    // runx's own settings: on, on its port, its model, and nothing linked.
+    // runx's own settings: on, on its port, its models, and nothing linked.
     let settings = client.read("runx://settings")?.remove(0);
     assert_eq!(settings["runx"]["on"], true, "{settings}");
     assert_eq!(settings["runx"]["port"].to_string(), port, "{settings}");
-    assert_eq!(settings["model"]["model"], "local-model", "{settings}");
+    assert_eq!(settings["models"][0]["name"], "default", "{settings}");
+    assert_eq!(settings["models"][0]["model"], "local-model", "{settings}");
     assert_eq!(settings["clients"], json!([]), "{settings}");
     let name = root
         .file_name()
@@ -535,7 +536,10 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
         "{settings}"
     );
     // No wake here called the model, so there's no last call to show.
-    assert!(settings["model"].get("last_call").is_none(), "{settings}");
+    assert!(
+        settings["models"][0].get("last_call").is_none(),
+        "{settings}"
+    );
     assert!(settings.get("link").is_none(), "{settings}");
 
     // The connectors a person can connect, each drawn one way: those runx

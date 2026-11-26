@@ -104,7 +104,7 @@ impl Drive {
         let Some(session) = &self.session else {
             return Ok(self.bounded_only);
         };
-        let drivers = crate::config::SessionDrivers::read(session, &self.env)
+        let drivers = crate::config::DriverChoices::read(session, &self.env)
             .map_err(|error| error.to_string())?;
         Ok(self.bounded_only
             && !drivers
@@ -119,23 +119,34 @@ impl Drive {
             .then(|| crate::execution::outcome::failed_answer(why(), None))
     }
 
-    /// Whether the configured model runs on this machine, at a loopback
-    /// endpoint. No configured model, or one that can't be read, is not.
-    pub(crate) fn is_local(&self) -> bool {
-        crate::agent_config::load_drive_config(&self.env, &self.skill_directory)
+    /// Whether `model` runs on this machine, at a loopback endpoint. A model
+    /// that isn't set up, or can't be read, is not.
+    pub(crate) fn is_local(&self, model: &crate::ModelName) -> bool {
+        crate::agent_config::load_drive_config(&self.env, &self.skill_directory, model)
             .ok()
             .flatten()
             .is_some_and(|config| local_endpoint(&config))
     }
 
-    /// Work `turn` with the configured model; `host` answers what its calls
-    /// ask. Returns the turn's answer when the model finishes, and `None` when
-    /// no model is configured or a call waits on a human, before or while
-    /// the model works it.
+    /// The model the person chose for `package`'s `method`, read from the
+    /// home this drive reads, as each child starts.
+    pub(crate) fn chosen_model(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<crate::ModelName, crate::ConfigError> {
+        crate::agent_config::chosen_model(&self.env, &self.skill_directory, package, method)
+    }
+
+    /// Work `turn` on `model`; `host` answers what its calls ask. Returns
+    /// the turn's answer when the model finishes, and `None` when the model
+    /// isn't set up or a call waits on a human, before or while the model
+    /// works it.
     pub(crate) fn drive(
         &self,
         turn: &mut dyn Turn,
         host: &mut dyn Host,
+        model: &crate::ModelName,
     ) -> Result<Option<JsonValue>, RuntimeError> {
         let recorded_calls = turn.calls()?;
         if recorded_calls
@@ -149,15 +160,20 @@ impl Drive {
         let fail = |error: DriveError| {
             RuntimeError::drive_resolution(step_id.clone(), request_id.clone(), error)
         };
-        let Some(config) = crate::agent_config::load_drive_config(&self.env, &self.skill_directory)
-            .map_err(|error| {
-                fail(DriveError::sanitized(format!(
-                    "the drive's config is invalid: {error}"
-                )))
-            })?
+        let Some(config) =
+            crate::agent_config::load_drive_config(&self.env, &self.skill_directory, model)
+                .map_err(|error| {
+                    fail(DriveError::sanitized(format!(
+                        "the drive's config is invalid: {error}"
+                    )))
+                })?
         else {
             return Ok(self.unworkable(|| {
-                "runx has no model set up to work this turn: set agent.provider and agent.model with `runx config set`, and the calls made after it are worked with it".to_owned()
+                format!(
+                    "runx has no model set up to work this turn on {model}: set {} and {} with `runx config set`, and the calls made after it are worked with it",
+                    model.key(crate::ModelField::Provider),
+                    model.key(crate::ModelField::Model)
+                )
             }));
         };
         // A run nobody watches calls only a model whose spend runx can bound,
@@ -179,9 +195,11 @@ impl Drive {
                 None => {
                     return Ok(self.unworkable(|| {
                         format!(
-                            "runx works a turn nobody watches only on a model whose spend it can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or serve a model on this machine{unbounded}, and the calls made after it are worked",
+                            "runx works a turn nobody watches only on a model whose spend it can bound, and {} on {} has no price: set {} and {}, in US dollars per million tokens, or serve a model on this machine{unbounded}, and the calls made after it are worked",
                             config.model,
-                            config.provider.as_str()
+                            config.provider.as_str(),
+                            model.key(crate::ModelField::InputPrice),
+                            model.key(crate::ModelField::OutputPrice)
                         )
                     }));
                 }

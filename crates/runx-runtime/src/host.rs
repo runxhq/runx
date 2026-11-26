@@ -76,24 +76,28 @@ pub trait Host {
         None
     }
 
-    /// Who works the turns of a new child running `skill`'s `method`, for
-    /// it to record as it starts. None for a host that leaves it to the
-    /// child's root.
-    fn child_driver(&self, skill: &str, method: &str) -> Result<Option<RunDriver>, RuntimeError> {
-        let _ = (skill, method);
+    /// Who works the turns of a new child running `package`'s `method`, and
+    /// on which model, for it to record as it starts. None for a host that
+    /// leaves it to the child's root.
+    fn child_driver(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<Option<ChildDriver>, RuntimeError> {
+        let _ = (package, method);
         Ok(None)
     }
 
-    /// Work the child run running `skill`'s `method` as `driver`, its
+    /// Work the child run running `package`'s `method` as `driver`, its
     /// recorded driver, says: absent, as its parent is worked. Returns how
     /// the parent was worked, for [`Host::leave_child`].
     fn enter_child(
         &mut self,
-        driver: Option<RunDriver>,
-        skill: &str,
+        driver: Option<ChildDriver>,
+        package: &str,
         method: &str,
     ) -> Option<Working> {
-        let _ = (driver, skill, method);
+        let _ = (driver, package, method);
         None
     }
 
@@ -104,11 +108,22 @@ pub trait Host {
 }
 
 /// Who works the run the engine drives now (surface.md section 4): its
-/// driver, and, below the root, the skill and method that run runs.
+/// driver, the model runx's driver works its turns on, and, below the root,
+/// the package and method that run runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Working {
     pub driver: RunDriver,
+    pub model: crate::ModelName,
     pub child: Option<(String, String)>,
+}
+
+/// Who works a new child's turns, as its first record keeps it: its driver,
+/// and the model runx's driver works them on, fixed as it starts (surface.md
+/// section 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildDriver {
+    pub driver: RunDriver,
+    pub model: crate::ModelName,
 }
 
 /// What works an attached session's children (surface.md section 4): the
@@ -137,9 +152,9 @@ pub(crate) struct TurnWork {
 
 /// What a host does with a turn it hasn't answered.
 pub(crate) enum Worker {
-    /// runx's drive works it.
+    /// runx's drive works it, on this model.
     #[cfg(feature = "agent")]
-    Drive(Arc<crate::adapters::drive::Drive>),
+    Drive(Arc<crate::adapters::drive::Drive>, crate::ModelName),
     /// It ends failed, saying why nothing here works it.
     Ends(String),
     /// Nothing here works it: its host does, or it waits.
@@ -159,7 +174,7 @@ impl Worker {
         let _ = (turn, host);
         match self {
             #[cfg(feature = "agent")]
-            Self::Drive(drive) => drive.drive(turn, host),
+            Self::Drive(drive, model) => drive.drive(turn, host, &model),
             Self::Ends(why) => Ok(Some(crate::execution::outcome::failed_answer(why, None))),
             Self::None => Ok(None),
         }
@@ -168,7 +183,8 @@ impl Worker {
 
 impl TurnWork {
     /// The turns of a root `driver` works, with no drive yet: a run that
-    /// consents to one has it set as its pass begins.
+    /// consents to one has it set as its pass begins, and the model its
+    /// record keeps.
     pub(crate) fn of_root(driver: RunDriver) -> Self {
         Self {
             #[cfg(feature = "agent")]
@@ -176,6 +192,7 @@ impl TurnWork {
             session: None,
             working: Working {
                 driver,
+                model: crate::ModelName::Default,
                 child: None,
             },
         }
@@ -205,9 +222,11 @@ impl TurnWork {
                         .as_ref()
                         .map(|session| Arc::clone(&session.drive))
                 })
-                .map_or(Worker::None, Worker::Drive),
-            (RunDriver::Unassigned, Some((skill, method))) => Worker::Ends(format!(
-                "no driver here is set to work this turn of {skill}#{method}: `runx config set driver.skill.{skill}#{method} default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it"
+                .map_or(Worker::None, |drive| {
+                    Worker::Drive(drive, self.working.model.clone())
+                }),
+            (RunDriver::Unassigned, Some((package, method))) => Worker::Ends(format!(
+                "no driver here is set to work this turn of {package}#{method}: `runx config set driver.skill.{package}#{method} default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it"
             )),
             _ => Worker::None,
         }
@@ -217,52 +236,90 @@ impl TurnWork {
     /// this machine. An attached host's never is known to.
     pub(crate) fn reads_local_only(&self) -> bool {
         #[cfg(feature = "agent")]
-        if let Worker::Drive(drive) = self.worker() {
-            return drive.is_local();
+        if let Worker::Drive(drive, model) = self.worker() {
+            return drive.is_local(&model);
         }
         false
     }
 
-    /// Who works a new child running `skill`'s `method`: runx, in a tree
-    /// runx drives; the host an ordinary attached run's children are its
-    /// own; and, below an attached session, the driver the person set for
-    /// that method or skill, else the session's default, else nobody
-    /// (surface.md section 5).
+    /// Who works a new child running `package`'s `method`, and on which
+    /// model: runx, in a tree runx drives, on the model the person chose for
+    /// that method or package, else the default; the host an ordinary
+    /// attached run's children are its own; and, below an attached session,
+    /// runx on the model the person chose for it, else on the default where
+    /// `driver.attached` says so, else nobody (surface.md section 5).
     pub(crate) fn child_driver(
         &self,
-        skill: &str,
+        package: &str,
         method: &str,
-    ) -> Result<RunDriver, RuntimeError> {
+    ) -> Result<ChildDriver, RuntimeError> {
+        let choosing =
+            |error: String| RuntimeError::effect_state("choosing who works a child's turns", error);
         Ok(match (&self.session, self.working.driver) {
-            (_, RunDriver::Managed) => RunDriver::Managed,
-            (None, driver) => driver,
+            (_, RunDriver::Managed) => ChildDriver {
+                driver: RunDriver::Managed,
+                model: self
+                    .chosen_model(package, method)
+                    .map_err(|error| choosing(error.to_string()))?,
+            },
+            (None, driver) => ChildDriver {
+                driver,
+                model: crate::ModelName::Default,
+            },
             (Some(session), RunDriver::Attached | RunDriver::Unassigned) => {
-                let choosing = |error: String| {
-                    RuntimeError::effect_state("choosing who works a child's turns", error)
-                };
-                match crate::config::SessionDrivers::read(&session.paths, &session.env)
+                match crate::config::DriverChoices::read(&session.paths, &session.env)
                     .map_err(|error| choosing(error.to_string()))?
-                    .for_child(skill, method)
+                    .for_session_child(package, method)
                     .map_err(|error| choosing(error.to_string()))?
                 {
-                    Some(crate::config::DriverName::Default) => RunDriver::Managed,
-                    None => RunDriver::Unassigned,
+                    Some(model) => ChildDriver {
+                        driver: RunDriver::Managed,
+                        model,
+                    },
+                    None => ChildDriver {
+                        driver: RunDriver::Unassigned,
+                        model: crate::ModelName::Default,
+                    },
                 }
             }
         })
     }
 
-    /// Work the child running `skill`'s `method` as `driver` says, absent
+    /// The model the person chose for `package`'s `method`, in a tree runx
+    /// drives: read from the home its drive reads, as each child starts.
+    fn chosen_model(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<crate::ModelName, crate::ConfigError> {
+        #[cfg(feature = "agent")]
+        if let Some(drive) = self
+            .root
+            .as_ref()
+            .or_else(|| self.session.as_ref().map(|session| &session.drive))
+        {
+            return drive.chosen_model(package, method);
+        }
+        let _ = (package, method);
+        Ok(crate::ModelName::Default)
+    }
+
+    /// Work the child running `package`'s `method` as `driver` says, absent
     /// as its parent is, returning how the parent was worked.
     pub(crate) fn enter_child(
         &mut self,
-        driver: Option<RunDriver>,
-        skill: &str,
+        driver: Option<ChildDriver>,
+        package: &str,
         method: &str,
     ) -> Working {
+        let (driver, model) = match driver {
+            Some(ChildDriver { driver, model }) => (driver, model),
+            None => (self.working.driver, self.working.model.clone()),
+        };
         let child = Working {
-            driver: driver.unwrap_or(self.working.driver),
-            child: Some((skill.to_owned(), method.to_owned())),
+            driver,
+            model,
+            child: Some((package.to_owned(), method.to_owned())),
         };
         std::mem::replace(&mut self.working, child)
     }
@@ -383,17 +440,21 @@ impl Host for DetachedHost {
         self.work.reads_local_only()
     }
 
-    fn child_driver(&self, skill: &str, method: &str) -> Result<Option<RunDriver>, RuntimeError> {
-        self.work.child_driver(skill, method).map(Some)
+    fn child_driver(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<Option<crate::host::ChildDriver>, RuntimeError> {
+        self.work.child_driver(package, method).map(Some)
     }
 
     fn enter_child(
         &mut self,
-        driver: Option<RunDriver>,
-        skill: &str,
+        driver: Option<crate::host::ChildDriver>,
+        package: &str,
         method: &str,
     ) -> Option<Working> {
-        Some(self.work.enter_child(driver, skill, method))
+        Some(self.work.enter_child(driver, package, method))
     }
 
     fn leave_child(&mut self, parent: Option<Working>) {

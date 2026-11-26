@@ -52,7 +52,7 @@ pub fn today_part(
     let mut failing = Vec::new();
     let mut overdue = Vec::new();
     let mut changed = Vec::new();
-    let mut outages: Vec<(String, String, String)> = Vec::new();
+    let mut outages: Vec<Outage> = Vec::new();
     let mut running = 0_u32;
     for summary in &listed {
         let name = LoopName::new(summary.name.as_str())?;
@@ -110,14 +110,16 @@ pub fn today_part(
         }
         if state.outages > 0
             && let Some(last) = state.last()
-            && let Ending::Unavailable { why, .. } = &last.ending
+            && let Ending::Unavailable { why, model, .. } = &last.ending
         {
-            outages.push((
-                format!("{workspace}/{loop_name}"),
-                why.clone()
+            outages.push(Outage {
+                loop_name: format!("{workspace}/{loop_name}"),
+                why: why
+                    .clone()
                     .unwrap_or_else(|| "its model didn't answer".to_owned()),
-                last.at.clone(),
-            ));
+                at: last.at.clone(),
+                model: model.clone(),
+            });
         }
         if state.status == Status::Running
             && state.live.is_none()
@@ -181,7 +183,7 @@ pub fn today_part(
         }
     }
     changed.sort_by(|left, right| right.at.cmp(&left.at));
-    let unready = unready_model(loops, outages);
+    let unready = unready_models(outages);
     let (waiting, stranded) = waiting(loops, workspace, &runs_of)?;
     // The day's wakes, and the week ahead's.
     let ahead = Range {
@@ -409,31 +411,44 @@ fn decided(
     Ok(decided)
 }
 
-/// The model, unready since the loops it stops last found it so.
-fn unready_model(loops: &Loops, outages: Vec<(String, String, String)>) -> Vec<Unready> {
-    let Some((_, why, _)) = outages.first() else {
-        return Vec::new();
-    };
-    let since = outages
-        .iter()
-        .map(|(_, _, at)| at.clone())
-        .min()
-        .unwrap_or_default();
-    let model = loops
-        .env
-        .get("RUNX_AGENT_MODEL")
-        .cloned()
-        .unwrap_or_else(|| "the model".to_owned());
-    vec![Unready {
-        what: UnreadyWhat::Model,
-        name: model.into(),
-        why: why.clone().into(),
-        since: since.into(),
-        loops: outages
-            .into_iter()
-            .map(|(name, _, _)| name.into())
-            .collect(),
-    }]
+/// A loop its model stopped: the loop, why, when, and the model its run
+/// last called.
+struct Outage {
+    loop_name: String,
+    why: String,
+    at: String,
+    model: Option<String>,
+}
+
+/// Each model unready, as its runs recorded it, since the loops it stops
+/// first found it so: one line a model, naming the loops it stops.
+fn unready_models(outages: Vec<Outage>) -> Vec<Unready> {
+    let mut by_model: BTreeMap<String, Vec<Outage>> = BTreeMap::new();
+    for outage in outages {
+        let model = outage
+            .model
+            .clone()
+            .unwrap_or_else(|| "the model".to_owned());
+        by_model.entry(model).or_default().push(outage);
+    }
+    by_model
+        .into_iter()
+        .map(|(model, outages)| Unready {
+            what: UnreadyWhat::Model,
+            name: model.into(),
+            why: outages[0].why.clone().into(),
+            since: outages
+                .iter()
+                .map(|outage| outage.at.clone())
+                .min()
+                .unwrap_or_default()
+                .into(),
+            loops: outages
+                .into_iter()
+                .map(|outage| outage.loop_name.into())
+                .collect(),
+        })
+        .collect()
 }
 
 /// Runs that no loop drives, ready to continue after a host restart:

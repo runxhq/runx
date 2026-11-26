@@ -146,21 +146,22 @@ pub use adapter::{
     EphemeralValue, Executable, InvocationDiagnostics, InvocationOutput, InvocationStatus,
     SkillAdapter, SkillInvocation,
 };
-pub use agent_config::{ConversationRoom, is_zero_price, load_drive_config};
+pub use agent_config::{
+    ConversationRoom, EffectiveModel, EffectiveModelField, ModelReadiness, chosen_model,
+    effective_models, is_zero_price, load_drive_config,
+};
 pub use approval::{ApprovalError, LocalApprovalGateResolver, request_approval};
 pub use capability::{
     CapabilityApproval, CapabilityArtifacts, CapabilityContract, CapabilityDefinition,
     CapabilityEffect, CapabilityField, CapabilityInput, CapabilityOutput, TypedCapability,
 };
 pub use config::{
-    ConfigError, ConfigKey, DriveAuthMode, DriveConfig, DriveLimits, DriveThinking, DriverName,
-    MODEL_PROVIDERS, ModelDialect, ModelPrices, ModelProvider, PriceSetting, Pricing,
-    RunxAgentConfig, RunxConfigFile, RunxDriverConfig, RunxPublicConfig, RunxSecretRecord,
-    SessionDrivers, clear_runx_agent_dialect, clear_runx_agent_endpoint_url,
-    clear_runx_agent_secret, clear_runx_agent_serve, clear_runx_driver, clear_runx_price,
-    clear_runx_setting, dollars, load_runx_config_file, lookup_runx_config_value,
-    mask_runx_config_file, model_provider, parse_config_key, update_runx_config_value,
-    write_runx_config_file,
+    ConfigError, ConfigKey, DriveAuthMode, DriveConfig, DriveLimits, DriveThinking, DriverChoices,
+    MODEL_PROVIDERS, ModelConfig, ModelDialect, ModelField, ModelName, ModelPrices, ModelProvider,
+    Pricing, RunxConfigFile, RunxDriverConfig, RunxPublicConfig, RunxSecretRecord,
+    clear_runx_config_value, dollars, driver_skill_package, load_runx_config_file,
+    lookup_runx_config_value, mask_runx_config_file, model_provider, parse_config_key, parse_price,
+    update_runx_config_value, write_runx_config_file,
 };
 pub use credentials::{CredentialDelivery, CredentialDeliveryError, SecretEnv, SecretString};
 pub use doctor::{DoctorOptions, default_doctor_options, run_doctor};
@@ -257,7 +258,7 @@ pub use services::{
 pub use skill_package::{
     LaunchSetup, LoadedSkillPackage, SkillInspectionError, WeighedSkill, bundled_skills,
     hit_methods, inspect_connector_readiness, inspect_skill_package, inspect_skill_readiness,
-    launch_setup, load_validated_skill_package, method_opens_turns, package_named,
+    launch_setup, load_validated_skill_package, method_opens_turns, package_named, packages_named,
     resolve_local_skill_reference, shipped_loop, skill_connectors, unheld_registry_refs_at,
     workspace_skills,
 };

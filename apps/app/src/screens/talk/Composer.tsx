@@ -10,7 +10,7 @@ import type { Schema } from "../../forms/schema.js";
 import { useApp, useCore, useTool } from "../../store/app.js";
 import { found, type Entry } from "../../ui/entries.js";
 import { Icon } from "../../ui/icons.js";
-import { modelState } from "../Settings.js";
+import { modelFor, modelState } from "../Settings.js";
 
 type Props = {
   readonly workspace: string;
@@ -57,7 +57,8 @@ function Box({ workspace, loop, placeholder, over, who, entries = [], answering,
   // It grows with its words, and takes the focus where its screen is for telling.
   useEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; } }, [text]);
   useEffect(() => { if (focus) box.current?.focus(); }, [focus, loop]);
-  const model = settings?.model, state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot, halts = !!answering && !typed;
+  // The conversation is worked on the model chosen for Talk to runx, else the default.
+  const model = modelFor(settings, "runx/agent", "converse"), state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot, halts = !!answering && !typed;
   return <div class={`composer${error ? " invalid" : ""}`}>
     {offers.length ? <div class="c-menu" role="listbox">
       {offers.map((entry, i) => <button type="button" role="option" aria-selected={i === pick} class={i === pick ? "on" : ""} onMouseDown={(event) => { event.preventDefault(); act(entry); }}><span>{entry.label}</span><code>{entry.hint}</code>{i === pick ? <kbd>↵</kbd> : null}</button>)}

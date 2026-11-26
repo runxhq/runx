@@ -1221,20 +1221,21 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
     let called = session(&[], &["verse"], &[])?;
     failed(
         &called[0],
-        "no driver here is set to work this turn of verse#write: `runx config set driver.skill.verse#write default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it",
+        "no driver here is set to work this turn of project:verse#write: `runx config set driver.skill.project:verse#write default`, or `runx config set driver.attached default` for every skill, lets runx's model work the turns of the calls made after it",
     );
 
-    // The person's driver for verse's method works it, and nothing else.
+    // The person's driver for verse's method works it, and nothing else:
+    // named by the skill's own name, which runx takes as its package.
     runx(&["config", "set", "driver.skill.verse#write", "default"])?;
     let called = session(&[], &["verse", "ode"], &[])?;
     completed(&called[0]);
-    failed(&called[1], "this turn of ode#write");
+    failed(&called[1], "this turn of project:ode#write");
 
     // The session's default works every skill nothing names one for, from
     // the call made after the person sets it, in the session that lives.
     let attached: &[&str] = &["config", "set", "driver.attached", "default"];
     let called = session(&[], &["ode", "ode"], &[(1, attached)])?;
-    failed(&called[0], "this turn of ode#write");
+    failed(&called[0], "this turn of project:ode#write");
     completed(&called[1]);
 
     // A model that charges works a child only within a money limit the

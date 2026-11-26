@@ -19,9 +19,13 @@ use crate::settings::{Choice, Setting, SettingError, Settings};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunxConfigFile {
+    /// The default model, which `agent.*` sets up.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent: Option<RunxAgentConfig>,
-    /// Who works the turns of an attached session's child runs.
+    pub agent: Option<ModelConfig>,
+    /// The models the person named, each set up under `model.<name>.*`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, ModelConfig>,
+    /// The model each skill's turns are worked on, where the person chose one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver: Option<RunxDriverConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,9 +56,12 @@ pub enum RunxSecretRecord {
     },
 }
 
+/// One model as the home's config holds it: the provider that serves it, and
+/// how runx reaches and prices it. Each field is a `ModelField`, set and read
+/// through it alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RunxAgentConfig {
+pub struct ModelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The wire format of a provider runx has no built-in profile for.
@@ -82,79 +89,54 @@ pub struct RunxAgentConfig {
     pub prices: Option<ModelPrices>,
 }
 
-/// Who works the turns of an attached session's child runs where the person
-/// named one for its skill (surface.md section 5, order 1): their driver for
-/// a skill, or for one method of it. The session's default for every other
-/// is the `driver.attached` setting (order 3). Nothing set, a child's call
-/// ends saying so, so a skill the attached host calls is never worked by
-/// another model unasked.
+/// The model the person chose for a skill's turns (surface.md section 5,
+/// order 1), by its package, or for one method of it, as
+/// `driver.skill.<package>[#<method>]` sets it: runx's own driver works them
+/// on that model, in a tree runx drives and below an attached session alike.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunxDriverConfig {
-    /// The driver for a skill, by its name, or for one method of it, as
-    /// `<skill>#<method>`.
+    /// The model for a package, or for one method of it, as
+    /// `<package>#<method>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub skills: BTreeMap<String, DriverName>,
+    pub skills: BTreeMap<String, ModelName>,
 }
 
 impl RunxDriverConfig {
-    /// The driver the person set for a session child running `skill`'s
-    /// `method`: theirs for that method, else for the skill. None when they
-    /// named none for either.
+    /// The model the person chose for `package`'s `method`: theirs for that
+    /// method, else for the package. None when they chose none for either.
     #[must_use]
-    pub fn for_child(&self, skill: &str, method: &str) -> Option<DriverName> {
+    pub fn model_for(&self, package: &str, method: &str) -> Option<&ModelName> {
         self.skills
-            .get(&format!("{skill}#{method}"))
-            .or_else(|| self.skills.get(skill))
-            .copied()
+            .get(&format!("{package}#{method}"))
+            .or_else(|| self.skills.get(package))
+    }
+
+    /// The skills chosen to be worked on `model`, by their keys.
+    pub fn skills_on<'a>(&'a self, model: &'a ModelName) -> impl Iterator<Item = &'a str> + 'a {
+        self.skills
+            .iter()
+            .filter(move |(_, chosen)| *chosen == model)
+            .map(|(skill, _)| skill.as_str())
     }
 }
 
-/// A driver the person names: `default` is runx's own, which works a turn
-/// with the model `agent.*` sets up. A driver that hands the turn to an
-/// agent harness joins it (D39).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DriverName {
-    Default,
-}
-
-impl DriverName {
-    fn parse(key: &'static str, value: &str) -> Result<Self, ConfigError> {
-        match value.trim() {
-            "default" => Ok(Self::Default),
-            _ => Err(ConfigError::InvalidAgentSetting {
-                key,
-                message: "expected default, runx's own driver, which works a turn with the model agent.* sets up",
-            }),
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-        }
-    }
-}
-
-/// What an attached session's children are worked under, as the person set
-/// it (surface.md sections 4 and 5): their drivers for skills, and the
-/// `driver.attached` and `driver.spend` settings. Read again from the home as
-/// each child starts and each of its turns is worked, so what the person sets
-/// while a session lives holds for the calls made after it, though the
-/// session's process read its home as it began. A home that fell back to the
-/// workspace is one a repository can ship, so it sets none of them, and what
-/// the process's own variables set stays.
+/// What the person chose of who works turns here, read from a home of their
+/// own (surface.md sections 4 and 5): the model for each skill, and the
+/// `driver.attached` and `driver.spend` settings. Read again as each run
+/// starts and each turn of a session's child is worked, so what the person
+/// sets while a run lives holds for the runs started after it. A home that
+/// fell back to the workspace is one a repository can ship, so it chooses
+/// nothing, and what the process's own variables set stays.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SessionDrivers {
+pub struct DriverChoices {
     drivers: RunxDriverConfig,
     /// The environment with the home's settings as it holds them now.
     settings: BTreeMap<String, String>,
 }
 
-impl SessionDrivers {
-    /// Read from the home `paths` names, under the session's `env`.
+impl DriverChoices {
+    /// Read from the home `paths` names, under `env`.
     ///
     /// # Errors
     ///
@@ -174,18 +156,33 @@ impl SessionDrivers {
         })
     }
 
-    /// The driver the person set for a child running `skill`'s `method`:
-    /// theirs for that method, else for the skill (order 1), else runx's own
-    /// where `driver.attached` says so (order 3). None when they set none.
+    /// The model runx's driver works `package`'s `method` on, in a run it
+    /// drives: the one the person chose, else the default.
+    #[must_use]
+    pub fn model_for(&self, package: &str, method: &str) -> ModelName {
+        self.drivers
+            .model_for(package, method)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The model runx's driver works an attached session's child running
+    /// `package`'s `method` on: the one the person chose for it (order 1),
+    /// else the default where `driver.attached` says runx's driver works
+    /// them (order 3). None when they chose neither, so nobody does.
     ///
     /// # Errors
     ///
     /// Returns why `driver.attached` doesn't read as one of its choices.
-    pub fn for_child(&self, skill: &str, method: &str) -> Result<Option<DriverName>, SettingError> {
-        Ok(match self.drivers.for_child(skill, method) {
-            Some(driver) => Some(driver),
+    pub fn for_session_child(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<Option<ModelName>, SettingError> {
+        Ok(match self.drivers.model_for(package, method) {
+            Some(model) => Some(model.clone()),
             None => (Choice::DriverAttached.read(&self.settings)? == "default")
-                .then_some(DriverName::Default),
+                .then_some(ModelName::Default),
         })
     }
 
@@ -201,10 +198,455 @@ impl SessionDrivers {
     }
 }
 
+/// A model runx's driver works turns on: the default, which `agent.*` sets
+/// up, or one the person named, set up under `model.<name>.*`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModelName {
+    #[default]
+    Default,
+    Named(String),
+}
+
+/// The default model's name, as `driver.skill` and the views write it.
+const DEFAULT_MODEL: &str = "default";
+/// The prefix of the default model's keys.
+const AGENT_KEYS: &str = "agent.";
+/// The prefix of a named model's keys.
+const MODEL_KEYS: &str = "model.";
+/// The longest name a model takes.
+const MODEL_NAME_LENGTH: usize = 64;
+
+impl ModelName {
+    /// `text` as a model's name: `default`, or a name the person gives one.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `text` is no model's name.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let text = text.trim();
+        if text == DEFAULT_MODEL {
+            return Ok(Self::Default);
+        }
+        let mut bytes = text.bytes();
+        let named = text.len() <= MODEL_NAME_LENGTH
+            && bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+            && bytes.all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+            });
+        if named {
+            Ok(Self::Named(text.to_owned()))
+        } else {
+            Err(ConfigError::InvalidModelSetting {
+                key: "model".to_owned(),
+                message: format!(
+                    "{text:?} names no model: a model is default, or a name of lower-case letters, digits, - and _, starting with a letter, at most {MODEL_NAME_LENGTH}"
+                ),
+            })
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Default => DEFAULT_MODEL,
+            Self::Named(name) => name,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+
+    /// Its key for `field`: `agent.<field>` for the default, and
+    /// `model.<name>.<field>` for a named one.
+    #[must_use]
+    pub fn key(&self, field: ModelField) -> String {
+        match self {
+            Self::Default => format!("{AGENT_KEYS}{}", field.name()),
+            Self::Named(name) => format!("{MODEL_KEYS}{name}.{}", field.name()),
+        }
+    }
+
+    /// The variable that sets `field` of this model over its config: the
+    /// default's alone has them.
+    #[must_use]
+    pub const fn variable(&self, field: ModelField) -> Option<&'static str> {
+        match self {
+            Self::Default => field.variable(),
+            Self::Named(_) => None,
+        }
+    }
+
+    /// Why `field` of this model is refused.
+    pub(crate) fn invalid(&self, field: ModelField, message: impl Into<String>) -> ConfigError {
+        ConfigError::InvalidModelSetting {
+            key: self.key(field),
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ModelName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl Serialize for ModelName {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ModelName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A field of a model, defined once: its name in a key, the default model's
+/// variable for it, how a value is read, and whether `runx config unset`
+/// clears it. Every surface that sets, reads or names a model's field goes
+/// through this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModelField {
+    /// Who serves the model: a built-in profile (`anthropic`, `openai`,
+    /// `gemini`), or a name for one reached by its dialect and endpoint.
+    Provider,
+    /// The wire format of a provider runx has no profile for.
+    Dialect,
+    /// The model's own name at its provider.
+    Model,
+    /// The secret holding the model's key.
+    Secret,
+    /// Where it's reached, for a provider runx has no profile for or one
+    /// served on this machine.
+    EndpointUrl,
+    /// `api_key`, or `local_none` for a model on this machine that takes no
+    /// key.
+    AuthMode,
+    /// `off` asks the model not to reason before it answers.
+    Thinking,
+    /// The command that serves the model on this machine, which the
+    /// always-on keeps up: the default model's alone, so runx keeps one
+    /// local model up, never several.
+    Serve,
+    /// What a million tokens it reads cost, in US dollars.
+    InputPrice,
+    /// What a million tokens it writes cost, in US dollars.
+    OutputPrice,
+    /// What a million tokens it reads from its provider's cache cost, in US
+    /// dollars: its input price when unset.
+    CachedInputPrice,
+}
+
+impl ModelField {
+    pub const ALL: [Self; 11] = [
+        Self::Provider,
+        Self::Dialect,
+        Self::Model,
+        Self::Secret,
+        Self::EndpointUrl,
+        Self::AuthMode,
+        Self::Thinking,
+        Self::Serve,
+        Self::InputPrice,
+        Self::OutputPrice,
+        Self::CachedInputPrice,
+    ];
+
+    /// Its name in a key.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Dialect => "dialect",
+            Self::Model => "model",
+            Self::Secret => "secret",
+            Self::EndpointUrl => "endpoint_url",
+            Self::AuthMode => "auth_mode",
+            Self::Thinking => "thinking",
+            Self::Serve => "serve",
+            Self::InputPrice => "input_price",
+            Self::OutputPrice => "output_price",
+            Self::CachedInputPrice => "cached_input_price",
+        }
+    }
+
+    /// The field `name` names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.name() == name)
+    }
+
+    /// The variable that sets it for the default model, where one does:
+    /// `RUNX_AGENT_` and its name in capitals. A key, a command and a price
+    /// are the home's to hold.
+    #[must_use]
+    pub const fn variable(self) -> Option<&'static str> {
+        match self {
+            Self::Provider => Some("RUNX_AGENT_PROVIDER"),
+            Self::Dialect => Some("RUNX_AGENT_DIALECT"),
+            Self::Model => Some("RUNX_AGENT_MODEL"),
+            Self::EndpointUrl => Some("RUNX_AGENT_ENDPOINT_URL"),
+            Self::AuthMode => Some("RUNX_AGENT_AUTH_MODE"),
+            Self::Thinking => Some("RUNX_AGENT_THINKING"),
+            Self::Secret
+            | Self::Serve
+            | Self::InputPrice
+            | Self::OutputPrice
+            | Self::CachedInputPrice => None,
+        }
+    }
+
+    /// Whether `runx config unset` clears it: one whose absence means
+    /// something, the provider's own profile, no key named, nothing served,
+    /// or no price. A provider, a model, an auth mode and thinking are set
+    /// to another value instead.
+    #[must_use]
+    pub const fn clearable(self) -> bool {
+        !matches!(
+            self,
+            Self::Provider | Self::Model | Self::AuthMode | Self::Thinking
+        )
+    }
+
+    /// The price it sets, for a price.
+    const fn price(self) -> Option<Price> {
+        match self {
+            Self::InputPrice => Some(Price::Input),
+            Self::OutputPrice => Some(Price::Output),
+            Self::CachedInputPrice => Some(Price::CachedInput),
+            _ => None,
+        }
+    }
+}
+
+/// One of a model's prices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Price {
+    Input,
+    Output,
+    CachedInput,
+}
+
+impl Price {
+    fn slot(self, prices: &mut ModelPrices) -> &mut Option<u64> {
+        match self {
+            Self::Input => &mut prices.input,
+            Self::Output => &mut prices.output,
+            Self::CachedInput => &mut prices.cached_input,
+        }
+    }
+
+    /// Its value in micro-USD per million tokens, when set for `model`.
+    fn get(self, prices: &ModelPrices, model: &str) -> Option<u64> {
+        (prices.model == model)
+            .then(|| *self.slot(&mut prices.clone()))
+            .flatten()
+    }
+}
+
+/// US dollars per million tokens, such as `0.30`, in micro-USD: at most six
+/// decimal places, so nothing is rounded. None when `value` isn't one.
+#[must_use]
+pub fn parse_price(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty() && fraction.is_empty()
+        || fraction.len() > 6
+        || !whole
+            .chars()
+            .chain(fraction.chars())
+            .all(|digit| digit.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        Ok(0)
+    } else {
+        whole.parse::<u64>()
+    };
+    let fraction = format!("{fraction:0<6}").parse::<u64>();
+    whole
+        .ok()
+        .zip(fraction.ok())
+        .and_then(|(whole, fraction)| whole.checked_mul(1_000_000)?.checked_add(fraction))
+}
+
+impl ModelConfig {
+    /// Its `field`, as the config holds it: a price in US dollars, and only
+    /// while it's priced for the model it names now.
+    #[must_use]
+    pub fn get(&self, field: ModelField) -> Option<String> {
+        match field {
+            ModelField::Provider => self.provider.clone(),
+            ModelField::Dialect => self.dialect.clone(),
+            ModelField::Model => self.model.clone(),
+            ModelField::Secret => self.secret.as_ref().map(|name| name.as_str().to_owned()),
+            ModelField::EndpointUrl => self.endpoint_url.clone(),
+            ModelField::AuthMode => self.auth_mode.clone(),
+            ModelField::Thinking => self.thinking.clone(),
+            ModelField::Serve => self.serve.clone(),
+            ModelField::InputPrice | ModelField::OutputPrice | ModelField::CachedInputPrice => {
+                let price = field.price()?;
+                price
+                    .get(self.prices.as_ref()?, self.model.as_deref()?)
+                    .map(dollars)
+            }
+        }
+    }
+
+    /// Set `field` of model `name` to `value`, read as that field takes it.
+    /// A secret must be one `secrets` holds.
+    fn set(
+        &mut self,
+        name: &ModelName,
+        field: ModelField,
+        value: &str,
+        secrets: &BTreeMap<SecretName, RunxSecretRecord>,
+    ) -> Result<(), ConfigError> {
+        let text = value.trim();
+        match field {
+            ModelField::Provider => self.provider = Some(text.to_owned()),
+            ModelField::Dialect => {
+                ModelDialect::parse(text)
+                    .ok_or_else(|| name.invalid(field, ModelDialect::EXPECTED))?;
+                self.dialect = Some(text.to_owned());
+            }
+            ModelField::Model => self.model = Some(text.to_owned()),
+            ModelField::Secret => {
+                let secret = SecretName::new(text)
+                    .ok_or_else(|| name.invalid(field, "is not a secret name"))?;
+                if !secrets.contains_key(&secret) {
+                    return Err(ConfigError::UnknownSecret {
+                        name: secret.into_string(),
+                    });
+                }
+                self.secret = Some(secret);
+            }
+            ModelField::EndpointUrl => {
+                validate_agent_endpoint_syntax(name, text)?;
+                self.endpoint_url = Some(text.to_owned());
+            }
+            ModelField::AuthMode => {
+                DriveAuthMode::parse(name, text)?;
+                self.auth_mode = Some(text.to_owned());
+            }
+            ModelField::Thinking => {
+                DriveThinking::parse(name, text)?;
+                self.thinking = Some(text.to_owned());
+            }
+            ModelField::Serve => {
+                // runx keeps one model up, the default, and only one on this
+                // machine, at its loopback endpoint.
+                if !name.is_default() {
+                    return Err(name.invalid(
+                        field,
+                        "runx keeps up only the default model's server, agent.serve: serve this one yourself at its endpoint",
+                    ));
+                }
+                let local = self.endpoint_url.as_deref().is_some_and(|endpoint| {
+                    crate::http::validate_exact_loopback_agent_endpoint(endpoint).is_ok()
+                });
+                if !local {
+                    return Err(name.invalid(
+                        field,
+                        format!(
+                            "serves only a model on this machine: set {} to its loopback address first",
+                            name.key(ModelField::EndpointUrl)
+                        ),
+                    ));
+                }
+                if text.is_empty() {
+                    return Err(name.invalid(field, "is the command that serves the model"));
+                }
+                self.serve = Some(text.to_owned());
+            }
+            ModelField::InputPrice | ModelField::OutputPrice | ModelField::CachedInputPrice => {
+                let price = field
+                    .price()
+                    .ok_or_else(|| name.invalid(field, "is no price"))?;
+                let value = parse_price(text).ok_or_else(|| {
+                    name.invalid(
+                        field,
+                        "expected US dollars per million tokens, such as 0.30",
+                    )
+                })?;
+                let Some(model) = self.model.clone() else {
+                    return Err(name.invalid(
+                        field,
+                        format!(
+                            "a price is its model's: set {} first",
+                            name.key(ModelField::Model)
+                        ),
+                    ));
+                };
+                // Prices set for another model don't carry over to this one.
+                let mut prices = self
+                    .prices
+                    .take()
+                    .filter(|prices| prices.model == model)
+                    .unwrap_or(ModelPrices {
+                        model,
+                        ..ModelPrices::default()
+                    });
+                *price.slot(&mut prices) = Some(value);
+                self.prices = Some(prices);
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear `field`, which `ModelField::clearable` allows.
+    fn clear(&mut self, field: ModelField) {
+        match field {
+            ModelField::Provider => self.provider = None,
+            ModelField::Dialect => self.dialect = None,
+            ModelField::Model => self.model = None,
+            ModelField::Secret => self.secret = None,
+            ModelField::EndpointUrl => self.endpoint_url = None,
+            ModelField::AuthMode => self.auth_mode = None,
+            ModelField::Thinking => self.thinking = None,
+            ModelField::Serve => self.serve = None,
+            ModelField::InputPrice | ModelField::OutputPrice | ModelField::CachedInputPrice => {
+                if let (Some(price), Some(prices)) = (field.price(), self.prices.as_mut()) {
+                    *price.slot(prices) = None;
+                }
+            }
+        }
+    }
+}
+
+impl RunxConfigFile {
+    /// Model `name` as the config holds it, if it holds any of it.
+    #[must_use]
+    pub fn model(&self, name: &ModelName) -> Option<&ModelConfig> {
+        match name {
+            ModelName::Default => self.agent.as_ref(),
+            ModelName::Named(name) => self.models.get(name),
+        }
+    }
+
+    fn model_mut(&mut self, name: &ModelName) -> &mut ModelConfig {
+        match name {
+            ModelName::Default => self.agent.get_or_insert_default(),
+            ModelName::Named(name) => self.models.entry(name.clone()).or_default(),
+        }
+    }
+
+    /// Every model the config sets up: the default, then each named one.
+    pub fn model_names(&self) -> impl Iterator<Item = ModelName> + '_ {
+        std::iter::once(ModelName::Default).chain(self.models.keys().cloned().map(ModelName::Named))
+    }
+}
+
 /// What the operator says its model costs (control.md §3), in micro-USD per
 /// million tokens, kept with the model it was set for: it holds only while
-/// `agent.model` is that model, so a changed model is unpriced until it's
-/// priced. runx names no model's price itself.
+/// the model's `model` field names that model, so a changed model is unpriced
+/// until it's priced. runx names no model's price itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelPrices {
@@ -216,74 +658,6 @@ pub struct ModelPrices {
     /// Input read from the provider's cache; the input price when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_input: Option<u64>,
-}
-
-/// One of a model's prices, set in US dollars per million tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PriceSetting {
-    Input,
-    Output,
-    CachedInput,
-}
-
-impl PriceSetting {
-    pub const ALL: [Self; 3] = [Self::Input, Self::Output, Self::CachedInput];
-
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Input => "agent.input_price",
-            Self::Output => "agent.output_price",
-            Self::CachedInput => "agent.cached_input_price",
-        }
-    }
-
-    fn slot(self, prices: &mut ModelPrices) -> &mut Option<u64> {
-        match self {
-            Self::Input => &mut prices.input,
-            Self::Output => &mut prices.output,
-            Self::CachedInput => &mut prices.cached_input,
-        }
-    }
-
-    /// Its price in micro-USD per million tokens, when set for `model`.
-    #[must_use]
-    pub fn get(self, prices: &ModelPrices, model: &str) -> Option<u64> {
-        (prices.model == model)
-            .then(|| *self.slot(&mut prices.clone()))
-            .flatten()
-    }
-
-    /// US dollars per million tokens, such as `0.30`, in micro-USD: at most
-    /// six decimal places, so nothing is rounded.
-    pub fn parse(self, value: &str) -> Result<u64, ConfigError> {
-        let invalid = || ConfigError::InvalidAgentSetting {
-            key: self.key(),
-            message: "expected US dollars per million tokens, such as 0.30",
-        };
-        let value = value.trim();
-        let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-        if whole.is_empty() && fraction.is_empty()
-            || fraction.len() > 6
-            || !whole
-                .chars()
-                .chain(fraction.chars())
-                .all(|digit| digit.is_ascii_digit())
-        {
-            return Err(invalid());
-        }
-        let whole = if whole.is_empty() {
-            Ok(0)
-        } else {
-            whole.parse::<u64>()
-        };
-        let fraction = format!("{fraction:0<6}").parse::<u64>();
-        whole
-            .ok()
-            .zip(fraction.ok())
-            .and_then(|(whole, fraction)| whole.checked_mul(1_000_000)?.checked_add(fraction))
-            .ok_or_else(invalid)
-    }
 }
 
 /// What each token of the configured model costs, in micro-USD per million:
@@ -343,25 +717,35 @@ pub struct RunxPublicConfig {
     pub publish_principal_id: Option<String>,
 }
 
+/// What a `runx config` key names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigKey {
-    AgentProvider,
-    AgentDialect,
-    AgentModel,
-    AgentSecret,
-    AgentEndpointUrl,
-    AgentAuthMode,
-    AgentThinking,
-    AgentServe,
-    Price(PriceSetting),
-    /// `driver.skill.<skill>`, or `driver.skill.<skill>#<method>`: the
-    /// driver of a session child running that skill, or that method of it.
+    /// A field of a model, `agent.<field>` or `model.<name>.<field>`, or,
+    /// with no field, the whole of a named model, `model.<name>`, which only
+    /// `unset` takes.
+    Model {
+        name: ModelName,
+        field: Option<ModelField>,
+    },
+    /// `driver.skill.<package>`, or `driver.skill.<package>#<method>`: the
+    /// model that package's turns, or that method's, are worked on.
     DriverSkill(String),
     /// One of the operator's settings for this machine.
     Setting(Setting),
 }
 
-/// The prefix of a skill's driver key.
+impl ConfigKey {
+    /// The default model's `field`, `agent.<field>`.
+    #[must_use]
+    pub const fn agent(field: ModelField) -> Self {
+        Self::Model {
+            name: ModelName::Default,
+            field: Some(field),
+        }
+    }
+}
+
+/// The prefix of a skill's model key.
 const DRIVER_SKILL: &str = "driver.skill.";
 
 /// A model API's wire format. Dialects are code; providers are data.
@@ -474,14 +858,16 @@ pub enum DriveThinking {
 }
 
 impl DriveThinking {
-    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+    /// `value` as model `name`'s thinking.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it's neither `on` nor `off`, naming the model's key.
+    pub fn parse(name: &ModelName, value: &str) -> Result<Self, ConfigError> {
         match value.trim() {
             "on" => Ok(Self::Default),
             "off" => Ok(Self::Off),
-            _ => Err(ConfigError::InvalidAgentSetting {
-                key: "agent.thinking",
-                message: "expected on or off",
-            }),
+            _ => Err(name.invalid(ModelField::Thinking, "expected on or off")),
         }
     }
 }
@@ -527,22 +913,32 @@ pub enum DriveAuthMode {
 }
 
 impl DriveAuthMode {
-    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+    /// `value` as model `name`'s auth mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it's neither `api_key` nor `local_none`, naming the
+    /// model's key.
+    pub fn parse(name: &ModelName, value: &str) -> Result<Self, ConfigError> {
         match value.trim() {
             "api_key" => Ok(Self::ApiKey),
             "local_none" => Ok(Self::LocalNone),
-            _ => Err(ConfigError::InvalidAgentSetting {
-                key: "agent.auth_mode",
-                message: "expected api_key or local_none",
-            }),
+            _ => Err(name.invalid(ModelField::AuthMode, "expected api_key or local_none")),
         }
     }
 }
 
-pub(crate) fn validate_agent_endpoint_syntax(value: &str) -> Result<(), ConfigError> {
-    let url = url::Url::parse(value).map_err(|_| ConfigError::InvalidAgentSetting {
-        key: "agent.endpoint_url",
-        message: "expected an absolute HTTP or HTTPS URL",
+/// Whether `value` reads as model `name`'s endpoint: an HTTP or HTTPS URL
+/// with no credentials, query or fragment.
+pub(crate) fn validate_agent_endpoint_syntax(
+    name: &ModelName,
+    value: &str,
+) -> Result<(), ConfigError> {
+    let url = url::Url::parse(value).map_err(|_| {
+        name.invalid(
+            ModelField::EndpointUrl,
+            "expected an absolute HTTP or HTTPS URL",
+        )
     })?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
@@ -551,10 +947,10 @@ pub(crate) fn validate_agent_endpoint_syntax(value: &str) -> Result<(), ConfigEr
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(ConfigError::InvalidAgentSetting {
-            key: "agent.endpoint_url",
-            message: "expected an HTTP or HTTPS URL without credentials, query or fragment",
-        });
+        return Err(name.invalid(
+            ModelField::EndpointUrl,
+            "expected an HTTP or HTTPS URL without credentials, query or fragment",
+        ));
     }
     Ok(())
 }
@@ -574,6 +970,10 @@ pub enum ConfigError {
         key: &'static str,
         message: &'static str,
     },
+    /// A model's field, named by its key: `agent.<field>` or
+    /// `model.<name>.<field>`.
+    #[error("invalid {key}: {message}")]
+    InvalidModelSetting { key: String, message: String },
     #[error(transparent)]
     Setting(#[from] SettingError),
     #[error("no secret is named {name}; set it with `runx secret set {name}`")]
@@ -598,38 +998,62 @@ fn private(path: &Path) -> impl FnOnce(PrivateFileFault) -> ConfigError + '_ {
     }
 }
 
+/// What `key` names: a model's field, the model a skill is worked on, or one
+/// of the operator's settings.
+///
+/// # Errors
+///
+/// Returns why `key` names none of them.
 pub fn parse_config_key(key: &str) -> Result<ConfigKey, ConfigError> {
-    match key {
-        "agent.provider" => Ok(ConfigKey::AgentProvider),
-        "agent.dialect" => Ok(ConfigKey::AgentDialect),
-        "agent.model" => Ok(ConfigKey::AgentModel),
-        "agent.secret" => Ok(ConfigKey::AgentSecret),
-        "agent.endpoint_url" => Ok(ConfigKey::AgentEndpointUrl),
-        "agent.auth_mode" => Ok(ConfigKey::AgentAuthMode),
-        "agent.thinking" => Ok(ConfigKey::AgentThinking),
-        "agent.serve" => Ok(ConfigKey::AgentServe),
-        key if key.starts_with(DRIVER_SKILL) => {
-            let named = &key[DRIVER_SKILL.len()..];
-            let (skill, method) = named.split_once('#').unwrap_or((named, "method"));
-            let part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
-            if part(skill) && part(method) && !method.contains('#') {
-                Ok(ConfigKey::DriverSkill(named.to_owned()))
-            } else {
-                Err(ConfigError::InvalidAgentSetting {
-                    key: "driver.skill",
-                    message: "names a skill, as driver.skill.<skill>, or one method of it, as driver.skill.<skill>#<method>",
-                })
-            }
-        }
-        key => PriceSetting::ALL
-            .into_iter()
-            .find(|setting| setting.key() == key)
-            .map(ConfigKey::Price)
-            .or_else(|| Setting::named(key).map(ConfigKey::Setting))
-            .ok_or_else(|| ConfigError::UnsupportedKey {
-                key: key.to_owned(),
-            }),
+    if let Some(field) = key.strip_prefix(AGENT_KEYS).and_then(ModelField::named) {
+        return Ok(ConfigKey::agent(field));
     }
+    if let Some(named) = key.strip_prefix(MODEL_KEYS) {
+        let (name, field) = match named.split_once('.') {
+            Some((name, field)) => (
+                name,
+                Some(
+                    ModelField::named(field).ok_or_else(|| ConfigError::UnsupportedKey {
+                        key: key.to_owned(),
+                    })?,
+                ),
+            ),
+            None => (named, None),
+        };
+        return match ModelName::parse(name)? {
+            ModelName::Default => Err(ConfigError::InvalidModelSetting {
+                key: key.to_owned(),
+                message: "the default model's keys are agent.<field>".to_owned(),
+            }),
+            name => Ok(ConfigKey::Model { name, field }),
+        };
+    }
+    if let Some(named) = key.strip_prefix(DRIVER_SKILL) {
+        let (skill, method) = named.split_once('#').unwrap_or((named, "method"));
+        let part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+        return if part(skill) && part(method) && !method.contains('#') && !skill.contains('*') {
+            Ok(ConfigKey::DriverSkill(named.to_owned()))
+        } else {
+            Err(ConfigError::InvalidAgentSetting {
+                key: "driver.skill",
+                message: "names a skill's package, as driver.skill.<package>, or one method of it, as driver.skill.<package>#<method>",
+            })
+        };
+    }
+    Setting::named(key)
+        .map(ConfigKey::Setting)
+        .ok_or_else(|| ConfigError::UnsupportedKey {
+            key: key.to_owned(),
+        })
+}
+
+/// The package a `driver.skill` key names, when it names one: `runx/<name>`,
+/// `<publisher>/<name>` or `project:<name>`. A skill's own name names none,
+/// and `runx config set` puts the package in its place.
+#[must_use]
+pub fn driver_skill_package(skill: &str) -> Option<&str> {
+    let package = skill.split_once('#').map_or(skill, |(package, _)| package);
+    runx_contracts::PackagePattern::new(package).map(|_| package)
 }
 
 /// The home's config file, read in the one shape this runx writes.
@@ -651,10 +1075,24 @@ pub fn load_runx_config_file(config_path: &Path) -> Result<RunxConfigFile, Confi
             path: config_path.to_path_buf(),
         });
     }
-    serde_json::from_value(value).map_err(|error| ConfigError::InvalidConfig {
-        path: config_path.to_path_buf(),
-        message: error.to_string(),
-    })
+    let config: RunxConfigFile =
+        serde_json::from_value(value).map_err(|error| ConfigError::InvalidConfig {
+            path: config_path.to_path_buf(),
+            message: error.to_string(),
+        })?;
+    // A model is named as `model.<name>.*` names it, so one the file holds by
+    // another name is one no key reaches.
+    for name in config.models.keys() {
+        if !matches!(ModelName::parse(name), Ok(ModelName::Named(_))) {
+            return Err(ConfigError::InvalidConfig {
+                path: config_path.to_path_buf(),
+                message: format!(
+                    "models.{name} isn't a model's name: lower-case letters, digits, - and _, starting with a letter, and never default"
+                ),
+            });
+        }
+    }
+    Ok(config)
 }
 
 pub fn write_runx_config_file(
@@ -673,117 +1111,58 @@ pub fn write_runx_config_file(
         .map_err(private(config_path))
 }
 
+/// `config` with the value `key` names set to `value`, read as that key
+/// takes it.
+///
+/// # Errors
+///
+/// Returns why `value` isn't one `key` takes, or why `key` is set only
+/// another way.
 pub fn update_runx_config_value(
     mut config: RunxConfigFile,
     key: ConfigKey,
     value: &str,
 ) -> Result<RunxConfigFile, ConfigError> {
     match key {
-        ConfigKey::AgentProvider => {
-            let mut agent = config.agent.unwrap_or_default();
-            agent.provider = Some(value.to_owned());
-            config.agent = Some(agent);
+        ConfigKey::Model {
+            name,
+            field: Some(field),
+        } => {
+            let secrets = config.secrets.clone();
+            config.model_mut(&name).set(&name, field, value, &secrets)?;
         }
-        ConfigKey::AgentDialect => {
-            ModelDialect::parse(value).ok_or(ConfigError::InvalidAgentSetting {
-                key: "agent.dialect",
-                message: ModelDialect::EXPECTED,
-            })?;
-            let mut agent = config.agent.unwrap_or_default();
-            agent.dialect = Some(value.trim().to_owned());
-            config.agent = Some(agent);
-        }
-        ConfigKey::AgentModel => {
-            let mut agent = config.agent.unwrap_or_default();
-            agent.model = Some(value.to_owned());
-            config.agent = Some(agent);
-        }
-        ConfigKey::AgentSecret => {
-            let name = SecretName::new(value).ok_or(ConfigError::InvalidAgentSetting {
-                key: "agent.secret",
-                message: "is not a secret name",
-            })?;
-            if !config.secrets.contains_key(&name) {
-                return Err(ConfigError::UnknownSecret {
-                    name: name.into_string(),
-                });
-            }
-            let mut agent = config.agent.unwrap_or_default();
-            agent.secret = Some(name);
-            config.agent = Some(agent);
-        }
-        ConfigKey::AgentEndpointUrl => {
-            validate_agent_endpoint_syntax(value)?;
-            let mut agent = config.agent.unwrap_or_default();
-            agent.endpoint_url = Some(value.to_owned());
-            config.agent = Some(agent);
-        }
-        ConfigKey::AgentAuthMode => {
-            DriveAuthMode::parse(value)?;
-            let mut agent = config.agent.unwrap_or_default();
-            agent.auth_mode = Some(value.to_owned());
-            config.agent = Some(agent);
-        }
-        ConfigKey::AgentThinking => {
-            DriveThinking::parse(value)?;
-            let mut agent = config.agent.unwrap_or_default();
-            agent.thinking = Some(value.trim().to_owned());
-            config.agent = Some(agent);
-        }
-        ConfigKey::AgentServe => {
-            // runx serves only a model on this machine, at its loopback endpoint.
-            let local = config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.endpoint_url.as_deref())
-                .is_some_and(|endpoint| {
-                    crate::http::validate_exact_loopback_agent_endpoint(endpoint).is_ok()
-                });
-            if !local {
-                return Err(ConfigError::InvalidAgentSetting {
-                    key: "agent.serve",
-                    message: "serves only a model on this machine: set endpoint-url to its loopback address first",
-                });
-            }
-            if value.trim().is_empty() {
-                return Err(ConfigError::InvalidAgentSetting {
-                    key: "agent.serve",
-                    message: "is the command that serves the model",
-                });
-            }
-            let mut agent = config.agent.unwrap_or_default();
-            agent.serve = Some(value.trim().to_owned());
-            config.agent = Some(agent);
-        }
-        ConfigKey::Price(setting) => {
-            let price = setting.parse(value)?;
-            let mut agent = config.agent.unwrap_or_default();
-            let Some(model) = agent.model.clone() else {
-                return Err(ConfigError::InvalidAgentSetting {
-                    key: setting.key(),
-                    message: "a price is its model's: set agent.model first",
-                });
-            };
-            // Prices set for another model don't carry over to this one.
-            let mut prices = agent
-                .prices
-                .take()
-                .filter(|prices| prices.model == model)
-                .unwrap_or(ModelPrices {
-                    model,
-                    ..ModelPrices::default()
-                });
-            *setting.slot(&mut prices) = Some(price);
-            agent.prices = Some(prices);
-            config.agent = Some(agent);
+        ConfigKey::Model { name, field: None } => {
+            return Err(ConfigError::InvalidModelSetting {
+                key: format!("{MODEL_KEYS}{name}"),
+                message: format!(
+                    "a model is set up field by field, as {}",
+                    name.key(ModelField::Provider)
+                ),
+            });
         }
         ConfigKey::DriverSkill(skill) => {
-            let name = DriverName::parse("driver.skill", value)?;
+            if driver_skill_package(&skill).is_none() {
+                return Err(ConfigError::InvalidModelSetting {
+                    key: format!("{DRIVER_SKILL}{skill}"),
+                    message: "names a skill's package, as runx/<name>, <publisher>/<name> or project:<name>".to_owned(),
+                });
+            }
+            let model = ModelName::parse(value)?;
+            if !model.is_default() && config.model(&model).is_none() {
+                return Err(ConfigError::InvalidModelSetting {
+                    key: format!("{DRIVER_SKILL}{skill}"),
+                    message: format!(
+                        "no model is named {model}: set it up with runx config set {} and {}",
+                        model.key(ModelField::Provider),
+                        model.key(ModelField::Model)
+                    ),
+                });
+            }
             config
                 .driver
                 .get_or_insert_default()
                 .skills
-                .insert(skill, name);
+                .insert(skill, model);
         }
         ConfigKey::Setting(setting) => {
             config.settings.set(setting, setting.parse(value)?);
@@ -799,34 +1178,99 @@ pub fn update_runx_config_value(
     Ok(config)
 }
 
-/// The setting is runx's default again, unless its variable sets it.
-pub fn clear_runx_setting(mut config: RunxConfigFile, setting: Setting) -> RunxConfigFile {
-    config.settings.remove(setting);
-    config
-}
-
-/// The driver named for `skill`, as `<skill>` or `<skill>#<method>`, is
-/// unset, so a session child it named takes the session's default.
-pub fn clear_runx_driver(mut config: RunxConfigFile, skill: &str) -> RunxConfigFile {
-    if let Some(driver) = config.driver.as_mut() {
-        driver.skills.remove(skill);
-        if driver.skills.is_empty() {
-            config.driver = None;
+/// `config` without the value `key` names, so what runx takes when nothing
+/// sets it holds again: a setting's default, a provider's own profile, no
+/// key named, nothing served, no price, or the default model for a skill.
+///
+/// # Errors
+///
+/// Returns why `key` names something set to another value instead, or a
+/// named model a skill is still worked on.
+pub fn clear_runx_config_value(
+    mut config: RunxConfigFile,
+    key: &ConfigKey,
+) -> Result<RunxConfigFile, ConfigError> {
+    match key {
+        ConfigKey::Model {
+            name,
+            field: Some(field),
+        } => {
+            if !field.clearable() {
+                return Err(ConfigError::InvalidModelSetting {
+                    key: name.key(*field),
+                    message: format!(
+                        "isn't cleared, since a model needs one: set another with runx config set {}",
+                        name.key(*field)
+                    ),
+                });
+            }
+            config.model_mut(name).clear(*field);
+            if let ModelName::Named(named) = name
+                && config.models.get(named) == Some(&ModelConfig::default())
+            {
+                config.models.remove(named);
+            }
         }
+        ConfigKey::Model {
+            name: ModelName::Named(named),
+            field: None,
+        } => {
+            let model = ModelName::Named(named.clone());
+            let using = config
+                .driver
+                .as_ref()
+                .map(|driver| driver.skills_on(&model).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default();
+            if !using.is_empty() {
+                return Err(ConfigError::InvalidModelSetting {
+                    key: format!("{MODEL_KEYS}{named}"),
+                    message: format!(
+                        "{using} is worked on it: choose another model for it first, with runx config set driver.skill.<package> <model>"
+                    ),
+                });
+            }
+            config.models.remove(named);
+        }
+        ConfigKey::Model {
+            name: ModelName::Default,
+            field: None,
+        } => {
+            return Err(ConfigError::InvalidModelSetting {
+                key: "agent".to_owned(),
+                message: "the default model is cleared field by field".to_owned(),
+            });
+        }
+        ConfigKey::DriverSkill(skill) => {
+            if let Some(driver) = config.driver.as_mut() {
+                driver.skills.remove(skill);
+                if driver.skills.is_empty() {
+                    config.driver = None;
+                }
+            }
+        }
+        ConfigKey::Setting(setting) => config.settings.remove(*setting),
     }
-    config
+    Ok(config)
 }
 
-/// The model's price is unset again.
-pub fn clear_runx_price(mut config: RunxConfigFile, setting: PriceSetting) -> RunxConfigFile {
-    if let Some(prices) = config
-        .agent
-        .as_mut()
-        .and_then(|agent| agent.prices.as_mut())
-    {
-        *setting.slot(prices) = None;
+/// The value `key` names, as the config holds it: none for the whole of a
+/// named model, which is read field by field.
+#[must_use]
+pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Option<String> {
+    match key {
+        ConfigKey::Model {
+            name,
+            field: Some(field),
+        } => config.model(name)?.get(*field),
+        ConfigKey::Model { field: None, .. } => None,
+        ConfigKey::DriverSkill(skill) => config
+            .driver
+            .as_ref()?
+            .skills
+            .get(skill)
+            .map(ToString::to_string),
+        ConfigKey::Setting(setting) => config.settings.get(*setting).map(ToString::to_string),
     }
-    config
 }
 
 /// Micro-USD per million tokens as US dollars, as it was set.
@@ -839,67 +1283,6 @@ pub fn dollars(micro: u64) -> String {
         let fraction = format!("{fraction:06}");
         let fraction = fraction.trim_end_matches('0');
         format!("{whole}.{fraction:0<2}")
-    }
-}
-
-pub fn clear_runx_agent_endpoint_url(mut config: RunxConfigFile) -> RunxConfigFile {
-    if let Some(agent) = config.agent.as_mut() {
-        agent.endpoint_url = None;
-    }
-    config
-}
-
-/// runx no longer serves the model; what serves it now is the person's.
-pub fn clear_runx_agent_serve(mut config: RunxConfigFile) -> RunxConfigFile {
-    if let Some(agent) = config.agent.as_mut() {
-        agent.serve = None;
-    }
-    config
-}
-
-pub fn clear_runx_agent_dialect(mut config: RunxConfigFile) -> RunxConfigFile {
-    if let Some(agent) = config.agent.as_mut() {
-        agent.dialect = None;
-    }
-    config
-}
-
-/// The drive no longer names a secret; the secret itself stays.
-pub fn clear_runx_agent_secret(mut config: RunxConfigFile) -> RunxConfigFile {
-    if let Some(agent) = config.agent.as_mut() {
-        agent.secret = None;
-    }
-    config
-}
-
-pub fn lookup_runx_config_value(config: &RunxConfigFile, key: &ConfigKey) -> Option<String> {
-    match key {
-        ConfigKey::DriverSkill(skill) => config
-            .driver
-            .as_ref()?
-            .skills
-            .get(skill)
-            .map(|name| name.as_str().to_owned()),
-        ConfigKey::AgentProvider => config.agent.as_ref()?.provider.clone(),
-        ConfigKey::AgentDialect => config.agent.as_ref()?.dialect.clone(),
-        ConfigKey::AgentModel => config.agent.as_ref()?.model.clone(),
-        ConfigKey::AgentSecret => config
-            .agent
-            .as_ref()?
-            .secret
-            .as_ref()
-            .map(|name| name.as_str().to_owned()),
-        ConfigKey::AgentEndpointUrl => config.agent.as_ref()?.endpoint_url.clone(),
-        ConfigKey::AgentAuthMode => config.agent.as_ref()?.auth_mode.clone(),
-        ConfigKey::AgentThinking => config.agent.as_ref()?.thinking.clone(),
-        ConfigKey::AgentServe => config.agent.as_ref()?.serve.clone(),
-        ConfigKey::Price(setting) => {
-            let agent = config.agent.as_ref()?;
-            setting
-                .get(agent.prices.as_ref()?, agent.model.as_deref()?)
-                .map(dollars)
-        }
-        ConfigKey::Setting(setting) => config.settings.get(*setting).map(ToString::to_string),
     }
 }
 
@@ -932,34 +1315,65 @@ pub(crate) fn normalize_drive_provider(value: &str) -> Option<NonEmptyString> {
 mod tests {
     use super::*;
 
-    /// A session child's driver for its skill is the person's for its
-    /// method, else for its skill, read from a rooted home alone: a
-    /// workspace's own `.runx` is one a repository can ship, so a driver it
-    /// names counts for nothing (surface.md section 4). The session's default
-    /// for every other skill, and how it spends, are settings.
+    /// The model a skill's turns are worked on is the person's for its
+    /// method, else for its package, read from a rooted home alone: a
+    /// workspace's own `.runx` is one a repository can ship, so a model it
+    /// names counts for nothing (surface.md section 4). A session's child the
+    /// person chose nothing for is runx's on the default only where
+    /// `driver.attached` says so; how it spends is a setting.
     #[test]
-    fn a_session_childs_driver_is_the_persons_from_a_rooted_home_alone()
+    fn a_skills_model_is_the_persons_from_a_rooted_home_alone()
     -> Result<(), Box<dyn std::error::Error>> {
-        let set =
-            |config, key: &str| update_runx_config_value(config, parse_config_key(key)?, "default");
-        let config = set(RunxConfigFile::default(), "driver.skill.verse#write")?;
+        let set = |config, key: &str, value: &str| {
+            update_runx_config_value(config, parse_config_key(key)?, value)
+        };
+        let config = set(RunxConfigFile::default(), "model.lite.provider", "gemini")?;
+        let config = set(config, "model.lite.model", "gemini-3.5-flash-lite")?;
+        let config = set(config, "driver.skill.acme/verse#write", "lite")?;
+        let config = set(config, "driver.skill.project:ode", "default")?;
         let drivers = config.driver.clone().unwrap_or_default();
+        let lite = ModelName::Named("lite".to_owned());
+        assert_eq!(drivers.model_for("acme/verse", "write"), Some(&lite));
+        assert_eq!(drivers.model_for("acme/verse", "edit"), None);
         assert_eq!(
-            drivers.for_child("verse", "write"),
-            Some(DriverName::Default)
+            drivers.model_for("project:ode", "any"),
+            Some(&ModelName::Default)
         );
-        assert_eq!(drivers.for_child("verse", "edit"), None);
-        let config = set(config, "driver.skill.ode")?;
-        let drivers = config.driver.clone().unwrap_or_default();
-        assert_eq!(drivers.for_child("ode", "any"), Some(DriverName::Default));
-        assert_eq!(drivers.for_child("other", "any"), None);
-        let cleared = clear_runx_driver(clear_runx_driver(config, "ode"), "verse#write");
-        assert_eq!(cleared.driver, None, "nothing named, nothing kept");
+        assert_eq!(
+            drivers.skills_on(&lite).collect::<Vec<_>>(),
+            ["acme/verse#write"]
+        );
+        // A skill is named by its package; a model it's worked on is one
+        // that's set up; and a model a skill is worked on stays.
+        for (key, value, why) in [
+            ("driver.skill.verse", "lite", "names a skill's package"),
+            ("driver.skill.acme/verse", "fast", "no model is named fast"),
+            ("driver.skill.acme/verse", "Lite", "names no model"),
+        ] {
+            let refused = set(config.clone(), key, value)
+                .err()
+                .ok_or_else(|| format!("{key} {value} was set"))?;
+            assert!(refused.to_string().contains(why), "{key}: {refused}");
+        }
+        let in_use = clear_runx_config_value(config.clone(), &parse_config_key("model.lite")?)
+            .err()
+            .ok_or("a model in use was removed")?;
+        assert!(in_use.to_string().contains("acme/verse#write"), "{in_use}");
+        let cleared = clear_runx_config_value(
+            config.clone(),
+            &parse_config_key("driver.skill.acme/verse#write")?,
+        )?;
+        let cleared =
+            clear_runx_config_value(cleared, &parse_config_key("driver.skill.project:ode")?)?;
+        assert_eq!(cleared.driver, None, "nothing chosen, nothing kept");
+        let removed = clear_runx_config_value(cleared, &parse_config_key("model.lite")?)?;
+        assert!(removed.models.is_empty(), "{removed:?}");
         for refused in [
             "driver.skill.",
             "driver.skill.verse#",
             "driver.skill.a b",
             "driver.skill.v#w#x",
+            "driver.skill.acme/*",
         ] {
             assert!(parse_config_key(refused).is_err(), "{refused}");
         }
@@ -979,24 +1393,34 @@ mod tests {
         fs::create_dir_all(temp.path().join(".runx"))?;
         fs::write(
             &shipped,
-            r#"{"driver": {"skills": {"ode": "default"}}, "settings": {"driver.attached": "default"}}"#,
+            r#"{"driver": {"skills": {"project:ode": "default"}}, "settings": {"driver.attached": "default"}}"#,
         )?;
         let fallen = crate::RunxPaths::resolve(&BTreeMap::new(), temp.path());
         assert!(fallen.home_fell_back());
-        let shipped_drivers = SessionDrivers::read(&fallen, &BTreeMap::new())?;
-        assert_eq!(shipped_drivers.for_child("ode", "any")?, None);
-        assert_eq!(shipped_drivers.for_child("other", "any")?, None);
+        let shipped_drivers = DriverChoices::read(&fallen, &BTreeMap::new())?;
+        assert_eq!(
+            shipped_drivers.for_session_child("project:ode", "any")?,
+            None
+        );
+        assert_eq!(
+            shipped_drivers.for_session_child("acme/other", "any")?,
+            None
+        );
         let home = temp.path().join("home");
         fs::create_dir_all(&home)?;
         fs::copy(&shipped, home.join("config.json"))?;
         let at_home = BTreeMap::from([("RUNX_HOME".to_owned(), home.display().to_string())]);
         let rooted = crate::RunxPaths::resolve(&at_home, temp.path());
-        let drivers = SessionDrivers::read(&rooted, &at_home)?;
-        assert_eq!(drivers.for_child("ode", "any")?, Some(DriverName::Default));
+        let drivers = DriverChoices::read(&rooted, &at_home)?;
         assert_eq!(
-            drivers.for_child("other", "any")?,
-            Some(DriverName::Default)
+            drivers.for_session_child("project:ode", "any")?,
+            Some(ModelName::Default)
         );
+        assert_eq!(
+            drivers.for_session_child("acme/other", "any")?,
+            Some(ModelName::Default)
+        );
+        assert_eq!(drivers.model_for("acme/other", "any"), ModelName::Default);
         assert!(!drivers.spends_unbounded()?);
 
         // A session's environment, filled from its home as it began, gives
@@ -1011,14 +1435,94 @@ mod tests {
             home.join("config.json"),
             r#"{"settings": {"driver.spend": "unbounded"}}"#,
         )?;
-        let now = SessionDrivers::read(&rooted, &began)?;
-        assert_eq!(now.for_child("other", "any")?, None, "unset since");
+        let now = DriverChoices::read(&rooted, &began)?;
+        assert_eq!(
+            now.for_session_child("acme/other", "any")?,
+            None,
+            "unset since"
+        );
         assert!(!now.spends_unbounded()?, "the process's own variable stays");
         began.remove("RUNX_DRIVER_SPEND");
         assert!(
-            SessionDrivers::read(&rooted, &began)?.spends_unbounded()?,
+            DriverChoices::read(&rooted, &began)?.spends_unbounded()?,
             "set since"
         );
+        Ok(())
+    }
+
+    /// Every field of a model, the default's and a named one's alike, is set,
+    /// read and cleared through its one definition, and refused in its own
+    /// key's words; a field whose absence means nothing isn't cleared.
+    #[test]
+    fn a_models_fields_are_one_definition_for_every_model() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for name in [ModelName::Default, ModelName::Named("lite".to_owned())] {
+            for field in ModelField::ALL {
+                assert_eq!(
+                    parse_config_key(&name.key(field))?,
+                    ConfigKey::Model {
+                        name: name.clone(),
+                        field: Some(field)
+                    },
+                    "{}",
+                    name.key(field)
+                );
+            }
+            let key = |field| ConfigKey::Model {
+                name: name.clone(),
+                field: Some(field),
+            };
+            let refused = update_runx_config_value(
+                RunxConfigFile::default(),
+                key(ModelField::Dialect),
+                "smoke-signals",
+            )
+            .err()
+            .ok_or("a dialect no provider speaks was set")?;
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&format!("invalid {}", name.key(ModelField::Dialect))),
+                "{refused}"
+            );
+            let config = update_runx_config_value(
+                RunxConfigFile::default(),
+                key(ModelField::EndpointUrl),
+                "http://127.0.0.1:8080/v1/chat/completions",
+            )?;
+            assert_eq!(
+                lookup_runx_config_value(&config, &key(ModelField::EndpointUrl)).as_deref(),
+                Some("http://127.0.0.1:8080/v1/chat/completions")
+            );
+            let config = clear_runx_config_value(config, &key(ModelField::EndpointUrl))?;
+            assert_eq!(
+                lookup_runx_config_value(&config, &key(ModelField::EndpointUrl)),
+                None
+            );
+            assert!(clear_runx_config_value(config, &key(ModelField::Provider)).is_err());
+        }
+        assert_eq!(
+            ModelName::Default.variable(ModelField::Model),
+            Some("RUNX_AGENT_MODEL")
+        );
+        assert_eq!(
+            ModelName::Named("lite".to_owned()).variable(ModelField::Model),
+            None
+        );
+        for refused in [
+            "model.default.provider",
+            "model.Lite.provider",
+            "model.lite.colour",
+        ] {
+            assert!(parse_config_key(refused).is_err(), "{refused}");
+        }
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("config.json");
+        fs::write(&path, r#"{"models": {"Lite": {"provider": "gemini"}}}"#)?;
+        let refused = load_runx_config_file(&path)
+            .err()
+            .ok_or("a model no key names was read")?;
+        assert!(refused.to_string().contains("models.Lite"), "{refused}");
         Ok(())
     }
 
@@ -1026,44 +1530,38 @@ mod tests {
     /// model's: a changed model is unpriced until it's priced.
     #[test]
     fn a_price_is_its_models_and_kept_exactly() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(PriceSetting::Input.parse("0.30")?, 300_000);
-        assert_eq!(PriceSetting::Input.parse("2.5")?, 2_500_000);
-        assert_eq!(PriceSetting::Input.parse(".075")?, 75_000);
+        assert_eq!(parse_price("0.30"), Some(300_000));
+        assert_eq!(parse_price("2.5"), Some(2_500_000));
+        assert_eq!(parse_price(".075"), Some(75_000));
         for refused in ["", ".", "0.1234567", "-1", "1e3", "one"] {
-            assert!(PriceSetting::Input.parse(refused).is_err(), "{refused}");
+            assert_eq!(parse_price(refused), None, "{refused}");
         }
         assert_eq!(dollars(300_000), "0.30");
         assert_eq!(dollars(2_500_000), "2.50");
         assert_eq!(dollars(75_000), "0.075");
 
-        let refused = update_runx_config_value(
-            RunxConfigFile::default(),
-            ConfigKey::Price(PriceSetting::Input),
-            "0.30",
-        )
-        .err()
-        .ok_or("no model yet")?;
+        let input = ConfigKey::agent(ModelField::InputPrice);
+        let refused = update_runx_config_value(RunxConfigFile::default(), input.clone(), "0.30")
+            .err()
+            .ok_or("no model yet")?;
         assert!(
             refused.to_string().contains("set agent.model first"),
             "{refused}"
         );
+        let model = ConfigKey::agent(ModelField::Model);
         let config =
-            update_runx_config_value(RunxConfigFile::default(), ConfigKey::AgentModel, "gemini-a")?;
+            update_runx_config_value(RunxConfigFile::default(), model.clone(), "gemini-a")?;
+        let config = update_runx_config_value(config, input.clone(), "0.30")?;
         let config =
-            update_runx_config_value(config, ConfigKey::Price(PriceSetting::Input), "0.30")?;
-        let config =
-            update_runx_config_value(config, ConfigKey::Price(PriceSetting::Output), "2.50")?;
+            update_runx_config_value(config, ConfigKey::agent(ModelField::OutputPrice), "2.50")?;
         assert_eq!(
-            lookup_runx_config_value(&config, &ConfigKey::Price(PriceSetting::Output)).as_deref(),
+            lookup_runx_config_value(&config, &ConfigKey::agent(ModelField::OutputPrice))
+                .as_deref(),
             Some("2.50")
         );
-        let changed = update_runx_config_value(config, ConfigKey::AgentModel, "gemini-b")?;
-        assert_eq!(
-            lookup_runx_config_value(&changed, &ConfigKey::Price(PriceSetting::Input)),
-            None
-        );
-        let repriced =
-            update_runx_config_value(changed, ConfigKey::Price(PriceSetting::Input), "0.10")?;
+        let changed = update_runx_config_value(config, model, "gemini-b")?;
+        assert_eq!(lookup_runx_config_value(&changed, &input), None);
+        let repriced = update_runx_config_value(changed, input, "0.10")?;
         let prices = repriced
             .agent
             .and_then(|agent| agent.prices)
@@ -1100,29 +1598,30 @@ mod tests {
     #[test]
     fn runx_serves_only_a_model_on_this_machine() -> Result<(), Box<dyn std::error::Error>> {
         let command = "mlx_lm.server --port 8080";
-        let refused =
-            update_runx_config_value(RunxConfigFile::default(), ConfigKey::AgentServe, command)
-                .err()
-                .ok_or("no endpoint yet")?;
+        let serve = ConfigKey::agent(ModelField::Serve);
+        let endpoint = ConfigKey::agent(ModelField::EndpointUrl);
+        let refused = update_runx_config_value(RunxConfigFile::default(), serve.clone(), command)
+            .err()
+            .ok_or("no endpoint yet")?;
         assert!(refused.to_string().contains("loopback"), "{refused}");
         let remote = update_runx_config_value(
             RunxConfigFile::default(),
-            ConfigKey::AgentEndpointUrl,
+            endpoint.clone(),
             "https://models.example.test/v1/chat/completions",
         )?;
-        assert!(update_runx_config_value(remote, ConfigKey::AgentServe, command).is_err());
+        assert!(update_runx_config_value(remote, serve.clone(), command).is_err());
         let local = update_runx_config_value(
             RunxConfigFile::default(),
-            ConfigKey::AgentEndpointUrl,
+            endpoint,
             "http://127.0.0.1:8080/v1/chat/completions",
         )?;
-        let served = update_runx_config_value(local, ConfigKey::AgentServe, command)?;
+        let served = update_runx_config_value(local, serve.clone(), command)?;
         assert_eq!(
-            lookup_runx_config_value(&served, &ConfigKey::AgentServe).as_deref(),
+            lookup_runx_config_value(&served, &serve).as_deref(),
             Some(command)
         );
         assert_eq!(
-            clear_runx_agent_serve(served)
+            clear_runx_config_value(served, &serve)?
                 .agent
                 .and_then(|agent| agent.serve),
             None

@@ -9,12 +9,12 @@ use runx_contracts::{
     DoctorStatus, DoctorSummary, JsonObject, JsonValue,
 };
 use runx_runtime::{
-    HOSTED_API_TOKEN_ENV, HostedApiEnvironment, RUNX_RECEIPT_SIGN_ED25519_SEED_BASE64_ENV,
-    RUNX_RECEIPT_SIGN_ISSUER_TYPE_ENV, RUNX_RECEIPT_SIGN_KID_ENV,
-    RUNX_RECEIPT_VERIFY_ED25519_PUBLIC_KEY_BASE64_ENV, RUNX_RECEIPT_VERIFY_ISSUER_TYPE_ENV,
-    RUNX_RECEIPT_VERIFY_KID_ENV, ReceiptTrust, ReceiptTrustSource, RuntimeError, RunxPaths,
-    WorkspaceEnv, default_doctor_options, load_drive_config, load_runx_config_file, receipt_signer,
-    receipt_trust, run_doctor,
+    EffectiveModel, HOSTED_API_TOKEN_ENV, HostedApiEnvironment,
+    RUNX_RECEIPT_SIGN_ED25519_SEED_BASE64_ENV, RUNX_RECEIPT_SIGN_ISSUER_TYPE_ENV,
+    RUNX_RECEIPT_SIGN_KID_ENV, RUNX_RECEIPT_VERIFY_ED25519_PUBLIC_KEY_BASE64_ENV,
+    RUNX_RECEIPT_VERIFY_ISSUER_TYPE_ENV, RUNX_RECEIPT_VERIFY_KID_ENV, ReceiptTrust,
+    ReceiptTrustSource, RuntimeError, RunxPaths, WorkspaceEnv, default_doctor_options,
+    receipt_signer, receipt_trust, run_doctor,
 };
 
 use crate::router::{DoctorMode, DoctorPlan};
@@ -64,9 +64,9 @@ fn run_doctor_command(
 
     let root = resolve_doctor_root(plan, env, cwd);
     let mut report = run_doctor(&root, &default_doctor_options())?;
-    if let Some(diagnostic) = drive_config_diagnostic(env, cwd) {
-        report.diagnostics.push(diagnostic);
-    }
+    report
+        .diagnostics
+        .extend(drive_config_diagnostics(env, cwd));
     report.summary = summary(&report.diagnostics);
     if report
         .diagnostics
@@ -87,83 +87,69 @@ fn run_doctor_command(
     Ok(DoctorCliOutput { stdout, exit_code })
 }
 
-// Function rationale: this builds one structured diagnostic packet
-// from env, config, and credential state so the evidence and repair stay together.
-fn drive_config_diagnostic(env: &BTreeMap<String, String>, cwd: &Path) -> Option<DoctorDiagnostic> {
+/// Each model the home sets up, as a run here reads it (`effective_models`,
+/// which the drive and `runx config` read too): one diagnostic for each the
+/// person has set anything of, and one saying the config can't be read.
+fn drive_config_diagnostics(env: &BTreeMap<String, String>, cwd: &Path) -> Vec<DoctorDiagnostic> {
     let config_path = RunxPaths::resolve(env, cwd).config_file();
-    let config = load_runx_config_file(&config_path);
+    match runx_runtime::effective_models(env, cwd) {
+        Ok(models) => models
+            .iter()
+            .filter_map(|model| model_diagnostic(&config_path, model))
+            .collect(),
+        Err(error) => {
+            let mut evidence = JsonObject::new();
+            evidence.insert(
+                "config_path".to_owned(),
+                JsonValue::String(config_path.display().to_string()),
+            );
+            evidence.insert(
+                "config_error".to_owned(),
+                JsonValue::String(error.to_string()),
+            );
+            vec![model_report(
+                &runx_runtime::ModelName::Default,
+                DoctorDiagnosticSeverity::Warning,
+                format!("Drive config could not be read: {error}."),
+                evidence,
+                Vec::new(),
+            )]
+        }
+    }
+}
+
+// Function rationale: one model's evidence, message and repair stay together,
+// each named by that model's own keys.
+fn model_diagnostic(config_path: &Path, model: &EffectiveModel) -> Option<DoctorDiagnostic> {
+    use runx_runtime::ModelField;
+    let name = &model.name;
+    let field = |field: ModelField| {
+        model
+            .fields
+            .iter()
+            .find(|effective| effective.key == name.key(field))
+            .filter(|effective| effective.source != runx_runtime::settings::SettingSource::Default)
+            .and_then(|effective| effective.value.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let (provider, chosen, endpoint, auth_mode) = (
+        field(ModelField::Provider),
+        field(ModelField::Model),
+        field(ModelField::EndpointUrl),
+        field(ModelField::AuthMode),
+    );
     let mut evidence = JsonObject::new();
     evidence.insert(
         "config_path".to_owned(),
         JsonValue::String(config_path.display().to_string()),
     );
-
-    let (
-        config_provider,
-        config_model,
-        config_key_ref,
-        config_endpoint,
-        config_auth_mode,
-        config_error,
-    ) = match config {
-        Ok(config) => (
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.provider.as_deref())
-                .map(str::to_owned),
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.model.as_deref())
-                .map(str::to_owned),
-            // The secret the agent names as its key.
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.secret.as_ref())
-                .map(|secret| secret.as_str().to_owned()),
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.endpoint_url.clone()),
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.auth_mode.clone()),
-            None,
-        ),
-        Err(error) => (None, None, None, None, None, Some(error.to_string())),
-    };
-
-    let provider = first_non_empty([
-        env.get("RUNX_AGENT_PROVIDER").map(String::as_str),
-        config_provider.as_deref(),
-    ]);
-    let model = first_non_empty([
-        env.get("RUNX_AGENT_MODEL").map(String::as_str),
-        config_model.as_deref(),
-    ]);
-    let endpoint = first_non_empty([
-        env.get("RUNX_AGENT_ENDPOINT_URL").map(String::as_str),
-        config_endpoint.as_deref(),
-    ]);
-    let auth_mode = first_non_empty([
-        env.get("RUNX_AGENT_AUTH_MODE").map(String::as_str),
-        config_auth_mode.as_deref(),
-    ]);
-    let provider_key_env = provider.and_then(provider_api_key_env);
-    let api_key_configured = env_contains_non_empty(env, "RUNX_AGENT_API_KEY")
-        || provider_key_env.is_some_and(|name| env_contains_non_empty(env, name))
-        || config_key_ref
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-
+    evidence.insert("model_name".to_owned(), JsonValue::String(name.to_string()));
     evidence.insert(
         "provider_set".to_owned(),
         JsonValue::Bool(provider.is_some()),
     );
-    evidence.insert("model_set".to_owned(), JsonValue::Bool(model.is_some()));
+    evidence.insert("model_set".to_owned(), JsonValue::Bool(chosen.is_some()));
     evidence.insert(
         "endpoint_set".to_owned(),
         JsonValue::Bool(endpoint.is_some()),
@@ -183,140 +169,163 @@ fn drive_config_diagnostic(env: &BTreeMap<String, String>, cwd: &Path) -> Option
     }
     evidence.insert(
         "api_key_set".to_owned(),
-        JsonValue::Bool(api_key_configured),
+        JsonValue::Bool(!model.key_from.is_empty()),
     );
     if let Some(provider) = provider {
         evidence.insert(
             "provider".to_owned(),
             JsonValue::String(provider.to_owned()),
         );
+        if let Some(profile) = runx_runtime::model_provider(provider.to_ascii_lowercase().as_str())
+        {
+            evidence.insert(
+                "provider_api_key_env".to_owned(),
+                JsonValue::String(profile.key_env.to_owned()),
+            );
+        }
     }
-    if let Some(model) = model {
-        evidence.insert("model".to_owned(), JsonValue::String(model.to_owned()));
+    if let Some(chosen) = chosen {
+        evidence.insert("model".to_owned(), JsonValue::String(chosen.to_owned()));
     }
-    if let Some(name) = provider_key_env {
-        evidence.insert(
-            "provider_api_key_env".to_owned(),
-            JsonValue::String(name.to_owned()),
-        );
-    }
-    if let Some(error) = config_error.as_ref() {
-        evidence.insert("config_error".to_owned(), JsonValue::String(error.clone()));
-    }
-
-    let semantic_result = (config_error.is_none()).then(|| load_drive_config(env, cwd));
-    let semantic_error = semantic_result
-        .as_ref()
-        .and_then(|result| result.as_ref().err())
-        .map(ToString::to_string);
-    // Two places hold different model keys: the config is fine, and the
-    // repair is keeping one.
-    let conflicting_keys = semantic_result.as_ref().is_some_and(|result| {
-        matches!(
-            result,
-            Err(runx_runtime::ConfigError::ConflictingAgentKeys { .. })
-        )
-    });
-    if let Some(error) = semantic_error.as_ref() {
-        evidence.insert(
-            "semantic_error".to_owned(),
-            JsonValue::String(error.clone()),
-        );
-    }
-    let complete = semantic_result
-        .as_ref()
-        .is_some_and(|result| matches!(result, Ok(Some(_))));
+    let refused = match &model.readiness {
+        runx_runtime::ModelReadiness::Refused { why } => {
+            evidence.insert("semantic_error".to_owned(), JsonValue::String(why.clone()));
+            Some(why.as_str())
+        }
+        _ => None,
+    };
+    let complete = model.readiness == runx_runtime::ModelReadiness::Ready;
     let partial = !complete
         && (provider.is_some()
-            || model.is_some()
-            || api_key_configured
+            || chosen.is_some()
+            || !model.key_from.is_empty()
             || endpoint.is_some()
             || auth_mode.is_some()
-            || config_error.is_some()
-            || semantic_error.is_some());
+            || refused.is_some());
     if !complete && !partial {
         return None;
     }
+    let message = if let Some(why) = refused {
+        format!("Drive config for the {name} model is invalid: {why}.")
+    } else if complete {
+        format!(
+            "Drive config for the {name} model is complete; agent-task methods can execute in-process."
+        )
+    } else {
+        format!(
+            "Drive config for the {name} model is partial; set {}, {} and {}, the secret holding its key (a provider without a built-in profile also needs {} and {}), or select local_none with an exact loopback endpoint. Otherwise agent-task methods worked on it may yield to the host or fail later.",
+            name.key(ModelField::Provider),
+            name.key(ModelField::Model),
+            name.key(ModelField::Secret),
+            name.key(ModelField::Dialect),
+            name.key(ModelField::EndpointUrl)
+        )
+    };
+    // Two places hold different model keys: the config is fine, and the
+    // repair is keeping one.
+    let conflicting = refused.is_some_and(|why| why.contains("with different values"));
+    let repairs = if conflicting {
+        vec![model_repair(
+            name,
+            "one_key",
+            format!(
+                "Keep one model key: unset the variable runx should not read, or set the secret {} names to the key you mean with runx secret set <name>.",
+                name.key(ModelField::Secret)
+            ),
+            None,
+        )]
+    } else if partial {
+        vec![model_repair(
+            name,
+            "configure",
+            format!(
+                "Set {}, {}, and {}, the secret holding the key; or set {} local_none and an exact loopback {}. Clear a local endpoint and its dialect with runx config unset {} and runx config unset {} before switching to a built-in provider. Correct other invalid settings through runx config set.",
+                name.key(ModelField::Provider),
+                name.key(ModelField::Model),
+                name.key(ModelField::Secret),
+                name.key(ModelField::AuthMode),
+                name.key(ModelField::EndpointUrl),
+                name.key(ModelField::EndpointUrl),
+                name.key(ModelField::Dialect)
+            ),
+            Some(format!(
+                "runx config unset {} && runx config unset {} && runx config set {} api_key && runx config set {} anthropic && runx config set {} <model> && runx secret set anthropic && runx config set {} anthropic",
+                name.key(ModelField::EndpointUrl),
+                name.key(ModelField::Dialect),
+                name.key(ModelField::AuthMode),
+                name.key(ModelField::Provider),
+                name.key(ModelField::Model),
+                name.key(ModelField::Secret)
+            )),
+        )]
+    } else {
+        Vec::new()
+    };
     let severity = if partial {
         DoctorDiagnosticSeverity::Warning
     } else {
         DoctorDiagnosticSeverity::Info
     };
-    let message = if let Some(error) = config_error {
-        format!("Drive config could not be read: {error}.")
-    } else if let Some(error) = semantic_error {
-        format!("Drive config is invalid: {error}.")
-    } else if complete {
-        "Drive config is complete; agent-task methods can execute in-process.".to_owned()
-    } else {
-        "Drive config is partial; set provider, model, and API key (a provider without a built-in profile also needs a dialect and an endpoint), or select local_none with an exact loopback endpoint. Otherwise agent-task methods may yield to the host or fail later.".to_owned()
-    };
+    Some(model_report(name, severity, message, evidence, repairs))
+}
 
-    Some(DoctorDiagnostic {
-        id: "runx.agent.config".to_owned(),
-        instance_id: "runx:doctor:runx.agent.config".to_owned(),
+/// The diagnostic of model `name`: the default's is `runx.agent.config`, at
+/// `/agent`, and a named one's `runx.model.<name>.config`, at its place under
+/// `/models`.
+fn model_report(
+    name: &runx_runtime::ModelName,
+    severity: DoctorDiagnosticSeverity,
+    message: String,
+    evidence: JsonObject,
+    repairs: Vec<DoctorRepair>,
+) -> DoctorDiagnostic {
+    let (id, pointer) = model_place(name);
+    DoctorDiagnostic {
+        instance_id: format!("runx:doctor:{id}"),
         severity,
         title: "Drive config".to_owned(),
         message,
-        target: object([
-            ("kind", string_value("config")),
-            ("id", string_value("runx.agent.config")),
-        ]),
+        target: object([("kind", string_value("config")), ("id", string_value(&id))]),
         location: DoctorLocation {
             path: "runx config".to_owned(),
-            json_pointer: Some("/agent".to_owned()),
+            json_pointer: Some(pointer),
         },
         evidence: Some(evidence),
-        repairs: if conflicting_keys {
-            vec![DoctorRepair {
-                id: "runx.agent.config.one_key".to_owned(),
-                kind: DoctorRepairKind::Manual,
-                confidence: DoctorRepairConfidence::High,
-                risk: DoctorRepairRisk::Low,
-                path: Some("runx config".to_owned()),
-                json_pointer: Some("/agent".to_owned()),
-                contents: Some(
-                    "Keep one model key: unset the variable runx should not read, or set the secret agent.secret names to the key you mean with runx secret set <name>.".to_owned(),
-                ),
-                patch: None,
-                command: None,
-                requires_human_review: false,
-            }]
-        } else if partial {
-            vec![DoctorRepair {
-                id: "runx.agent.config.configure".to_owned(),
-                kind: DoctorRepairKind::Manual,
-                confidence: DoctorRepairConfidence::High,
-                risk: DoctorRepairRisk::Low,
-                path: Some("runx config".to_owned()),
-                json_pointer: Some("/agent".to_owned()),
-                contents: Some(
-                    "Set agent.provider, agent.model, and agent.secret, the secret holding the key; or set agent.auth_mode local_none and an exact loopback agent.endpoint_url. Clear a local endpoint and its dialect with runx config unset agent.endpoint_url and runx config unset agent.dialect before switching to a built-in provider. Correct other invalid settings through runx config set."
-                        .to_owned(),
-                ),
-                patch: None,
-                command: Some(
-                    "runx config unset agent.endpoint_url && runx config unset agent.dialect && runx config set agent.auth_mode api_key && runx config set agent.provider anthropic && runx config set agent.model <model> && runx secret set anthropic && runx config set agent.secret anthropic".to_owned(),
-                ),
-                requires_human_review: false,
-            }]
-        } else {
-            Vec::new()
-        },
-    })
+        repairs,
+        id,
+    }
 }
 
-fn first_non_empty<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> Option<&'a str> {
-    values
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|value| !value.is_empty())
+/// A model's diagnostic id and where the config holds it.
+fn model_place(name: &runx_runtime::ModelName) -> (String, String) {
+    match name {
+        runx_runtime::ModelName::Default => ("runx.agent.config".to_owned(), "/agent".to_owned()),
+        runx_runtime::ModelName::Named(named) => (
+            format!("runx.model.{named}.config"),
+            format!("/models/{named}"),
+        ),
+    }
 }
 
-fn provider_api_key_env(provider: &str) -> Option<&'static str> {
-    runx_runtime::model_provider(provider.trim().to_ascii_lowercase().as_str())
-        .map(|profile| profile.key_env)
+fn model_repair(
+    name: &runx_runtime::ModelName,
+    kind: &str,
+    contents: String,
+    command: Option<String>,
+) -> DoctorRepair {
+    let (id, pointer) = model_place(name);
+    DoctorRepair {
+        id: format!("{id}.{kind}"),
+        kind: DoctorRepairKind::Manual,
+        confidence: DoctorRepairConfidence::High,
+        risk: DoctorRepairRisk::Low,
+        path: Some("runx config".to_owned()),
+        json_pointer: Some(pointer),
+        contents: Some(contents),
+        patch: None,
+        command,
+        requires_human_review: false,
+    }
 }
 
 fn run_registry_doctor(env: &BTreeMap<String, String>, cwd: &Path) -> DoctorReport {

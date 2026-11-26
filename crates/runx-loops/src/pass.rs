@@ -92,6 +92,22 @@ pub(crate) struct Bound {
     pub(crate) method: String,
 }
 
+/// The model run `run`'s last model call was to, as it recorded it.
+fn last_called(
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run: &str,
+) -> Option<String> {
+    runx_runtime::run_record::run_view(env, cwd, run)
+        .ok()?
+        .steps
+        .iter()
+        .flat_map(|step| &step.rounds)
+        .flat_map(|round| &round.model_calls)
+        .max_by(|left, right| left.ended_at.cmp(&right.ended_at))
+        .map(|call| call.model.as_str().to_owned())
+}
+
 /// A time as a loop's records write it.
 #[must_use]
 pub fn stamp(at: DateTime<Utc>) -> String {
@@ -1081,7 +1097,14 @@ impl Loops {
                 // runx can bound, as a wake's is; on any other it's the
                 // person's to drive.
                 Ok(Judged::Open(match waiting.unwrap_or(Waiting::Person) {
-                    Waiting::Turn if self.bounded_model().is_err() => Waiting::Person,
+                    Waiting::Turn
+                        if runx_runtime::run_record::worked_on(&self.env, &self.cwd, run)
+                            .map_err(|error| error.to_string())
+                            .and_then(|model| self.bounded_model(&model))
+                            .is_err() =>
+                    {
+                        Waiting::Person
+                    }
                     waiting => waiting,
                 }))
             }
@@ -1126,6 +1149,7 @@ impl Loops {
                         Ending::Unavailable {
                             outcome: label,
                             why,
+                            model: last_called(&self.env, &self.cwd, run),
                         }
                     }
                     (RunOutcome::Failed | RunOutcome::Killed | RunOutcome::TimedOut, _) => {
@@ -1315,20 +1339,31 @@ impl Loops {
         Ok(found.filter(|found| !found.is_null()))
     }
 
-    /// What unattended wakes' model costs, when runx can bound it: priced
+    /// What `model` costs an unattended wake, when runx can bound it: priced
     /// by the operator, or served on this machine (control.md §3). The
-    /// runtime checks it again at every turn.
-    pub(crate) fn bounded_model(&self) -> Result<runx_runtime::Pricing, String> {
-        let config = runx_runtime::load_drive_config(&self.env, &self.cwd)
+    /// runtime checks it again at every turn, on the model that turn is
+    /// worked on.
+    pub(crate) fn bounded_model(
+        &self,
+        model: &runx_runtime::ModelName,
+    ) -> Result<runx_runtime::Pricing, String> {
+        use runx_runtime::ModelField;
+        let config = runx_runtime::load_drive_config(&self.env, &self.cwd, model)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| {
-                "no model is set up for unattended wakes: set agent.provider and agent.model with `runx config set`".to_owned()
+                format!(
+                    "no model is set up for unattended wakes on {model}: set {} and {} with `runx config set`",
+                    model.key(ModelField::Provider),
+                    model.key(ModelField::Model)
+                )
             })?;
         config.pricing.ok_or_else(|| {
             format!(
-                "unattended wakes run only on a model whose spend runx can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or point it at a model served on this machine",
+                "unattended wakes run only on a model whose spend runx can bound, and {} on {} has no price: set {} and {}, in US dollars per million tokens, or point it at a model served on this machine",
                 config.model,
-                config.provider.as_str()
+                config.provider.as_str(),
+                model.key(ModelField::InputPrice),
+                model.key(ModelField::OutputPrice)
             )
         })
     }
@@ -1336,8 +1371,10 @@ impl Loops {
     /// Whether a wake of `file` can run with nobody watching: on a model
     /// whose spend runx can bound, and, when that model charges, within the
     /// loop's day budget, which every wake's money limit is a share of.
-    fn unattended(&self, file: &LoopFile) -> Result<(), String> {
-        let pricing = self.bounded_model()?;
+    fn unattended(&self, file: &LoopFile, bound: &Bound) -> Result<(), String> {
+        let model = runx_runtime::chosen_model(&self.env, &self.cwd, &bound.owner, &bound.method)
+            .map_err(|error| error.to_string())?;
+        let pricing = self.bounded_model(&model)?;
         if pricing != runx_runtime::Pricing::default() && file.policy.spend.per_day_micro_usd() == 0
         {
             return Err(
@@ -1604,7 +1641,7 @@ impl Loops {
         )
         .map_err(|error| LoopError::Refused(error.to_string()))?;
         if setup.needs_model
-            && let Err(guidance) = self.unattended(file)
+            && let Err(guidance) = self.unattended(file, bound)
         {
             setup
                 .requirements
@@ -2336,27 +2373,31 @@ mod tests {
         };
         let (plain, budgeted) = (file("plain")?, file("budgeted")?);
 
-        let unpriced = loops.unattended(&plain).err().unwrap_or_default();
+        let bound = loops.bind(&plain.calls)?;
+        let unpriced = loops.unattended(&plain, &bound).err().unwrap_or_default();
         assert!(unpriced.contains("has no price"), "{unpriced}");
 
         runx_runtime::write_runx_config_file(
             &home.join("config.json"),
             &runx_runtime::RunxConfigFile {
-                agent: Some(runx_runtime::RunxAgentConfig {
+                agent: Some(runx_runtime::ModelConfig {
                     prices: Some(runx_runtime::ModelPrices {
                         model: "gemini-test".to_owned(),
                         input: Some(300_000),
                         output: Some(2_500_000),
                         cached_input: None,
                     }),
-                    ..runx_runtime::RunxAgentConfig::default()
+                    ..runx_runtime::ModelConfig::default()
                 }),
                 ..runx_runtime::RunxConfigFile::default()
             },
         )?;
-        let unbudgeted = loops.unattended(&plain).err().unwrap_or_default();
+        let unbudgeted = loops.unattended(&plain, &bound).err().unwrap_or_default();
         assert!(unbudgeted.contains("no day budget"), "{unbudgeted}");
-        assert_eq!(loops.unattended(&budgeted), Ok(()));
+        assert_eq!(
+            loops.unattended(&budgeted, &loops.bind(&budgeted.calls)?),
+            Ok(())
+        );
         Ok(())
     }
 

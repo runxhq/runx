@@ -16,7 +16,7 @@ import { clock, dayLabel, instant, soon, when } from "../ui/time.js";
 export function Side({ at }: { readonly at: string }) {
   const { ui, now } = useApp(), { today, loops, skills, memory, settings: s, served } = useCore(), link = ui.link.value, t = now.value;
   const nav: [string, string, number | undefined, string?][] = [["today", "Today", today && asked(today), "you"], ["loops", "Loops", served ? loops.length : undefined], ["skills", "Skills", skills?.skills.length], ["memory", "Memory", memory?.entries.length], ["settings", "Settings", undefined]];
-  const route = ui.route.value, model = s?.model, state = model && modelState(model, t);
+  const route = ui.route.value, model = s?.models?.find((m) => m.name === "default"), state = model && modelState(model, t);
   return <aside class="side">
     <div class="shead">
       <a class="brand" href="#today"><img src={`${import.meta.env.BASE_URL}runx.svg`} alt="" />runx</a>

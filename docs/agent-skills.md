@@ -70,8 +70,8 @@ once its calls settle.
 
 A skill with turns of its own, such as one whose step asks a model, has them
 worked by runx's own driver only where the person said so: `runx config set
-driver.skill.<skill> default` for that skill, or `runx config set
-driver.attached default` for every skill. With neither, its call ends saying
+driver.skill.<package> <model>` for that skill, on `default` or a model they
+named, or `runx config set driver.attached default` for every skill. With neither, its call ends saying
 so, and the host can call it again once the person has set one. A model that
 charges works them within the money limit of the authority the session runs
 under, or, where the person set `runx config set driver.spend unbounded`,

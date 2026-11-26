@@ -1,13 +1,13 @@
 //! runx's own settings as a view (`runx.settings.v1`, control §6): whether
-//! the always-on runx is on, the model a driven turn calls and how the one
-//! served here answers, each served workspace's connections, the clients
+//! the always-on runx is on, each model a driven turn may be worked on and
+//! how the one served here answers, each served workspace's connections, the clients
 //! linked to this runx and its relay. Nothing here probes a provider: a
 //! connection is shown as runx keeps it.
 
 use chrono::{DateTime, Duration};
 use runx_contracts::views::{
     Connection, LastModelCall, ModelPrices, ModelServing, ModelSettings, Position, ServedWorkspace,
-    SettingsView, SettingsViewSchema,
+    SettingsView, SettingsViewSchema, UnreadyModel,
 };
 use runx_runtime::{Instances, KernelStore, WorkspaceEnv};
 
@@ -80,9 +80,58 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
             });
         }
     }
-    let model = runx_runtime::load_drive_config(home.env(), home.cwd())
-        .map_err(|error| error.to_string())?
-        .map(|drive| ModelSettings {
+    // The newest wake's last call is its model's, as its run recorded it.
+    let last_call = newest_wake.and_then(|(_, run, workspace)| {
+        let model =
+            runx_runtime::run_record::worked_on(workspace.env(), workspace.cwd(), &run).ok()?;
+        Some((model, last_model_call(&workspace, &run)?))
+    });
+    let mut models = Vec::new();
+    let mut unready_models = Vec::new();
+    for model in
+        runx_runtime::effective_models(home.env(), home.cwd()).map_err(|error| error.to_string())?
+    {
+        let skills = model
+            .skills
+            .iter()
+            .map(|skill| skill.as_str().into())
+            .collect::<Vec<_>>();
+        let why = match &model.readiness {
+            runx_runtime::ModelReadiness::Ready => None,
+            runx_runtime::ModelReadiness::NotSetUp => {
+                // A model the person set nothing of is no trouble of theirs.
+                if model
+                    .fields
+                    .iter()
+                    .all(|field| field.source == runx_runtime::settings::SettingSource::Default)
+                    && model.key_from.is_empty()
+                {
+                    continue;
+                }
+                Some(format!(
+                    "not set up: set {}, {} and its key",
+                    model.name.key(runx_runtime::ModelField::Provider),
+                    model.name.key(runx_runtime::ModelField::Model)
+                ))
+            }
+            runx_runtime::ModelReadiness::Refused { why } => Some(why.clone()),
+        };
+        if let Some(why) = why {
+            unready_models.push(UnreadyModel {
+                name: model.name.as_str().into(),
+                why: why.into(),
+                skills,
+            });
+            continue;
+        }
+        let Some(drive) = runx_runtime::load_drive_config(home.env(), home.cwd(), &model.name)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        models.push(ModelSettings {
+            name: model.name.as_str().into(),
+            skills,
             provider: drive.provider.clone(),
             dialect: drive.dialect.as_str().into(),
             model: drive.model.clone(),
@@ -93,19 +142,29 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
                 output: pricing.output,
                 cached_input: pricing.cached_input,
             }),
-            serving: crate::always_on::model_serving(home).map(|state| ModelServing {
-                state: state.state.as_str().into(),
-                why: state.why,
-                at: state.at.as_str().into(),
-            }),
-            last_call: newest_wake
-                .and_then(|(_, run, workspace)| last_model_call(&workspace, &run)),
+            // runx keeps one model up: the default's server.
+            serving: model
+                .name
+                .is_default()
+                .then(|| crate::always_on::model_serving(home))
+                .flatten()
+                .map(|state| ModelServing {
+                    state: state.state.as_str().into(),
+                    why: state.why,
+                    at: state.at.as_str().into(),
+                }),
+            last_call: last_call
+                .as_ref()
+                .filter(|(worked_on, _)| *worked_on == model.name)
+                .map(|(_, call)| call.clone()),
         });
+    }
     Ok(SettingsView {
         schema: SettingsViewSchema::V1,
         at,
         runx: crate::always_on::runx_status(home),
-        model,
+        models,
+        unready_models,
         workspaces,
         connections,
         clients: runx_runtime::link::linked_clients(home)?,

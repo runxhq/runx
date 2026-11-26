@@ -1,28 +1,35 @@
-//! The drive's configuration, resolved for one run: its settings
-//! from the environment over the home's config file, and its key from the
-//! one place that holds it, the secret `agent.secret` names or a variable.
+//! The drive's configuration, resolved for one run: each model's fields from
+//! the default model's variables over the home's config file, its key from
+//! the one place that holds it, the secret the model names or a variable,
+//! and the drive's limits from the operator's settings. Every surface that
+//! reads a model reads it here: the drive, a loop's spend check, `runx
+//! config`, `runx doctor` and the views.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::Serialize;
+
 use crate::config::{
-    ConfigError, DriveAuthMode, DriveConfig, DriveLimits, DriveThinking, ModelDialect,
-    RunxConfigFile, load_runx_config_file, model_provider, normalize_drive_provider,
-    validate_agent_endpoint_syntax,
+    ConfigError, DriveAuthMode, DriveConfig, DriveLimits, DriveThinking, ModelConfig, ModelDialect,
+    ModelField, ModelName, RunxConfigFile, load_runx_config_file, model_provider,
+    normalize_drive_provider, validate_agent_endpoint_syntax,
 };
 use crate::credentials::SecretString;
 use crate::paths::RunxPaths;
+use crate::settings::SettingSource;
 
 /// The provider a scripted model is served as (`scripted_model`): never a
 /// real model, so evidence a turn it answered gives is never counted. Only a
 /// build with `scripted-model` runs it, and only at a loopback endpoint.
 pub const SCRIPTED_PROVIDER: &str = "scripted";
 
-/// Whether this build runs `provider` at `endpoint`. Every provider runs a
-/// real model but `scripted`, which a build runs only when it was built with
-/// a scripted model (`scripted_model_built`), so a shipped build refuses it
-/// by name.
+/// Whether this build runs `provider` at `endpoint` for model `name`. Every
+/// provider runs a real model but `scripted`, which a build runs only when it
+/// was built with a scripted model (`scripted_model_built`), so a shipped
+/// build refuses it by name.
 fn accepts_provider(
+    name: &ModelName,
     provider: &str,
     endpoint: Option<&str>,
     scripted_model_built: bool,
@@ -31,19 +38,19 @@ fn accepts_provider(
         return Ok(());
     }
     if !scripted_model_built {
-        return Err(ConfigError::InvalidAgentSetting {
-            key: "agent.provider",
-            message: "scripted is a scripted model's provider, which only a test build runs",
-        });
+        return Err(name.invalid(
+            ModelField::Provider,
+            "scripted is a scripted model's provider, which only a test build runs",
+        ));
     }
     match endpoint {
         Some(endpoint) if crate::http::validate_exact_loopback_agent_endpoint(endpoint).is_ok() => {
             Ok(())
         }
-        _ => Err(ConfigError::InvalidAgentSetting {
-            key: "agent.endpoint_url",
-            message: "a scripted model is served at a loopback endpoint",
-        }),
+        _ => Err(name.invalid(
+            ModelField::EndpointUrl,
+            "a scripted model is served at a loopback endpoint",
+        )),
     }
 }
 
@@ -69,12 +76,9 @@ pub fn is_zero_price(config: &DriveConfig) -> bool {
 /// What the drive's calls cost: its model's prices, when the operator set
 /// all it needs for this model, or nothing for a model served on this
 /// machine. Otherwise it's unpriced, and its spend can't be bounded.
-fn pricing(
-    agent: Option<&crate::config::RunxAgentConfig>,
-    drive: &DriveConfig,
-) -> Option<crate::config::Pricing> {
-    let stated = agent
-        .and_then(|agent| agent.prices.as_ref())
+fn pricing(stated: Option<&ModelConfig>, drive: &DriveConfig) -> Option<crate::config::Pricing> {
+    let stated = stated
+        .and_then(|model| model.prices.as_ref())
         .filter(|prices| prices.model == drive.model)
         .and_then(|prices| {
             let (input, output) = (prices.input?, prices.output?);
@@ -87,125 +91,141 @@ fn pricing(
     stated.or_else(|| is_zero_price(drive).then(crate::config::Pricing::default))
 }
 
+/// Model `name`'s `field` as a run reads it, and where it came from: the
+/// default model's variable over the model's config. None when neither sets
+/// it.
+fn stated_field(
+    env: &BTreeMap<String, String>,
+    name: &ModelName,
+    stated: Option<&ModelConfig>,
+    field: ModelField,
+) -> Option<(String, SettingSource)> {
+    name.variable(field)
+        .and_then(|variable| env.get(variable))
+        .map(|value| (value.clone(), SettingSource::Environment))
+        .or_else(|| {
+            stated
+                .and_then(|model| model.get(field))
+                .map(|value| (value, SettingSource::Config))
+        })
+}
+
+/// The variables model `name`'s key may come from: the default model's own,
+/// for the default alone, and its provider's, wherever it serves.
+fn key_variables(
+    name: &ModelName,
+    profile: Option<&crate::config::ModelProvider>,
+) -> impl Iterator<Item = &'static str> {
+    name.is_default()
+        .then_some("RUNX_AGENT_API_KEY")
+        .into_iter()
+        .chain(profile.map(|profile| profile.key_env))
+}
+
+/// Model `name`'s drive as a run here reads it: none when it isn't set up,
+/// with no provider or no key; refused, naming the model's key, when what's
+/// set doesn't make a drive.
+///
+/// # Errors
+///
+/// Returns why the home's config can't be read or the model's settings make
+/// no drive.
 pub fn load_drive_config(
     env: &BTreeMap<String, String>,
     cwd: &Path,
+    name: &ModelName,
 ) -> Result<Option<DriveConfig>, ConfigError> {
     let paths = RunxPaths::resolve(env, cwd);
     let config = load_runx_config_file(&paths.config_file())?;
     let settings = with_home_settings(env, &paths, &config);
-    let auth_mode = env
-        .get("RUNX_AGENT_AUTH_MODE")
-        .or_else(|| {
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.auth_mode.as_ref())
-        })
-        .map_or(Ok(DriveAuthMode::ApiKey), |value| {
-            DriveAuthMode::parse(value)
-        })?;
-    let endpoint_url = env
-        .get("RUNX_AGENT_ENDPOINT_URL")
-        .or_else(|| {
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.endpoint_url.as_ref())
-        })
+    let stated = config.model(name);
+    let read = |field| stated_field(env, name, stated, field).map(|(value, _)| value);
+    let auth_mode = read(ModelField::AuthMode).map_or(Ok(DriveAuthMode::ApiKey), |value| {
+        DriveAuthMode::parse(name, &value)
+    })?;
+    let endpoint_url = read(ModelField::EndpointUrl)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
     if let Some(endpoint) = endpoint_url.as_deref() {
-        validate_agent_endpoint_syntax(endpoint)?;
+        validate_agent_endpoint_syntax(name, endpoint)?;
     }
-    let provider = env
-        .get("RUNX_AGENT_PROVIDER")
-        .or_else(|| {
-            config
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.provider.as_ref())
-        })
-        .and_then(|value| normalize_drive_provider(value));
+    let provider = read(ModelField::Provider).and_then(|value| normalize_drive_provider(&value));
     let Some(provider) = provider else {
         if auth_mode == DriveAuthMode::LocalNone {
-            return Err(ConfigError::InvalidAgentSetting {
-                key: "agent.provider",
-                message: "local_none requires a provider",
-            });
+            return Err(name.invalid(ModelField::Provider, "local_none requires a provider"));
         }
         return Ok(None);
     };
     accepts_provider(
+        name,
         provider.as_str(),
         endpoint_url.as_deref(),
         cfg!(feature = "scripted-model"),
     )?;
     let profile = model_provider(provider.as_str());
-    let dialect = match env.get("RUNX_AGENT_DIALECT").or_else(|| {
-        config
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.dialect.as_ref())
-    }) {
-        Some(value) => ModelDialect::parse(value).ok_or(ConfigError::InvalidAgentSetting {
-            key: "agent.dialect",
-            message: ModelDialect::EXPECTED,
+    let dialect = match read(ModelField::Dialect) {
+        Some(value) => ModelDialect::parse(&value)
+            .ok_or_else(|| name.invalid(ModelField::Dialect, ModelDialect::EXPECTED))?,
+        None => profile.map(|profile| profile.dialect).ok_or_else(|| {
+            name.invalid(
+                ModelField::Dialect,
+                "a provider runx has no profile for needs a dialect and an endpoint",
+            )
         })?,
-        None => profile
-            .map(|profile| profile.dialect)
-            .ok_or(ConfigError::InvalidAgentSetting {
-                key: "agent.dialect",
-                message: "a provider runx has no profile for needs a dialect and an endpoint",
-            })?,
     };
     if profile.is_some_and(|profile| profile.dialect != dialect) {
-        return Err(ConfigError::InvalidAgentSetting {
-            key: "agent.dialect",
-            message: "differs from the dialect the provider speaks",
-        });
+        return Err(name.invalid(
+            ModelField::Dialect,
+            "differs from the dialect the provider speaks",
+        ));
     }
-    let model = env
-        .get("RUNX_AGENT_MODEL")
-        .or_else(|| config.agent.as_ref().and_then(|agent| agent.model.as_ref()))
+    let model = read(ModelField::Model)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         // runx names no model of its own: which models a provider still
         // serves is the provider's to say.
-        .ok_or(ConfigError::InvalidAgentSetting {
-            key: "agent.model",
-            message: "a provider needs a model; set RUNX_AGENT_MODEL or run `runx config set model <name>`",
+        .ok_or_else(|| {
+            let variable = name
+                .variable(ModelField::Model)
+                .map(|variable| format!("{variable} or "))
+                .unwrap_or_default();
+            name.invalid(
+                ModelField::Model,
+                format!(
+                    "a provider needs a model; set {variable}run `runx config set {} <name>`",
+                    name.key(ModelField::Model)
+                ),
+            )
         })?;
     // Every place the key can come from, and the one value they hold: two
-    // that differ could be two accounts, and runx never picks one.
+    // that differ could be two accounts, and runx never picks one. The
+    // default model's own variable is the default's alone; the provider's
+    // is its key wherever it serves.
     let mut keys = Vec::new();
-    for name in std::iter::once("RUNX_AGENT_API_KEY").chain(profile.map(|profile| profile.key_env))
-    {
-        if crate::services::env_file_differs(env, name) {
+    for variable in key_variables(name, profile) {
+        if crate::services::env_file_differs(env, variable) {
             return Err(ConfigError::ConflictingAgentKeys {
-                sources: format!("in the environment and in the workspace .env as {name}"),
+                sources: format!("in the environment and in the workspace .env as {variable}"),
             });
         }
         if let Some(value) = env
-            .get(name)
+            .get(variable)
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
         {
             if crate::secrets::reference::looks_like_reference(value) {
                 return Err(ConfigError::AgentKeyRead {
                     message: format!(
-                        "{name} holds a reference to a secret, not the key; set a secret to it with `runx secret set <name> --from <reference>` and name it with `runx config set agent.secret <name>`, or run under the tool that resolves it"
+                        "{variable} holds a reference to a secret, not the key; set a secret to it with `runx secret set <name> --from <reference>` and name it with `runx config set {} <name>`, or run under the tool that resolves it",
+                        name.key(ModelField::Secret)
                     ),
                 });
             }
-            keys.push((name.to_owned(), value.to_owned()));
+            keys.push((variable.to_owned(), value.to_owned()));
         }
     }
     if auth_mode == DriveAuthMode::ApiKey
-        && let Some(secret) = config
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.secret.as_ref())
+        && let Some(secret) = stated.and_then(|model| model.secret.as_ref())
     {
         let value = crate::secrets::read(env, cwd, secret, crate::secrets::Purpose::Call).map_err(
             |error| ConfigError::AgentKeyRead {
@@ -239,10 +259,9 @@ pub fn load_drive_config(
                 .as_deref()
                 .is_some_and(|endpoint| !endpoint.starts_with("https://"))
             {
-                return Err(ConfigError::InvalidAgentSetting {
-                    key: "agent.endpoint_url",
-                    message: "api_key endpoints require HTTPS",
-                });
+                return Err(
+                    name.invalid(ModelField::EndpointUrl, "api_key endpoints require HTTPS")
+                );
             }
             if api_key.is_empty() {
                 return Ok(None);
@@ -250,56 +269,186 @@ pub fn load_drive_config(
         }
         DriveAuthMode::LocalNone => {
             if !dialect.is_chat_completions() || !api_key.is_empty() {
-                return Err(ConfigError::InvalidAgentSetting {
-                    key: "agent.auth_mode",
-                    message: "local_none requires the chat_completions dialect and no API key",
-                });
+                return Err(name.invalid(
+                    ModelField::AuthMode,
+                    "local_none requires the chat_completions dialect and no API key",
+                ));
             }
             let Some(endpoint) = endpoint_url.as_deref() else {
-                return Err(ConfigError::InvalidAgentSetting {
-                    key: "agent.endpoint_url",
-                    message: "local_none requires an explicit loopback endpoint",
-                });
+                return Err(name.invalid(
+                    ModelField::EndpointUrl,
+                    "local_none requires an explicit loopback endpoint",
+                ));
             };
             crate::http::validate_exact_loopback_agent_endpoint(endpoint).map_err(|_| {
-                ConfigError::InvalidAgentSetting {
-                    key: "agent.endpoint_url",
-                    message: "local_none requires a literal loopback chat-completions URL",
-                }
+                name.invalid(
+                    ModelField::EndpointUrl,
+                    "local_none requires a literal loopback chat-completions URL",
+                )
             })?;
         }
     }
     let endpoint_url = endpoint_url
         .or_else(|| profile.map(|profile| profile.endpoint.to_owned()))
-        .ok_or(ConfigError::InvalidAgentSetting {
-            key: "agent.endpoint_url",
-            message: "a provider runx has no profile for needs a dialect and an endpoint",
+        .ok_or_else(|| {
+            name.invalid(
+                ModelField::EndpointUrl,
+                "a provider runx has no profile for needs a dialect and an endpoint",
+            )
         })?;
-    Ok(Some(DriveConfig {
+    let thinking = read(ModelField::Thinking).map_or(Ok(DriveThinking::Default), |value| {
+        DriveThinking::parse(name, &value)
+    })?;
+    let mut drive = DriveConfig {
         provider,
         dialect,
         model,
         api_key: (!api_key.is_empty()).then(|| SecretString::new(api_key)),
         endpoint_url,
         auth_mode,
-        thinking: env
-            .get("RUNX_AGENT_THINKING")
-            .or_else(|| {
-                config
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| agent.thinking.as_ref())
-            })
-            .map_or(Ok(DriveThinking::Default), |value| {
-                DriveThinking::parse(value)
-            })?,
+        thinking,
         limits: drive_limits(&settings)?,
         pricing: None,
-    })
-    .map(|mut drive| {
-        drive.pricing = pricing(config.agent.as_ref(), &drive);
-        drive
-    }))
+    };
+    drive.pricing = pricing(stated, &drive);
+    Ok(Some(drive))
+}
+
+/// One field of a model as a run here reads it: its value, and where that
+/// came from, its variable, the home's config, or, with `default`, the
+/// provider's own profile or nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EffectiveModelField {
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variable: Option<&'static str>,
+    pub value: Option<String>,
+    pub source: SettingSource,
+}
+
+/// Whether a model makes a drive as a run here reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ModelReadiness {
+    Ready,
+    /// No provider, or no key.
+    NotSetUp,
+    /// What's set makes no drive, and why.
+    Refused {
+        why: String,
+    },
+}
+
+/// A model as a run here reads it: each field and where it came from, the
+/// places its key would come from, whether it makes a drive, and the skills
+/// chosen to be worked on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EffectiveModel {
+    pub name: ModelName,
+    pub fields: Vec<EffectiveModelField>,
+    /// Each variable that holds a key for it, and the secret it names: two
+    /// that hold different keys are refused.
+    pub key_from: Vec<String>,
+    pub readiness: ModelReadiness,
+    pub skills: Vec<String>,
+}
+
+/// Every model the home sets up, the default first, as a run here reads it.
+///
+/// # Errors
+///
+/// Returns why the home's config can't be read.
+pub fn effective_models(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+) -> Result<Vec<EffectiveModel>, ConfigError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let config = load_runx_config_file(&paths.config_file())?;
+    Ok(config
+        .model_names()
+        .map(|name| effective_model(env, cwd, &config, name))
+        .collect())
+}
+
+fn effective_model(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    config: &RunxConfigFile,
+    name: ModelName,
+) -> EffectiveModel {
+    let stated = config.model(&name);
+    let profile = stated_field(env, &name, stated, ModelField::Provider)
+        .and_then(|(provider, _)| normalize_drive_provider(&provider))
+        .and_then(|provider| model_provider(provider.as_str()));
+    let fields = ModelField::ALL
+        .into_iter()
+        .map(|field| {
+            let (value, source) = match stated_field(env, &name, stated, field) {
+                Some((value, source)) => (Some(value), source),
+                None => (
+                    profile.and_then(|profile| match field {
+                        ModelField::Dialect => Some(profile.dialect.as_str().to_owned()),
+                        ModelField::EndpointUrl => Some(profile.endpoint.to_owned()),
+                        _ => None,
+                    }),
+                    SettingSource::Default,
+                ),
+            };
+            EffectiveModelField {
+                key: name.key(field),
+                variable: name.variable(field),
+                value,
+                source,
+            }
+        })
+        .collect();
+    let key_from = key_variables(&name, profile)
+        .filter(|variable| {
+            env.get(*variable)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+        .map(str::to_owned)
+        .chain(
+            stated
+                .and_then(|model| model.secret.as_ref())
+                .map(|secret| format!("the secret {secret}")),
+        )
+        .collect();
+    let readiness = match load_drive_config(env, cwd, &name) {
+        Ok(Some(_)) => ModelReadiness::Ready,
+        Ok(None) => ModelReadiness::NotSetUp,
+        Err(error) => ModelReadiness::Refused {
+            why: error.to_string(),
+        },
+    };
+    let skills = config
+        .driver
+        .as_ref()
+        .map(|driver| driver.skills_on(&name).map(str::to_owned).collect())
+        .unwrap_or_default();
+    EffectiveModel {
+        name,
+        fields,
+        key_from,
+        readiness,
+        skills,
+    }
+}
+
+/// The model the person chose for `package`'s `method`, read from a home of
+/// their own: theirs for the method, else for the package, else the default.
+///
+/// # Errors
+///
+/// Returns why the home's config can't be read.
+pub fn chosen_model(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    package: &str,
+    method: &str,
+) -> Result<ModelName, ConfigError> {
+    let paths = RunxPaths::resolve(env, cwd);
+    Ok(crate::config::DriverChoices::read(&paths, env)?.model_for(package, method))
 }
 
 /// `env` with its home's settings where its variables set none, from a home
@@ -382,21 +531,23 @@ pub struct ConversationRoom {
 }
 
 impl ConversationRoom {
-    /// Use the same served window as the driver, with the historical sizes
-    /// when a model does not report one or the host drives the turn.
+    /// Use the served window of `model`, which the driver works the turn
+    /// on, with the historical sizes when a model does not report one or the
+    /// host drives the turn.
     pub fn for_model(
         env: &std::collections::BTreeMap<String, String>,
         cwd: &std::path::Path,
+        model: &ModelName,
     ) -> Self {
         #[cfg(feature = "agent")]
-        let bytes = load_drive_config(env, cwd)
+        let bytes = load_drive_config(env, cwd, model)
             .ok()
             .flatten()
             .and_then(|config| crate::adapters::window::served_window(&config))
             .map_or(0, |window| window.opening_bytes());
         #[cfg(not(feature = "agent"))]
         let bytes = {
-            let _ = (env, cwd);
+            let _ = (env, cwd, model);
             0
         };
         let exchange_share = bytes / 8;
@@ -412,7 +563,7 @@ impl ConversationRoom {
 
 #[cfg(test)]
 mod tests {
-    use super::{SCRIPTED_PROVIDER, accepts_provider};
+    use super::{ModelName, SCRIPTED_PROVIDER, accepts_provider};
 
     /// A shipped build refuses `scripted` by name, and a build with a scripted
     /// model runs it only at a loopback endpoint. Every other provider is a
@@ -420,24 +571,25 @@ mod tests {
     #[test]
     fn only_a_scripted_model_build_runs_the_scripted_provider_and_only_at_loopback() {
         let loopback = Some("http://127.0.0.1:4000/v1/chat/completions");
-        let refused = accepts_provider(SCRIPTED_PROVIDER, loopback, false)
+        let refused = accepts_provider(&ModelName::Default, SCRIPTED_PROVIDER, loopback, false)
             .err()
             .map(|error| error.to_string())
             .unwrap_or_default();
         assert!(refused.contains("only a test build"), "{refused}");
-        assert!(accepts_provider(SCRIPTED_PROVIDER, loopback, true).is_ok());
+        assert!(accepts_provider(&ModelName::Default, SCRIPTED_PROVIDER, loopback, true).is_ok());
         assert!(
             accepts_provider(
+                &ModelName::Default,
                 SCRIPTED_PROVIDER,
                 Some("https://models.example.com/v1/chat/completions"),
                 true
             )
             .is_err()
         );
-        assert!(accepts_provider(SCRIPTED_PROVIDER, None, true).is_err());
+        assert!(accepts_provider(&ModelName::Default, SCRIPTED_PROVIDER, None, true).is_err());
         for built in [false, true] {
-            assert!(accepts_provider("ollama", loopback, built).is_ok());
-            assert!(accepts_provider("anthropic", None, built).is_ok());
+            assert!(accepts_provider(&ModelName::Default, "ollama", loopback, built).is_ok());
+            assert!(accepts_provider(&ModelName::Default, "anthropic", None, built).is_ok());
         }
     }
 }

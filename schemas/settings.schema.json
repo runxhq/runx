@@ -29,15 +29,27 @@
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LinkStatus",
       "description": "Its relay, when it's linked."
     },
-    "model": {
-      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelSettings",
-      "description": "The model a driven turn calls; absent when none is set."
+    "models": {
+      "description": "Each model a driven turn may be worked on that makes a drive: the default first, then each the person named.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelSettings"
+      },
+      "minItems": 1,
+      "type": "array"
     },
     "runx": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxStatus"
     },
     "schema": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SettingsViewSchema"
+    },
+    "unready_models": {
+      "description": "Each model the person set up something of that makes no drive, and why, so a turn chosen to be worked on it fails in view.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/UnreadyModel"
+      },
+      "minItems": 1,
+      "type": "array"
     },
     "workspaces": {
       "description": "Each workspace this runx serves.",

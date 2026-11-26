@@ -4758,6 +4758,10 @@ export const runxSchemaArtifacts = {
                 "const": "unavailable",
                 "type": "string"
               },
+              "model": {
+                "description": "The model its last call was to, as its run recorded it: the model that didn't answer.",
+                "type": "string"
+              },
               "outcome": {
                 "type": "string"
               },
@@ -8544,6 +8548,11 @@ export const runxSchemaArtifacts = {
           "model": {
             "type": "string"
           },
+          "name": {
+            "description": "`default`, which `agent.*` sets up, or the name the person gave it, set up under `model.<name>.*`.",
+            "minLength": 1,
+            "type": "string"
+          },
           "output_cap": {
             "description": "The most a call may write, in tokens.",
             "minimum": 0,
@@ -8560,9 +8569,19 @@ export const runxSchemaArtifacts = {
           "serving": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelServing",
             "description": "How the model served on this machine answers, when runx keeps it."
+          },
+          "skills": {
+            "description": "The skills chosen to be worked on it, as `driver.skill` names them: `<package>` or `<package>#<method>`.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
+          "name",
           "provider",
           "dialect",
           "model",
@@ -17299,6 +17318,35 @@ export const runxSchemaArtifacts = {
         "title": "Unready",
         "type": "object"
       },
+      "UnreadyModel": {
+        "additionalProperties": false,
+        "description": "A model set up in part, or so that it makes no drive.",
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "why": {
+            "description": "What it lacks, or why what's set is refused, naming its key.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "why"
+        ],
+        "title": "UnreadyModel",
+        "type": "object"
+      },
       "UnreadyWhat": {
         "enum": [
           "model",
@@ -20748,15 +20796,27 @@ export const runxSchemaArtifacts = {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LinkStatus",
         "description": "Its relay, when it's linked."
       },
-      "model": {
-        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelSettings",
-        "description": "The model a driven turn calls; absent when none is set."
+      "models": {
+        "description": "Each model a driven turn may be worked on that makes a drive: the default first, then each the person named.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelSettings"
+        },
+        "minItems": 1,
+        "type": "array"
       },
       "runx": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunxStatus"
       },
       "schema": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SettingsViewSchema"
+      },
+      "unready_models": {
+        "description": "Each model the person set up something of that makes no drive, and why, so a turn chosen to be worked on it fails in view.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/UnreadyModel"
+        },
+        "minItems": 1,
+        "type": "array"
       },
       "workspaces": {
         "description": "Each workspace this runx serves.",

@@ -121,6 +121,10 @@ pub enum Ending {
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// The model its last call was to, as its run recorded it: the
+        /// model that didn't answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
 }
 

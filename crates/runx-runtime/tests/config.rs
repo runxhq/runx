@@ -4,7 +4,7 @@ use std::path::Path;
 
 use runx_contracts::connector::{SecretName, SecretReference};
 use runx_runtime::{
-    ConfigError, ConfigKey, DriveAuthMode, DriveConfig, DriveLimits, ModelDialect, RunxAgentConfig,
+    ConfigError, ConfigKey, DriveAuthMode, DriveConfig, DriveLimits, ModelConfig, ModelDialect,
     RunxConfigFile, RunxPaths, RunxSecretRecord, SecretString, load_drive_config,
     load_runx_config_file, lookup_runx_config_value, mask_runx_config_file, secrets,
     update_runx_config_value, write_runx_config_file,
@@ -63,7 +63,7 @@ fn a_secret_is_sealed_in_the_home_and_the_agent_names_it() -> Result<(), Box<dyn
         secret
     );
     assert_eq!(
-        lookup_runx_config_value(&config, &ConfigKey::AgentSecret),
+        lookup_runx_config_value(&config, &ConfigKey::agent(runx_runtime::ModelField::Secret)),
         Some("agent".to_owned())
     );
     assert_eq!(
@@ -85,7 +85,11 @@ fn a_secret_is_sealed_in_the_home_and_the_agent_names_it() -> Result<(), Box<dyn
         Err(secrets::SecretError::Empty)
     ));
     assert!(matches!(
-        update_runx_config_value(config, ConfigKey::AgentSecret, "unset"),
+        update_runx_config_value(
+            config,
+            ConfigKey::agent(runx_runtime::ModelField::Secret),
+            "unset"
+        ),
         Err(ConfigError::UnknownSecret { .. })
     ));
     Ok(())
@@ -96,10 +100,10 @@ fn config_loads_and_writes_supported_keys_only() -> Result<(), Box<dyn std::erro
     let temp = tempdir()?;
     let config_path = temp.path().join("config.json");
     let config = RunxConfigFile {
-        agent: Some(RunxAgentConfig {
+        agent: Some(ModelConfig {
             provider: Some("openai".to_owned()),
             model: Some("gpt-test".to_owned()),
-            ..RunxAgentConfig::default()
+            ..ModelConfig::default()
         }),
         ..RunxConfigFile::default()
     };
@@ -108,7 +112,10 @@ fn config_loads_and_writes_supported_keys_only() -> Result<(), Box<dyn std::erro
 
     assert_eq!(load_runx_config_file(&config_path)?, config);
     assert_eq!(
-        lookup_runx_config_value(&config, &ConfigKey::AgentProvider),
+        lookup_runx_config_value(
+            &config,
+            &ConfigKey::agent(runx_runtime::ModelField::Provider)
+        ),
         Some("openai".to_owned())
     );
     assert!(matches!(
@@ -205,7 +212,11 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
         ("RUNX_AGENT_API_KEY", "sk-explicit"),
     ]);
     assert_eq!(
-        load_drive_config(&explicit_env, temp.path())?,
+        load_drive_config(
+            &explicit_env,
+            temp.path(),
+            &runx_runtime::ModelName::Default
+        )?,
         Some(DriveConfig {
             provider: "openai".into(),
             dialect: ModelDialect::OpenAiResponses,
@@ -223,10 +234,10 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
     agent_key(
         temp.path(),
         RunxConfigFile {
-            agent: Some(RunxAgentConfig {
+            agent: Some(ModelConfig {
                 provider: Some("anthropic".to_owned()),
                 model: Some("claude-test".to_owned()),
-                ..RunxAgentConfig::default()
+                ..ModelConfig::default()
             }),
             ..RunxConfigFile::default()
         },
@@ -234,7 +245,7 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
     )?;
     let local_env = home_env(temp.path());
     assert_eq!(
-        load_drive_config(&local_env, temp.path())?,
+        load_drive_config(&local_env, temp.path(), &runx_runtime::ModelName::Default)?,
         Some(DriveConfig {
             provider: "anthropic".into(),
             dialect: ModelDialect::AnthropicMessages,
@@ -254,7 +265,7 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
         ("RUNX_HOME", temp.path().to_str().unwrap_or_default()),
         ("ANTHROPIC_API_KEY", "anthropic-env-secret"),
     ]);
-    let refused = load_drive_config(&differing, temp.path())
+    let refused = load_drive_config(&differing, temp.path(), &runx_runtime::ModelName::Default)
         .err()
         .ok_or("two differing keys were accepted")?;
     assert_eq!(
@@ -266,7 +277,8 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
         ("ANTHROPIC_API_KEY", "local-secret"),
     ]);
     assert_eq!(
-        load_drive_config(&agreeing, temp.path())?.and_then(|config| config.api_key),
+        load_drive_config(&agreeing, temp.path(), &runx_runtime::ModelName::Default)?
+            .and_then(|config| config.api_key),
         Some(SecretString::new("local-secret"))
     );
 
@@ -282,9 +294,9 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
         )]),
         ..RunxConfigFile::default()
     };
-    unreadable.agent = Some(RunxAgentConfig {
+    unreadable.agent = Some(ModelConfig {
         secret: Some(name("agent")?),
-        ..RunxAgentConfig::default()
+        ..ModelConfig::default()
     });
     write_runx_config_file(&unreadable_home.path().join("config.json"), &unreadable)?;
     let over_unreadable = env_map([
@@ -296,10 +308,14 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
         ("RUNX_AGENT_MODEL", "claude-env"),
         ("ANTHROPIC_API_KEY", "anthropic-env-secret"),
     ]);
-    let refused = load_drive_config(&over_unreadable, unreadable_home.path())
-        .err()
-        .ok_or("an unreadable secret was ignored")?
-        .to_string();
+    let refused = load_drive_config(
+        &over_unreadable,
+        unreadable_home.path(),
+        &runx_runtime::ModelName::Default,
+    )
+    .err()
+    .ok_or("an unreadable secret was ignored")?
+    .to_string();
     assert!(refused.contains("is corrupted or unreadable"), "{refused}");
 
     let keyless_home = tempdir()?;
@@ -312,17 +328,25 @@ fn config_loads_the_drive_key_from_its_one_source() -> Result<(), Box<dyn std::e
         ("RUNX_AGENT_MODEL", "claude-env"),
         ("ANTHROPIC_API_KEY", "anthropic-env-secret"),
     ]);
-    let provider_config = load_drive_config(&provider_env, keyless_home.path())?;
+    let provider_config = load_drive_config(
+        &provider_env,
+        keyless_home.path(),
+        &runx_runtime::ModelName::Default,
+    )?;
     let mut shadowed = provider_env.clone();
     shadowed.insert(
         "RUNX_ENV_FILE_DIFFERS".to_owned(),
         "ANTHROPIC_API_KEY".to_owned(),
     );
     assert_eq!(
-        load_drive_config(&shadowed, keyless_home.path())
-            .err()
-            .ok_or("a key the environment and .env disagree on was accepted")?
-            .to_string(),
+        load_drive_config(
+            &shadowed,
+            keyless_home.path(),
+            &runx_runtime::ModelName::Default
+        )
+        .err()
+        .ok_or("a key the environment and .env disagree on was accepted")?
+        .to_string(),
         "the model key is set in the environment and in the workspace .env as ANTHROPIC_API_KEY with different values; keep one"
     );
     let debug = format!("{provider_config:?}");
@@ -346,6 +370,7 @@ fn providers_are_profiles_and_any_other_names_its_dialect_and_endpoint()
             ("OPENAI_API_KEY", "unrelated-secret"),
         ]),
         temp.path(),
+        &runx_runtime::ModelName::Default,
     )?
     .ok_or("gemini is a built-in profile")?;
     assert_eq!(gemini.dialect, ModelDialect::ChatCompletions);
@@ -369,14 +394,11 @@ fn providers_are_profiles_and_any_other_names_its_dialect_and_endpoint()
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
         );
-        load_drive_config(&env, temp.path())
+        load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default)
     };
     assert!(matches!(
         custom(&[]),
-        Err(ConfigError::InvalidAgentSetting {
-            key: "agent.dialect",
-            ..
-        })
+        Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.dialect"
     ));
     let gateway = custom(&[
         ("RUNX_AGENT_DIALECT", "anthropic_messages"),
@@ -398,11 +420,9 @@ fn providers_are_profiles_and_any_other_names_its_dialect_and_endpoint()
                 ("RUNX_AGENT_API_KEY", "sk"),
             ]),
             temp.path(),
+        &runx_runtime::ModelName::Default,
         ),
-        Err(ConfigError::InvalidAgentSetting {
-            key: "agent.dialect",
-            ..
-        })
+        Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.dialect"
     ));
     Ok(())
 }
@@ -413,10 +433,10 @@ fn config_matches_blank_env_overlay_edges() -> Result<(), Box<dyn std::error::Er
     agent_key(
         temp.path(),
         RunxConfigFile {
-            agent: Some(RunxAgentConfig {
+            agent: Some(ModelConfig {
                 provider: Some("anthropic".to_owned()),
                 model: Some("claude-file".to_owned()),
-                ..RunxAgentConfig::default()
+                ..ModelConfig::default()
             }),
             ..RunxConfigFile::default()
         },
@@ -430,7 +450,14 @@ fn config_matches_blank_env_overlay_edges() -> Result<(), Box<dyn std::error::Er
         ("RUNX_AGENT_MODEL", "claude-env"),
         ("RUNX_AGENT_API_KEY", "sk-explicit"),
     ]);
-    assert_eq!(load_drive_config(&blank_provider, temp.path())?, None);
+    assert_eq!(
+        load_drive_config(
+            &blank_provider,
+            temp.path(),
+            &runx_runtime::ModelName::Default
+        )?,
+        None
+    );
 
     // A blank model is no model, as a blank provider is no provider, and
     // runx names none of its own.
@@ -440,11 +467,8 @@ fn config_matches_blank_env_overlay_edges() -> Result<(), Box<dyn std::error::Er
         ("RUNX_AGENT_MODEL", ""),
     ]);
     assert!(matches!(
-        load_drive_config(&blank_model, temp.path()),
-        Err(ConfigError::InvalidAgentSetting {
-            key: "agent.model",
-            ..
-        })
+        load_drive_config(&blank_model, temp.path(), &runx_runtime::ModelName::Default),
+        Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.model"
     ));
 
     let blank_generic_key = env_map([
@@ -457,10 +481,14 @@ fn config_matches_blank_env_overlay_edges() -> Result<(), Box<dyn std::error::Er
     // A blank variable is no key; the provider's own variable and the
     // agent's secret are then two that differ.
     assert_eq!(
-        load_drive_config(&blank_generic_key, temp.path())
-            .err()
-            .ok_or("two differing keys were accepted")?
-            .to_string(),
+        load_drive_config(
+            &blank_generic_key,
+            temp.path(),
+            &runx_runtime::ModelName::Default
+        )
+        .err()
+        .ok_or("two differing keys were accepted")?
+        .to_string(),
         "the model key is set by ANTHROPIC_API_KEY and the secret agent with different values; keep one"
     );
     Ok(())
@@ -473,20 +501,20 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
     let config_path = temp.path().join("config.json");
     let endpoint = "http://127.0.0.1:18081/v1/chat/completions";
     let config = RunxConfigFile {
-        agent: Some(RunxAgentConfig {
+        agent: Some(ModelConfig {
             provider: Some("local".to_owned()),
             dialect: Some("chat_completions".to_owned()),
             model: Some("qwen2.5".to_owned()),
             endpoint_url: Some(endpoint.to_owned()),
             auth_mode: Some("local_none".to_owned()),
-            ..RunxAgentConfig::default()
+            ..ModelConfig::default()
         }),
         ..RunxConfigFile::default()
     };
     write_runx_config_file(&config_path, &config)?;
     let env = home_env(temp.path());
     assert_eq!(
-        load_drive_config(&env, temp.path())?,
+        load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default)?,
         Some(DriveConfig {
             provider: "local".into(),
             dialect: ModelDialect::ChatCompletions,
@@ -508,9 +536,13 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
         ("RUNX_AGENT_AUTH_MODE", "local_none"),
     ]);
     assert_eq!(
-        load_drive_config(&local_override, temp.path())?
-            .ok_or("missing local model")?
-            .api_key,
+        load_drive_config(
+            &local_override,
+            temp.path(),
+            &runx_runtime::ModelName::Default
+        )?
+        .ok_or("missing local model")?
+        .api_key,
         None
     );
     write_runx_config_file(&config_path, &config)?;
@@ -525,8 +557,8 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
         }
         write_runx_config_file(&config_path, &incomplete)?;
         assert!(matches!(
-            load_drive_config(&env, temp.path()),
-            Err(ConfigError::InvalidAgentSetting { key, .. }) if key == expected_key
+            load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default),
+            Err(ConfigError::InvalidModelSetting { key, .. }) if key == expected_key
         ));
     }
     write_runx_config_file(&config_path, &config)?;
@@ -537,27 +569,25 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
     assert_eq!(
         lookup_runx_config_value(
             &load_runx_config_file(&config_path)?,
-            &ConfigKey::AgentAuthMode
+            &ConfigKey::agent(runx_runtime::ModelField::AuthMode)
         ),
         Some("typo".to_owned())
     );
     assert!(matches!(
-        load_drive_config(&env, temp.path()),
-        Err(ConfigError::InvalidAgentSetting {
-            key: "agent.auth_mode",
-            ..
-        })
+        load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default),
+        Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.auth_mode"
     ));
     assert!(matches!(
-        update_runx_config_value(invalid.clone(), ConfigKey::AgentAuthMode, "typo"),
-        Err(ConfigError::InvalidAgentSetting {
-            key: "agent.auth_mode",
-            ..
-        })
+        update_runx_config_value(invalid.clone(), ConfigKey::agent(runx_runtime::ModelField::AuthMode), "typo"),
+        Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.auth_mode"
     ));
-    let repaired = update_runx_config_value(invalid, ConfigKey::AgentAuthMode, "local_none")?;
+    let repaired = update_runx_config_value(
+        invalid,
+        ConfigKey::agent(runx_runtime::ModelField::AuthMode),
+        "local_none",
+    )?;
     write_runx_config_file(&config_path, &repaired)?;
-    assert!(load_drive_config(&env, temp.path())?.is_some());
+    assert!(load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default)?.is_some());
 
     for forbidden in [
         "http://localhost:18081/v1/chat/completions",
@@ -573,11 +603,8 @@ fn explicit_keyless_mode_requires_exact_loopback_and_remains_repairable()
         ]);
         assert!(
             matches!(
-                load_drive_config(&env, temp.path()),
-                Err(ConfigError::InvalidAgentSetting {
-                    key: "agent.endpoint_url",
-                    ..
-                })
+                load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default),
+                Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.endpoint_url"
             ),
             "endpoint must be rejected: {forbidden}"
         );
@@ -601,7 +628,7 @@ fn a_model_key_held_by_a_manager_is_one_source_among_the_others()
     )?;
     let config = update_runx_config_value(
         load_runx_config_file(&temp.path().join("config.json"))?,
-        ConfigKey::AgentSecret,
+        ConfigKey::agent(runx_runtime::ModelField::Secret),
         "agent",
     )?;
     write_runx_config_file(&temp.path().join("config.json"), &config)?;
@@ -615,24 +642,33 @@ fn a_model_key_held_by_a_manager_is_one_source_among_the_others()
     };
 
     assert_eq!(
-        load_drive_config(&with(""), temp.path())?.and_then(|config| config.api_key),
-        Some(SecretString::new("key-from-the-manager"))
-    );
-    assert_eq!(
-        load_drive_config(&with("key-from-the-manager"), temp.path())?
+        load_drive_config(&with(""), temp.path(), &runx_runtime::ModelName::Default)?
             .and_then(|config| config.api_key),
         Some(SecretString::new("key-from-the-manager"))
     );
     assert_eq!(
-        load_drive_config(&with("another-key"), temp.path())
-            .err()
-            .ok_or("two differing keys were accepted")?
-            .to_string(),
+        load_drive_config(
+            &with("key-from-the-manager"),
+            temp.path(),
+            &runx_runtime::ModelName::Default
+        )?
+        .and_then(|config| config.api_key),
+        Some(SecretString::new("key-from-the-manager"))
+    );
+    assert_eq!(
+        load_drive_config(
+            &with("another-key"),
+            temp.path(),
+            &runx_runtime::ModelName::Default
+        )
+        .err()
+        .ok_or("two differing keys were accepted")?
+        .to_string(),
         "the model key is set by ANTHROPIC_API_KEY and the secret agent with different values; keep one"
     );
     fs::remove_file(&held)?;
     assert!(
-        load_drive_config(&with(""), temp.path())
+        load_drive_config(&with(""), temp.path(), &runx_runtime::ModelName::Default)
             .err()
             .is_some_and(|error| error
                 .to_string()
@@ -653,6 +689,7 @@ fn a_model_key_variable_holding_a_reference_is_refused_not_sent()
             ("ANTHROPIC_API_KEY", "op://dev/anthropic/credential"),
         ]),
         temp.path(),
+        &runx_runtime::ModelName::Default,
     )
     .err()
     .ok_or("a reference was taken as the key")?;
@@ -677,7 +714,7 @@ fn agent_key(
     secrets::set_value(&paths, &name("agent")?, value)?;
     let config = update_runx_config_value(
         load_runx_config_file(&paths.config_file())?,
-        ConfigKey::AgentSecret,
+        ConfigKey::agent(runx_runtime::ModelField::Secret),
         "agent",
     )?;
     write_runx_config_file(&paths.config_file(), &config)?;
@@ -724,10 +761,10 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
     let temp = tempdir()?;
     let home = temp.path().to_str().unwrap_or_default().to_owned();
     let mut stored = RunxConfigFile {
-        agent: Some(RunxAgentConfig {
+        agent: Some(ModelConfig {
             provider: Some("openai".to_owned()),
             model: Some("gpt-test".to_owned()),
-            ..RunxAgentConfig::default()
+            ..ModelConfig::default()
         }),
         ..RunxConfigFile::default()
     };
@@ -746,7 +783,7 @@ fn the_drive_holds_up_as_its_operator_set_it() -> Result<(), Box<dyn std::error:
         ("RUNX_AGENT_API_KEY", "sk-test"),
         ("RUNX_AGENT_ROUNDS", "40"),
     ]);
-    let limits = load_drive_config(&env, temp.path())?
+    let limits = load_drive_config(&env, temp.path(), &runx_runtime::ModelName::Default)?
         .map(|config| config.limits)
         .ok_or("a drive")?;
     assert_eq!(

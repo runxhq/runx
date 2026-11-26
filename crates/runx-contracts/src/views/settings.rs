@@ -1,4 +1,4 @@
-//! runx's own settings as a person reads them: whether it's on, its model,
+//! runx's own settings as a person reads them: whether it's on, its models,
 //! its connections, the clients linked to it and its relay.
 
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,14 @@ pub struct SettingsView {
     pub schema: SettingsViewSchema,
     pub at: Position,
     pub runx: RunxStatus,
-    /// The model a driven turn calls; absent when none is set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<ModelSettings>,
+    /// Each model a driven turn may be worked on that makes a drive: the
+    /// default first, then each the person named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelSettings>,
+    /// Each model the person set up something of that makes no drive, and
+    /// why, so a turn chosen to be worked on it fails in view.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unready_models: Vec<UnreadyModel>,
     /// Each workspace this runx serves.
     pub workspaces: Vec<ServedWorkspace>,
     /// Each connector instance of each served workspace, as runx keeps it.
@@ -67,6 +72,13 @@ pub struct SimClock {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSettings {
+    /// `default`, which `agent.*` sets up, or the name the person gave it,
+    /// set up under `model.<name>.*`.
+    pub name: NonEmptyString,
+    /// The skills chosen to be worked on it, as `driver.skill` names them:
+    /// `<package>` or `<package>#<method>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<NonEmptyString>,
     pub provider: NonEmptyString,
     pub dialect: NonEmptyString,
     pub model: String,
@@ -84,6 +96,17 @@ pub struct ModelSettings {
     /// priced one costs money.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_call: Option<LastModelCall>,
+}
+
+/// A model set up in part, or so that it makes no drive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnreadyModel {
+    pub name: NonEmptyString,
+    /// What it lacks, or why what's set is refused, naming its key.
+    pub why: NonEmptyString,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<NonEmptyString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
