@@ -128,17 +128,17 @@ cookie then serves later pages in the same run. Other checks that score the
 page as it loads run as they would for a person.
 
 A check the browser cannot pass, such as a slider or a site that refuses the
-browser outright, needs the person. The operation refuses and says so, the
-agent asks the person through the native human handoff, and the person works
-the tab in the live view. Add `"view": { "port": 7788 }` to the config to
-serve it on `127.0.0.1:7788`. The executor writes its access link, with a
-fresh token, beside its socket as `<binding>.view`. The view streams only the
-session's tab and sends the person's clicks, drags and keys into it, so it
-works headed, headless or attached, from any device that reaches the port.
-On a server, reach it through an SSH tunnel or the host's gateway. While the
-person works the tab, their own requests go out as theirs. The agent's next
-operation takes the tab back and observes it afresh. Actions on a page with
-an open Cloudflare challenge are refused until it clears.
+browser outright, needs the person. The operation refuses and says so, and
+the agent asks the person through the native human handoff. runx's app then
+shows the run's tab live beside the question, wherever the person is: runx
+reads it from this executor's socket and carries it as the view
+`runx://runs/<workspace>/<run>/browser`, over the always-on runx's port or its
+link's relay, and the person's clicks, drags, scrolls and keys come back as
+`browser_input`, a person's command alone. The view streams only the run's
+tab, headed, headless or attached, and nothing listens beyond the socket.
+While the person works the tab, their own requests go out as theirs. The
+agent's next operation takes the tab back and observes it afresh. Actions on
+a page with an open Cloudflare challenge are refused until it clears.
 
 On a server, run the executor headed (`headless: false`) under a virtual
 display such as `xvfb-run`.

@@ -7,6 +7,7 @@ import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright-core";
 import { browserSession, Refused, sitePolicy } from "./session.mjs";
+import { liveView } from "./view.mjs";
 
 const config = JSON.parse(await readFile(process.argv[2], "utf8"));
 const policy = sitePolicy(config.site);
@@ -215,7 +216,10 @@ const operations = new Set([
   "page.release",
   "page.prepare",
 ]);
+const view = liveView(sessions);
 const server = createServer(async (req, res) => {
+  // The person's view of a run's tab, which runx's host reads (control.md §12).
+  if (req.url?.startsWith("/view/")) return view(req, res);
   const response = (code, value) => {
     res.writeHead(code, {
       "content-type": "application/json",
@@ -299,23 +303,12 @@ try {
   await unlink(socket);
   await listen();
 }
-// The live view, where a person works a session's tab from wherever they are.
-let view;
-if (config.view !== undefined) {
-  const port = config.view.port;
-  if (!Number.isInteger(port) || port < 0 || port > 65535)
-    throw Error("Choose a live view port from 0 to 65535.");
-  const { serveView } = await import("./view.mjs");
-  view = await serveView(port, sessions, join(root, profile + ".view"));
-}
 process.stdout.write("ready\n");
 
 async function close() {
   clearInterval(sweep);
   stopReader();
   server.close();
-  view?.close();
-  view?.closeAllConnections();
   for (const { context } of sessions.values()) await context.close().catch(() => {});
   if (browser) await browser.close();
   server.closeAllConnections();

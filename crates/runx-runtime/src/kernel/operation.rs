@@ -608,13 +608,12 @@ impl std::fmt::Debug for OperationAdmission {
 
 impl OperationAdmission {
     fn browser_workflow(&self) -> super::session::browser::Workflow<'_> {
-        let root = crate::execution::run_record::root_run_id(&self.lanes.run_id);
-        let mut scope = self.lanes.artifacts.as_os_str().as_encoded_bytes().to_vec();
-        scope.push(0);
-        scope.extend_from_slice(root.as_bytes());
         super::session::browser::Workflow {
-            scope: runx_contracts::sha256_hex(&scope),
-            root,
+            scope: super::session::browser::workflow_scope(
+                &self.lanes.artifacts,
+                &self.lanes.run_id,
+            ),
+            root: crate::execution::run_record::root_run_id(&self.lanes.run_id),
             store: &self.lanes.store,
             network: self.lanes.browser_network,
         }

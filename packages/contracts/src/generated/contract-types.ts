@@ -402,6 +402,32 @@ export type BrokenSkillContract = {
   readonly workspace: string;
 };
 
+/** One frame of a run's tab. */
+export type BrowserTabContract = {
+  /** Counts the tab's repaints since its view was first read. */
+  readonly frame: number;
+  readonly height: number;
+  /** The frame as JPEG, base64; absent when it's the frame the reader had. */
+  readonly image?: string;
+  readonly title: string;
+  readonly url: string;
+  /** The tab's size in CSS pixels, which input's fractions are of. */
+  readonly width: number;
+};
+
+/** `runx://runs/{workspace}/{run}/browser`, read with `?after=<frame>`. */
+export type BrowserViewContract = {
+  /** Whether a browser executor holds a tab for the run. */
+  readonly live: boolean;
+  /** The run whose browser it is. */
+  readonly run: string;
+  readonly schema: BrowserViewSchemaContract;
+  /** The tab's frame, when it's live: the newest after the one the reader had, or that one again, without its image, when the tab hasn't repainted within the time a call is answered in. */
+  readonly tab?: BrowserTabContract;
+};
+
+export type BrowserViewSchemaContract = "runx.browser_view.v1";
+
 export type CallActContract = {
   /** The decision the call carries out. */
   readonly decision?: DecisionChoiceContract;

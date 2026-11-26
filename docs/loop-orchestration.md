@@ -194,6 +194,15 @@ ends a run where it stands, this one or any other they're done with: what it
 already changed stays changed, nothing it proposed is enacted, and its loop
 wakes again.
 
+`runx://runs/<workspace>/<run>/browser` is a run's browser tab as it is now,
+the one view read live rather than folded: its address, title and an image of
+it, read with `?after=<frame>` for its next repaint, or the same frame again
+without its image when it hasn't repainted within the time a call is
+answered in. `browser_input`, a person's, gives the tab their press, move,
+release, wheel, text or key, at a point given as fractions of the image, for
+a check or a sign-in the run can't do itself; the run's next step takes the
+tab back.
+
 `runx://memory` reads the entries the memory runx bundles keeps, from the
 private store each served workspace's runs write to, as a call there would
 reach it. A store kept on a server, which only a run's call reaches with its

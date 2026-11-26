@@ -701,6 +701,10 @@ pub(crate) fn execute(
                 format!("answered a run of {method}")
             }
         }
+        Command::BrowserInput(args) => {
+            crate::browser::input(workspace, args.run.as_str(), &args.event)?;
+            format!("worked the browser of run {}", args.run.as_str())
+        }
         Command::RunClose(CloseArgs { run }) => {
             let method = method_of(workspace, run.as_str())?;
             close(workspace, run.as_str(), by)?;

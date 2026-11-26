@@ -39,6 +39,7 @@ runx-loops.workspace = true
 runx-parser.workspace = true
 runx-receipts.workspace = true
 runx-runtime = { workspace = true, features = ["mcp", "mcp-http-server", "link", "agent", "store"] }
+rustix = { version = "1.1.4", features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 toml_edit = { workspace = true, features = ["display"] }
@@ -49,7 +50,6 @@ rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"
 # The crash tests drive a binary with crash points, and count the reads of
 # each stream it recovers; only a test build has either.
 runx-runtime = { workspace = true, features = ["crash-points", "probe-fixtures", "scripted-model"] }
-rustix = { version = "1.1.4", features = ["fs", "process"] }
 tempfile = "3.23.0"
 # The link test's relay, on the runtime's pin.
 tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }

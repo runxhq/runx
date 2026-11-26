@@ -1063,6 +1063,7 @@ export function fixtureSource(key: string, today?: Date): Source & { world: Worl
         : kind === "loops" && rest.length === 0 ? world.loops()
         : kind === "loops" && rest.length === 2 ? world.loop(rest[0], rest[1])
         : kind === "runs" && rest.length === 2 ? world.run(rest[1])
+        : kind === "runs" && rest.length === 3 && rest[2] === "browser" ? { schema: "runx.browser_view.v1", run: rest[1], live: false }
         : kind === "schedule" ? world.schedule_(url.searchParams.get("from")!, url.searchParams.get("until")!)
         : kind === "settings" ? world.settings()
         : kind === "skills" ? world.skills()

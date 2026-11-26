@@ -18,6 +18,18 @@ pub(crate) const SESSION_WORKFLOW: &str = "session_workflow";
 pub(crate) const SESSION_RUN: &str = "session_run";
 pub(crate) const SESSION_NETWORK: &str = "session_network";
 
+/// The scope a run's browser is held under in its executor: the digest of
+/// the workspace's artifacts directory and the run's root, so a root run
+/// and its children share one tab, and the host finds it (control.md §12).
+#[must_use]
+pub fn workflow_scope(artifacts: &Path, run: &str) -> String {
+    let root = crate::execution::run_record::root_run_id(run);
+    let mut scope = artifacts.as_os_str().as_encoded_bytes().to_vec();
+    scope.push(0);
+    scope.extend_from_slice(root.as_bytes());
+    runx_contracts::sha256_hex(&scope)
+}
+
 /// Native context shared by the root's calls, including child runs.
 pub(crate) struct Workflow<'a> {
     pub(crate) scope: String,

@@ -41,6 +41,7 @@ mod input_contract;
 mod install;
 pub mod interrupt;
 pub mod kernel;
+pub use kernel::session::browser::workflow_scope as browser_workflow_scope;
 mod lifecycle;
 #[cfg(feature = "link")]
 pub mod link;

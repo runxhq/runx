@@ -26,7 +26,17 @@ export type Tool =
   | "setup_retry"
   | "skill_install"
   | "skill_remove"
-  | "run_close";
+  | "run_close"
+  | "browser_input";
+
+/** A press, move, release, wheel, text or key on a run's tab, at fractions of its image (control.md §12). */
+export type BrowserEvent =
+  | { readonly type: "down" | "move" | "up"; readonly x: number; readonly y: number }
+  | { readonly type: "wheel"; readonly x: number; readonly y: number; readonly dx: number; readonly dy: number }
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "key"; readonly key: BrowserKey };
+/** A key that isn't text. */
+export type BrowserKey = "Enter" | "Backspace" | "Tab" | "Escape" | "Delete" | "ArrowLeft" | "ArrowUp" | "ArrowRight" | "ArrowDown";
 
 /** A loop, by the workspace that keeps it and its name. */
 export type LoopRef = { readonly workspace: string; readonly loop: string };
@@ -93,6 +103,8 @@ export type Args = {
   };
   skill_install: { readonly workspace: string; readonly skill: string; readonly version?: string };
   skill_remove: { readonly workspace: string; readonly skill: string };
+  /** The person's input on a run's tab (control.md §12), at a point given as fractions of its view's image. */
+  browser_input: { readonly workspace: string; readonly run: string; readonly event: BrowserEvent };
   /** Starts a Connect grant for a connector: runx answers with the page where the person finishes it, on runx's origin. */
 };
 

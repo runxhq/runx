@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
@@ -13,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { browserSession, sitePolicy } from "../src/session.mjs";
-import { serveView } from "../src/view.mjs";
+import { liveView } from "../src/view.mjs";
 
 let site;
 let origin;
@@ -226,7 +225,7 @@ test("an open page sends as a person's browser does, and a held page stops once 
   }
 });
 
-test("the live view streams the tab to the person, carries their drag, and the agent takes the tab back", async t => {
+test("the live view shows the person the run's tab, carries their drag, and the agent takes the tab back", async t => {
   pinged = 0;
   const context = await browser.newContext({ serviceWorkers: "block" });
   t.after(() => context.close());
@@ -234,33 +233,29 @@ test("the live view streams the tab to the person, carries their drag, and the a
   const call = (op, args = {}) => driver.call({ ...args, connector_operation: op, session_network: "held" });
   await call("page.open", { url: origin + "/drag" });
   const scope = "a".repeat(64);
-  const folder = await mkdtemp(join(tmpdir(), "runx-view-"));
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  const server = await serveView(0, new Map([[scope, { context, driver, run: { id: "root" } }]]), join(folder, "view"));
+  const routes = liveView(new Map([[scope, { context, driver, run: { id: "root" } }]]));
+  const server = createServer(routes);
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  const link = new URL((await readFile(join(folder, "view"), "utf8")).trim());
-  const token = link.hash.slice(1);
-  const base = link.origin + "/sessions";
-  assert.equal((await fetch(base)).status, 401);
-  const listed = await (await fetch(base, { headers: { authorization: "Bearer " + token } })).json();
-  assert.deepEqual(listed.map(entry => entry.scope), [scope]);
-  const frames = await fetch(`${base}/${scope}/frames?token=${token}`);
-  const reader = frames.body.getReader();
-  for (let text = ""; !text.includes("data: ");) text += new TextDecoder().decode((await reader.read()).value);
-  const input = body => fetch(`${base}/${scope}/input?token=${token}`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-  }).then(response => assert.equal(response.status, 200));
-  const { width, height } = await driver.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-  const at = (x, y) => ({ x: x / width, y: y / height });
+  const base = `http://127.0.0.1:${server.address().port}/view/`;
+  assert.deepEqual(await (await fetch(base + "b".repeat(64))).json(), { live: false });
+  const first = await (await fetch(base + scope + "?after=0")).json();
+  assert.equal(first.live, true);
+  assert.equal(first.url, origin + "/drag");
+  assert.ok(first.frame >= 1 && first.image.length > 100);
+  const input = body => fetch(base + scope + "/input", { method: "POST", body: JSON.stringify(body) })
+    .then(async response => assert.equal(response.status, 200, await response.text()));
+  const at = (x, y) => ({ x: x / first.width, y: y / first.height });
   await input({ type: "down", ...at(20, 20) });
   await input({ type: "move", ...at(170, 20) });
   await input({ type: "move", ...at(320, 20) });
   await input({ type: "up", ...at(320, 20) });
   // The page was held, but the person's own request goes out as theirs.
   while (pinged !== 1) await delay(50);
+  const next = await (await fetch(base + scope + "?after=" + first.frame)).json();
+  assert.ok(next.frame > first.frame);
   const view = await call("page.read");
   assert.match(view.page, /Dragged 300/);
-  await reader.cancel();
 });
 
 test("a form's own hidden values are shown and bound, and a bot check's answer rides along", async t => {

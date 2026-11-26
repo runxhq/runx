@@ -2,6 +2,7 @@ pub mod always_on;
 mod answer;
 mod at_login;
 pub mod authority;
+mod browser;
 pub mod cli_args;
 pub mod cli_error;
 pub(crate) mod cli_io;

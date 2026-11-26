@@ -60,7 +60,15 @@ impl Host {
                 .map(|view| vec![view])
                 .map_err(|error| error.to_string());
         }
-        runx_loops::home::read(&Served(&self.home), by.person.as_ref(), uri, now)?
+        let home = Served(&self.home);
+        // A run's tab is read live from its browser, not folded (§12).
+        if let Some((workspace, run, after)) = crate::browser::address(uri) {
+            let workspace = runx_loops::home::workspace_of(&home, workspace)?;
+            return serde_json::to_value(crate::browser::view(&workspace, run, after)?)
+                .map(|view| vec![view])
+                .map_err(|error| error.to_string());
+        }
+        runx_loops::home::read(&home, by.person.as_ref(), uri, now)?
             .ok_or_else(|| format!("runx has no view {uri}"))
     }
 
@@ -306,7 +314,11 @@ pub(crate) fn listing() -> ControlListing {
             .chain(std::iter::once(&SETTINGS))
             .map(listed)
             .collect(),
-        templates: runx_loops::home::TEMPLATES.iter().map(listed).collect(),
+        templates: runx_loops::home::TEMPLATES
+            .iter()
+            .chain(std::iter::once(&BROWSER))
+            .map(listed)
+            .collect(),
         commands: runx_contracts::control::tools()
             .into_iter()
             .map(|(name, description, schema)| ControlCommand {
@@ -323,6 +335,14 @@ const SETTINGS: HomeView = HomeView {
     uri: "runx://settings",
     name: "settings",
     description: "Whether runx is on, its model, its connections, the clients linked to it and its relay.",
+};
+
+/// A run's browser tab, live (control.md §12), which the host reads from
+/// its browser rather than folding.
+const BROWSER: HomeView = HomeView {
+    uri: "runx://runs/{workspace}/{run}/browser",
+    name: "browser",
+    description: "A run's browser tab as it is, for the person to work when the run needs them: read with ?after=<frame> for the next repaint. browser_input gives it their clicks and keys.",
 };
 
 /// A view as the control server lists it.

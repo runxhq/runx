@@ -8,6 +8,7 @@ import type {
   ActorContract,
   ActsOnContract,
   ApprovalGateContract,
+  BrowserViewContract,
   ContentContract,
   EndingContract,
   FailingLoopContract,
@@ -137,6 +138,8 @@ export type TodayView = Omit<TodayViewContract, "waiting"> & { readonly waiting:
 export type LoopSummary = LoopSummaryContract;
 export type LoopsView = LoopsViewContract;
 export type RunView = RunViewContract;
+/** A run's browser tab, live (control.md §12). */
+export type BrowserView = BrowserViewContract;
 
 /** Where a view is read: each is an MCP resource (control.md, the public surface). */
 export const uri = {
@@ -149,6 +152,8 @@ export const uri = {
   loops: () => "runx://loops",
   loop: (workspace: string, name: string) => `runx://loops/${enc(workspace)}/${enc(name)}`,
   run: (workspace: string, id: string) => `runx://runs/${enc(workspace)}/${enc(id)}`,
+  /** A run's browser tab, live: its next repaint after `after` (control.md §12). */
+  browser: (workspace: string, id: string, after: number) => `runx://runs/${enc(workspace)}/${enc(id)}/browser?after=${after}`,
   schedule: (from: Date, until: Date) => `runx://schedule?from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}`,
 };
 const enc = (part: string) => encodeURIComponent(part);

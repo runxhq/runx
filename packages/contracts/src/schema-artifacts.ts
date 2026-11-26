@@ -578,6 +578,38 @@ export const runxSchemaArtifacts = {
     "x-runx-packet": true,
     "x-runx-schema": "runx.authority_term.v1"
   } as JsonSchema,
+  "browser-view.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/browser-view/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://runs/{workspace}/{run}/browser`, read with `?after=<frame>`.",
+    "properties": {
+      "live": {
+        "description": "Whether a browser executor holds a tab for the run.",
+        "type": "boolean"
+      },
+      "run": {
+        "description": "The run whose browser it is.",
+        "type": "string"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/BrowserViewSchema"
+      },
+      "tab": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/BrowserTab",
+        "description": "The tab's frame, when it's live: the newest after the one the reader had, or that one again, without its image, when the tab hasn't repainted within the time a call is answered in."
+      }
+    },
+    "required": [
+      "schema",
+      "run",
+      "live"
+    ],
+    "title": "BrowserView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.browser_view.v1"
+  } as JsonSchema,
   "call-read.schema.json": {
     "$id": "https://schemas.runx.ai/runx/call-read/v1.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2262,6 +2294,50 @@ export const runxSchemaArtifacts = {
         ],
         "title": "BrokenSkill",
         "type": "object"
+      },
+      "BrowserTab": {
+        "additionalProperties": false,
+        "description": "One frame of a run's tab.",
+        "properties": {
+          "frame": {
+            "description": "Counts the tab's repaints since its view was first read.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "height": {
+            "type": "number"
+          },
+          "image": {
+            "description": "The frame as JPEG, base64; absent when it's the frame the reader had.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "width": {
+            "description": "The tab's size in CSS pixels, which input's fractions are of.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "url",
+          "title",
+          "frame",
+          "width",
+          "height"
+        ],
+        "title": "BrowserTab",
+        "type": "object"
+      },
+      "BrowserViewSchema": {
+        "enum": [
+          "runx.browser_view.v1"
+        ],
+        "title": "BrowserViewSchema",
+        "type": "string"
       },
       "CallAct": {
         "additionalProperties": false,

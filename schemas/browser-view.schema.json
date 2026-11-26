@@ -1,0 +1,32 @@
+{
+  "$id": "https://schemas.runx.ai/runx/browser-view/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://runs/{workspace}/{run}/browser`, read with `?after=<frame>`.",
+  "properties": {
+    "live": {
+      "description": "Whether a browser executor holds a tab for the run.",
+      "type": "boolean"
+    },
+    "run": {
+      "description": "The run whose browser it is.",
+      "type": "string"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/BrowserViewSchema"
+    },
+    "tab": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/BrowserTab",
+      "description": "The tab's frame, when it's live: the newest after the one the reader had, or that one again, without its image, when the tab hasn't repainted within the time a call is answered in."
+    }
+  },
+  "required": [
+    "schema",
+    "run",
+    "live"
+  ],
+  "title": "BrowserView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.browser_view.v1"
+}

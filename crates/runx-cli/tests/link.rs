@@ -680,6 +680,173 @@ fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult
 /// A linked person browses the registry runx installs from, installs a skill
 /// into a workspace and sees it there, is refused its removal while a loop
 /// calls it, and removes it once none does.
+/// A browser executor of the test's own on the socket rendezvous runx's
+/// executors use (control.md §12): it answers a run's tab as live and
+/// records what the host sent it.
+struct Executor {
+    socket: std::path::PathBuf,
+    heard: std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
+}
+
+impl Executor {
+    fn start() -> TestResult<Self> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let uid = rustix::process::getuid().as_raw();
+        let dir = fs::canonicalize("/tmp")?.join(format!("runx-browser-{uid}"));
+        fs::create_dir_all(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        let socket = dir.join(format!("link-test-{}.sock", std::process::id()));
+        let _ignored = fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&heard);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ignored = Self::answer(stream, &kept);
+            }
+        });
+        Ok(Self { socket, heard })
+    }
+
+    fn answer(
+        mut stream: std::os::unix::net::UnixStream,
+        heard: &std::sync::Mutex<Vec<(String, String, Value)>>,
+    ) -> TestResult {
+        let mut read = Vec::new();
+        let mut chunk = [0; 4096];
+        let (head, body) = loop {
+            let count = stream.read(&mut chunk)?;
+            read.extend_from_slice(&chunk[..count]);
+            if let Some(end) = read.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&read[..end]).into_owned();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|n| n.trim().to_owned())
+                    })
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                while read.len() < end + 4 + length {
+                    let count = stream.read(&mut chunk)?;
+                    read.extend_from_slice(&chunk[..count]);
+                }
+                break (head, read[end + 4..end + 4 + length].to_vec());
+            }
+        };
+        let mut line = head.lines().next().unwrap_or_default().split(' ');
+        let (method, path) = (
+            line.next().unwrap_or_default().to_owned(),
+            line.next().unwrap_or_default().to_owned(),
+        );
+        let answer = if method == "GET" {
+            json!({"live": true, "url": "https://example.test/check", "title": "A check",
+                "frame": 3, "image": "aGk=", "width": 800, "height": 600})
+        } else {
+            json!({"ok": true})
+        };
+        heard.lock().map_err(|_| "poisoned")?.push((
+            method,
+            path,
+            serde_json::from_slice(&body).unwrap_or(Value::Null),
+        ));
+        let answer = answer.to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            answer.len()
+        )?;
+        Ok(())
+    }
+
+    fn heard(&self) -> Vec<(String, String, Value)> {
+        self.heard
+            .lock()
+            .map(|heard| heard.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Executor {
+    fn drop(&mut self) {
+        let _ignored = fs::remove_file(&self.socket);
+    }
+}
+
+#[test]
+fn a_linked_person_sees_a_runs_browser_tab_and_works_it() -> TestResult {
+    let root = temp_root("runx-link-browser");
+    let _on = AlwaysOn::of(&root);
+    fs::create_dir_all(&root)?;
+    // A started loop makes the workspace one runx serves.
+    write_asking_loop(&root)?;
+    let started = runx(&root, &["start", "asking"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let executor = Executor::start()?;
+    let exercised = linked(&root, &[])
+        .and_then(|(socket, code)| work_the_tab(Session::open(socket, &code)?, &executor));
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    exercised
+}
+
+fn work_the_tab(mut session: Session, executor: &Executor) -> TestResult {
+    let loops = session.read("runx://loops")?;
+    let workspace = loops["workspace"].as_str().ok_or("a workspace")?.to_owned();
+    let view = session.read(&format!("runx://runs/{workspace}/run_a/browser?after=2"))?;
+    assert_eq!(
+        view,
+        json!({"schema": "runx.browser_view.v1", "run": "run_a", "live": true, "tab": {
+            "url": "https://example.test/check", "title": "A check", "frame": 3,
+            "image": "aGk=", "width": 800.0, "height": 600.0}}),
+    );
+    let event = json!({"type": "down", "x": 0.25, "y": 0.5});
+    let done = session.call(
+        "browser_input",
+        json!({"workspace": workspace, "run": "run_a", "event": event}),
+    )?;
+    assert_ne!(done["isError"], true, "{done}");
+    assert_eq!(
+        done["structuredContent"]["said"], "worked the browser of run run_a",
+        "{done}"
+    );
+    session.read(&format!("runx://runs/{workspace}/run_b/browser"))?;
+
+    // The host found the run's tab by its scope, gave the person's input to
+    // that tab exactly, and another run is another tab.
+    let heard = executor.heard();
+    let scope_of = |path: &str| {
+        path.trim_start_matches("/view/")
+            .split(['/', '?'])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    let scope = scope_of(&heard[0].1);
+    assert!(
+        scope.len() == 64 && scope.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "{scope}"
+    );
+    assert_eq!(heard[0].0, "GET");
+    assert!(
+        heard[0].1.ends_with("?after=2&wait=45000"),
+        "{}",
+        heard[0].1
+    );
+    assert_eq!(
+        heard[1],
+        ("POST".to_owned(), format!("/view/{scope}/input"), event)
+    );
+    assert_ne!(scope_of(&heard[2].1), scope);
+    Ok(())
+}
+
 #[test]
 fn a_linked_person_installs_and_removes_a_registry_skill() -> TestResult {
     let root = temp_root("runx-link-registry");

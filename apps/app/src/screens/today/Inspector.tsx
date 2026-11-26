@@ -17,6 +17,7 @@ import { useApp, useCore, useTool, useView } from "../../store/app.js";
 import { pickToday } from "../../store/ui.js";
 import type { Args, Executed, Resume, Tool } from "../../runx/source.js";
 import { uri, type Decided, type DecidedAnswer, type DecidedProposal, type LoopProposal, type LoopView, type Request, type WaitingProposal, type WaitingRequest, type WaitingRun, type Wake } from "../../runx/views.js";
+import { LiveTab } from "../../ui/browser.js";
 import { Icon } from "../../ui/icons.js";
 import { Block, Btn, Chip, Facts, type Fact } from "../../ui/kit.js";
 import { templateFacts } from "../../ui/goal.js";
@@ -187,7 +188,7 @@ function QuestionsInsp({ run, q }: { readonly run: WaitingRun; readonly q: Waiti
     <InspHead kind={[<Icon name="question" />, kindOf(r)]} cls="you">
       {run.loop && <LoopLink workspace={run.workspace} name={run.loop} />}<RunLink run={run} /><Age since={q.since} />
     </InspHead>
-    <div tabIndex={0} aria-label="The item" class={`ib${besides(q) ? "" : " lone"}`}><div class="ex">{paper}</div><Aside q={q} run={run} /></div>
+    <div tabIndex={0} aria-label="The item" class={`ib${besides(q) ? "" : " lone"}`}><div class="ex"><LiveTab workspace={run.workspace} run={run.run} />{paper}</div><Aside q={q} run={run} /></div>
     {foot}
   </article>;
 }
@@ -205,7 +206,7 @@ function RequestInsp({ run, q }: { readonly run: WaitingRun; readonly q: Waiting
     <InspHead kind={[<Icon name={kind} />, kindOf(r), r.kind === "approval" && kind !== "purchase" && <em>{kind}</em>]} cls="you">
       <EditedBit keys={[key]} />{run.loop && <LoopLink workspace={run.workspace} name={run.loop} />}<RunLink run={run} /><Age since={q.since} />
     </InspHead>
-    <div tabIndex={0} aria-label="The item" class={`ib${besides(q) ? "" : " lone"}`}><div class="ex"><Exhibit r={r} rkey={key} run={run} /></div><Aside q={q} run={run} /></div>
+    <div tabIndex={0} aria-label="The item" class={`ib${besides(q) ? "" : " lone"}`}><div class="ex"><LiveTab workspace={run.workspace} run={run.run} /><Exhibit r={r} rkey={key} run={run} /></div><Aside q={q} run={run} /></div>
     <Foot run={run} qs={[q]} />
   </article>;
 }

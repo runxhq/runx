@@ -5,7 +5,7 @@
 //! gives it, so no carrier holds a definition of its own (surface.md). Who
 //! gives one is the channel's to say, and what it then does is its host's.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::loops::{CallsText, LoopNameText, SkillText, WakeText};
@@ -37,6 +37,7 @@ pub enum Command {
     SetupRetry(SetupRetryArgs),
     SkillInstall(InstallArgs),
     SkillRemove(SkillArgs),
+    BrowserInput(BrowserInputArgs),
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
@@ -346,6 +347,42 @@ pub struct AnswerArgs {
     pub answers: ResumeDocument,
 }
 
+/// The person's input on a run's tab (control.md §12), at a point given as
+/// fractions of its view's image.
+#[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserInputArgs {
+    /// The run whose browser it is, as its view names it.
+    pub run: NonEmptyString,
+    pub event: BrowserEvent,
+}
+
+/// A press, move, release, wheel, text or key on a run's tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowserEvent {
+    Down { x: f64, y: f64 },
+    Move { x: f64, y: f64 },
+    Up { x: f64, y: f64 },
+    Wheel { x: f64, y: f64, dx: f64, dy: f64 },
+    Text { text: String },
+    Key { key: BrowserKey },
+}
+
+/// A key that isn't text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum BrowserKey {
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+    Delete,
+    ArrowLeft,
+    ArrowUp,
+    ArrowRight,
+    ArrowDown,
+}
+
 /// A run the person ends where it stands.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
@@ -423,6 +460,7 @@ kinds!(
     SetupRetry,
     SkillInstall,
     SkillRemove,
+    BrowserInput,
 );
 
 impl Kind {
@@ -451,6 +489,7 @@ impl Kind {
             Self::SetupRetry => "setup_retry",
             Self::SkillInstall => "skill_install",
             Self::SkillRemove => "skill_remove",
+            Self::BrowserInput => "browser_input",
         }
     }
 
@@ -531,7 +570,8 @@ impl Kind {
             | Self::Seen
             | Self::SetupInspect
             | Self::SetupApply
-            | Self::SetupRetry => None,
+            | Self::SetupRetry
+            | Self::BrowserInput => None,
         }
     }
 
@@ -584,6 +624,9 @@ impl Kind {
             Self::SkillRemove => {
                 "Remove a registry skill from a workspace; refused while a loop calls it."
             }
+            Self::BrowserInput => {
+                "Work a run's browser as the person: a press, move, release, wheel, text or key on its tab, at a point given as fractions of its view's image. The agent's next step takes the tab back."
+            }
         }
     }
 
@@ -612,6 +655,7 @@ impl Kind {
             Self::SetupRetry => SetupRetryArgs::accepted_schema(),
             Self::SkillInstall => InstallArgs::accepted_schema(),
             Self::SkillRemove => SkillArgs::accepted_schema(),
+            Self::BrowserInput => BrowserInputArgs::accepted_schema(),
         }
     }
 
@@ -706,6 +750,7 @@ impl Command {
             Self::SetupRetry(_) => Kind::SetupRetry,
             Self::SkillInstall(_) => Kind::SkillInstall,
             Self::SkillRemove(_) => Kind::SkillRemove,
+            Self::BrowserInput(_) => Kind::BrowserInput,
         }
     }
 }
@@ -750,6 +795,7 @@ pub fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Command, S
         Kind::SetupRetry => Command::SetupRetry(args(tool, arguments)?),
         Kind::SkillInstall => Command::SkillInstall(args(tool, arguments)?),
         Kind::SkillRemove => Command::SkillRemove(args(tool, arguments)?),
+        Kind::BrowserInput => Command::BrowserInput(args(tool, arguments)?),
     })
 }
 
