@@ -76,6 +76,26 @@
     "write": {
       "type": "string",
       "optional": true
+    },
+    "query": {
+      "type": "string",
+      "optional": true
+    },
+    "limit": {
+      "type": "integer",
+      "optional": true
+    },
+    "include_domains": {
+      "type": "array",
+      "optional": true
+    },
+    "start_published_at": {
+      "type": "string",
+      "optional": true
+    },
+    "end_published_at": {
+      "type": "string",
+      "optional": true
     }
   }
 }

@@ -94,6 +94,21 @@ this connector. The host or browser provider bills any infrastructure separately
 provider lease expiry, and attachment to runx Cloud's hosted connector
 gateway are separate deployment work.
 
+## Search
+
+`browser/search.query` searches the web as a person does and answers in
+web-search's format: `search.results`, at most `limit` of them, each with
+its target `url`, `title` and `excerpt`. It opens an engine's results page in
+a tab of its own, so the run's page stays as it was, and reads the results
+the page carries. Redirect links are unwrapped to their targets. It reads
+DuckDuckGo, then Bing, then Mojeek, one search each. It moves to the next
+engine only when one turns the browser away, shows a check only a person can
+clear, or shows no results to read. With none left it refuses and says why,
+never answering empty. `include_domains` adds `site:` to the query and keeps
+only results on those domains. A publication-date bound is refused, since a
+results page can't honour one. It needs the `browser.search` scope alone, so
+a binding can search without opening any site the agent names.
+
 ## Sites, sign-ins and submissions
 
 `site.readOrigins` (or `site.origin`) makes the sites the tab may reach an

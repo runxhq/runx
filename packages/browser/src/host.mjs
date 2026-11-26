@@ -170,7 +170,7 @@ async function sessionFor(scope, operation, run) {
   if (session && (run.id !== session.run.id || run.store !== session.run.store))
     throw new Refused("The browser session belongs to another run.");
   if (!session) {
-    if (operation !== "page.open" && operation !== "session")
+    if (!["page.open", "search.query", "session"].includes(operation))
       throw new Refused("The workflow's browser session is unavailable. Reopen the site to inspect it. Do not retry an unconfirmed submission.");
     session = { ...await open(), run };
     sessions.set(scope, session);
@@ -276,7 +276,7 @@ const operations = new Set([
   "page.read",
   "page.act",
   "page.release",
-  "page.prepare",
+  "search.query",
 ]);
 // Started for a binding, the executor stops once it holds nothing open: no
 // run's context and no call. A call that reaches it as it stops is told so,

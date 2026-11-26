@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 // The browser package this connector drives. A binding with no executor
 // running gets its own, started here.
 const PACKAGE = "@runxhq/browser@0.1.0";
+const UNSTARTED = "runx's browser isn't installed on this machine. Install it with npm i -g @runxhq/browser, then try again.";
 
 const input = JSON.parse(await readFile(process.env.RUNX_INPUTS_PATH, "utf8"));
 const profile = input.parameters?.profile;
@@ -24,18 +25,16 @@ const operation =
   input.connector_operation ?? (input.operation === "session" ? "session" : "");
 
 try {
-  if (!await listening()) await start();
-  let answer = await call().catch(async error => {
+  const ready = await listening() || await start() || await listening();
+  let answer = ready && await call().catch(error => {
     // Nothing listened, so nothing was done: start the browser and call it.
     if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error;
-    await start();
-    return call();
+    return again();
   });
   // It was stopping as the call came, before doing anything.
-  if (answer.status === 503) {
-    await start();
-    answer = await call();
-  }
+  if (answer?.status === 503) answer = await again();
+  // No browser could be started, so nothing was sent: a refusal, with its fix.
+  answer ||= { status: 409, body: JSON.stringify({ refused: UNSTARTED }) };
   if (answer.status === 200 || answer.status === 409) {
     process.stdout.write(JSON.stringify(JSON.parse(answer.body)));
   } else {
@@ -79,24 +78,29 @@ function call() {
   });
 }
 
+// A browser started, then the call; nothing when none could be started.
+async function again() {
+  return await start() || await listening() ? call() : undefined;
+}
+
 // The binding's own browser, in a session of its own so it outlives this
 // call, ready once it listens. One that ends first lost the start to another
-// call's, or failed: the call that follows finds out which.
+// call's, or couldn't start.
 function start() {
   const [command, ...args] = executor();
-  return new Promise((resolve, reject) => {
+  return new Promise(resolve => {
     const child = spawn(command, [...args, "--binding", profile], {
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    child.once("error", reject);
-    child.once("exit", () => resolve());
+    child.once("error", () => resolve(false));
+    child.once("exit", () => resolve(false));
     createInterface({ input: child.stdout }).once("line", line => {
       if (line !== "ready") return;
       child.removeAllListeners("exit");
       child.stdout.destroy();
       child.unref();
-      resolve();
+      resolve(true);
     });
   });
 }

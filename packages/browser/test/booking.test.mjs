@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { browserSession, sitePolicy } from "../src/session.mjs";
+import { ENGINES } from "../src/search.mjs";
 import { liveView } from "../src/view.mjs";
 
 let site;
@@ -27,6 +28,7 @@ let accepted;
 let slow;
 let pinged;
 let consents;
+let serps;
 
 const body = async request => {
   let data = "";
@@ -149,6 +151,30 @@ before(async () => {
         return response.end(`<h1>Verification required</h1><form action="/find"><input type="hidden" name="q" value="${q}"><altcha-widget></altcha-widget></form>${widget}`);
       }
       return response.end(`<input name="q" aria-label="Search" value="${q}"><a href="/result">Result for ${q}</a>`);
+    }
+    // Search engines' results pages, drawn as each engine draws its own:
+    // results, a page with none to read, or a refusal.
+    if (url.startsWith("/serp/")) {
+      const address = new URL(url, origin);
+      const engine = address.pathname.slice("/serp/".length);
+      serps.asked.push({ engine, q: address.searchParams.get("q") });
+      const shown = serps[engine];
+      if (shown === "refuse") return response.writeHead(403).end("Forbidden");
+      if (shown === "none") return response.end("<p>Unfortunately, bots use this engine too.</p>");
+      const results = serps.results;
+      if (engine === "duckduckgo") {
+        return response.end('<div class="result result--ad web-result"><a class="result__a" href="//duckduckgo.com/y.js?ad=1">Sponsored</a></div>' +
+          results.map(([target, title, excerpt]) => `<div class="result results_links web-result"><h2 class="result__title">
+            <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent(target)}&amp;rut=1">${title}</a></h2>
+            <a class="result__snippet" href="#">${excerpt}</a></div>`).join(""));
+      }
+      if (engine === "bing") {
+        return response.end('<ol id="b_results">' + results.map(([target, title, excerpt]) => `<li class="b_algo"><h2>
+          <a href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1${Buffer.from(target).toString("base64url")}&amp;ntb=1">${title}</a></h2>
+          <div class="b_caption"><p>${excerpt}</p></div></li>`).join("") + "</ol>");
+      }
+      return response.end('<ul class="results-standard">' + results.map(([target, title, excerpt]) =>
+        `<li><h2><a class="title" href="${target}">${title}</a></h2><p class="s">${excerpt}</p></li>`).join("") + "</ul>");
     }
     if (url === "/gate") return response.end(`<h1>One moment</h1><form action="/find"><input type="hidden" name="q" value="gate"><altcha-widget></altcha-widget><button>Continue</button></form>${widget}`);
     if (url === "/signup") return response.end(`<form><label>Email <input name="email"></label><altcha-widget></altcha-widget></form>${widget}`);
@@ -358,6 +384,58 @@ test("a check standing in for a page is ticked once, as a person does, and one o
   assert.deepEqual(signup.check, { by: "ALTCHA", solved: false, stands_in: false });
 });
 
+test("a search reads an engine's results page in a tab of its own, and moves on to the next engine only when one can't answer", async t => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  t.after(() => context.close());
+  // The engines runx reads, their pages served here.
+  const engines = ENGINES.map(engine => ({ ...engine, url: query =>
+    `${origin}/serp/${engine.name.toLowerCase()}?q=${encodeURIComponent(query)}` }));
+  const driver = await browserSession(context, sitePolicy({ readOrigins: [origin] }), undefined, undefined, engines);
+  const call = (op, args = {}) => driver.call({ ...args, connector_operation: op, session_network: "open" });
+  const search = args => call("search.query", { query: "rust 2024 edition", limit: 2, ...args });
+  serps = { asked: [], results: [
+    ["https://doc.rust-lang.org/edition-guide/rust-2024/index.html", "Rust 2024 - The Rust Edition Guide", "The 2024 edition."],
+    ["https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/", "Announcing Rust 1.85.0 and Rust 2024", "Rust 1.85 stabilises it."],
+    ["https://lwn.net/Articles/1002456/", "The Rust 2024 Edition takes shape", "LWN on the edition."],
+  ] };
+  const page = await call("page.open", { url: origin + "/" });
+
+  // The first engine answers, its redirects unwrapped and its ad left out.
+  const first = await search();
+  assert.deepEqual(first, { search: { results: [
+    { url: "https://doc.rust-lang.org/edition-guide/rust-2024/index.html", title: "Rust 2024 - The Rust Edition Guide", excerpt: "The 2024 edition." },
+    { url: "https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/", title: "Announcing Rust 1.85.0 and Rust 2024", excerpt: "Rust 1.85 stabilises it." },
+  ] } });
+  assert.deepEqual(serps.asked, [{ engine: "duckduckgo", q: "rust 2024 edition" }]);
+  // The agent's own page is as it was.
+  const after = await call("page.read");
+  assert.equal(after.url, page.url);
+  assert.equal(after.tabs, 1);
+
+  // An engine with no results to read hands on to the next, once each.
+  serps.asked = [];
+  serps.duckduckgo = "none";
+  const second = await search({ include_domains: ["rust-lang.org"], limit: 5 });
+  assert.deepEqual(second.search.results.map(result => result.url), [
+    "https://doc.rust-lang.org/edition-guide/rust-2024/index.html",
+    "https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/",
+  ]);
+  assert.deepEqual(serps.asked, [
+    { engine: "duckduckgo", q: "rust 2024 edition site:rust-lang.org" },
+    { engine: "bing", q: "rust 2024 edition site:rust-lang.org" },
+  ]);
+
+  // With none left, it refuses and says why, never answering empty.
+  serps.asked = [];
+  Object.assign(serps, { bing: "none", mojeek: "refuse" });
+  await assert.rejects(search(), /No search engine answered this search\. DuckDuckGo showed no results to read Bing showed no results to read Mojeek: The site refused this browser/);
+  assert.equal(serps.asked.length, 3);
+  // A publication-date bound a results page can't honour is refused before any engine is asked.
+  serps.asked = [];
+  await assert.rejects(search({ start_published_at: "2026-01-01T00:00:00Z" }), /can't bound its results by publication date/);
+  assert.deepEqual(serps.asked, []);
+});
+
 test("a signed-in profile signs in to a site through its provider, by popup and by redirect", async t => {
   const { context, call, action, read } = await session(t, "open");
   await context.addCookies([{ name: "idp_session", value: "morgan", url: idp }]);
@@ -474,6 +552,14 @@ test("the connector starts its binding's browser when none runs, and the browser
     assert.deepEqual(JSON.parse(stdout), { id: binding, login: "guest" }, round);
     while (await standing()) await delay(50);
   }
+  // A browser that can't start sent nothing: the call refuses, with its fix.
+  const broken = join(tmp, "broken");
+  await mkdir(broken);
+  await writeFile(join(broken, "runx-browser"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const { stdout: refused } = await promisify(execFile)(process.execPath, [tool], {
+    env: { PATH: `${broken}:${process.env.PATH}`, HOME: process.env.HOME, RUNX_INPUTS_PATH: inputs },
+  });
+  assert.match(JSON.parse(refused).refused, /isn't installed on this machine\. Install it with npm i -g @runxhq\/browser/);
   // The connector starts the package version it ships with.
   const pinned = (await readFile(tool, "utf8")).match(/"@runxhq\/browser@([^"]+)"/)[1];
   assert.equal(pinned, JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version);

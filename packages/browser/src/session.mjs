@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { observedForms } from "./form.mjs";
 import { httpUrl, Refused, requireThat } from "./protocol.mjs";
+import { ENGINES, engineQuery, readResults, within } from "./search.mjs";
 
 export { Refused } from "./protocol.mjs";
 
@@ -52,7 +53,7 @@ export function sitePolicy(raw = {}) {
   };
 }
 
-export async function browserSession(context, policy, existingTab, guestId) {
+export async function browserSession(context, policy, existingTab, guestId, engines = ENGINES) {
   const id = randomUUID();
   const first = existingTab ?? await context.newPage();
   // The tabs the agent works, the newest last: a popup or a link that opens a
@@ -558,6 +559,48 @@ export async function browserSession(context, policy, existingTab, guestId) {
     }
   }
 
+  // One search, as a person makes it: an engine's results page in a tab of
+  // its own, read into results. An engine that turns the browser away, or
+  // whose page holds no results to read, hands on to the next; with none
+  // left, the search refuses and says why, never answering empty.
+  async function search(input, signal) {
+    const { query, limit, include_domains: domains } = input;
+    requireThat(typeof query === "string" && /\S/.test(query) && query.length <= 2000, "Search needs a query.");
+    requireThat(Number.isSafeInteger(limit) && limit >= 1 && limit <= 20, "Search needs a limit from 1 to 20.");
+    requireThat(domains === undefined || (Array.isArray(domains) && domains.length <= 20 &&
+      domains.every(domain => typeof domain === "string" && /^[a-zA-Z0-9.-]{1,253}$/.test(domain))),
+      "Search takes up to 20 exact domains.");
+    requireThat(input.start_published_at === undefined && input.end_published_at === undefined,
+      "A results page can't bound its results by publication date, so this search can't honour one.");
+    const turned = [];
+    for (const engine of engines) {
+      const tab = await context.newPage();
+      void guardRedirects(tab);
+      try {
+        await navigate(tab, engine.url(engineQuery(query, domains)), signal);
+        const results = [];
+        for (const { href, title, excerpt } of await tab.mainFrame().evaluate(readResults, engine.parts)) {
+          let target;
+          try { target = engine.target(href); } catch { continue; }
+          if (!target || !URL.canParse(target) || !title) continue;
+          const url = new URL(target);
+          if (!["http:", "https:"].includes(url.protocol) || !within(url, domains) ||
+              results.some(result => result.url === url.href)) continue;
+          results.push({ url: url.href, title: title.slice(0, 500), ...(excerpt && { excerpt: excerpt.slice(0, 1000) }) });
+          if (results.length === limit) break;
+        }
+        if (results.length) return { search: { results } };
+        turned.push(`${engine.name} showed no results to read`);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        turned.push(`${engine.name}: ${error instanceof Refused ? error.message : "its page didn't load"}`);
+      } finally {
+        await tab.close().catch(() => {});
+      }
+    }
+    throw new Refused(`No search engine answered this search. ${turned.join(" ")}`);
+  }
+
   // A held page's write, released once, on the person's approval.
   async function release(input, signal) {
     requireThat(input.phase === "perform", "runx must perform this write.");
@@ -606,7 +649,8 @@ export async function browserSession(context, policy, existingTab, guestId) {
     }
     // Writes a held page set off wait for the agent's next say: a release,
     // or anything else, which drops them.
-    if (!["page.read", "page.release", "session"].includes(input.connector_operation)) drop();
+    // A search goes in a tab of its own and leaves the page as it was.
+    if (!["page.read", "page.release", "session", "search.query"].includes(input.connector_operation)) drop();
     switch (input.connector_operation) {
       case "session": return principal();
       case "page.open":
@@ -620,6 +664,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
       }
       case "page.act": return act(input, await current(input), signal);
       case "page.release": return release(input, signal);
+      case "search.query": return search(input, signal);
       default: requireThat(false, "Unknown browser operation.");
     }
   }
