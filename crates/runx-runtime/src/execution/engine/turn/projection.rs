@@ -519,9 +519,8 @@ pub(crate) fn presented(
         | TurnCallOutcome::Declined { .. }
         | TurnCallOutcome::Cancelled => true,
     };
-    let mut view = TurnCallView::from(result);
-    let guidance = project_load(result, &mut view, given)?;
-    project_operation(&mut view);
+    let mut view = model_view(result);
+    let guidance = load_guidance(result, given)?;
     if short {
         digests::shorten_view(&mut view);
     }
@@ -664,24 +663,37 @@ pub(crate) fn meant(schema: Option<&JsonObject>, mut input: JsonObject) -> JsonO
     input
 }
 
-/// A completed load as its model reads it: the call's view, its manual given
-/// as guidance once and its tools left out, since a model calls what a load
-/// bound through `skill_call`. runx's record keeps the whole load.
+/// A call as a model reads it, wherever it does: as its result, as a line of
+/// its opening and as a read by its locator. A completed load is given
+/// without its manual, which is guidance given once ([`load_guidance`]),
+/// and its tools, since a model calls what a load bound through
+/// `skill_call`; an operation's packets as their own view gives them. runx's
+/// record keeps every call whole, and a program reads it so.
+pub(crate) fn model_view(result: &TurnCallResult) -> TurnCallView {
+    let mut view = TurnCallView::from(result);
+    if let (CallTarget::Load, TurnCallViewOutcome::Completed { output, .. }) =
+        (&result.target, &mut view.outcome)
+    {
+        output.remove("manual");
+        output.remove("tools");
+    }
+    project_operation(&mut view);
+    view
+}
+
+/// A completed load's manual as its model is given it, once: as its caller
+/// reads it, as guidance, the first time `given` sees it.
 ///
 /// # Errors
 ///
 /// Returns why the load's own output couldn't be read.
-pub(crate) fn project_load(
+pub(crate) fn load_guidance(
     result: &TurnCallResult,
-    view: &mut TurnCallView,
     given: &mut BTreeSet<String>,
 ) -> Result<Option<String>, RuntimeError> {
     let reading = |error: String| RuntimeError::effect_state("reading a load", error);
-    let (
-        CallTarget::Load,
-        TurnCallOutcome::Completed { output, .. },
-        TurnCallViewOutcome::Completed { output: viewed, .. },
-    ) = (&result.target, &result.outcome, &mut view.outcome)
+    let (CallTarget::Load, TurnCallOutcome::Completed { output, .. }) =
+        (&result.target, &result.outcome)
     else {
         return Ok(None);
     };
@@ -702,8 +714,6 @@ pub(crate) fn project_load(
         }
         _ => None,
     };
-    viewed.remove("manual");
-    viewed.remove("tools");
     Ok(guidance)
 }
 

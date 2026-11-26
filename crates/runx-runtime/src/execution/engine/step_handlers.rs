@@ -1527,7 +1527,7 @@ pub(crate) fn ask_turn(
         address,
         inputs,
         provenance,
-        context_entries,
+        mut context_entries,
         given,
         reads_local_only,
     } = ask;
@@ -1564,17 +1564,23 @@ pub(crate) fn ask_turn(
     };
     // The person's standing rules reach every turn, an isolated one's too,
     // as the instruction files do; a stream whose rules the turn's own step
-    // recalled is given as that recall has it, which is newer.
-    let recalled = |rule: &ContextEntry| {
-        context_entries.iter().any(|entry| {
-            entry.r#type == rule.r#type
-                && entry.labels.purpose == rule.labels.purpose
-                && entry.origin.artifact_id == rule.origin.artifact_id
-        })
+    // recalled is given as that recall has it, which is newer, and shared as
+    // the person's rules are, which `profile.sharing` says.
+    let same = |entry: &ContextEntry, rule: &ContextEntry| {
+        entry.r#type == rule.r#type
+            && entry.labels.purpose == rule.labels.purpose
+            && entry.origin.artifact_id == rule.origin.artifact_id
     };
+    for entry in &mut context_entries {
+        if rules.iter().any(|rule| {
+            same(entry, rule) && rule.labels.sharing == runx_contracts::ContextSharing::LocalOnly
+        }) {
+            entry.labels.sharing = runx_contracts::ContextSharing::LocalOnly;
+        }
+    }
     let rules = rules
         .iter()
-        .filter(|rule| !recalled(rule))
+        .filter(|rule| !context_entries.iter().any(|entry| same(entry, rule)))
         .cloned()
         .collect::<Vec<_>>();
     invocation.current_context.extend(rules);
@@ -1589,6 +1595,24 @@ pub(crate) fn ask_turn(
     }
     if agent.context_inherit == Some(true) {
         invocation.historical_context = historical_context.to_vec();
+    }
+    // A section of the turn's manual is runx's to give, from the manual its
+    // run admitted: one that reaches it from anywhere else is refused, so no
+    // entry is ever listed beside its instructions that its manual doesn't
+    // hold.
+    if let Some(entry) = invocation
+        .current_context
+        .iter()
+        .chain(&invocation.historical_context)
+        .find(|entry| entry.r#type.as_str() == crate::execution::skill_context::MANUAL_SECTION_TYPE)
+    {
+        return Err(RuntimeError::step_failed(
+            step.id.clone(),
+            format!(
+                "its context holds an entry of type {}, from {}, and that type is runx's own, for a section of the turn's manual",
+                entry.r#type, entry.origin.artifact_id
+            ),
+        ));
     }
     // What its manual holds besides what it's given, last, so every other
     // entry keeps its place: each a line of its index, read whole when it
@@ -1614,7 +1638,35 @@ pub(crate) fn ask_turn(
         let shareable = |entry: &ContextEntry| {
             entry.labels.sharing != runx_contracts::ContextSharing::LocalOnly
         };
-        invocation.current_context.retain(shareable);
+        // Its current context is what it needs, so a turn is refused one it
+        // can't be given, never worked without it. What it may read besides
+        // is left out.
+        if let Some(entry) = invocation
+            .current_context
+            .iter()
+            .find(|entry| !shareable(entry))
+        {
+            let rule = matches!(
+                entry.labels.purpose,
+                runx_contracts::ContextPurpose::Mandate | runx_contracts::ContextPurpose::Procedure
+            ) && entry.labels.trust == runx_contracts::ContextTrust::PersonConfirmed;
+            let next = if rule {
+                "use a model served on this machine, or set profile.sharing to configured_model so the person's standing rules reach the configured model"
+            } else {
+                "use a model served on this machine, or leave the entry out of the turn's context"
+            };
+            return Err(RuntimeError::Failed(Box::new(
+                crate::Failure::new(
+                    "runx",
+                    format!(
+                        "its {} context entry is kept on this machine, and its host can't say its model runs here",
+                        entry.r#type
+                    ),
+                )
+                .at_step(&step.id)
+                .next(next),
+            )));
+        }
         invocation.historical_context.retain(shareable);
     }
     // Where the entries the turn is given may be shared, as each says.

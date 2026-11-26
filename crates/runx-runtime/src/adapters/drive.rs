@@ -22,7 +22,7 @@ use super::agent_anthropic_messages::AnthropicMessagesCaller;
 use super::agent_chat_completions::ChatCompletionsCaller;
 use super::agent_loop::{
     AgentLoopConfig, AgentTurn, CallUsage, ModelCaller, ModelMeterError, ModelReply, PromptParts,
-    ToolExecutor, ToolOutcome, Waiter, opening_policy, run_agent_loop,
+    ToolExecutor, ToolOutcome, Unresolved, Waiter, opening_policy, run_agent_loop,
 };
 use super::agent_openai_responses::OpenAiResponsesCaller;
 use crate::RuntimeError;
@@ -278,11 +278,13 @@ impl Drive {
             replaying,
             prior_model_usage: (history.calls, history.usage),
             visible_results: BTreeMap::new(),
+            shown: projection::digests::Shown::default(),
             asked: false,
             fault: None,
         };
+        calls.shown_opening();
         for result in &earlier {
-            calls.present(&TurnCallView::from(*result));
+            calls.present(result);
         }
         let tools = calls.visible_tools()?;
         // The turn's brief, whole: what it needs is never cut to fit, so where
@@ -317,7 +319,12 @@ impl Drive {
             (prompt, bytes, can_work, sent)
         };
         let mut counted = None;
-        if let Some(window) = window {
+        // A pass that takes its model's recorded replies again sends nothing
+        // until they run out, and the loop holds each request it does send
+        // to the window, so only a pass that opens by asking is refused here.
+        if let Some(window) = window
+            && calls.replaying.is_empty()
+        {
             // Its server is asked to count only where the bound alone says
             // the opening doesn't fit: elsewhere nothing more is sent.
             if !fits_first_call(window, can_work, bytes, None) {
@@ -443,6 +450,9 @@ struct TurnCalls<'a> {
     /// Calls represented in this pass's transcript, keyed by their locator
     /// index. The value records whether their exact output can be forwarded.
     visible_results: BTreeMap<u32, bool>,
+    /// The digests its model has been shown, and when: what each reply it
+    /// gives is taken back against.
+    shown: projection::digests::Shown,
     /// Whether this pass asked its model, past the replies it took again.
     asked: bool,
     /// The fault a call met that is the run's, not its model's: a stop, or
@@ -451,14 +461,52 @@ struct TurnCalls<'a> {
 }
 
 impl TurnCalls<'_> {
-    fn present(&mut self, call: &TurnCallView) {
+    fn present(&mut self, call: &TurnCallResult) {
         let forwardable = match &call.outcome {
-            TurnCallViewOutcome::Completed { output, .. } => {
+            TurnCallOutcome::Completed { output, .. } => {
                 validate_output_schema_value(&self.complete_schema, output).is_ok()
             }
             _ => false,
         };
         self.visible_results.insert(call.index, forwardable);
+        if let TurnCallViewOutcome::Completed { output, .. } = projection::model_view(call).outcome
+        {
+            self.shown.gather_object(&output);
+        }
+    }
+
+    /// The digests the turn's opening shows its model: its act's inputs and
+    /// its context entries, as the brief gives them, whole or as lines it
+    /// reads. A turn's context is fixed when it opens, so each is shown from
+    /// before its first reply.
+    fn shown_opening(&mut self) {
+        let envelope = &self.turn.invocation().envelope;
+        self.shown.gather_object(&envelope.inputs);
+        for entry in envelope
+            .current_context
+            .iter()
+            .chain(&envelope.historical_context)
+        {
+            self.shown.gather_object(&projection::brief::shown(entry));
+        }
+    }
+
+    /// `input` as runx takes it from its model: each digest it named by its
+    /// start, whole again, against what it had been shown when it replied.
+    /// A script's source names none, since it is never rewritten: a digest
+    /// it needs is passed in its inputs.
+    fn taken_back(&self, script: bool, input: &mut JsonValue) -> Result<(), String> {
+        self.shown.take_back(input)?;
+        if script
+            && let Some(JsonValue::String(source)) =
+                input.as_object().and_then(|input| input.get("source"))
+            && let Some(named) = self.shown.named_within(source)
+        {
+            return Err(format!(
+                "the script's source names {named}, a digest by its start, which runx takes back whole only as a value: pass it in the script's inputs and read it there."
+            ));
+        }
+        Ok(())
     }
 
     /// The calls the turn admits as it opens. A load never adds one a model
@@ -536,6 +584,7 @@ impl ToolExecutor for TurnCalls<'_> {
 
     fn model_calling(&mut self, most_micro_usd: Option<u64>) -> Result<(), ModelMeterError> {
         self.asked = true;
+        self.shown.replying();
         self.turn
             .reserve_model_call(most_micro_usd)
             .map_err(|error| match error {
@@ -561,7 +610,11 @@ impl ToolExecutor for TurnCalls<'_> {
     }
 
     fn replayed(&mut self) -> Option<ModelReply> {
-        self.replaying.pop_front()
+        let reply = self.replaying.pop_front();
+        if reply.is_some() {
+            self.shown.replying();
+        }
+        reply
     }
 
     fn prior_model_usage(&self) -> (u64, Option<CallUsage>) {
@@ -574,20 +627,55 @@ impl ToolExecutor for TurnCalls<'_> {
             .then_some(TURN_FORWARD_TOOL)
     }
 
-    fn complete(&mut self, tool: &str, input: &JsonValue) -> Result<JsonValue, String> {
-        if tool == TURN_COMPLETE_TOOL {
-            // A digest the answer names by its start is that digest before
-            // the answer is checked. A forwarded result is the call's own,
-            // and never taken back.
-            return match input {
-                JsonValue::Object(answer) => self
-                    .turn
-                    .taken_back(answer.clone())
-                    .map(JsonValue::Object)
-                    .map_err(|error| error.to_string()),
-                other => Ok(other.clone()),
-            };
+    fn complete(&mut self, tool: &str, input: &JsonValue) -> Result<JsonValue, Unresolved> {
+        if tool != TURN_COMPLETE_TOOL {
+            return self.forwarded(input).map_err(Unresolved::from);
         }
+        // A digest the answer names by its start is that digest before the
+        // answer is checked. One that names a digest it wasn't shown is
+        // refused, and refused again until its model is shown more. A
+        // forwarded result is the call's own, and never taken back.
+        let mut answer = input.clone();
+        match self.shown.take_back(&mut answer) {
+            Ok(()) => Ok(answer),
+            Err(message) => Err(Unresolved {
+                message,
+                again: serde_json::to_vec(input).ok().map(|bytes| {
+                    format!(
+                        "{}@{}",
+                        runx_contracts::sha256_prefixed(&bytes),
+                        self.shown.seen()
+                    )
+                }),
+            }),
+        }
+    }
+
+    fn admitted_tool_name(&self, tool: &str) -> Option<String> {
+        self.offered.offers(tool).then(|| tool.to_owned())
+    }
+
+    // The loop ends the turn on its final tool; it never runs here.
+    fn execute(
+        &mut self,
+        tool: &str,
+        id: &str,
+        input: &JsonValue,
+    ) -> Result<ToolOutcome, RuntimeError> {
+        match self.make(tool, id, input) {
+            Err(error) if error.is_fatal_step_fault() => {
+                let failure = error.failure();
+                self.fault = Some(error);
+                Err(RuntimeError::Failed(Box::new(failure)))
+            }
+            made => made,
+        }
+    }
+}
+
+impl TurnCalls<'_> {
+    /// The answer `turn_forward` names: a completed call's result, whole.
+    fn forwarded(&mut self, input: &JsonValue) -> Result<JsonValue, String> {
         let completion = input
             .clone()
             .deserialize_into::<TurnOutput>()
@@ -624,29 +712,6 @@ impl ToolExecutor for TurnCalls<'_> {
         .map(JsonValue::Object)
     }
 
-    fn admitted_tool_name(&self, tool: &str) -> Option<String> {
-        self.offered.offers(tool).then(|| tool.to_owned())
-    }
-
-    // The loop ends the turn on its final tool; it never runs here.
-    fn execute(
-        &mut self,
-        tool: &str,
-        id: &str,
-        input: &JsonValue,
-    ) -> Result<ToolOutcome, RuntimeError> {
-        match self.make(tool, id, input) {
-            Err(error) if error.is_fatal_step_fault() => {
-                let failure = error.failure();
-                self.fault = Some(error);
-                Err(RuntimeError::Failed(Box::new(failure)))
-            }
-            made => made,
-        }
-    }
-}
-
-impl TurnCalls<'_> {
     /// Make the model's call `id` of `tool` with `input`.
     fn make(
         &mut self,
@@ -659,6 +724,23 @@ impl TurnCalls<'_> {
             is_error: read.is_error,
             guidance: read.guidance,
         };
+        // What it sends is taken back before anything reads it. A locator is
+        // no digest.
+        let mut input = input.clone();
+        if tool != TURN_READ_TOOL {
+            let script = self
+                .offered
+                .tool(tool)
+                .is_some_and(|called| called.target == runx_contracts::CallTarget::Script);
+            if let Err(refusal) = self.taken_back(script, &mut input) {
+                return Ok(ToolOutcome::Result {
+                    content: refusal,
+                    is_error: true,
+                    guidance: None,
+                });
+            }
+        }
+        let input = &input;
         let mut through = InTurn {
             turn: &mut *self.turn,
             host: &mut *self.host,
@@ -671,7 +753,7 @@ impl TurnCalls<'_> {
             let called = projection::skill_call(&self.offered, &mut through, id, input)?;
             let (result, read) = projection::skill_called(called, &mut self.given, true)?;
             if let Some(result) = &result {
-                self.present(&TurnCallView::from(result.as_ref()));
+                self.present(result);
             }
             return Ok(read.map_or(ToolOutcome::Paused, outcome));
         }
@@ -711,7 +793,7 @@ impl TurnCalls<'_> {
         {
             *reason = told;
         }
-        self.present(&TurnCallView::from(&result));
+        self.present(&result);
         Ok(projection::presented(&result, &mut self.given, true)?
             .map_or(ToolOutcome::Paused, outcome))
     }
@@ -1012,7 +1094,7 @@ struct Prompt {
 mod tests {
     use super::*;
     use crate::execution::engine::turn::projection::{
-        CALL_START_CHARS, meant, project_load, project_operation,
+        CALL_START_CHARS, load_guidance, meant, model_view, project_operation,
     };
     use runx_contracts::{CallTarget, LoadedPackage, OutputField, TurnLoad};
 
@@ -1437,8 +1519,8 @@ mod tests {
         assert_eq!(given, BTreeSet::from(["sha256:manual".to_owned()]));
         // A load later in the pass gives a manual already given no second time.
         let load = load(2)?;
-        let mut later = TurnCallView::from(&load);
-        let manual = project_load(&load, &mut later, &mut given)?;
+        let later = model_view(&load);
+        let manual = load_guidance(&load, &mut given)?;
         assert_eq!(manual, None);
         // The agent reads the load's view: never its manual twice, nor the
         // digests runx bound it by.

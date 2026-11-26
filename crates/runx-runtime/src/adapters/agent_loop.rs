@@ -407,7 +407,12 @@ pub trait ToolExecutor {
     }
 
     /// Resolve the completion to the value checked by the output contract.
-    fn complete(&mut self, _tool: &str, input: &JsonValue) -> Result<JsonValue, String> {
+    ///
+    /// # Errors
+    ///
+    /// Says why the completion names nothing it can be resolved to, for its
+    /// model.
+    fn complete(&mut self, _tool: &str, input: &JsonValue) -> Result<JsonValue, Unresolved> {
         Ok(input.clone())
     }
 
@@ -1572,6 +1577,25 @@ fn admit_batch<T: ToolExecutor + ?Sized>(
     })
 }
 
+/// Why a completion names nothing it can be resolved to: what its model is
+/// told, and, where the same completion would be refused again as things
+/// stand, what it is then, so a model that submits it again ends its turn as
+/// one that resubmits an answer the output contract failed.
+#[derive(Debug)]
+pub struct Unresolved {
+    pub message: String,
+    pub again: Option<String>,
+}
+
+impl From<String> for Unresolved {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            again: None,
+        }
+    }
+}
+
 struct CompletionRejection {
     kind: &'static str,
     rule: Option<String>,
@@ -1615,11 +1639,11 @@ fn check_completion<T: ToolExecutor + ?Sized>(
 ) -> Result<JsonValue, CompletionRejection> {
     let value = executor
         .complete(name, input)
-        .map_err(|message| CompletionRejection {
+        .map_err(|unresolved| CompletionRejection {
             kind: "completion_source_refused",
             rule: None,
-            message,
-            failed: None,
+            message: unresolved.message,
+            failed: unresolved.again,
         })?;
     validate_final_result(config, &value).map_err(|error| CompletionRejection {
         kind: "output_contract_failed",

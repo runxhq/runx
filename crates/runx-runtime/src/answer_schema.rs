@@ -42,10 +42,11 @@ pub(crate) fn offered(full: &runx_contracts::JsonValue) -> runx_contracts::JsonV
 
 /// The answer as a model runx drives is shown it, from `offered`: less each
 /// field runx states, at the answer's root and in each output, where `fill`
-/// states them, and with each array's `maxItems` in words, as a call's input
-/// is shown it. Its answer is still checked against `offered`, so one that
-/// states such a field at its one value passes, one that states another is
-/// refused, and so is one past an array's bound.
+/// states them, with each array's `maxItems` in words, as a call's input is
+/// shown it, and each digest by the start the model is shown of one. Its
+/// answer is still checked against `offered`, its digests taken back whole,
+/// so one that states such a field at its one value passes, one that states
+/// another is refused, and so is one past an array's bound.
 #[cfg(any(feature = "agent", test))]
 #[must_use]
 pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::JsonValue {
@@ -64,6 +65,8 @@ pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::Json
         serde_json::from_value(JsonValue::Object(root)).unwrap_or_else(|_| offered.clone());
     if let runx_contracts::JsonValue::Object(schema) = &mut shown {
         crate::execution::engine::turn::projection::caps_in_words(schema);
+        // Its model is shown each digest by its start, and names one so.
+        crate::execution::engine::turn::projection::digests::shorten_schema(schema);
     }
     shown
 }

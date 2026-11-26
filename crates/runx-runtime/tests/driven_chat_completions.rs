@@ -1295,13 +1295,15 @@ fn a_turn_reads_the_rest_of_its_manual_by_locator() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-/// A model reads a digest by its start, and names one by its start: runx takes
-/// it back whole before the answer is checked, so an answer that must hold
-/// the whole digest holds it, and the model never copies 64 characters.
-#[test]
-fn a_driven_model_reads_and_names_a_digest_by_its_start() -> Result<(), Box<dyn std::error::Error>>
-{
-    const DIGEST: &str = "sha256:044b6db14dc5fe90cb5abbb75638f95b43b033e461b82e49582fa89896b0bde0";
+const CITED: &str = "sha256:044b6db14dc5fe90cb5abbb75638f95b43b033e461b82e49582fa89896b0bde0";
+
+/// A driven turn that cites the source of evidence admitted by its whole
+/// digest, its model answering with `digests` in turn, within `rounds`: the
+/// run's output and the requests its model was sent.
+fn cite(
+    digests: [&str; 2],
+    rounds: u32,
+) -> Result<(serde_json::Value, Vec<serde_json::Value>), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let skill_dir = temp.path().join("skill");
     fs::create_dir_all(&skill_dir)?;
@@ -1315,14 +1317,13 @@ fn a_driven_model_reads_and_names_a_digest_by_its_start() -> Result<(), Box<dyn 
     )?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
-    let server = std::thread::spawn(move || {
-        serve_responses(
-            listener,
-            [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"cited\":{\"digest\":\"sha256:044b6db14dc5\"}}"}}]}}]}),
-            ],
-        )
+    let mut index = 0;
+    let replies = digests.map(|digest| {
+        index += 1;
+        let arguments = json!({"cited": {"digest": digest}}).to_string();
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":format!("call-{index}"),"type":"function","function":{"name":"turn_complete","arguments":arguments}}]}}]})
     });
+    let server = std::thread::spawn(move || serve_responses(listener, replies));
     let mut env = BTreeMap::from([
         (
             "RUNX_HOME".to_owned(),
@@ -1352,22 +1353,53 @@ fn a_driven_model_reads_and_names_a_digest_by_its_start() -> Result<(), Box<dyn 
                 "evidence".to_owned(),
                 runx_contracts::JsonValue::from_serialize(&json!({
                     "claim": "Northwind ships twice a week.",
-                    "source_digest": DIGEST,
-                    "note": format!("Admitted as {DIGEST}."),
+                    "source_digest": CITED,
+                    "note": format!("Admitted as {CITED}."),
                 }))?,
             )]),
             env,
             cwd: temp.path().to_path_buf(),
-            drive: DrivePolicy::inline(Some(1))?,
+            drive: DrivePolicy::inline(Some(rounds))?,
         },
         None,
         None,
         None,
     )?;
-    let output = serde_json::to_value(&result.output)?;
+    Ok((
+        serde_json::to_value(&result.output)?,
+        finish_server(server)?,
+    ))
+}
+
+/// A model reads a digest by its start, and names one by its start: runx takes
+/// it back whole before the answer is checked, so an answer that must hold
+/// the whole digest holds it, and the model never copies 64 characters. The
+/// answer it's offered takes that start, and one that starts no digest it
+/// was shown is refused, saying so.
+#[test]
+fn a_driven_model_reads_and_names_a_digest_by_its_start() -> Result<(), Box<dyn std::error::Error>>
+{
+    // A start it wasn't shown names no digest, and is refused.
+    let (output, requests) = cite(["sha256:044b6db14dc6", "sha256:044b6db14dc5"], 2)?;
     assert_eq!(output["status"], "sealed", "{output}");
-    assert_eq!(output["result"]["cited"]["digest"], DIGEST, "{output}");
-    let requests = finish_server(server)?;
+    assert_eq!(output["result"]["cited"]["digest"], CITED, "{output}");
+    // The answer it's offered takes a digest by the start it was shown.
+    let complete = requests[0]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| tool["function"]["name"] == "turn_complete")
+        .ok_or("turn_complete offered")?;
+    assert_eq!(
+        complete["function"]["parameters"]["properties"]["cited"]["properties"]["digest"]["pattern"],
+        "^sha256:[0-9a-f]{12}(?:[0-9a-f]{52})?$",
+        "{complete}"
+    );
+    let told = requests[1]["messages"].to_string();
+    assert!(
+        told.contains("sha256:044b6db14dc6 starts no digest this turn was shown"),
+        "{told}"
+    );
     let opening = requests[0]["messages"]
         .as_array()
         .into_iter()
@@ -1381,10 +1413,27 @@ fn a_driven_model_reads_and_names_a_digest_by_its_start() -> Result<(), Box<dyn 
     );
     // A sentence that holds a digest is left as it was written.
     assert!(
-        opening.contains(&format!("Admitted as {DIGEST}.")),
+        opening.contains(&format!("Admitted as {CITED}.")),
         "{opening}"
     );
-    assert_eq!(opening.matches(DIGEST).count(), 1, "{opening}");
+    assert_eq!(opening.matches(CITED).count(), 1, "{opening}");
+    Ok(())
+}
+
+/// An answer that names a digest it wasn't shown, sent again with nothing
+/// more shown, would be refused again: the turn ends there, as it does on an
+/// answer that failed its output contract sent again.
+#[test]
+fn a_driven_model_that_names_an_unshown_digest_again_ends_its_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (output, requests) = cite(["sha256:044b6db14dc6", "sha256:044b6db14dc6"], 3)?;
+    assert_eq!(requests.len(), 2, "{output}");
+    assert_eq!(output["status"], "sealed", "{output}");
+    assert_ne!(output["outcome"], "completed", "{output}");
+    assert!(
+        output.to_string().contains("submitted again an answer"),
+        "{output}"
+    );
     Ok(())
 }
 
