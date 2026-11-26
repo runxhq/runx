@@ -29,27 +29,37 @@ fn implementation() -> runx_contracts::RunImplementation {
 }
 
 fn start(log: &RunLog, inputs: &JsonObject) {
-    log.begin(StartRequest {
-        skill: "triage",
-        skill_path: "skills/triage",
-        method: "default",
-        description: None,
-        package_digest: "sha256:package",
-        closure_digest: "sha256:closure",
-        bundled: None,
-        inputs,
-        input_paths: &crate::services::InputPaths::default(),
-        context: &CallerContext::default(),
-        run_authority: None,
-        act: None,
-        driver: RunDriver::Attached,
-        prepared: None,
-        purchase: None,
-        implementation: &implementation(),
-        stream_scope: None,
-        ran_on: runx_contracts::RanOn::Local,
-        created_at: "2026-10-09T00:00:00.000Z",
-    })
+    start_waiting(log, inputs, None);
+}
+
+/// Start the run, waiting on `setup` before it executes when there is one.
+fn start_waiting(log: &RunLog, inputs: &JsonObject, setup: Option<&JsonValue>) {
+    log.begin_submission(
+        StartRequest {
+            skill: "triage",
+            skill_path: "skills/triage",
+            method: "default",
+            description: None,
+            package_digest: "sha256:package",
+            closure_digest: "sha256:closure",
+            bundled: None,
+            inputs,
+            input_paths: &crate::services::InputPaths::default(),
+            context: &CallerContext::default(),
+            run_authority: None,
+            act: None,
+            driver: RunDriver::Attached,
+            prepared: None,
+            purchase: None,
+            implementation: &implementation(),
+            stream_scope: None,
+            ran_on: runx_contracts::RanOn::Local,
+            created_at: "2026-10-09T00:00:00.000Z",
+        },
+        None,
+        setup,
+        &Default::default(),
+    )
     .expect("begin");
 }
 
@@ -272,6 +282,76 @@ fn a_second_driver_of_the_same_run_is_refused() {
             }),
         Err(RunRecordError::Contended { .. })
     ));
+}
+
+#[test]
+fn a_setup_choice_checked_before_another_landed_is_refused() {
+    let (_root, store) = store();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let setup: JsonValue = serde_json::from_value(serde_json::json!({
+        "kind": "setup",
+        "id": "setup",
+        "requirements": [{"kind": "connector", "readiness": {
+            "requirement": "mail",
+            "connector": "acme",
+            "operation": "mail.send",
+            "ready": false,
+            "reasons": [],
+            "setup": {
+                "binding": {"connector": "acme", "manifest_digest": digest, "connector_digest": digest},
+                "uses": ["default#send/mail"],
+                "reason": "missing_instance",
+                "scopes": [],
+                "choices": [],
+            },
+        }}],
+    }))
+    .expect("json");
+    setup
+        .clone()
+        .deserialize_into::<ResolutionRequest>()
+        .expect("a setup request");
+    let account = |account: &str| -> runx_contracts::admission::ConnectionSelection {
+        serde_json::from_value(serde_json::json!({
+            "instance_id": format!("acme.{account}"),
+            "principal": "connect:acme",
+            "account": account,
+            "binding_digest": digest,
+        }))
+        .expect("a selection")
+    };
+    let uses: Vec<runx_contracts::schema::NonEmptyString> =
+        serde_json::from_value(serde_json::json!(["default#send/mail"])).expect("uses");
+    let log = RunLog::open(Arc::clone(&store), "run_setup").unwrap();
+    start_waiting(&log, &JsonObject::new(), Some(&setup));
+    let request = log.waiting().unwrap().remove(0).digest;
+
+    // The person picks Ada's account here while another host takes Grace's.
+    let checked = log
+        .setup_binding(&request, &uses, &account("ada"))
+        .unwrap()
+        .expect("a binding to commit");
+    RunLog::open(Arc::clone(&store), "run_setup")
+        .unwrap()
+        .bind_setup(&request, &uses, &account("grace"))
+        .unwrap();
+    // A later read moves this handle's version past Grace's binding, so the
+    // commit must keep the version Ada's binding was checked against.
+    log.waiting().unwrap();
+    assert!(matches!(
+        log.commit_binding(checked),
+        Err(RunRecordError::Contended { .. })
+    ));
+    let again = log.bind_setup(&request, &uses, &account("ada"));
+    assert!(
+        matches!(&again, Err(RunRecordError::Invalid { reason, .. })
+            if reason.contains("keep the account already selected")),
+        "{again:?}"
+    );
+    assert_eq!(
+        log.load().unwrap().unwrap().connections.get(&uses[0]),
+        Some(&account("grace"))
+    );
 }
 
 #[test]

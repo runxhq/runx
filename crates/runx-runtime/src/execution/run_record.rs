@@ -2032,17 +2032,42 @@ impl RunLog {
     }
 
     /// Bind a verified connection to the exact use addresses in a live
-    /// request. The log's compare-and-set refuses concurrent changes.
+    /// request. As an answer's delivery is, it's decided on what the run
+    /// holds and committed only while the run's tree stands where it was
+    /// read: anything committed to it between, at any depth, refuses the
+    /// binding, and it's decided again from what the run holds now. So a
+    /// concurrent choice of another account refuses this one.
     pub fn bind_setup(
         &self,
         expected: &str,
         uses: &[runx_contracts::schema::NonEmptyString],
         selection: &runx_contracts::admission::ConnectionSelection,
     ) -> Result<(), RunRecordError> {
+        loop {
+            let Some(binding) = self.setup_binding(expected, uses, selection)? else {
+                return Ok(());
+            };
+            match self.commit_binding(binding) {
+                Err(RunRecordError::Contended { .. }) => {}
+                done => return done,
+            }
+        }
+    }
+
+    /// What binding `selection` to `uses` commits, decided on what the run
+    /// holds where it stands: the request still waits, and no use has
+    /// another account pinned. None when the uses are bound to it already.
+    fn setup_binding(
+        &self,
+        expected: &str,
+        uses: &[runx_contracts::schema::NonEmptyString],
+        selection: &runx_contracts::admission::ConnectionSelection,
+    ) -> Result<Option<SetupBinding>, RunRecordError> {
         let invalid = |reason: &str| RunRecordError::Invalid {
             run_id: self.run_id().to_owned(),
             reason: reason.to_owned(),
         };
+        let standing = self.standing()?;
         let record = self
             .load()?
             .ok_or_else(|| invalid("the run was not found"))?;
@@ -2087,17 +2112,43 @@ impl RunLog {
             .iter()
             .all(|address| record.connections.get(address) == Some(selection))
         {
-            return Ok(());
+            return Ok(None);
         }
-        self.append(
-            RunEvent::SetupBound(
+        Ok(Some(SetupBinding {
+            standing,
+            event: RunEvent::SetupBound(
                 uses.iter()
                     .map(|address| (address.clone(), selection.clone()))
                     .collect(),
             ),
-            Vec::new(),
-            Durability::Durable,
-        )
+        }))
+    }
+
+    /// Commit a binding only while the run's tree stands where it was
+    /// decided.
+    fn commit_binding(&self, binding: SetupBinding) -> Result<(), RunRecordError> {
+        let mut version = self.version();
+        let append = Append::kernel(
+            self.0.run_id.clone(),
+            Expected::Version(*version),
+            &binding.event,
+        )?;
+        match self.0.store.append_while::<RunEvent>(
+            crate::kernel::store::tree_of(&self.0.run_id),
+            binding.standing,
+            vec![append],
+        ) {
+            Ok(versions) => {
+                *version = versions.first().copied().unwrap_or(*version + 1);
+                Ok(())
+            }
+            Err(KernelStoreError::Moved { .. } | KernelStoreError::Conflict { .. }) => {
+                Err(RunRecordError::Contended {
+                    run_id: self.0.run_id.clone(),
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Start a test evaluation: the run a fixture replays against its
@@ -3951,6 +4002,12 @@ fn push_waiting(waiting: &mut Vec<PendingRequest>, request: PendingRequest) {
     if !waiting.iter().any(|known| known.id == request.id) {
         waiting.push(request);
     }
+}
+
+/// A setup binding, and where the run's tree stood when it was decided.
+struct SetupBinding {
+    standing: u64,
+    event: RunEvent,
 }
 
 /// Where a run's step is held: the request it waits on, and at a step that
