@@ -140,6 +140,7 @@ then can't be met, and the mark it returns moves only past what it read.
 its own reader. Each fix it proves and each rule it promotes waits in its run
 for you, and its notice says what the window held.
 
+These are reflection's own limits, never rules for the runs it reviews.
 Reflection's term reads the workspace's memory, writes its `observed:`
 stream, and appends to its `said:workspace` stream only for memory's disable,
 which closes a rule the repository holds. It never reads or writes personal
