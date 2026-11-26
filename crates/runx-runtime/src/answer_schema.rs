@@ -45,6 +45,7 @@ pub(crate) fn offered(full: &runx_contracts::JsonValue) -> runx_contracts::JsonV
 /// states them. Its answer is still checked against `offered`, so one that
 /// states such a field at its one value passes, and one that states another
 /// is refused.
+#[cfg(any(feature = "agent", test))]
 #[must_use]
 pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::JsonValue {
     let Ok(JsonValue::Object(mut root)) = serde_json::to_value(offered) else {
@@ -63,6 +64,7 @@ pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::Json
 
 /// Leave out of `schema` each field that can hold only one value and isn't
 /// required, which is one runx states.
+#[cfg(any(feature = "agent", test))]
 fn leave_out_single_valued(schema: &mut JsonObject) {
     let required = match schema.get("required") {
         Some(JsonValue::Array(required)) => required
