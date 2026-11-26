@@ -239,6 +239,10 @@ pub(crate) fn about_loop(
             .file
             .as_ref()
             .map_or(&[], |file| file.reads_memory.as_slice()),
+        memory_packages: view
+            .file
+            .as_ref()
+            .map_or(&[], |file| file.memory_packages.as_slice()),
     })
     .map_err(|error| LoopError::json("a loop's view", &error))
 }
@@ -284,6 +288,8 @@ struct AboutLoop<'a> {
     setup: Option<&'a runx_contracts::views::LoopSetup>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     reads_memory: &'a [runx_contracts::views::LoopMemoryLevel],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    memory_packages: &'a [String],
 }
 
 /// The entry of `about_loop`'s `data`, with what the loop's last run

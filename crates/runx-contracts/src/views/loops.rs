@@ -474,6 +474,11 @@ pub struct LoopFileView {
     /// they confirm them; `observed`, what a run found, in the workspace's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keeps_memory: Vec<String>,
+    /// Other publishers' packages its runs compose that reach that memory
+    /// as the person's own code does, as its file names them: `acme/writer`,
+    /// or `acme/*` for every one of acme's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_packages: Vec<String>,
     /// What its runs ask of the workspace's runx, as runx's own connector's
     /// operations: each view they read, such as `loop.read`, and each command
     /// they give, such as `loop.message`. A loop edit or a new loop from one of its runs waits

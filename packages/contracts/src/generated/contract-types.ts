@@ -1974,6 +1974,8 @@ export type LoopFileViewContract = {
   readonly inputs?: JsonObject;
   /** What its runs keep in memory: `said`, the person's words, only as they confirm them; `observed`, what a run found, in the workspace's. */
   readonly keeps_memory?: readonly string[];
+  /** Other publishers' packages its runs compose that reach that memory as the person's own code does, as its file names them: `acme/writer`, or `acme/*` for every one of acme's. */
+  readonly memory_packages?: readonly string[];
   /** The active daily spending limit in USD, including zero. */
   readonly per_day_usd?: number;
   /** The person's memory its runs read, each level as memory takes it: `{level: personal}`, `{level: workspace}`, or a brand's or a project's in the workspace, `{level: brand, brand: <name>}`, `*` naming every one. Its runs read the levels but `*` when a call names none, and keep the person's words at any of them. */

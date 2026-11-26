@@ -552,6 +552,7 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
         evaluation.chain,
     );
     let paths = delegated.paths();
+    let fix = memory_fix(evaluation, connector.name.as_str(), &paths);
     let probed = paths
         .iter()
         .map(|path| {
@@ -598,7 +599,7 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
         let why = why.join("; ");
         return Err(reasons.refuse(
             AdmissionCheck::Delegation,
-            format!("no term covers this call: {why}"),
+            format!("no term covers this call: {why}{fix}"),
         ));
     }
     let delegations = probed
@@ -608,7 +609,7 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
         .cloned()
         .unwrap_or_default();
     if let Some(detail) = uncovered_package(evaluation.chain, &delegations) {
-        return Err(reasons.refuse(AdmissionCheck::Delegation, detail));
+        return Err(reasons.refuse(AdmissionCheck::Delegation, format!("{detail}{fix}")));
     }
     // A call made from no package can't be covered by the packages a run
     // names.
@@ -702,11 +703,14 @@ pub(crate) fn authorize(evaluation: &Evaluation<'_>) -> Result<Authorized, Admit
     ) {
         Ok(derived) => derived,
         Err(refusal) => {
-            let check = match refusal.parent {
-                DerivationParent::Capability => AdmissionCheck::Capability,
-                DerivationParent::Delegation(_) => AdmissionCheck::Delegation,
-            };
-            return Err(reasons.refuse(check, refusal.to_string()));
+            return Err(match refusal.parent {
+                DerivationParent::Capability => {
+                    reasons.refuse(AdmissionCheck::Capability, refusal.to_string())
+                }
+                DerivationParent::Delegation(_) => {
+                    reasons.refuse(AdmissionCheck::Delegation, format!("{refusal}{fix}"))
+                }
+            });
         }
     };
     Ok(Authorized {
@@ -2864,6 +2868,44 @@ fn store_stream(
 
 /// The first package of `chain` that a term of `delegations` doesn't cover,
 /// as why the call is refused.
+/// What lets a call on the person's memory through, said once when it's
+/// refused for being made from a package no term covers: a loop's file names
+/// another publisher's package in its memory's `packages`. A run has a place
+/// in memory only from a loop's file, which alone says what reaches it. Empty
+/// for any other call.
+fn memory_fix(evaluation: &Evaluation<'_>, connector: &str, paths: &[Delegations]) -> String {
+    if connector != crate::drivers::store::PRIVATE
+        || evaluation
+            .run_authority
+            .is_none_or(|authority| authority.memory.is_none())
+    {
+        return String::new();
+    }
+    let mut outside = Vec::new();
+    for link in evaluation.chain {
+        let covered = paths.iter().any(|path| {
+            path.terms.iter().all(|term| {
+                term.bounds
+                    .packages
+                    .iter()
+                    .any(|pattern| pattern.covers(&link.package))
+            })
+        });
+        let package = link.package.to_string();
+        if !covered && !outside.contains(&package) {
+            outside.push(package);
+        }
+    }
+    if outside.is_empty() {
+        return String::new();
+    }
+    let them = if outside.len() == 1 { "it" } else { "them" };
+    format!(
+        ". The loop's file lets {} reach the person's memory when its memory's packages name {them}",
+        listed(&outside, "and")
+    )
+}
+
 fn uncovered_package(
     chain: &[crate::identity::ChainLink],
     delegations: &Delegations,

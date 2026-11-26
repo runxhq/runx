@@ -650,6 +650,32 @@ fn a_loops_memory_names_a_brand_or_every_one_in_its_workspace() -> TestResult {
         theirs[0]["bounds"]["packages"],
         serde_json::json!(["acme/outreach", "runx/*", "project:*"])
     );
+    // Another publisher's package it composes reads and keeps it once the
+    // file names it, `*` naming every one of a publisher's.
+    let named = runx_loops::LoopFile::parse(
+        b"calls: acme/outreach#cycle\nbrief: Write.\nmemory: {read: [workspace], keep: [observed], packages: [acme/*, vendor/writer]}\n",
+    )?;
+    let terms = serde_json::json!(named.memory.terms("acme/outreach", Some("ws_1")));
+    for term in [&terms[0], &terms[1]] {
+        assert_eq!(
+            term["bounds"]["packages"],
+            serde_json::json!(["runx/*", "project:*", "acme/*", "vendor/writer"])
+        );
+    }
+    for (wrong, why) in [
+        (
+            "{read: [workspace], packages: [\"*/writer\"]}",
+            "packages name the publisher whose code reaches the person's memory",
+        ),
+        ("{packages: [acme/*]}", "it reads and keeps nothing"),
+    ] {
+        let refused = runx_loops::LoopFile::parse(
+            format!("calls: runx/agent#converse\nbrief: Answer.\nmemory: {wrong}\n").as_bytes(),
+        )
+        .err()
+        .ok_or_else(|| format!("{wrong} was taken"))?;
+        assert!(refused.to_string().contains(why), "{wrong}: {refused}");
+    }
     let every = runx_loops::LoopFile::parse(
         b"calls: runx/agent#converse\nbrief: Answer.\nmemory: {read: [personal, workspace, {brand: \"*\"}, {project: \"*\"}], keep: [said]}\n",
     )?;

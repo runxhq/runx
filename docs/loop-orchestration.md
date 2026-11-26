@@ -82,9 +82,12 @@ person accepts, or from their own `loop.edit`.
   observed]}`. A level is the person's own, the workspace's, or a brand's or
   a project's in the workspace, `*` naming every one. runx makes it the run's
   terms on memory's streams in this workspace alone, for the person's own code:
-  runx's packages and the workspace's (`runx/*`, `project:*`) at any depth, and
-  the loop's own skill when another publisher's. A saved authority never says
-  where runs work. The levels are where its runs work: what a read of memory
+  runx's packages and the workspace's (`runx/*`, `project:*`) at any depth,
+  the loop's own skill when another publisher's, and each package its
+  `packages` name, such as `packages: [acme/*]` for every one of acme's. A
+  package that names no publisher, `*/writer`, is refused. A call on memory
+  from a package none of these covers is refused, and the refusal names the
+  file's `packages` as the fix. A saved authority never says where runs work. The levels are where its runs work: what a read of memory
   takes when it names no level (`$run.memory`), and whose standing rules every
   turn of the run is given, beside the project's instruction files, read as
   the run starts. The person's words are kept only as memory asks them to

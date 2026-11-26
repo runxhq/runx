@@ -625,6 +625,12 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
             .iter()
             .map(|kind| kind.as_str().to_owned())
             .collect(),
+        memory_packages: file
+            .memory
+            .packages
+            .iter()
+            .map(|pattern| pattern.as_str().to_owned())
+            .collect(),
         gives_commands: file.commands.give.clone(),
         writes_loops: file
             .commands

@@ -794,9 +794,9 @@ impl Commands {
 
 /// The person's memory a loop's runs may read and keep (memory.md), as its
 /// file writes it, none when absent: runx makes it the run's terms on memory's
-/// own streams, in the loop's workspace, for the loop's skill and memory alone.
-/// The levels it reads are its runs' place (memory-scope.md): what they read
-/// when a call names no levels.
+/// own streams, in the loop's workspace, for the person's own code, the loop's
+/// skill and each package it names. The levels it reads are its runs' place
+/// (memory-scope.md): what they read when a call names no levels.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Memory {
@@ -810,6 +810,11 @@ pub struct Memory {
     /// reads, never the person's own.
     #[serde(default)]
     pub keep: Vec<MemoryKind>,
+    /// Other publishers' packages its runs compose that read and keep it
+    /// too, as the person's own code does: `acme/writer`, or `acme/*` for
+    /// every one of acme's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<runx_contracts::PackagePattern>,
 }
 
 /// A level of memory a loop reads: the person's own, the workspace's, or a
@@ -952,6 +957,29 @@ impl MemoryKind {
 }
 
 impl Memory {
+    /// Refuses packages that name no publisher, since `*` would hand the
+    /// person's memory to anyone's code, and packages with nothing read or
+    /// kept for them to reach.
+    fn check(&self) -> Result<(), LoopFileError> {
+        if !self.packages.is_empty() && self.read.is_empty() && self.keep.is_empty() {
+            return Err(LoopFileError::at(
+                "/memory/packages",
+                "memory: packages reach what it reads and keeps, and it reads and keeps nothing",
+            ));
+        }
+        for (index, pattern) in self.packages.iter().enumerate() {
+            if pattern.as_str().starts_with("*/") {
+                return Err(LoopFileError::at(
+                    format!("/memory/packages/{index}"),
+                    format!(
+                        "memory: packages name the publisher whose code reaches the person's memory, as `acme/*`, and {pattern} names none"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The levels its runs read when a call names none: those it reads but
     /// `*`, which names no one stream.
     #[must_use]
@@ -970,16 +998,24 @@ impl Memory {
     /// The person's own code is runx's and the workspace's (`runx/*`,
     /// `project:*`), at any depth: a writer composed three skills down reads
     /// their memory as the loop's own skill does. Another publisher's package
-    /// reads it only as the loop's own skill, which the person chose.
+    /// reads it as the loop's own skill, which the person chose, or as one
+    /// its `packages` name.
     #[must_use]
     pub fn terms(&self, owner: &str, workspace: Option<&str>) -> Vec<Value> {
-        let mut packages = OWN_CODE.to_vec();
-        if !OWN_CODE.iter().any(|own| {
-            runx_contracts::PackagePattern::new(*own)
-                .zip(runx_contracts::PackagePattern::new(owner))
-                .is_some_and(|(own, owner)| own.covers(&owner))
-        }) {
-            packages.insert(0, owner);
+        let mut packages: Vec<runx_contracts::PackagePattern> = Vec::new();
+        let own = OWN_CODE
+            .iter()
+            .filter_map(|own| runx_contracts::PackagePattern::new(*own));
+        let owner = runx_contracts::PackagePattern::new(owner);
+        for pattern in owner
+            .into_iter()
+            .chain(own)
+            .chain(self.packages.iter().cloned())
+        {
+            if !packages.iter().any(|held| held.covers(&pattern)) {
+                packages.retain(|held| !pattern.covers(held));
+                packages.push(pattern);
+            }
         }
         let packages = serde_json::json!(packages);
         let read: Vec<String> = self
@@ -1089,6 +1125,7 @@ impl LoopFile {
             ends,
         };
         file.commands.check()?;
+        file.memory.check()?;
         for (index, trigger) in file.on.iter().enumerate() {
             if let Trigger::Every(span) = trigger
                 && *span < file.policy.min_interval

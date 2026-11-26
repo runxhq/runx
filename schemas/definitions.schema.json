@@ -5470,6 +5470,14 @@
           "minItems": 1,
           "type": "array"
         },
+        "memory_packages": {
+          "description": "Other publishers' packages its runs compose that reach that memory as the person's own code does, as its file names them: `acme/writer`, or `acme/*` for every one of acme's.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "per_day_usd": {
           "description": "The active daily spending limit in USD, including zero.",
           "type": "number"

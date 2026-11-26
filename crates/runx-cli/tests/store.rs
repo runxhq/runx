@@ -1010,6 +1010,69 @@ fn a_runs_packages_bound_every_calls_chain() -> TestResult {
     Ok(())
 }
 
+/// acme's reader of the person's words, as a writer composed in a loop's
+/// run reads them.
+const RECALL: &str = r#"minimum_runx: 0.12.0
+methods:
+  read:
+    inputs:
+      key: {type: string}
+    steps:
+      - id: events
+        operation: private/events.read
+        inputs: {package: runx/memory, stream: "said:personal", key: $input.key}
+"#;
+
+/// A loop's run reaches the person's memory from another publisher's package
+/// it composes once the loop's memory names it in `packages`, and until then
+/// the refusal names that as the fix (memory-scope.md).
+#[test]
+fn a_loops_memory_reaches_another_publishers_package_once_it_names_it() -> TestResult {
+    let project = Project::with_registry("runx-memory-packages")?;
+    project.publish("acme", "recall", RECALL, &[])?;
+    project.skill(
+        "work",
+        "minimum_runx: 0.12.0\nmethods:\n  read:\n    inputs:\n      key: {type: string}\n    steps:\n      - id: read\n        skill: registry:acme/recall@1.0.0#read\n        inputs: {key: $input.key}\n",
+    )?;
+    // What a loop's pass gives its run for `memory: {read: [personal]}`,
+    // its packages the person's own code and those its file names.
+    let placed = |packages: &[&str]| {
+        json!({
+            "memory": ["personal"],
+            "delegations": [{"connector": "private", "terms": [{
+                "verbs": ["read"],
+                "bounds": {
+                    "operations": ["private/*"],
+                    "scopes": ["store.read"],
+                    "targets": ["runx/memory/said:personal", "runx/memory/observed:personal"],
+                    "packages": packages,
+                },
+            }]}],
+        })
+    };
+    let read = [("key", "tea")];
+    let refused = project.run(
+        "skills/work#read",
+        &read,
+        Some(&placed(&["runx/*", "project:*"])),
+    )?;
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    assert!(
+        printed(&refused).contains(
+            "The loop's file lets acme/recall reach the person's memory when its memory's packages name it"
+        ),
+        "{}",
+        printed(&refused)
+    );
+    let named = project.result(
+        "skills/work#read",
+        &read,
+        Some(&placed(&["runx/*", "project:*", "acme/*"])),
+    )?;
+    assert_eq!(named["events"], json!([]), "{named}");
+    Ok(())
+}
+
 impl Project {
     /// The execution term of the call to `operation` a run's receipts hold.
     fn receipt_with_term(&self, ran: &Value, operation: &str) -> TestResult<Value> {
