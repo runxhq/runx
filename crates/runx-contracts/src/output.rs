@@ -131,6 +131,8 @@ pub struct OutputValidationError {
     path: String,
     message: String,
     rule: Option<String>,
+    /// Every other required field the value lacks, each as `path: message`.
+    lacking: Vec<String>,
 }
 
 impl OutputValidationError {
@@ -139,7 +141,15 @@ impl OutputValidationError {
             path: path.into(),
             message: message.into(),
             rule: None,
+            lacking: Vec::new(),
         }
+    }
+
+    /// Every other required field the value lacks, beside the one this error
+    /// names, each as `path: message`, so one correction can name them all.
+    #[must_use]
+    pub fn lacking(&self) -> &[String] {
+        &self.lacking
     }
 
     /// The rule of the declared schema the value broke: the failed keyword's
@@ -269,13 +279,23 @@ pub fn validate_output_schema_value(
         }
         _ => error.masked().to_string(),
     };
+    let path = validation_error_path(&error);
+    let named = error.masked().to_string();
+    let lacking = validator
+        .iter_errors(&instance)
+        .filter(|other| matches!(other.kind(), ValidationErrorKind::Required { .. }))
+        .map(|other| (validation_error_path(&other), other.masked().to_string()))
+        .filter(|(other_path, other)| (other_path, other) != (&path, &named))
+        .map(|(other_path, other)| format!("{other_path}: {other}"))
+        .collect();
     Err(OutputValidationError {
-        path: validation_error_path(&error),
+        path,
         message: match described(&schema, error.schema_path().as_str()) {
             Some(description) => format!("{message}: {description}"),
             None => message,
         },
         rule: Some(rule),
+        lacking,
     })
 }
 
@@ -493,6 +513,36 @@ mod tests {
             .to_string();
         assert!(error.contains("notify_plan") && error.contains("object"));
         assert!(!error.contains("rejected-payload") && error.len() < 500);
+        Ok(())
+    }
+
+    /// An answer missing several fields is told every one it lacks, the
+    /// first by its rule and the rest beside it, nested ones too.
+    #[test]
+    fn an_answer_missing_several_fields_is_told_each() -> Result<(), Box<dyn std::error::Error>> {
+        let schema: JsonValue = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "required": ["content_draft"],
+            "properties": {"content_draft": {
+                "type": "object",
+                "required": ["decision", "draft", "review_checklist"],
+                "properties": {
+                    "decision": {"type": "string"},
+                    "draft": {"type": "object"},
+                    "review_checklist": {"type": "array"},
+                },
+            }},
+        }))?;
+        let answer: JsonValue =
+            serde_json::from_value(serde_json::json!({"content_draft": {"draft": {}}}))?;
+        let error = crate::validate_output_schema_value(&schema, &answer)
+            .err()
+            .ok_or("an answer missing two fields must fail")?;
+        assert!(error.to_string().starts_with("$.content_draft.decision: "));
+        assert_eq!(
+            error.lacking(),
+            ["$.content_draft.review_checklist: \"review_checklist\" is a required property"]
+        );
         Ok(())
     }
 

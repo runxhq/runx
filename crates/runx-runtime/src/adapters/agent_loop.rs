@@ -1638,7 +1638,11 @@ fn check_completion<T: ToolExecutor + ?Sized>(
     validate_final_result(config, &value).map_err(|error| CompletionRejection {
         kind: "output_contract_failed",
         rule: error.rule().map(str::to_owned),
-        message: format!("Final result does not match the declared output contract at {error}."),
+        // Every field it lacks, so one correction can make it whole.
+        message: error.lacking().iter().fold(
+            format!("Final result does not match the declared output contract at {error}"),
+            |message, other| format!("{message}; and at {other}"),
+        ) + ".",
         // A value's object keys are kept in order, so its bytes are its own.
         failed: serde_json::to_vec(&value)
             .ok()
