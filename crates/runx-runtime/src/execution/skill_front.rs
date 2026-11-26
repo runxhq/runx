@@ -25,6 +25,7 @@ use crate::services::{ReceiptServices, WorkspaceEnv};
 
 mod executable_adapter;
 pub(crate) mod method_manifest;
+pub(crate) mod plain;
 mod resolution_answers;
 mod turn_session;
 mod workflow;
@@ -385,12 +386,14 @@ pub fn method_inputs_from_text(
     texts: &BTreeMap<String, String>,
 ) -> Result<JsonObject, SkillRunError> {
     let loaded = crate::load_validated_skill_package(skill_path)?;
-    let manifest = loaded.manifest().ok_or_else(|| {
-        invalid(format!(
-            "skill package {} does not declare run.yaml methods",
-            loaded.directory.display(),
-        ))
-    })?;
+    // A plain skill declares no inputs: each text is given its turn whole,
+    // as data (`plain`).
+    let Some(manifest) = loaded.manifest() else {
+        return Ok(texts
+            .iter()
+            .map(|(name, text)| (name.clone(), JsonValue::String(text.clone())))
+            .collect());
+    };
     let method = selected_method(manifest, method)?;
     texts
         .iter()
@@ -521,12 +524,20 @@ fn bind_pinned(
         };
     let loaded = std::sync::Arc::clone(&bound.loaded);
     let skill_dir = loaded.directory.clone();
-    let manifest = loaded.manifest().cloned().ok_or_else(|| {
-        invalid(format!(
-            "skill package {} does not declare run.yaml methods",
-            skill_dir.display(),
-        ))
-    })?;
+    // A plain skill runs as runx's agent's turn, its manual as guidance.
+    let Some(manifest) = loaded.manifest().cloned() else {
+        let request = plain::as_agent_turn(request, &loaded, overrides.method.as_deref())?;
+        let overrides = SkillRunOverrides {
+            method: Some(plain::METHOD.to_owned()),
+            host_events: overrides.host_events.clone(),
+            stream_scope: overrides.stream_scope.clone(),
+            javascript: overrides.javascript.clone(),
+            purchase: overrides.purchase.clone(),
+            run_log: overrides.run_log.clone(),
+            bundled: overrides.bundled.clone(),
+        };
+        return bind_pinned(&request, &overrides, effects, paths, pins);
+    };
     let method = selected_method(&manifest, overrides.method.as_deref())?.clone();
     if !pins.continuation && overrides.stream_scope.is_none() {
         method

@@ -194,10 +194,14 @@ pub fn run_context(request: &Value) -> Option<Value> {
     let current_context = blocks(system, "guidance")
         .chain(blocks(opening, "known"))
         .filter_map(|block| {
-            let mut lines = block.splitn(3, '\n');
+            let mut lines = block.splitn(4, '\n');
             let summary = lines.next()?.strip_prefix("What it is: ")?;
             let weight = lines.next()?;
-            let data = serde_json::from_str::<Value>(lines.next()?).ok()?;
+            let mut data = serde_json::from_str::<Value>(lines.next()?).ok()?;
+            // A guidance block's manual follows its fields, as text.
+            if let Some(manual) = lines.next().and_then(|rest| rest.strip_prefix('\n')) {
+                data["content"] = json!(manual);
+            }
             Some(json!({"summary": summary, "weight": weight, "data": data}))
         })
         .collect::<Vec<_>>();

@@ -241,13 +241,21 @@ fn bind_skill(
     )
     .map_err(|error| error.to_string())?;
     let loaded = Arc::clone(&bound.loaded);
-    let manifest = loaded
-        .manifest()
-        .ok_or_else(|| format!("{reference} has no run.yaml method to load"))?;
-    let methods = match method {
-        Some(method) if manifest.methods.contains_key(method) => vec![method.to_owned()],
+    // A plain skill, a manual with no run.yaml, loads as its manual alone:
+    // the turn follows it with its own tools.
+    let manifest = loaded.manifest();
+    let methods = match (method, manifest) {
+        (Some(method), None) => {
+            return Err(format!(
+                "{reference} is a manual with no run.yaml methods, so it has no method {method}"
+            ));
+        }
+        (None, None) => Vec::new(),
+        (Some(method), Some(manifest)) if manifest.methods.contains_key(method) => {
+            vec![method.to_owned()]
+        }
         // Named with the methods it has, so the next call names one.
-        Some(method) => {
+        (Some(method), Some(manifest)) => {
             return Err(format!(
                 "{reference} has no method {method}; its methods are {}",
                 manifest
@@ -258,8 +266,10 @@ fn bind_skill(
                     .join(", ")
             ));
         }
-        None if manifest.methods.len() == 1 => manifest.methods.keys().cloned().collect(),
-        None => Vec::new(),
+        (None, Some(manifest)) if manifest.methods.len() == 1 => {
+            manifest.methods.keys().cloned().collect()
+        }
+        (None, Some(_)) => Vec::new(),
     };
     let package_digest = loaded.package.package_digest.clone();
     let description = loaded.package.skill.description.clone();
@@ -306,7 +316,7 @@ fn bind_skill(
             super::super::turn::skill_descriptor(
                 &super::super::turn::package_tool_name(&package_name, Some(method)),
                 description.clone(),
-                &manifest.methods[method],
+                &manifest.ok_or("a method bound from no manifest")?.methods[method],
                 CallTarget::Skill {
                     skill: skill.clone(),
                     method: Some(method.as_str().into()),
@@ -365,8 +375,8 @@ fn bind_skill(
             content: loaded.package.manual_markdown.clone(),
         }),
         methods: manifest
-            .methods
-            .values()
+            .into_iter()
+            .flat_map(|manifest| manifest.methods.values())
             .map(|declared| LoadedMethod {
                 name: declared.name.as_str().into(),
                 purpose: declared

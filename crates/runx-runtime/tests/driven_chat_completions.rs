@@ -563,6 +563,93 @@ fn a_driven_turn_meets_a_fresh_context_and_refuses_what_it_cannot()
     Ok(())
 }
 
+/// A plain skill has no method to call: skill_call of one gives the turn its
+/// manual, to follow with the turn's own tools within its own authority.
+#[test]
+fn a_driven_turns_skill_call_of_a_plain_skill_gives_it_the_manual()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let notes = temp.path().join("skills").join("notes");
+    fs::create_dir_all(&notes)?;
+    fs::write(
+        notes.join("SKILL.md"),
+        "---\nname: notes\ndescription: Keeps notes tidy.\n---\n# Notes\n\nMerge duplicate notes, keeping the newest.\n",
+    )?;
+    let skill_dir = temp.path().join("session");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: session\ndescription: Works with what it loads.\n---\n# Session\n\n## Agent task: work\n\nUse the notes skill, then finish.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        calls:\n          load: [{project: true}]\n        inputs: $input\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-skill","type":"function","function":{"name":"skill_call","arguments":"{\"skill\":\"skills/notes\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::new(),
+            env,
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(&result.output)?;
+    // Checked before the server is joined: a run that never asked its model
+    // would leave the server waiting.
+    assert_eq!(output["outcome"], "completed", "{output}");
+    let requests = finish_server(server)?;
+    let answered = requests[1]["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["tool_call_id"] == "call-skill")
+        .and_then(|message| message["content"].as_str())
+        .ok_or("the skill_call is answered")?;
+    assert!(
+        answered.contains("is a manual with no methods, so there is nothing to call")
+            && answered.contains("Merge duplicate notes, keeping the newest."),
+        "{answered}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_driven_turn_calls_a_found_skills_method_through_skill_call()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1020,6 +1107,117 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
                 return Err(format!("a load is no read: {finding:?}").into());
             }
         }
+    }
+    Ok(())
+}
+/// A plain skill, a manual with no run.yaml, runs as runx's agent's turn that
+/// may change the workspace: its manual whole as the turn's guidance, what
+/// its manual says it's for as what's asked, what its caller gave it as data,
+/// and the agent's whole tools (turn-brief.md).
+#[test]
+fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("tidy");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: tidy\ndescription: Tidy a workspace's notes.\n---\n# Tidy\n\nMerge duplicate notes, keeping the newest.\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"summary\":\"Merged two notes.\"}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    // Effects as runx's own host runs them, so its agent's memory recall is
+    // admitted.
+    let result = LocalOrchestrator::with_effects_and_environment(
+        runx_runtime::RuntimeEffectRegistry::local()?,
+        env.clone(),
+    )
+    .run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: Some(serde_json::from_value(
+                json!({"effects": "ask", "reach": "workspace"}),
+            )?),
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::from([(
+                "note".to_owned(),
+                runx_contracts::JsonValue::String("notes/today.md".to_owned()),
+            )]),
+            env,
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(3))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(&result.output)?;
+    // Checked before the server is joined: a run that never asked its model
+    // would leave the server waiting.
+    assert_eq!(output["outcome"], "completed", "{output}");
+    let requests = finish_server(server)?;
+    let system = requests[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default();
+    let opening = requests[0]["messages"][1]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(system.contains("<task name=\"write\">"), "{system}");
+    assert!(
+        system.contains("<guidance>\nWhat it is: Context skill tidy: Tidy a workspace's notes.\n")
+            && system.contains("\n\n---\nname: tidy\n")
+            && system
+                .contains("\n# Tidy\n\nMerge duplicate notes, keeping the newest.\n</guidance>"),
+        "{system}"
+    );
+    assert!(
+        opening.starts_with("<asked>\nUse skill tidy: Tidy a workspace's notes.\n</asked>"),
+        "{opening}"
+    );
+    assert!(
+        opening.contains("What it is: What the caller gave skill tidy\n")
+            && opening.contains("notes/today.md"),
+        "{opening}"
+    );
+    let tools = requests[0]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect::<Vec<_>>();
+    for tool in ["fs_edit", "command_execute", "turn_complete"] {
+        assert!(
+            tools.iter().any(|name| name.contains(tool)),
+            "{tool} in {tools:?}"
+        );
     }
     Ok(())
 }

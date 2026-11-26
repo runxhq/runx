@@ -133,14 +133,7 @@ pub(crate) fn brief(
             Place::Goal => goal = goal_words(entry),
             Place::Said => said.extend(messages(entry)),
             Place::Rule => rules.extend(rule_lines(entry)?),
-            Place::Guidance => guidance.push(block(
-                "guidance",
-                &format!(
-                    "What it is: {}\nA skill's guidance, below this task's instructions.\n{}",
-                    what(entry),
-                    json(&for_model(entry))?
-                ),
-            )),
+            Place::Guidance => guidance.push(block("guidance", &guidance_text(entry)?)),
             Place::Known => known.push(block(
                 "known",
                 &format!(
@@ -363,6 +356,29 @@ fn what(entry: &ContextEntry) -> &str {
         .as_ref()
         .and_then(|summary| summary.as_str().lines().last())
         .unwrap_or(entry.r#type.as_str())
+}
+
+/// A skill's guidance: what it is, then its fields as JSON, then its manual
+/// as the text it is, after a blank line.
+fn guidance_text(entry: &ContextEntry) -> Result<String, String> {
+    let mut data = for_model(entry);
+    let manual = match data.remove("content") {
+        Some(JsonValue::String(manual)) => Some(manual),
+        Some(other) => {
+            data.insert("content".to_owned(), other);
+            None
+        }
+        None => None,
+    };
+    let mut text = format!(
+        "What it is: {}\nA skill's guidance, below this task's instructions.\n{}",
+        what(entry),
+        json(&data)?
+    );
+    if let Some(manual) = manual {
+        let _ = write!(text, "\n\n{}", manual.trim());
+    }
+    Ok(text)
 }
 
 /// How far an entry is to be trusted, said to the model in words.

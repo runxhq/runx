@@ -380,12 +380,20 @@ pub(crate) fn prepare_skill_run_with_effects(
     let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
         .map_err(super::skill_front::bind_error)?;
     let loaded = std::sync::Arc::clone(&bound.loaded);
-    let manifest = loaded.manifest().cloned().ok_or_else(|| {
-        SkillRunError::Invalid(format!(
-            "skill package {} does not declare run.yaml methods",
-            loaded.directory.display()
-        ))
-    })?;
+    // A plain skill runs as runx's agent's turn, its manual as guidance, and
+    // is prepared as that run.
+    let Some(manifest) = loaded.manifest().cloned() else {
+        let request =
+            super::skill_front::plain::as_agent_turn(&request, &loaded, selected_method_name)?;
+        entry.package_digest = None;
+        entry.closure_digest = None;
+        return prepare_skill_run_with_effects(
+            request,
+            Some(super::skill_front::plain::METHOD),
+            entry,
+            effects,
+        );
+    };
     let package_digest = loaded.package.package_digest.clone();
     let skill_dir = loaded.directory.clone();
     let method = selected_method(&manifest, selected_method_name)?.clone();

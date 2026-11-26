@@ -92,6 +92,23 @@ fn load_context_skill(
     )
 }
 
+/// A plain skill's manual, read from its directory, as the guidance a turn
+/// that works it is given whole (`skill_front::plain`).
+pub(crate) fn plain_skill_guidance(
+    directory: &Path,
+    env: &BTreeMap<String, String>,
+    created_at: &str,
+) -> Result<ContextEntry, RuntimeError> {
+    load_context_skill_directory(
+        "skill",
+        &directory.display().to_string(),
+        directory,
+        false,
+        env,
+        created_at,
+    )
+}
+
 /// Whether the project holds the context skill a registry ref names.
 pub(crate) fn registry_holds_context_skill(
     reference: &str,

@@ -366,6 +366,16 @@ pub(crate) fn skill_call(
             "that is a connector, and a turn calls a skill: call a skill that uses it, or an operation this turn already offers.",
         );
     }
+    // A plain skill is a manual with no methods: the turn is given it to
+    // follow with its own tools, within its own authority.
+    if load.methods.is_empty()
+        && let (Some(manual), LoadedPackage::Skill { .. }) = (&load.manual, &load.package)
+    {
+        return Ok(SkillCalled::Unasked(format!(
+            "{skill} is a manual with no methods, so there is nothing to call. Follow it with the tools this turn offers, within this turn's authority. Its manual (its SKILL.md):\n\n{}",
+            runx_parser::caller_manual(&manual.content)
+        )));
+    }
     let Some(bound) = load.tools.first() else {
         let methods = load
             .methods
