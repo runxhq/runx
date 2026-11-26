@@ -69,11 +69,13 @@ export function SetupWait({ workspace, run, waited, who }: {
   const canClose = !!useTool("answer");
   if (waited.request.kind !== "setup") return null;
   const wait = { run, request_digest: waited.request_digest };
+  // Connecting one of a slot's connectors takes the run on by itself, so there's nothing to continue by hand.
+  const slotted = waited.request.requirements.some((row) => row.kind === "slot");
   return <>
     <SetupConnections key={wait.request_digest} workspace={workspace} requirements={waited.request.requirements} subject={{ kind: "run", ...wait }} who={who}
       continues={retry ? () => void commands.run("setup_retry", { workspace, ...wait }) : undefined} />
     <div class="setup-buttons">
-      <Btn disabled={!retry} onClick={() => void commands.run("setup_retry", { workspace, ...wait })}>Continue run</Btn>
+      {slotted ? null : <Btn disabled={!retry} onClick={() => void commands.run("setup_retry", { workspace, ...wait })}>Continue run</Btn>}
       {canClose ? <Confirm label="Stop setup" ask="Close this run" says="Completed work stays in the run’s record." act={async () => {
         await commands.attempt("answer", { workspace, run, answers: { close: { outcome: "declined" } } });
         forgetDrafts(draftScope, ["setup-run", workspace, wait]);
@@ -82,7 +84,7 @@ export function SetupWait({ workspace, run, waited, who }: {
   </>;
 }
 
-export function SetupConnections({ workspace, requirements, subject, verified, who, continues }: {
+type SetupProps = {
   readonly workspace: string;
   readonly requirements: readonly SetupRequirementContract[];
   readonly subject?: SetupSubject;
@@ -90,10 +92,18 @@ export function SetupConnections({ workspace, requirements, subject, verified, w
   readonly who?: string;
   /** Takes the waiting run on, once connecting one of a slot's connectors has answered what it waited on. */
   readonly continues?: () => void;
-}) {
-  // A slot none of whose connectors can serve is answered by connecting any one of them (§7.2.5).
-  const slot = requirements.find((row): row is SlotSetup => row.kind === "slot");
-  if (slot) return <section aria-label="Setup required" class="conn-setup"><SlotChoice workspace={workspace} slot={slot} subject={subject} who={who} verified={() => { verified?.(); continues?.(); }} /></section>;
+};
+
+/** What a setup asks for: a slot none of whose connectors can serve, answered by connecting any one of them (§7.2.5),
+    or each connection and file the run or loop needs. */
+export function SetupConnections(props: SetupProps) {
+  const slot = props.requirements.find((row): row is SlotSetup => row.kind === "slot");
+  return slot
+    ? <section aria-label="Setup required" class="conn-setup"><SlotChoice workspace={props.workspace} slot={slot} subject={props.subject} who={props.who} verified={() => { props.verified?.(); props.continues?.(); }} /></section>
+    : <ConnectorSetups {...props} />;
+}
+
+function ConnectorSetups({ workspace, requirements, subject, verified, who }: SetupProps) {
   const { draftScope } = useApp();
   const namespace = subject?.kind === "loop"
     ? ["setup", workspace, subject.loop, subject.revision]
@@ -135,7 +145,8 @@ export function SetupConnections({ workspace, requirements, subject, verified, w
   // over at a limit of nothing.
   const needed = group ? requirements.find((row): row is Extract<SetupRequirementContract, { kind: "connector" }> => row.kind === "connector" && JSON.stringify(row.readiness.setup) === group.key) : undefined;
   const priced = !!needed?.readiness.cost?.usd_micro && subject?.kind === "run";
-  const [perDay, setPerDay] = useState("1.00");
+  const [perDay, setPerDay] = useState(DEFAULT_PER_DAY_USD);
+  const limit = limitOf(perDay);
   return requirements.length ? <section aria-label="Setup required" class="conn-setup">
     {group ? <div class={`setup-grid${showProgress ? "" : " single"}`}>
       {showProgress ? <aside class="setup-rail" aria-label="Connection progress">
@@ -151,7 +162,8 @@ export function SetupConnections({ workspace, requirements, subject, verified, w
           <Icon name="chevron" />
         </button>)}
       </aside> : null}
-      <Connection key={group.key} workspace={workspace} setup={group.setup} checks={checks} subject={subject} perDayUsd={priced ? Number(perDay) : undefined}
+      <Connection key={group.key} workspace={workspace} setup={group.setup} checks={checks} subject={subject}
+        perDayUsd={priced && "ok" in limit ? limit.ok : undefined} held={priced && "error" in limit ? limit.error : undefined}
         spend={priced ? <SlotSpend connector={group.setup.binding.connector} operation={checks[0].operations[0]} who={who} perDay={perDay} setPerDay={setPerDay} /> : undefined}
         draft={drafts.get(group.key) ?? readDraft<ConnectionDraft>(draftScope, draftKey)} savedName={active ? saved.get(active) : undefined}
         sessionKey={[...namespace, "authorization", ...useKey]}
@@ -210,7 +222,9 @@ function SkillRecord({ requirement, workspace }: {
   </div></div>;
 }
 
-function Connection({ workspace, setup, checks, subject, draft, savedName, sessionKey, keepDraft, busyChanged, verified, bare = false, perDayUsd, spend }: {
+function Connection({ workspace, setup, checks, subject, draft, savedName, sessionKey, keepDraft, busyChanged, verified, bare = false, perDayUsd, spend, held }: {
+  /** Why nothing can be connected yet, such as a daily limit that doesn't read: every action waits on it. */
+  readonly held?: string;
   /** What the loop may spend a day on a priced connector, set as it's connected: drawn under its heading. */
   readonly spend?: preact.ComponentChildren;
   /** Drawn under a row that already names the connector, as a slot's choice does: no heading of its own. */
@@ -230,7 +244,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
 }) {
   const { commands, draftScope } = useApp();
   const applyTool = useTool("setup_apply");
-  const ready = !!applyTool && !!subject;
+  const ready = !!applyTool && !!subject && !held;
   const [pending, setPending] = useState<PendingConnection | undefined>(() => {
     const session_id = readDraft<string>(draftScope, sessionKey);
     return session_id ? { status: "pending", session_id } : undefined;
@@ -411,7 +425,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
         {check.setup.target ? <><dt>Resource</dt><dd>{check.setup.target}</dd></> : null}
       </dl>)}
     </details>
-    {!ready ? <p class="setup-note">This action needs a connected runx host.</p> : null}
+    {!applyTool || !subject ? <p class="setup-note">This action needs a connected runx host.</p> : null}
     {parameters.foot ? <p role="alert" class="setup-error">{parameters.foot}</p> : null}
   </div>;
 }
@@ -432,7 +446,9 @@ function SlotChoice({ workspace, slot, subject, who, verified }: {
   const [more, showMore] = useState(false);
   const [done, setDone] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [perDay, setPerDay] = useState((slot.money_limit_micro_usd ? slot.money_limit_micro_usd / 1_000_000 : 1).toFixed(2));
+  const [perDay, setPerDay] = useState(slot.money_limit_micro_usd ? (slot.money_limit_micro_usd / 1_000_000).toFixed(2) : DEFAULT_PER_DAY_USD);
+  const limit = limitOf(perDay);
+  const [failure, setFailure] = useState("");
   // A choice costs nothing when its quote is zero; one that states no price isn't free.
   const free = (choice: ReadinessContract) => choice.cost?.usd_micro === 0;
   // Free ones first, each kept in the order runx tries them; one connecting can't make serve, after them.
@@ -447,10 +463,14 @@ function SlotChoice({ workspace, slot, subject, who, verified }: {
   const use = async (setup: Requirement) => {
     if (!subject) return;
     setBusy(true);
+    setFailure("");
     try {
-      await commands.attempt("setup_apply", { workspace, subject, binding: setup.binding, uses: setup.uses ?? [], scopes: setup.scopes, ...(setup.parameters ? { parameters: { profile: "default" } } : {}), action: { kind: "confirm_local_session" } });
+      const parameters = schemaDefaults(setup.parameters as Schema | undefined);
+      await commands.attempt("setup_apply", { workspace, subject, binding: setup.binding, uses: setup.uses ?? [], scopes: setup.scopes, ...(parameters && Object.keys(parameters).length ? { parameters } : {}), action: { kind: "confirm_local_session" } });
       setDone(setup.binding.connector);
       verified?.();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
   };
   if (done) return <div class="slot-choice">
@@ -469,14 +489,17 @@ function SlotChoice({ workspace, slot, subject, who, verified }: {
         <button type="button" class="setup-text-button" onClick={() => choose(undefined)}>Change</button>
       </ConnectorRow>
       {pickedFree ? null : <SlotSpend connector={picked.binding.connector} operation={slot.operation} who={who} perDay={perDay} setPerDay={setPerDay} />}
-      <Connection bare workspace={workspace} setup={picked} checks={[{ key: chosen!, setup: picked, operations: [slot.operation] }]} subject={subject} perDayUsd={pickedFree ? undefined : Number(perDay)}
+      <Connection bare workspace={workspace} setup={picked} checks={[{ key: chosen!, setup: picked, operations: [slot.operation] }]} subject={subject}
+        perDayUsd={!pickedFree && "ok" in limit ? limit.ok : undefined} held={!pickedFree && "error" in limit ? limit.error : undefined}
         sessionKey={["slot", workspace, slot.slot, picked.binding.connector]} keepDraft={() => undefined} busyChanged={() => undefined}
         verified={() => { setDone(picked.binding.connector); verified?.(); }} />
     </div> : <>
       <ul class="slot-list">{shown.map((choice) => {
         const connector = nameOf(choice), setup = choice.setup;
-        // A session on this machine is used at a press; anything else opens its own connection.
-        const atPress = !!setup && setup.choices.every((way) => way.kind === "confirm_local_session") && !setup.instances?.length;
+        // A session on this machine whose parameters its schema defaults is used at a press; anything else opens its own
+        // connection, its parameters asked there.
+        const atPress = !!setup && setup.choices.every((way) => way.kind === "confirm_local_session") && !setup.instances?.length
+          && (!setup.parameters || schemaDefaults(setup.parameters as Schema) !== undefined);
         const why = choice.reasons.find((reason) => reason.outcome === "fail")?.detail;
         return <li key={connector}><ConnectorRow name={connector} operation={slot.operation} note={setup ? undefined : why}>
           {!setup ? null : atPress ? <Btn cls="ink" disabled={!ready || busy} onClick={() => void use(setup)}>Use</Btn>
@@ -488,8 +511,32 @@ function SlotChoice({ workspace, slot, subject, who, verified }: {
         </button></li> : null}
       </ul>
     </>}
+    {failure ? <p role="alert" class="setup-error">{failure}</p> : null}
     {!ready ? <p class="setup-note">This action needs a connected runx host.</p> : null}
   </div>;
+}
+
+/** The daily limit a priced connector connected for a run starts at, as Kam approved it (skill-composition §7,
+    piece 4): one place, for every card that asks for one. */
+const DEFAULT_PER_DAY_USD = "1.00";
+
+/** A daily limit as the person typed it: a comma decimal reads as a point. Blank, not a number, zero or less is refused
+    in place, and nothing is connected until it reads. */
+export function limitOf(text: string): { readonly ok: number } | { readonly error: string } {
+  const value = Number(text.trim().replace(",", "."));
+  if (!text.trim() || !Number.isFinite(value)) return { error: "Give the limit in dollars, such as 1.50." };
+  if (value <= 0) return { error: "Give a limit above $0: at $0 a day this connector would never be used." };
+  return { ok: value };
+}
+
+/** The values a parameters schema defaults, by name; undefined when one it requires has no default, so the person gives
+    it. */
+function schemaDefaults(schema: Schema | undefined): Record<string, unknown> | undefined {
+  if (!schema) return {};
+  const properties = (schema.properties ?? {}) as Record<string, { default?: unknown }>;
+  const values: Record<string, unknown> = {};
+  for (const [name, property] of Object.entries(properties)) if (property.default !== undefined) values[name] = property.default;
+  return ((schema.required ?? []) as readonly string[]).every((name) => name in values) ? values : undefined;
 }
 
 /** What a loop may spend a day on a connector that charges: its money limit, set as it's connected (§7.5, call 3). */
@@ -501,12 +548,13 @@ function SlotSpend({ connector, operation, who, perDay, setPerDay }: {
   readonly setPerDay: (value: string) => void;
 }) {
   const card = useConnector(connector), quote = card.costs?.[operation] ?? 0, unit = operation.split(".")[0];
-  const usd = Number(perDay), calls = quote && usd > 0 ? Math.floor((usd * 1_000_000) / quote) : 0;
-  return <div class="slot-spend">
+  const limit = limitOf(perDay), calls = quote && "ok" in limit ? Math.floor((limit.ok * 1_000_000) / quote) : 0;
+  return <div class={`slot-spend${"error" in limit ? " bad" : ""}`}>
     <label><span>{who ?? "This loop"} may spend up to</span>
-      <span class="money-in"><i>$</i><input inputMode="decimal" value={perDay} onInput={(event) => setPerDay(event.currentTarget.value)} /></span>
-      <span>a day</span>
+      <span class="limit-in"><span class="money-in"><i>$</i><input inputMode="decimal" aria-invalid={"error" in limit} value={perDay} onInput={(event) => setPerDay(event.currentTarget.value)} /></span>
+      <span>a day</span></span>
     </label>
-    <p>{calls ? `About ${calls.toLocaleString()} ${unit === "search" ? "searches" : `${unit}s`} a day at ${costOf(card, operation).words}.` : "Nothing is spent until you set a limit."} {card.title} bills your account; runx stops at this limit.</p>
+    {"error" in limit ? <p role="alert">{limit.error}</p>
+      : <p>{calls ? `About ${calls.toLocaleString()} ${unit === "search" ? "searches" : `${unit}s`} a day at ${costOf(card, operation).words}. ` : ""}{card.title} bills your account; runx stops at this limit.</p>}
   </div>;
 }

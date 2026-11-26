@@ -1564,7 +1564,8 @@ img.tile.cmark.xl { padding: 7.5px; }
 .cstack { display: inline-flex; align-items: center; flex: none; }
 .cstack > .tile { box-shadow: 0 0 0 2.5px var(--panel), inset 0 0 0 1px oklch(89% 0.004 85); }
 .cstack > .tile + .tile { margin-left: -10px; }
-.slot-more .cstack > .tile + .tile { margin-left: -6px; }
+.slot-more .cstack { gap: 4px; }
+.slot-more .cstack > .tile + .tile { margin-left: 0; }
 .slot-more .cstack > img.tile.cmark { padding: 3.5px; }
 .slot-choice > header .cstack > img.tile.cmark { padding: 7.5px; }
 /* A row's icon names what it connects: one connector's mark fills the cell, two sit as a pair across it. */
@@ -1619,6 +1620,17 @@ img.tile.cmark.xl { padding: 7.5px; }
 .slot-spend .money-in input { appearance: none; width: 50px; height: auto; min-height: 0; margin: 0; padding: 0 0 0 3px; border: 0; border-radius: 0; box-shadow: none; background: transparent; font: 600 14px var(--mono); color: var(--text); outline: 0; }
 .slot-spend .money-in:focus-within { box-shadow: inset 0 0 0 1.5px var(--text); }
 .slot-spend p { margin: 0; color: var(--sec); font-size: 12.5px; line-height: 1.5; }
+.slot-spend .limit-in { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.slot-spend.bad { background: var(--bad-soft); }
+.slot-spend.bad p { color: var(--bad); }
+.slot-spend .money-in:has(input[aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--bad); }
+/* On a phone a connector's terms take a line each, so no line opens on a separator. */
+@media (max-width: 560px) {
+  .crow-terms { flex-direction: column; align-items: flex-start; }
+  .crow-terms > span + span::before { content: none; }
+  .crow { grid-template-columns: auto minmax(0, 1fr); }
+  .crow-act { grid-column: 1 / -1; justify-content: flex-end; }
+}
 .trail li.passed { border-top: 0; padding-top: 0; }
 .trail li.passed span { grid-column: 1 / -1; display: flex; align-items: center; color: var(--mut); white-space: normal; font-size: 11.5px; }
 .trail li.passed .cchip { filter: grayscale(1); opacity: .8; }

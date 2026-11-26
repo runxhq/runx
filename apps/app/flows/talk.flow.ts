@@ -112,18 +112,35 @@ test("a search nothing can serve asks, in the thread, for any one of its slot's 
   await expect(rows.first()).toContainText("runx's browser");
   await expect(rows.first()).toContainText("Free");
   await expect(rows.nth(1)).toContainText("$0.014 a search");
+  // Connecting takes the run on by itself, so nothing offers to continue it by hand.
+  await expect(asked.getByRole("button", { name: "Continue run" })).toHaveCount(0);
   // Choosing Exa opens its key's entry at once, under what the conversation may spend a day.
   await rows.nth(1).getByRole("button", { name: "Connect" }).click();
-  await expect(asked.locator(".slot-spend")).toContainText("Talk to runx may spend up to");
+  const spend = asked.locator(".slot-spend");
+  await expect(spend).toContainText("Talk to runx may spend up to");
   await expect(asked.getByRole("textbox", { name: "Stored secret name" })).toBeVisible();
+  // A limit that doesn't read, or of nothing, is refused where it's typed, and nothing can be connected until it reads.
+  const limit = spend.getByRole("textbox");
+  for (const typed of ["abc", "0", "-5"]) {
+    await limit.fill(typed);
+    await expect(spend.getByRole("alert")).toBeVisible();
+    await expect(asked.getByRole("button", { name: "Enter secret on host" })).toBeDisabled();
+  }
+  // A comma decimal reads as the person means it.
+  await limit.fill("1,50");
+  await expect(spend).toContainText("About 107 searches a day");
   // What the card folds is drawn clear of what follows it once it's open.
   await asked.getByText("Review permissions").click();
   await expect(asked).toContainText("search.read");
   expect(await overlapping(page)).toEqual([]);
-  // Changing their mind, the person uses runx's browser: it's connected at a press, and the run goes on.
+  // Changing their mind, the person uses runx's browser: it's connected at a press, and the turn goes on to answer,
+  // its search served by the browser.
   await asked.getByRole("button", { name: "Change" }).click();
   await rows.first().getByRole("button", { name: "Use" }).click();
-  await expect(page.locator(".thread .t-turn").filter({ hasText: "Rust 2024 edition" }).locator(".slot-choice")).toHaveCount(0);
+  const turn = page.locator(".thread .t-turn").filter({ hasText: "Rust 2024 edition" });
+  await expect(turn.locator(".slot-choice")).toHaveCount(0);
+  await expect(turn).toContainText("shipped with Rust 1.85");
+  await expect(turn).not.toContainText("ended without a reply");
 });
 
 test("asked to use a connector, the conversation connects it in runx's own form, with what it may spend a day", async ({ page, open }) => {

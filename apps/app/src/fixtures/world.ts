@@ -60,7 +60,7 @@ const slotSetup = (connector: string): NonNullable<ReadinessContract["setup"]> =
   reason: "missing_instance",
   scopes: [connector === "browser" ? "browser.search" : "search.read"],
   uses: [`search=${connector}`],
-  ...(connector === "browser" ? { parameters: { type: "object", required: ["profile"], properties: { profile: { type: "string" } } } } : {}),
+  ...(connector === "browser" ? { parameters: { type: "object", required: ["profile"], properties: { profile: { type: "string", default: "default" } } } } : {}),
   choices: CONNECTORS.find((c) => c.name === connector)?.connects.includes("session") ? [{ kind: "confirm_local_session" }] : [{ kind: "bind_credential", credential: "api_key" }],
 });
 /** Why a slot's connector can't serve a search now, as runx projects it: not connected, its quote, how to connect it. */
@@ -1002,6 +1002,12 @@ export class World {
         const q = run?.requests.find((r) => !r.decided && `sha256:${r.digest}` === a.request_digest);
         if (!run || !q) throw new Refused(`${a.run} doesn't wait on a setup`);
         q.decided = { at: this.now, label: "Connected", entry: null };
+        // Connected, the run goes on as runx takes it on: the conversation's turn makes its call and replies.
+        const told = run.loop === CONVERSATION ? this.raw.messages.find((m) => m.loop === CONVERSATION && m.at === run.wake) : undefined;
+        if (q.then && told) {
+          told.reply = q.then.reply;
+          Object.assign(run, { script: q.then.script, outcome: "done", end: this.now, secs: Math.round((this.now - run.at) * 60) });
+        }
         this.settle();
         said = "took the run on";
         break;

@@ -53,6 +53,8 @@ export type RawRequest = {
   id: string; kind: string; loop?: string; run?: [string, number] | null; since: number; digest: string; proof?: boolean; together?: string;
   uses?: { connector: string; binding: string }; limits?: { label: string; used: number; add?: number; of: number; unit?: string }[];
   what: What; said?: string; trail?: TrailCall[]; options: { id: string; label: string; primary?: boolean }[];
+  /** What the run does once what it waited on is set up: the script its calls then follow, and the conversation's reply. */
+  then?: { script: string; reply: string };
   decided?: { at: number; label: string; reason?: string; entry?: Record<string, unknown> | null };
 };
 export type Round = { step: string; text?: string; reasoning?: string; ms?: number; wait?: boolean; sent?: Record<string, number>; usage?: { inp: number; out: number; cached: number }; calls: TrailCall[] };

@@ -331,6 +331,20 @@ const REQUESTS = [
 
 /* What a run's record holds, by the method it ran. */
 const SCRIPTS = {
+  // The Rust 2024 turn, once runx's browser was connected for it: its search served by the browser, Exa passed over as
+  // not connected, then the edition guide read.
+  "converse:searched-rust": {
+    findings: [],
+    rounds: [
+      { step: "converse", text: "I'll search for the edition's changes, then read the edition guide.", ms: 2400,
+        sent: { policy: 1180, budget: 240, work: 600, step: 1400, manuals: 3100, context: 2100, tools: 1700, transcript: 900 }, usage: { inp: 9600, out: 220, cached: 4000 },
+        calls: [
+          { target: "runx/web-search#search", arg: "Rust 2024 edition changes", ms: 3600, result: "8 sources",
+            inside: [{ target: "search/search.query", arg: "Rust 2024 edition changes", ms: 3300, result: "8 results",
+              served: { connector: "browser", passed: [{ connector: "exa", why: "no instance is selected for connector exa" }] } }] },
+          { target: "runx/web-fetch#web-fetch", arg: "doc.rust-lang.org/edition-guide/rust-2024", ms: 1300, result: "read 28 KB",
+            inside: [{ target: "web/page.read", arg: "doc.rust-lang.org/edition-guide/rust-2024", ms: 1200, result: "28 KB" }] }] },
+      { step: "reply", text: "Replied with the edition's headline changes and the guide it read.", ms: 3700, usage: { inp: 13800, out: 480, cached: 9400 }, calls: [] }] },
   // A turn that searched the web: its search's slot passed Exa over, at the conversation's $0 money limit, and runx's
   // browser served it; then the page it found was read.
   "converse:searched": {
@@ -588,7 +602,8 @@ function heavy() {
   s.requests.push({ id: "q46", kind: "setup", loop: "runx", run: ["runx", H(13, 30)], since: H(13, 31), digest: "9c4f1e07a3b2d856", proof: false,
     what: { type: "slot", slot: "search", operation: "search.query", choices: ["exa", "browser"] },
     trail: [{ target: "runx/web-search#search", arg: "Rust 2024 edition changes", result: "needs a connection", waiting: true }],
-    options: [] });
+    options: [],
+    then: { script: "converse:searched-rust", reply: "The Rust 2024 edition shipped with Rust 1.85 in February 2025. Its headline changes: `impl Trait` in return position now captures every lifetime in scope, `extern` blocks must be marked `unsafe`, `gen` is reserved as a keyword, and temporaries in `if let` and tail expressions are dropped sooner. I read them from the edition guide: doc.rust-lang.org/edition-guide/rust-2024." } });
   // Asked to use Exa for searches, the conversation's run connects it: runx/connector.connect waits on the person
   // connecting Exa in runx's own form, its key never reaching the chat, with what the conversation may spend a day.
   s.messages.push({ loop: "runx", who: "you", text: "use Exa for my web searches from now on", at: H(13, 40) });
