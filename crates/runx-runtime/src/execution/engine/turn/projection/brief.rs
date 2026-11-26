@@ -4,10 +4,11 @@
 //! context, in blocks that each say what they are. The system's text holds
 //! the person's goal, the task, the rest of its manual, any guidance and
 //! loaded manual, and runx's own rule. The person's first turn holds what is
-//! asked, what is given, the person's rules, the project's files, what else
-//! is known and the calls already made, and closes on one line saying what
-//! to do. Text stays text and data stays JSON, and nothing is shown that a
-//! model can't use: no locator, size or time on what's given whole.
+//! asked, what is given, the person's rules, the project's files and its
+//! voice, what else is known and the calls already made, and closes on one
+//! line saying what to do. Text stays text and data stays JSON, and nothing
+//! is shown that a model can't use: no locator, size or time on what's given
+//! whole.
 //!
 //! A driver still chooses what fits its window and how its provider is
 //! sent it.
@@ -203,8 +204,8 @@ pub(crate) fn brief(
             opening.push(project(file));
         }
     }
-    if let Some(voice) = &envelope.voice_profile {
-        opening.push(project(voice));
+    if let Some(file) = &envelope.voice_profile {
+        opening.push(voice(file));
     }
     opening.extend(known);
     if shape.can_read && !envelope.historical_context.is_empty() {
@@ -290,6 +291,15 @@ fn attribute(value: &str) -> Cow<'_, str> {
 fn project(file: &runx_contracts::ProfileFile) -> String {
     format!(
         "<project path=\"{}\">\n{}\n</project>",
+        attribute(file.path.as_str()),
+        file.content.trim()
+    )
+}
+
+/// The project's voice guide, its words given whole, as it was written.
+fn voice(file: &runx_contracts::ProfileFile) -> String {
+    format!(
+        "<voice path=\"{}\">\n{}\n</voice>",
         attribute(file.path.as_str()),
         file.content.trim()
     )

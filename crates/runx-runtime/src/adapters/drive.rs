@@ -1407,7 +1407,7 @@ mod tests {
             1,
             "{prompt}"
         );
-        assert!(prompt.contains("Write with direct clarity."));
+        assert!(prompt.contains("<voice path=\"VOICE.md\">\nWrite with direct clarity.\n</voice>"));
         // What runx keeps for itself stays in its record: where an input came
         // from and the receipts behind it, the step's id, and whom an entry
         // may be shared with never reach the model.
