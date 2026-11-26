@@ -39,10 +39,7 @@ fn response(request: &Value) -> TestResult<Value> {
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
-        let offer = evidence["objective"]
-            .as_str()
-            .and_then(|objective| objective.split("The offer: ").nth(1))
-            .ok_or("no offer")?;
+        let offer = inputs["quoted"][0].as_str().ok_or("no offer")?;
         json!({"content_draft": {
             "decision": "ready",
             "draft": {"title": offer, "body": format!("Your company sells B2B software. {offer}"),

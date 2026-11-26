@@ -26,7 +26,7 @@ test("admission returns the brief it judged and what ghostwrite is given to writ
     "blockers", "decision", "follows", "offer", "policy_evidence_ids", "policy_id", "prospect", "purpose", "required_footer", "sender",
   ]);
   assert.deepEqual(writing, {
-    objective: "Example team writes to operator@example.org at Example for the first time. Offer a useful documentation review. The offer: A bounded review of public docs.",
+    objective: "Example team writes to operator@example.org at Example for the first time. Offer a useful documentation review. The offer, in the sender's words to put in a sentence of your own: \"A bounded review of public docs.\"",
     audience: "documentation maintainers",
     channel: "email",
     facts: value.facts,

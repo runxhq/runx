@@ -87,7 +87,7 @@ export function admitContact({
   const writing = {
     objective: follows
       ? `${sender.name} follows up with ${them}, in a cold sequence they haven't answered. ${sentence(purpose)}`
-      : `${sender.name} writes to ${them} for the first time. ${sentence(purpose)} The offer: ${sentence(offer)}`,
+      : `${sender.name} writes to ${them} for the first time. ${sentence(purpose)} The offer, in the sender's words to put in a sentence of your own: "${sentence(offer)}"`,
     audience,
     channel: "email",
     ...(evidence_pack !== undefined ? { evidence_pack } : {}),
