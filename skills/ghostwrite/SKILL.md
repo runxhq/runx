@@ -226,7 +226,8 @@ copied whole with its qualifier and unit: "roughly two weeks" stays in those
 words. If the fit is uncertain, say so plainly. Don't assume internal
 problems, budget, earlier commitments or that a public statement was made to
 the sender. Leave the sign-off and any notices to the footer, which is added
-after you write.
+after your last line: end on your last sentence, with no name or
+sign-off of your own.
 
 When `follows` is given, this message follows the sender's earlier messages
 in the thread, and `follows.history` says what has passed between you: go by
