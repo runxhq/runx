@@ -542,10 +542,15 @@ fn listing(loops: &Loops, workspace: &WorkspaceEnv, json_out: bool) -> Result<St
     if json_out {
         return json(&view);
     }
-    if view.loops.is_empty() {
-        return Ok("no loops here: `runx loop new <skill> <name>` makes one\n".to_owned());
+    let talk = conversation_lines(&view.conversation, now);
+    let none = "no loops here: `runx loop new <skill> <name>` makes one\n";
+    if view.loops.is_empty() && talk.is_empty() {
+        return Ok(none.to_owned());
     }
     let mut out = String::new();
+    if view.loops.is_empty() {
+        out.push_str(none);
+    }
     for summary in &view.loops {
         let calls = summary
             .calls
@@ -557,6 +562,14 @@ fn listing(loops: &Loops, workspace: &WorkspaceEnv, json_out: bool) -> Result<St
             state_line(summary)
         ));
         for line in summary_lines(summary, now) {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    // Talk to runx, after the person's loops, only when it holds something
+    // for them: what waits on them is never left out of what they read.
+    if !talk.is_empty() {
+        out.push_str("\nTalk to runx\n");
+        for line in talk {
             out.push_str(&format!("  {line}\n"));
         }
     }
@@ -684,18 +697,7 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
         );
         lines.push(format!("ends: {}, at {at}", ends.written));
     }
-    for failing in &summary.failing {
-        lines.push(match (&failing.what, &failing.feed) {
-            (FailingWhat::Feed, Some(feed)) => format!(
-                "can't read feed {feed} since {}: {}",
-                failing.since, failing.why
-            ),
-            _ => format!(
-                "the always-on runx can't serve it since {}: {}",
-                failing.since, failing.why
-            ),
-        });
-    }
+    lines.extend(failing_lines(summary));
     if let Some(retry) = &summary.retry_at {
         lines.push(format!("tries again: {}", when(retry)));
     }
@@ -718,26 +720,76 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
         let line = runx_runtime::run_record::first_line(&notice.text).unwrap_or_default();
         lines.push(format!("told you: {line}{action}"));
     }
-    for pending in &summary.proposals {
-        let answer = if pending.outdated {
+    lines.extend(proposal_lines(summary));
+    lines
+}
+
+/// What a loop can't do, a line each, with since when and why.
+fn failing_lines(summary: &LoopSummary) -> Vec<String> {
+    summary
+        .failing
+        .iter()
+        .map(|failing| match (&failing.what, &failing.feed) {
+            (FailingWhat::Feed, Some(feed)) => format!(
+                "can't read feed {feed} since {}: {}",
+                failing.since, failing.why
+            ),
+            _ => format!(
+                "the always-on runx can't serve it since {}: {}",
+                failing.since, failing.why
+            ),
+        })
+        .collect()
+}
+
+/// What a loop's runs propose, a line each, with the command that answers it.
+fn proposal_lines(summary: &LoopSummary) -> Vec<String> {
+    let name = &summary.name;
+    summary
+        .proposals
+        .iter()
+        .map(|pending| {
+            let answer = if pending.outdated {
+                format!(
+                    "it no longer stands against the loop as it is now: `runx loop decline {name} {}`",
+                    pending.id
+                )
+            } else if matches!(pending.proposal, Proposal::Done { .. }) {
+                format!(
+                    "`runx loop accept {name} {}` stops it, `runx loop decline {name} {}` lets it go on",
+                    pending.id, pending.id
+                )
+            } else {
+                format!("`runx loop accept {name} {}`", pending.id)
+            };
             format!(
-                "it no longer stands against the loop as it is now: `runx loop decline {name} {}`",
-                pending.id
+                "proposes {}: {} ({answer})",
+                pending.id,
+                proposal_line(&pending.proposal)
             )
-        } else if matches!(pending.proposal, Proposal::Done { .. }) {
-            format!(
-                "`runx loop accept {name} {}` stops it, `runx loop decline {name} {}` lets it go on",
-                pending.id, pending.id
-            )
-        } else {
-            format!("`runx loop accept {name} {}`", pending.id)
-        };
-        lines.push(format!(
-            "proposes {}: {} ({answer})",
-            pending.id,
-            proposal_line(&pending.proposal)
-        ));
+        })
+        .collect()
+}
+
+/// What Talk to runx holds for the person, a line each: a run of it that
+/// waits on them, how it stands when it can't simply answer, what it can't
+/// do and what it proposes, each with the command that answers it. While
+/// it only answers, nothing: it isn't one of their loops, and their next
+/// message is what starts it.
+fn conversation_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(live) = summary
+        .live
+        .as_ref()
+        .filter(|live| matches!(live.waits_on, WaitsOn::Person))
+    {
+        lines.push(live_line(live, now));
     }
+    if !matches!(summary.state, LoopStateName::Running | LoopStateName::New) {
+        lines.push(state_line(summary));
+    }
+    lines.extend(failing_lines(summary));
+    lines.extend(proposal_lines(summary));
     lines
 }
 

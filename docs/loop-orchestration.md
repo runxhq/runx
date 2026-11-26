@@ -151,6 +151,10 @@ person accepts, or from their own `loop.edit`.
   being driven on, as they wait for a pass.
 
 `runx loops` lists every loop, what waits on the person, and what's next.
+The conversation isn't one of the person's loops, so it follows them, as
+Talk to runx, only when it holds something for the person: a run of it that
+waits on them, a pause, or what it proposes, each with the command that
+answers it.
 
 The always-on runx serves the same views and commands over MCP on its port,
 at `http://127.0.0.1:<port>/mcp`, to a client holding the token in

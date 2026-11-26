@@ -808,6 +808,18 @@ fn a_conversation_gives_only_its_commands_with_their_own_arguments() -> TestResu
                 .and_then(|item| item["address"].as_str())
         })
         .ok_or("the unanswered fixture question")?;
+    // What waits on the person is in what they read of their loops, under
+    // Talk to runx, with the command that answers it.
+    let mut listing = unsigned_runx_command_at(&root);
+    listing.envs(&settings).arg("loops");
+    let listing = listing.output()?;
+    ok(&listing)?;
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        listing.contains("\nTalk to runx\n  waits on you since ")
+            && listing.contains(&format!("(`runx resume {run}`)")),
+        "{listing}"
+    );
     let answers = crate::support::bind_resume(
         &read,
         json!({
