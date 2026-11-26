@@ -1872,7 +1872,8 @@ fn validate_http(
             .chain(&http.readbacks)
             .flat_map(|check| check.decode.iter().flatten()),
     ) {
-        if let runx_contracts::connector::DecodeStep::Project { fields } = step
+        if let runx_contracts::connector::DecodeStep::Project { fields }
+        | runx_contracts::connector::DecodeStep::Each { fields, .. } = step
             && (fields.is_empty()
                 || fields.len() > MAX_HTTP_RESULT_PATHS
                 || fields.keys().any(|field| field.is_empty()))

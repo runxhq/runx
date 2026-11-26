@@ -55,7 +55,7 @@ Skills that enforce policy, audit receipts, or review skill quality.
 | `content-package/` | Research a topic, draft the content, and package the approved output. |
 | `ghostwrite/` | Turn evidence and operator intent into publication-ready drafts. |
 | `research-brief/` | Produce a reader-facing research brief from bounded, cited evidence. |
-| `web-search/` | Discover bounded source candidates through an explicitly selected search provider. |
+| `web-search/` | Discover bounded source candidates through runx's browser, or Exa once it's connected and the run's money limit covers it. |
 | `product-analytics/` | Interpret comparable supplied funnel and retention measurements. |
 | `research/` | Produce bounded, source-backed research packets for product decisions. |
 | `brand-voice/` | Build a scoped brand voice packet from source material. |

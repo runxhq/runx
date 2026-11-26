@@ -10,7 +10,7 @@ pub use state::EffectAdmission;
 pub(crate) use types::Reconciliation;
 pub use types::{
     EffectOutputRequest, EffectPreparationOutcome, EffectReceiptRequest, EffectStepRequest,
-    EffectToolOutput, EffectToolRequest, ResolvedEffectTarget, Revision, RuntimeEffect,
+    EffectToolOutput, EffectToolRequest, ResolvedEffectTarget, Revision, RuntimeEffect, SlotChoice,
 };
 
 #[cfg(test)]

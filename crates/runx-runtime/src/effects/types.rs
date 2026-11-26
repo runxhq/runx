@@ -52,6 +52,16 @@ pub struct Revision {
     pub revised_from: String,
 }
 
+/// The connector of a slot runx fills in order that serves one call.
+#[derive(Clone, Debug)]
+pub struct SlotChoice {
+    pub connector: String,
+    /// The verb of the operation on it.
+    pub verb: Option<runx_contracts::AuthorityVerb>,
+    /// Each connector before it, with why it couldn't serve the call.
+    pub passed: Vec<(String, String)>,
+}
+
 pub trait RuntimeEffect: Send + Sync {
     fn family(&self) -> &'static str;
 
@@ -124,6 +134,20 @@ pub trait RuntimeEffect: Send + Sync {
         requirement: &runx_parser::ConnectorRequirement,
     ) -> Option<Result<JsonValue, RuntimeEffectError>> {
         let _ = (request, connector, requirement);
+        None
+    }
+
+    /// Which connector of the slot `key`, one runx fills in order, serves
+    /// the step's call of `operation`. None from a family that holds no
+    /// connector instances.
+    fn slot(
+        &self,
+        request: EffectStepRequest<'_>,
+        key: &str,
+        requirement: &runx_parser::ConnectorRequirement,
+        operation: &runx_contracts::connector::OperationName,
+    ) -> Option<Result<SlotChoice, RuntimeEffectError>> {
+        let _ = (request, key, requirement, operation);
         None
     }
 

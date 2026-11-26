@@ -419,17 +419,26 @@ requests, scopes, credential requirements, and readback behavior. You choose
 the account and binding: a local credential, a supported existing session, or
 an optional hosted connection.
 
-For example, install web search and bind it to your Exa account:
+For example, web search reads a search engine's results page in runx's own
+browser, which needs no account and charges nothing. Bind the browser for
+search once, then search:
 
 ```bash
-runx registry install runx/web-search
+runx connector use browser --session --parameter profile=default --scope browser.search
+runx skill runx/web-search -i query="Agent skill interoperability" --json
+```
+
+Bind your Exa account and Exa serves instead, in any run whose money limit
+covers its quote:
+
+```bash
 runx connector use exa
 runx skill runx/web-search -i query="Agent skill interoperability" --max-spend 0.02 --json
 ```
 
 An Exa search quotes at most $0.014, so `--max-spend 0.02` covers this run. A
-call that quotes a charge runs only within a money limit its run states;
-without one, runx refuses the call before sending it and says how to state one.
+call that quotes a charge runs only within a money limit its run states; in a
+run without one, web-search passes Exa over and the browser serves.
 
 If the connector's declared credential variable is set, `connector use` binds
 to it; otherwise it asks for the key. For supported sessions, such as an

@@ -4200,6 +4200,32 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
+            "description": "Put the value at `path` (the decoded answer without one) in the shape a slot's connectors share: a list item by item, an object as one item. Each member reads one path from the item, and a member the item doesn't carry is left out, so a provider's optional field stays optional.",
+            "properties": {
+              "fields": {
+                "additionalProperties": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "op": {
+                "const": "each",
+                "type": "string"
+              },
+              "path": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "fields"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "op": {
                 "const": "reject_true",

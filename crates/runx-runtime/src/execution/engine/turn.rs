@@ -3019,7 +3019,7 @@ where
                     .map_err(|error| error.to_string())?;
                 let control = if self.turn.is_some()
                     && requirement.as_str() == runx_parser::CONTROL_CONNECTOR
-                    && let Some(fixed) = declared.as_ref().filter(|fixed| fixed.choose.is_none())
+                    && let Some(fixed) = declared.as_ref().filter(|fixed| !fixed.slot())
                 {
                     self.connector_scope()
                         .map_err(|error| error.to_string())?
@@ -3540,19 +3540,15 @@ where
                 ))
             })?;
         let declared = &declared;
-        let connectors = if declared.choose.is_some() {
-            declared
-                .from
-                .iter()
-                .map(|id| id.as_str().to_owned())
-                .collect::<Vec<_>>()
-        } else {
-            vec![allowed.requirement.as_str().to_owned()]
-        };
+        let connectors = declared
+            .references(allowed.requirement.as_str())
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         let mut described = Vec::new();
         for id in &connectors {
             // A pinned requirement reaches the version it pins.
-            let connector = if declared.choose.is_none() {
+            let connector = if !declared.slot() {
                 scope.requirement(id, declared)
             } else {
                 scope.connector(id)
@@ -3736,21 +3732,13 @@ where
         if !connectors.is_empty() {
             let scope = self.connector_scope()?;
             for (key, requirement) in connectors {
-                let references = if requirement.choose.is_some() {
-                    requirement.from.clone()
-                } else {
-                    vec![key.clone()]
-                };
-                for reference in references {
-                    let connector =
-                        scope
-                            .requirement(&reference, requirement)
-                            .map_err(|error| {
-                                RuntimeError::effect_state(
-                                    "reading the skill's connectors",
-                                    error.to_string(),
-                                )
-                            })?;
+                for reference in requirement.references(key) {
+                    let connector = scope.requirement(reference, requirement).map_err(|error| {
+                        RuntimeError::effect_state(
+                            "reading the skill's connectors",
+                            error.to_string(),
+                        )
+                    })?;
                     held.push(connector.binding());
                 }
             }
@@ -4449,7 +4437,7 @@ pub(super) fn operation_descriptor(
     let describing =
         |message: String| RuntimeError::effect_state("describing an operation", message);
     if let [(id, spec)] = described
-        && declared.choose.is_none()
+        && !declared.slot()
         && is_control(id, spec)
     {
         return Ok(offered(

@@ -1397,15 +1397,7 @@ pub(crate) fn admit_declared(
                 ),
             ));
         };
-        let references = if requirement.choose.is_some() {
-            requirement
-                .from
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-        } else {
-            vec![key]
-        };
+        let references = requirement.references(key);
         let mut refusals = Vec::new();
         for reference in &references {
             let (projected, verb) = readiness(
@@ -1442,6 +1434,103 @@ pub(crate) fn admit_declared(
     Ok(())
 }
 
+/// Which connector of the slot `key` serves a call of `operation`: the first
+/// in the slot's order that's ready for it, connected and within the run's
+/// money limit, so one that would need the person never asks them while a
+/// later one can serve. When none can, the call waits on the setup of the
+/// first that needs only connecting and charges nothing, then the first
+/// that needs connecting at all; with none to connect, the refusal names
+/// each connector and why.
+pub(crate) fn slot_choice(
+    key: &str,
+    requirement: &ConnectorRequirement,
+    operation: &OperationName,
+    authority: Option<&RunAuthority>,
+    (chain, run_id, clock): (&[crate::identity::ChainLink], &str, &crate::RunClock),
+    context: Context<'_>,
+) -> Result<crate::effects::SlotChoice, AdmitError> {
+    let caller = Caller {
+        authority,
+        chain,
+        run_id,
+        clock,
+        starting: false,
+    };
+    let mut refused = Vec::new();
+    for reference in &requirement.from {
+        let (projected, verb) =
+            readiness(key, reference, requirement, operation, &[], caller, context);
+        if projected.ready {
+            return Ok(crate::effects::SlotChoice {
+                connector: reference.clone(),
+                verb,
+                passed: refused
+                    .into_iter()
+                    .map(|(reference, refusal): (&String, Refusal)| {
+                        (reference.clone(), refusal.message())
+                    })
+                    .collect(),
+            });
+        }
+        let check = projected
+            .reasons
+            .iter()
+            .find(|reason| reason.outcome == CheckOutcome::Fail)
+            .map_or(AdmissionCheck::Requirement, |reason| reason.check);
+        let setup = projected
+            .setup
+            .is_some()
+            .then(|| Box::new(projected.clone()));
+        refused.push((
+            reference,
+            Refusal {
+                check,
+                reasons: projected.reasons,
+                verb,
+                setup,
+            },
+        ));
+    }
+    let free = |refusal: &Refusal| {
+        refusal.setup.as_ref().is_some_and(|readiness| {
+            readiness
+                .cost
+                .as_ref()
+                .and_then(|cost| cost.usd_micro)
+                .unwrap_or(0)
+                == 0
+        })
+    };
+    let connect = refused
+        .iter()
+        .position(|(_, refusal)| free(refusal))
+        .or_else(|| {
+            refused
+                .iter()
+                .position(|(_, refusal)| refusal.setup.is_some())
+        });
+    match connect {
+        Some(index) => Err(AdmitError::Refused(refused.swap_remove(index).1)),
+        None => every_choice_refused(
+            key,
+            operation,
+            refused
+                .into_iter()
+                .map(|(reference, refusal)| (reference.as_str(), refusal))
+                .collect(),
+        )
+        .map_or_else(
+            || {
+                Err(Reasons(Vec::new(), None).refuse(
+                    AdmissionCheck::Requirement,
+                    format!("slot {key} lists no connector"),
+                ))
+            },
+            |refusal| Err(AdmitError::Refused(refusal)),
+        ),
+    }
+}
+
 /// The refusal of a step whose every choice for `key` refused `operation`:
 /// the one choice's own, or, when the run may choose among several, one
 /// naming each choice with why it can't serve, so whichever the run meant
@@ -1464,7 +1553,7 @@ fn every_choice_refused(
     reasons.push(
         first.check,
         CheckOutcome::Fail,
-        format!("no connector the run may choose for {key} can serve {key}/{operation}: {detail}"),
+        format!("no connector slot {key} lists can serve {key}/{operation}: {detail}"),
     );
     Some(Refusal {
         check: first.check,
@@ -1553,35 +1642,29 @@ fn project(
     Ok(requirements
         .iter()
         .flat_map(|(key, requirement)| {
-            let references = if requirement.choose.is_some() {
-                requirement
-                    .from
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-            } else {
-                vec![key.as_str()]
-            };
-            references.into_iter().flat_map(move |reference| {
-                requirement.operations.iter().map(move |operation| {
-                    readiness(
-                        key,
-                        reference,
-                        requirement,
-                        operation,
-                        calls,
-                        Caller {
-                            authority,
-                            chain,
-                            run_id,
-                            clock: &INSPECTION_CLOCK,
-                            starting: false,
-                        },
-                        context,
-                    )
-                    .0
+            requirement
+                .references(key)
+                .into_iter()
+                .flat_map(move |reference| {
+                    requirement.operations.iter().map(move |operation| {
+                        readiness(
+                            key,
+                            reference,
+                            requirement,
+                            operation,
+                            calls,
+                            Caller {
+                                authority,
+                                chain,
+                                run_id,
+                                clock: &INSPECTION_CLOCK,
+                                starting: false,
+                            },
+                            context,
+                        )
+                        .0
+                    })
                 })
-            })
         })
         .collect())
 }
@@ -2603,17 +2686,22 @@ pub(crate) fn requirement(
         )
     })?;
     let connector_id: &str = match &declared.choose {
-        None => {
+        None if !declared.slot() => {
             if call.connector.is_some() {
                 return Err("a fixed requirement cannot be given a connector".to_owned());
             }
             &step.requirement
         }
-        Some(from) => {
-            let chosen = call
-                .connector
-                .as_ref()
-                .ok_or_else(|| format!("{from} named no connector"))?;
+        choose => {
+            // A slot runx fills in order has its connector bound to the call
+            // before the step runs (`slot_choice`); a choice reads the run's.
+            let chosen = call.connector.as_ref().ok_or_else(|| match choose {
+                Some(from) => format!("{from} named no connector"),
+                None => format!(
+                    "no connector of slot {} was bound to the call",
+                    step.requirement
+                ),
+            })?;
             if !declared.from.contains(chosen) {
                 return Err(format!(
                     "connector {chosen} is not one requirement {} allows",
@@ -3640,7 +3728,7 @@ operations:
         .unwrap();
         assert_eq!(
             both.message(),
-            "no connector the run may choose for mail can serve mail/message.send: mailsim: no instance; nitrosend: over the limit"
+            "no connector slot mail lists can serve mail/message.send: mailsim: no instance; nitrosend: over the limit"
         );
         assert!(
             super::every_choice_refused("mail", &send, Vec::new()).is_none(),

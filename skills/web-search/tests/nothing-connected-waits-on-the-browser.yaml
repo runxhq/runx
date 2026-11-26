@@ -1,0 +1,10 @@
+name: nothing-connected-waits-on-the-browser
+# Neither Exa nor runx's browser is connected, and the run states no money
+# limit: the search waits on connecting the browser, which needs no key and
+# charges nothing, never on an Exa key that would then be refused.
+inputs:
+  query: Example API documentation
+  limit: 3
+expect:
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

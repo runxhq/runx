@@ -606,3 +606,203 @@ fn a_script_whose_declared_operation_has_a_grant_runs() -> TestResult {
     );
     Ok(())
 }
+
+/// A connector of a search slot, by name: priced or free, needing a key or
+/// none, answering on its own fixture host.
+fn slot_connector(name: &str, priced: bool, keyed: bool) -> String {
+    let host = format!("{name}.fixture.invalid");
+    let (auth, placement, credentials, bearer) = if keyed {
+        (
+            format!(
+                "  credentials:\n    api_key:\n      kind: api_key\n      fields: [{{name: api_key, label: key}}]\n      delivery: {{env: {}_API_KEY}}\n      audience: [{host}]\n",
+                name.to_uppercase()
+            ),
+            "credentials",
+            "    credentials: [api_key]\n",
+            "        auth: {api_key: {type: bearer, field: api_key}}\n",
+        )
+    } else {
+        ("  none: {}\n".to_owned(), "none", "", "")
+    };
+    let cost = if priced {
+        format!(
+            "    cost: {{usd_micro: 14000, per: request, source: docs, source_url: 'https://{host}/pricing'}}\n"
+        )
+    } else {
+        "    cost: {usd_micro: 0, per: request, source: observed}\n".to_owned()
+    };
+    format!(
+        "schema: runx.connector.v1\nname: {name}\ntitle: {name}\ndescription: Search one fixture.\nauth:\n{auth}placements:\n  local:\n    auth: [{placement}]\noperations:\n  search.query:\n    description: Search one fixture.\n    verb: read\n    scopes: [search.read]\n{credentials}{cost}    target: {{template: 'https://{host}/search'}}\n    input_schema: {{type: object, additionalProperties: false, required: [query], properties: {{query: {{type: string, minLength: 1}}}}}}\n    result_fields: [search]\n    implementation:\n      http:\n        allowed_hosts: [{host}]\n{bearer}        requests:\n          - http_method: GET\n            url: https://{host}/search\n            query: {{q: {{$argument: /query}}}}\n"
+    )
+}
+
+/// A recorded answer from the connector `name`'s host, in the slot's format.
+fn slot_answer(name: &str) -> String {
+    format!(
+        "providers:\n  http:\n  - request: {{method: GET, url: 'https://{name}.fixture.invalid/search?q=rust', body: none}}\n    response:\n      status: 200\n      headers: {{content-type: application/json}}\n      body: '{{\"results\":[{{\"url\":\"https://{name}.test/a\",\"title\":\"From {name}\"}}]}}'\n"
+    )
+}
+
+/// A slot several connectors fill, with no choice, is served by the first in
+/// its order that can serve the call: one that isn't connected, or whose quote
+/// the run's money limit doesn't cover, is passed over without asking the
+/// person anything, and the receipt says why. With none able to serve, the
+/// call waits on connecting the first that charges nothing, never on a paid
+/// one's key.
+#[test]
+fn a_slot_is_served_by_its_first_connector_that_can_serve() -> TestResult {
+    let root = crate::support::temp_root("runx-slot-order");
+    for (name, priced, keyed) in [
+        ("paid", true, true),
+        ("free", false, false),
+        ("nearby", false, true),
+    ] {
+        fs::create_dir_all(root.join("connectors").join(name))?;
+        fs::write(
+            root.join("connectors").join(name).join("connector.yaml"),
+            slot_connector(name, priced, keyed),
+        )?;
+    }
+    fs::create_dir_all(root.join("home"))?;
+    let skill = |name: &str,
+                 from: &str,
+                 cases: &[(&str, String)]|
+     -> TestResult<std::path::PathBuf> {
+        let dir = root.join("skills").join(name);
+        fs::create_dir_all(dir.join("tests"))?;
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Finds things.\n---\n# Finder\n"),
+        )?;
+        fs::write(
+            dir.join("run.yaml"),
+            format!(
+                "version: \"0.1.0\"\nminimum_runx: 0.12.0\nconnectors:\n  find:\n    from: [{from}]\nmethods:\n  find:\n    inputs:\n      query: {{type: string}}\n    result_from: [find]\n    steps:\n      - id: find\n        operation: find/search.query\n        inputs:\n          query: $input.query\n"
+            ),
+        )?;
+        for (case, body) in cases {
+            fs::write(dir.join("tests").join(format!("{case}.yaml")), body)?;
+        }
+        Ok(dir)
+    };
+    let served_by = |name: &str| {
+        format!(
+            "  status: sealed\n  step_outputs:\n    find:\n      subset:\n        provider_operation:\n          result:\n            search: {{results: [{{url: 'https://{name}.test/a', title: From {name}}}]}}\n"
+        )
+    };
+    let finder = skill(
+        "finder",
+        "paid, free",
+        &[
+            (
+                "unconnected",
+                format!(
+                    "name: unconnected\nmethod: find\ninputs: {{query: rust}}\n{}expect:\n{}",
+                    slot_answer("free"),
+                    served_by("free")
+                ),
+            ),
+            (
+                "no-limit",
+                format!(
+                    "name: no-limit\nmethod: find\ninputs: {{query: rust}}\nsetup:\n  credentials: [paid]\nenv:\n  PAID_API_KEY: fixture-key\n{}expect:\n{}",
+                    slot_answer("free"),
+                    served_by("free")
+                ),
+            ),
+            (
+                "covered",
+                format!(
+                    "name: covered\nmethod: find\ninputs: {{query: rust}}\nsetup:\n  credentials: [paid]\n  authority:\n    max_spend_micro_usd: 14000\nenv:\n  PAID_API_KEY: fixture-key\n{}expect:\n{}",
+                    slot_answer("paid"),
+                    served_by("paid")
+                ),
+            ),
+        ],
+    )?;
+    let keyed = skill(
+        "keyed-finder",
+        "paid, nearby",
+        &[(
+            "none-can-serve",
+            "name: none-can-serve\nmethod: find\ninputs: {query: rust}\nexpect:\n  status: needs_setup\n".to_owned(),
+        )],
+    )?;
+    for (dir, cases) in [(&finder, 3), (&keyed, 1)] {
+        let receipts = root
+            .join("receipts")
+            .join(dir.file_name().ok_or("no skill name")?);
+        let output = crate::support::unsigned_runx_command_at(&root)
+            .env("RUNX_CWD", &root)
+            .args([
+                "test",
+                dir.to_str().ok_or("non-utf8 skill dir")?,
+                "--receipt-dir",
+                receipts.to_str().ok_or("non-utf8 receipt dir")?,
+                "--json",
+            ])
+            .output()?;
+        let report =
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).map_err(|error| {
+                format!(
+                    "{error}\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            })?;
+        assert_eq!(report["status"], "passed", "{report:#}");
+        assert_eq!(report["case_count"], cases, "{report}");
+    }
+    // With none able to serve, the run waits on connecting the one that
+    // charges nothing.
+    let output = crate::support::unsigned_runx_command_at(&root)
+        .env("RUNX_CWD", &root)
+        .args([
+            "skill",
+            keyed.to_str().ok_or("non-utf8 skill dir")?,
+            "--input",
+            "query=rust",
+            "--json",
+        ])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let run = serde_json::from_str::<serde_json::Value>(
+        stdout
+            .get(stdout.find('{').ok_or("no run json")?..)
+            .ok_or("no run json")?,
+    )?;
+    let request = serde_json::from_slice::<serde_json::Value>(&fs::read(
+        run["requests"][0]["artifact"]["path"]
+            .as_str()
+            .ok_or("the run waits on no request")?,
+    )?)?;
+    assert_eq!(request["kind"], "setup", "{request:#}");
+    assert_eq!(
+        request["requirements"][0]["readiness"]["connector"], "nearby",
+        "{request:#}"
+    );
+    // The receipts say which connector each search passed over, and why.
+    let mut said = String::new();
+    for entry in walk(&root.join("receipts").join("finder"))? {
+        said.push_str(&fs::read_to_string(entry)?);
+    }
+    assert!(
+        said.contains("runx:connector_operation:paid/search.query"),
+        "paid is named as passed over"
+    );
+    assert!(said.contains("passed over:"), "with why: {said}");
+    Ok(())
+}
+
+fn walk(dir: &std::path::Path) -> TestResult<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files.extend(walk(&path)?);
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}

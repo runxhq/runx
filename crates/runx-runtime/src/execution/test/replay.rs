@@ -604,7 +604,7 @@ fn seed_test_instances(
     let connector = |key: &str| {
         match requirements
             .get(key)
-            .filter(|requirement| requirement.choose.is_none())
+            .filter(|requirement| !requirement.slot())
         {
             Some(requirement) => scope
                 .requirement(key, requirement)

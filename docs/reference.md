@@ -1365,6 +1365,34 @@ methods:
           content: $input.body
 ```
 
+A `connectors:` block says only what steps can't: a pinned `manifest_digest`,
+or a slot several connectors fill, which steps call by the slot's name. A slot
+with only `from` is served by the first connector in that order that can serve
+the call: one that's here, connected, and whose quote the run's money limit
+covers. One that would need the person is passed over without asking them, and
+the call's receipt names each connector passed over and why. When none can
+serve, the call waits on connecting the first that charges nothing, else the
+first that needs connecting. web-search's search is such a slot, and every
+connector in it answers in the same format:
+
+```yaml
+connectors:
+  search:
+    from: [exa, browser]
+methods:
+  search:
+    steps:
+      - id: search
+        operation: search/search.query
+```
+
+A slot with `choose: $input.<path>` as well is served by the connector the
+run's input names, which must be one of `from`: a refund goes to the
+payment's own provider, for example. A write's slot always names its
+connector this way, since a write never moves to another connector once it
+may have been sent. A turn's `calls` reach a slot runx fills in order through
+the skill that holds it, not by the slot's operation.
+
 A method states its purpose in `description`: what it does and when to use it
 rather than the skill's other methods, in a sentence or two. A model chooses a
 method by it: the tool a turn offers for the method carries it, the tool

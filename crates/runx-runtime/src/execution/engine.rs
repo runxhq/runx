@@ -251,17 +251,9 @@ fn operation_resends(
     ) else {
         return false;
     };
-    let connectors = match target
-        .declared
-        .as_ref()
-        .filter(|declared| declared.choose.is_some())
-    {
-        Some(declared) => declared
-            .from
-            .iter()
-            .map(|id| id.as_str().to_owned())
-            .collect::<Vec<_>>(),
-        None => vec![target.requirement.clone()],
+    let connectors = match target.declared.as_ref() {
+        Some(declared) => declared.references(&target.requirement),
+        None => vec![target.requirement.as_str()],
     };
     !connectors.is_empty()
         && connectors.iter().all(|id| {

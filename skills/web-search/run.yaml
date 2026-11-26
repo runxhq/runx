@@ -2,6 +2,13 @@ version: "0.1.5"
 minimum_runx: 0.12.0
 visibility: public
 category: research
+# Search is one slot several connectors fill, the first in this order that can
+# serve a call serving it: Exa once the person connects it and the run's money
+# limit covers it, else runx's browser, which needs no account and charges
+# nothing. Each answers in the format web-search.mjs reads.
+connectors:
+  search:
+    from: [exa, browser]
 methods:
   search:
     inputs:
@@ -57,7 +64,7 @@ methods:
         outputs:
           valid: {type: boolean}
       - id: search
-        operation: exa/search.query
+        operation: search/search.query
         inputs:
           query: $input.query
           limit: $input.limit

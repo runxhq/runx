@@ -149,6 +149,25 @@ impl RuntimeEffectRegistry {
             .try_for_each(|effect| effect.admit_declared(request))
     }
 
+    /// Which connector of the slot `key` serves the step's call of
+    /// `operation`, from the family that holds connector instances.
+    pub(crate) fn slot(
+        &self,
+        request: EffectStepRequest<'_>,
+        key: &str,
+        requirement: &runx_parser::ConnectorRequirement,
+        operation: &runx_contracts::connector::OperationName,
+    ) -> Result<super::SlotChoice, RuntimeEffectError> {
+        self.families
+            .values()
+            .find_map(|effect| effect.slot(request, key, requirement, operation))
+            .unwrap_or_else(|| {
+                Err(RuntimeEffectError::MissingFamily {
+                    family: format!("the holder of slot {key}'s connectors"),
+                })
+            })
+    }
+
     /// The principal the run's instance of `connector` acts as, from the
     /// family that holds connector instances.
     pub(crate) fn principal(

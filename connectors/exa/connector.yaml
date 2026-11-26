@@ -55,3 +55,12 @@ operations:
               includeDomains: {$argument: /include_domains}
               startPublishedDate: {$argument: /start_published_at}
               endPublishedDate: {$argument: /end_published_at}
+        # The search slot's format: what every connector that fills it
+        # answers. Exa's request id and reported cost are optional.
+        decode:
+          - {op: auto_json}
+          - op: each
+            path: results
+            fields: {url: url, title: title, published_at: publishedDate, excerpt: text}
+          - op: each
+            fields: {request_id: requestId, reported_cost_usd: costDollars.total, results: results}

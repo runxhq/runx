@@ -3,9 +3,10 @@
 //! A step names `<connector>/<operation>`, and an agent step's `calls` name
 //! the operations its turn may call, so a package's requirements are what
 //! its steps say. The root `connectors:` block says only what steps can't: a
-//! pin, `{ manifest_digest }`, and a connector chosen per run that several
-//! steps share, `{ choose: $input.<path>, from: [<connector>, ...] }`, which
-//! steps use by its name. Scopes, verbs, approval floors and credentials all
+//! pin, `{ manifest_digest }`, and a slot several connectors can fill, which
+//! steps use by its name: `{ from: [<connector>, ...] }`, the first in that
+//! order that can serve a call serving it, or `{ choose: $input.<path>,
+//! from: [...] }`, the run's input naming the one it uses. Scopes, verbs, approval floors and credentials all
 //! come from the connector. Whether a requirement must pin a
 //! `manifest_digest` depends on where it resolves (outside the skill's
 //! plugin, and not a runtime capability), so resolution enforces it, not
@@ -34,12 +35,31 @@ pub struct ConnectorRequirement {
     /// `$input.<path>`: where a connector chosen per run is read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choose: Option<String>,
-    /// The connectors a per-run choice may name.
+    /// The connectors a slot lists: those a per-run choice may name, or,
+    /// with no choice, those runx tries in this order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<String>,
 }
 
 impl ConnectorRequirement {
+    /// Whether this is a slot several connectors can fill, rather than one
+    /// connector named by its key.
+    #[must_use]
+    pub fn slot(&self) -> bool {
+        !self.from.is_empty()
+    }
+
+    /// The connectors a call under `key` may reach: a slot's list, in order,
+    /// or the connector the key names.
+    #[must_use]
+    pub fn references<'a>(&'a self, key: &'a str) -> Vec<&'a str> {
+        if self.slot() {
+            self.from.iter().map(String::as_str).collect()
+        } else {
+            vec![key]
+        }
+    }
+
     /// Whether the requirement lists this operation.
     #[must_use]
     pub fn lists(&self, operation: &str) -> bool {
@@ -117,52 +137,44 @@ pub(crate) fn connector_requirements(
                 format!("{field} names a connector no step calls; a step names what it calls."),
             ));
         }
-        match &entry.choose {
-            None if !entry.from.is_empty() => {
+        if let Some(choose) = &entry.choose {
+            let path_valid = choose.strip_prefix("$input.").is_some_and(|path| {
+                !path.is_empty() && path.split('.').all(|segment| !segment.is_empty())
+            });
+            if !path_valid {
                 return Err(invalid(
                     &field,
-                    format!("{field}.from needs choose, naming the per-run choice."),
+                    format!("{field}.choose must be $input.<path>."),
                 ));
             }
-            None if entry.manifest_digest.is_none() => {
+            if entry.from.is_empty() {
                 return Err(invalid(
                     &field,
-                    format!("{field} pins a manifest_digest or chooses a connector per run."),
+                    format!("{field}.from lists the connectors the run may choose."),
                 ));
             }
-            None => {}
-            Some(choose) => {
-                if entry.manifest_digest.is_some() {
-                    return Err(invalid(
-                        &field,
-                        format!(
-                            "{field} chooses a connector per run, so it can't pin one manifest."
-                        ),
-                    ));
-                }
-                let path_valid = choose.strip_prefix("$input.").is_some_and(|path| {
-                    !path.is_empty() && path.split('.').all(|segment| !segment.is_empty())
-                });
-                if !path_valid {
-                    return Err(invalid(
-                        &field,
-                        format!("{field}.choose must be $input.<path>."),
-                    ));
-                }
-                if entry.from.is_empty() {
-                    return Err(invalid(
-                        &field,
-                        format!("{field}.from lists the connectors the run may choose."),
-                    ));
-                }
-                for (index, reference) in entry.from.iter().enumerate() {
-                    if !is_connector_name(reference) || entry.from[..index].contains(reference) {
-                        return Err(invalid(
-                            &field,
-                            format!("{field}.from must contain unique connector names."),
-                        ));
-                    }
-                }
+        }
+        if entry.from.is_empty() {
+            if entry.manifest_digest.is_none() {
+                return Err(invalid(
+                    &field,
+                    format!("{field} pins a manifest_digest or lists the connectors of a slot."),
+                ));
+            }
+            continue;
+        }
+        if entry.manifest_digest.is_some() {
+            return Err(invalid(
+                &field,
+                format!("{field} is a slot several connectors fill, so it can't pin one manifest."),
+            ));
+        }
+        for (index, reference) in entry.from.iter().enumerate() {
+            if !is_connector_name(reference) || entry.from[..index].contains(reference) {
+                return Err(invalid(
+                    &field,
+                    format!("{field}.from must contain unique connector names."),
+                ));
             }
         }
     }
@@ -252,11 +264,11 @@ pub(crate) fn bind_operation_steps(
                             ),
                         ));
                     }
-                    Some(requirement) if requirement.choose.is_some() => {
+                    Some(requirement) if requirement.slot() => {
                         return Err(invalid(
                             &field,
                             format!(
-                                "{field} reads $run.principals.{connector}, which the run chooses: a principal is one connector's."
+                                "{field} reads $run.principals.{connector}, a slot several connectors fill: a principal is one connector's."
                             ),
                         ));
                     }
@@ -264,6 +276,26 @@ pub(crate) fn bind_operation_steps(
                 }
             }
             let field = format!("methods.{name}.steps.{}.operation", step.id);
+            // A turn's call reaches a slot runx fills in order through a step
+            // of the skill that holds it, which tries each connector in turn.
+            if let crate::StepKind::Agent(crate::AgentTask { allowance, .. })
+            | crate::StepKind::Script(crate::ScriptStep { allowance, .. }) = &step.kind
+                && let Some(slot) = allowance.operations.iter().find(|allowed| {
+                    requirements
+                        .get(allowed.requirement.as_str())
+                        .is_some_and(|requirement| {
+                            requirement.slot() && requirement.choose.is_none()
+                        })
+                })
+            {
+                return Err(invalid(
+                    &format!("methods.{name}.steps.{}.calls", step.id),
+                    format!(
+                        "methods.{name}.steps.{}.calls names {}/{}, a slot runx fills in order; a call reaches it through the skill that holds it.",
+                        step.id, slot.requirement, slot.operation
+                    ),
+                ));
+            }
             match &mut step.kind {
                 crate::StepKind::Agent(agent) => {
                     agent.connectors = allowance_connectors(&agent.allowance, requirements);
@@ -281,16 +313,16 @@ pub(crate) fn bind_operation_steps(
                             ),
                         )
                     })?;
+                    if requirement.slot() && step.inputs.contains_key("connector") {
+                        return Err(invalid(
+                            &field,
+                            format!(
+                                "{field} binds a connector; connectors.{} is a slot, so its choice or its order picks it.",
+                                target.requirement
+                            ),
+                        ));
+                    }
                     if let Some(choose) = &requirement.choose {
-                        if step.inputs.contains_key("connector") {
-                            return Err(invalid(
-                                &field,
-                                format!(
-                                    "{field} binds a connector; connectors.{}.choose chooses it.",
-                                    target.requirement
-                                ),
-                            ));
-                        }
                         // Validated above as `$input.<path>`.
                         let path = choose
                             .strip_prefix("$input.")

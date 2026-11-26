@@ -114,6 +114,88 @@ where
         })
 }
 
+/// `step` with the connector that serves it bound to its call, when it calls
+/// a slot runx fills in order, and a reference to each connector of the slot
+/// passed over before that one, saying why. It's chosen as the step runs, so
+/// one connected meanwhile serves. A step none of whose connectors can serve
+/// waits on connecting one, or is refused naming each, as its admission
+/// would be. None for any other step.
+pub(super) fn bind_slot<A>(
+    runtime: &super::Runtime<A>,
+    workflow_dir: &Path,
+    step: &WorkflowStep,
+) -> Result<Option<(WorkflowStep, Vec<runx_contracts::Reference>)>, RuntimeError>
+where
+    A: SkillAdapter,
+{
+    let Some(target) = step.operation() else {
+        return Ok(None);
+    };
+    let Some(requirement) = target
+        .declared
+        .as_ref()
+        .filter(|declared| declared.slot() && declared.choose.is_none())
+    else {
+        return Ok(None);
+    };
+    let key = target.requirement.as_str();
+    let operation = target.operation.as_ref().ok_or_else(|| {
+        RuntimeError::step_failed(
+            step.id.clone(),
+            format!("a step of slot {key} names the operation it calls"),
+        )
+    })?;
+    let chain = runtime.options.chain_at(workflow_dir)?;
+    let request = EffectStepRequest {
+        step,
+        target: ResolvedEffectTarget::default(),
+        inputs: &step.inputs,
+        env: &runtime.options.env,
+        workflow_dir,
+        run_id: runtime.options.run.run_id(),
+        run_authority: runtime.options.run_authority.as_ref(),
+        held_by_effects: false,
+        chain: &chain,
+        clock: &runtime.options.clock,
+        reconciliation: None,
+        claim: None,
+        revision: None,
+    };
+    let choice = runtime
+        .options
+        .effects
+        .slot(request, key, requirement, operation)
+        .map_err(|source| runtime_effect_error(step, source))?;
+    // A write never moves to another connector once it may have been sent,
+    // and one claimed is taken further on the connector it was claimed on,
+    // so a write's slot names its connector by the run's choice.
+    if choice.verb != Some(AuthorityVerb::Read) {
+        return Err(RuntimeError::step_failed(
+            step.id.clone(),
+            format!(
+                "{key}/{operation} changes something, and a slot runx fills in order serves only reads: a write's slot names its connector with choose"
+            ),
+        ));
+    }
+    let passed = choice
+        .passed
+        .into_iter()
+        .map(|(connector, reason)| runx_contracts::Reference {
+            label: Some(format!("passed over: {reason}").into()),
+            ..runx_contracts::Reference::with_uri(
+                runx_contracts::ReferenceType::ConnectorOperation,
+                format!("runx:connector_operation:{connector}/{operation}"),
+            )
+        })
+        .collect();
+    let mut bound = step.clone();
+    bound.inputs.insert(
+        "connector".to_owned(),
+        runx_contracts::JsonValue::String(choice.connector),
+    );
+    Ok(Some((bound, passed)))
+}
+
 pub(super) fn enforce_step_authority_admission(
     request: EffectStepRequest<'_>,
     effects: &RuntimeEffectRegistry,

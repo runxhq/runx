@@ -942,6 +942,7 @@ fn decode_body(response: &RuntimeHttpResponse, steps: &[DecodeStep]) -> Result<J
                     .collect::<Result<JsonObject, _>>()?;
                 JsonValue::Object(projected)
             }
+            DecodeStep::Each { path, fields } => each(value, path.as_deref(), fields)?,
             DecodeStep::RejectTrue { path } => {
                 if at_path(&value, path).and_then(JsonValue::as_bool) == Some(true) {
                     return Err("the provider reported an operation error".to_owned());
@@ -955,6 +956,53 @@ fn decode_body(response: &RuntimeHttpResponse, steps: &[DecodeStep]) -> Result<J
                 value
             }
         };
+    }
+    Ok(value)
+}
+
+/// `value` with the value at `path` (or `value` itself) put in `fields`'
+/// shape: a list item by item, an object as one item. A field an item
+/// doesn't carry is left out of it.
+fn each(
+    mut value: JsonValue,
+    path: Option<&str>,
+    fields: &BTreeMap<String, runx_contracts::schema::NonEmptyString>,
+) -> Result<JsonValue, String> {
+    let list = match path {
+        None => &mut value,
+        Some(path) => path
+            .split('.')
+            .try_fold(&mut value, |current, segment| match current {
+                JsonValue::Object(object) => object.get_mut(segment),
+                _ => None,
+            })
+            .ok_or_else(|| format!("decoded field {path} is missing"))?,
+    };
+    let shaped = |item: &JsonValue| {
+        JsonValue::Object(
+            fields
+                .iter()
+                .filter_map(|(field, at)| {
+                    at_path(item, at)
+                        .filter(|found| !matches!(found, JsonValue::Null))
+                        .map(|found| (field.clone(), found.clone()))
+                })
+                .collect(),
+        )
+    };
+    match list {
+        JsonValue::Array(items) => {
+            for item in items.iter_mut() {
+                *item = shaped(item);
+            }
+        }
+        JsonValue::Object(_) => *list = shaped(list),
+        _ => {
+            return Err(format!(
+                "decoded field {} is neither a list nor an object",
+                path.unwrap_or("the answer")
+            ));
+        }
     }
     Ok(value)
 }
@@ -1017,6 +1065,70 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn each_puts_a_list_in_a_slots_shape_leaving_out_what_an_item_lacks() -> Result<(), String> {
+        let fields = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(field, path)| ((*field).to_owned(), (*path).to_owned().into()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let exa = [
+            DecodeStep::AutoJson,
+            DecodeStep::Each {
+                path: Some("results".to_owned().into()),
+                fields: fields(&[
+                    ("url", "url"),
+                    ("title", "title"),
+                    ("published_at", "publishedDate"),
+                ]),
+            },
+            DecodeStep::Each {
+                path: None,
+                fields: fields(&[
+                    ("request_id", "requestId"),
+                    ("reported_cost_usd", "costDollars.total"),
+                    ("results", "results"),
+                ]),
+            },
+        ];
+        let decoded = decode(
+            &response(
+                200,
+                r#"{"requestId":"r-1","costDollars":{"total":0.005},"results":[{"url":"https://a.test","title":"A","publishedDate":"2026-01-01","extra":1},{"url":"https://b.test","title":"B","publishedDate":null}]}"#,
+            ),
+            &exa,
+        )?;
+        assert_eq!(
+            decoded,
+            serde_json::from_str::<JsonValue>(
+                r#"{"request_id":"r-1","reported_cost_usd":0.005,"results":[{"url":"https://a.test","title":"A","published_at":"2026-01-01"},{"url":"https://b.test","title":"B"}]}"#
+            )
+            .map_err(|error| error.to_string())?
+        );
+        // A provider's optional field stays optional.
+        assert_eq!(
+            decode(&response(200, r#"{"results":[]}"#), &exa)?,
+            serde_json::from_str::<JsonValue>(r#"{"results":[]}"#)
+                .map_err(|error| error.to_string())?
+        );
+        assert!(
+            decode(
+                &response(200, r#"{"results":"none"}"#),
+                &[
+                    DecodeStep::AutoJson,
+                    DecodeStep::Each {
+                        path: Some("results".to_owned().into()),
+                        fields: fields(&[("url", "url")]),
+                    },
+                ],
+            )
+            .is_err(),
+            "an answer that isn't a list or an object is refused, never read as empty"
+        );
+        Ok(())
     }
 
     const CONNECT_BASE_URL: &str = "https://connect.example.test";

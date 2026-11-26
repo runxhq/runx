@@ -625,11 +625,7 @@ pub(super) fn bound_installed_connectors(
         .map_err(|error| RuntimeError::effect_state("selecting test connectors", error))?;
     let mut bound: Vec<Arc<crate::kernel::connectors::LoadedConnector>> = Vec::new();
     for (key, requirement) in &manifest.connectors {
-        let references = match requirement.choose {
-            Some(_) => requirement.from.clone(),
-            None => vec![key.clone()],
-        };
-        for reference in references {
+        for reference in requirement.references(key) {
             // An unavailable connector is the run's to refuse, not a staging
             // error. No other installed version belongs in the case.
             let Ok(connector) = scope.requirement(&reference, requirement) else {

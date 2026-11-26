@@ -786,6 +786,11 @@ fn launch_requirements(
 ) -> BTreeMap<String, runx_parser::ConnectorRequirement> {
     let mut requirements = method_requirements(connectors, steps);
     requirements.retain(|_, requirement| {
+        // A slot runx fills in order is set up at its call, which the first
+        // connector that can serve serves.
+        if requirement.slot() && requirement.choose.is_none() {
+            return false;
+        }
         let Some(path) = requirement
             .choose
             .as_deref()

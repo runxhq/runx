@@ -1442,6 +1442,16 @@ pub enum DecodeStep {
     Project {
         fields: BTreeMap<String, NonEmptyString>,
     },
+    /// Put the value at `path` (the decoded answer without one) in the shape
+    /// a slot's connectors share: a list item by item, an object as one
+    /// item. Each member reads one path from the item, and a member the
+    /// item doesn't carry is left out, so a provider's optional field stays
+    /// optional.
+    Each {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<NonEmptyString>,
+        fields: BTreeMap<String, NonEmptyString>,
+    },
     RejectTrue {
         path: NonEmptyString,
     },

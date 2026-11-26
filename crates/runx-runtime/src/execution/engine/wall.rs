@@ -353,11 +353,7 @@ impl<A> Wall<'_, A> {
         at: &str,
         found: &mut Vec<Change>,
     ) -> Result<(), RuntimeError> {
-        let connectors = if declared.choose.is_some() {
-            declared.from.clone()
-        } else {
-            vec![key.to_owned()]
-        };
+        let connectors = declared.references(key);
         let operations = if operations.is_empty() {
             declared
                 .operations
@@ -370,7 +366,7 @@ impl<A> Wall<'_, A> {
         for reference in connectors {
             // A connector that can't be resolved runs nothing, and admission
             // refuses its call with the reason.
-            let Ok(connector) = scope.requirement(&reference, declared) else {
+            let Ok(connector) = scope.requirement(reference, declared) else {
                 continue;
             };
             for name in &operations {

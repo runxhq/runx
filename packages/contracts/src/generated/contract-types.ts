@@ -1084,6 +1084,12 @@ export type DecodeStepContract = {
   };
   readonly op: "project";
 } | {
+  readonly fields: {
+    readonly [key: string]: string;
+  };
+  readonly op: "each";
+  readonly path?: string;
+} | {
   readonly op: "reject_true";
   readonly path: string;
 } | {

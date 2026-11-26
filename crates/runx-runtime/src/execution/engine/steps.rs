@@ -223,6 +223,9 @@ struct StepExecutionContext<'a, A> {
     step: &'a WorkflowStep,
     host: &'a mut dyn Host,
     plan: StepExecutionPlan<'a>,
+    /// The connectors of the slot the step calls passed over before the one
+    /// bound to it, or why none could serve.
+    slot: Result<Vec<Reference>, RuntimeError>,
 }
 
 impl WorkflowExecution {
@@ -497,9 +500,18 @@ impl WorkflowExecution {
         let plan = StepExecutionPlan { step_id, attempt };
         let found = self.find_step(workflow, plan.step_id)?;
         // What the step reads of who its calls act as, read as it runs.
-        let step = &*crate::execution::workflow::bind_principals(found, &|connector| {
+        let principals = crate::execution::workflow::bind_principals(found, &|connector| {
             super::admission::step_principal(runtime, workflow_dir, found, connector)
         })?;
+        // The connector of a slot runx fills in order, chosen now. Why none
+        // could serve is the step's floor's answer, so it waits or fails
+        // where the step does.
+        let (bound, slot) = match super::admission::bind_slot(runtime, workflow_dir, &principals) {
+            Ok(Some((bound, passed))) => (std::borrow::Cow::Owned(bound), Ok(passed)),
+            Ok(None) => (principals, Ok(Vec::new())),
+            Err(error) => (principals, Err(error)),
+        };
+        let step = &*bound;
         // The step's receipt is counted against the run's tree before
         // anything of the step runs: a step the run waits at, as a fact, and
         // a new one from what's left. A step a governed stop ends seals none,
@@ -520,6 +532,7 @@ impl WorkflowExecution {
                 step,
                 host,
                 plan,
+                slot,
             },
             loaded_skill,
         );
@@ -635,13 +648,20 @@ impl WorkflowExecution {
             _ => false,
         };
         // The floor decides before the claim, so a step waiting on the
-        // person is held on its gate, never "may have run".
-        let floor = self.floor(
-            context.runtime,
-            context.workflow_dir,
-            context.step,
-            &mut answering,
-        );
+        // person is held on its gate, never "may have run". A slot none of
+        // whose connectors can serve stops the step there.
+        let (floor, passed) = match context.slot {
+            Ok(passed) => (
+                self.floor(
+                    context.runtime,
+                    context.workflow_dir,
+                    context.step,
+                    &mut answering,
+                ),
+                passed,
+            ),
+            Err(error) => (Err(error), Vec::new()),
+        };
         let (workflow_dir, env) = (context.workflow_dir, &context.runtime.options.env);
         let reaches = floor.is_ok() && (super::reaches_world(&context.step.kind) || paid);
         let leaves = super::leaves(context.step, workflow_dir, env);
@@ -683,6 +703,7 @@ impl WorkflowExecution {
                 }
                 let mut admission_refs = admission_refs;
                 admission_refs.extend(admitted.reference()?);
+                admission_refs.extend(passed);
                 let held_by_effects = admitted == super::floor::Admitted::Held;
                 let target = StepPlanTarget {
                     runtime: context.runtime,

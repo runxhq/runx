@@ -984,6 +984,46 @@ impl RuntimeEffect for OperationEffect {
         Some(read())
     }
 
+    fn slot(
+        &self,
+        request: EffectStepRequest<'_>,
+        key: &str,
+        requirement: &runx_parser::ConnectorRequirement,
+        operation: &runx_contracts::connector::OperationName,
+    ) -> Option<Result<crate::effects::SlotChoice, RuntimeEffectError>> {
+        let choose = || {
+            let paths = crate::paths::RunxPaths::resolve(request.env, request.workflow_dir);
+            let store = KernelStore::for_project(&paths).map_err(state)?;
+            let scope = ConnectorScope::in_project(request.workflow_dir, &paths)
+                .map_err(|error| invalid(error.to_string()))?;
+            let instances = Instances::new(Arc::clone(&store));
+            admission::slot_choice(
+                key,
+                requirement,
+                operation,
+                request.run_authority,
+                (request.chain, request.run_id, request.clock),
+                Context {
+                    scope: &scope,
+                    instances: &instances,
+                    hosted: &self.placements.hosted,
+                    env: request.env,
+                    cwd: request.workflow_dir,
+                },
+            )
+            .map_err(|error| match error {
+                AdmitError::Refused(mut refusal) if refusal.setup.is_some() => {
+                    match refusal.setup.take() {
+                        Some(readiness) => RuntimeEffectError::Setup { readiness },
+                        None => refused(AdmitError::Refused(refusal)),
+                    }
+                }
+                other => refused(other),
+            })
+        };
+        Some(choose())
+    }
+
     fn authorize(&self, request: EffectStepRequest<'_>) -> Result<(), RuntimeEffectError> {
         let Some(target) = request.step.operation() else {
             return Ok(());

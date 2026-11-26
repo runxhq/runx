@@ -811,25 +811,17 @@ impl<'a> ClosureInspector<'a> {
             .into_iter()
             .flat_map(|manifest| &manifest.connectors)
         {
-            let references = if requirement.choose.is_some() {
-                requirement
-                    .from
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-            } else {
-                vec![key.as_str()]
-            };
+            let references = requirement.references(key);
             let mut missed = None;
             let mut bound = 0;
             for reference in references {
-                // A connector the run chooses among is bound where it's here.
-                // One that isn't can't be reached here, so choosing it is
-                // refused when the run chooses it; a requirement none of
-                // whose connectors is here is refused now.
+                // A connector of a slot is bound where it's here. One that
+                // isn't can't be reached here, so the slot's call passes it
+                // over, or choosing it is refused; a slot none of whose
+                // connectors is here is refused now.
                 let connector = match scope.requirement(reference, requirement) {
                     Ok(connector) => connector,
-                    Err(error) if requirement.choose.is_some() && not_here(&error) => {
+                    Err(error) if requirement.slot() && not_here(&error) => {
                         missed.get_or_insert(error);
                         continue;
                     }

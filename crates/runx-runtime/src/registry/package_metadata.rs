@@ -130,7 +130,7 @@ pub(crate) fn declared_connectors(
         .into_iter()
         .flat_map(|manifest| &manifest.connectors)
     {
-        let ids = if requirement.choose.is_some() {
+        let ids = if requirement.slot() {
             requirement
                 .from
                 .iter()
