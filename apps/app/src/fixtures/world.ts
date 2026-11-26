@@ -444,7 +444,7 @@ export class World {
       const here = this.raw.loops.filter((loop) => (loop.workspace ?? WORKSPACE) === workspace), talk = here.find((loop) => loop.name === CONVERSATION);
       // The conversation goes beside the person's loops, as it stands before anything is said to it too.
       return { schema: "runx.loops.v1", workspace, at: this.at(), host: { on: s.on, status: s.on ? `on since ${this.iso(s.since)}` : "off" },
-        conversation: talk ? this.summary(talk) : { name: CONVERSATION, state: "new", can: ["message"], waiting: 0, wakes_on: [] },
+        conversation: talk ? this.summary(talk) : { name: CONVERSATION, state: "new", can: ["message"], waiting: 0 },
         loops: here.filter((loop) => loop !== talk).map((loop) => this.summary(loop)) };
     });
   }
