@@ -102,7 +102,7 @@ read back any posted review.
 
 ## Agent task: github-pr-review-assess-live
 
-Uses: [Source coordinates and judgment](#source-coordinates-and-judgment).
+Uses: [Source coordinates and judgment](#source-coordinates-and-judgment), [Result and limits](#result-and-limits).
 
 Assess only the selected immutable head. Read exact Git objects when needed to
 resolve a concrete caller/configuration question. Check runs must name this head;
@@ -111,7 +111,7 @@ or comparison. Return the same concise, source-bound review draft as below.
 
 ## Agent task: github-pr-review-assess
 
-Uses: [Source coordinates and judgment](#source-coordinates-and-judgment).
+Uses: [Source coordinates and judgment](#source-coordinates-and-judgment), [Result and limits](#result-and-limits).
 
 Use the already prepared evidence without acquiring sources. Return a concise
 summary, concrete findings and material limitations. Every finding cites an
