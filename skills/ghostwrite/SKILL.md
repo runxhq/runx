@@ -258,8 +258,8 @@ established architectural guarantee. Narrow the draft when the source log
 supports less than the brief suggests.
 
 Only `evidence_context.writing_contexts` supplies admitted writing packets for
-`context_binding.applied`. If it is empty, return
-`context_binding: {applied: []}`.
+`context_binding.applied`. If it is empty, none applies: leave
+`context_binding` out.
 
 
 ## Agent task: ghostwrite-reader

@@ -1179,6 +1179,89 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     Ok(())
 }
 
+/// A field an answer can hold one value of decides nothing, and a provider's
+/// tool calling can't always send that value. So a driven model isn't shown
+/// it, and runx states it in the answer the model gives without it.
+#[test]
+fn a_driven_model_is_not_shown_a_field_runx_states() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: fixture-writer\ndescription: fixture-writer fixture.\n---\n# Fixture\n\n## Agent task: write\n\nWrite the note.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  write:\n    steps:\n      - id: write\n        agent: write\n        inputs: $input\n        outputs:\n          draft:\n            type: object\n            properties:\n              note: {type: string}\n              binding: {const: {applied: []}}\n            required: [note, binding]\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"draft\":{\"note\":\"hello\"}}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::new(),
+            env,
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(1))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(&result.output)?;
+    assert_eq!(output["status"], "sealed", "{output}");
+    let requests = finish_server(server)?;
+    let complete = requests[0]["tools"]
+        .as_array()
+        .and_then(|tools| {
+            tools
+                .iter()
+                .find(|tool| tool["function"]["name"] == "turn_complete")
+        })
+        .ok_or("the turn offers its answer tool")?;
+    let shown = &complete["function"]["parameters"]["properties"]["draft"];
+    assert!(shown["properties"].get("note").is_some(), "{complete}");
+    assert!(shown["properties"].get("binding").is_none(), "{complete}");
+    assert_eq!(shown["required"], json!(["note"]), "{complete}");
+    assert_eq!(
+        output["result"]["draft"],
+        json!({"note": "hello", "binding": {"applied": []}}),
+        "{output}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
 -> Result<(), Box<dyn std::error::Error>> {

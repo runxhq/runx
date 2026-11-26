@@ -7,7 +7,9 @@
 //! and no field required that can hold only one value. runx states such a
 //! field itself (`fill`), as it states a packet's id, before it checks the
 //! answer; a model that states it at its one value is answered as one that
-//! leaves it out, and one that states another is refused.
+//! leaves it out, and one that states another is refused. A model runx
+//! drives isn't shown such a field at all (`shown`): it decides nothing by
+//! it, and a provider's tool calling can't always send its one value.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,6 +38,44 @@ pub(crate) fn offered(full: &runx_contracts::JsonValue) -> runx_contracts::JsonV
         return full.clone();
     };
     serde_json::from_value(shaped(&full).0).unwrap_or(runx_contracts::JsonValue::Null)
+}
+
+/// The answer as a model runx drives is shown it, from `offered`: less each
+/// field runx states, at the answer's root and in each output, where `fill`
+/// states them. Its answer is still checked against `offered`, so one that
+/// states such a field at its one value passes, and one that states another
+/// is refused.
+#[must_use]
+pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::JsonValue {
+    let Ok(JsonValue::Object(mut root)) = serde_json::to_value(offered) else {
+        return offered.clone();
+    };
+    leave_out_single_valued(&mut root);
+    if let Some(JsonValue::Object(properties)) = root.get_mut("properties") {
+        for property in properties.values_mut() {
+            if let JsonValue::Object(property) = property {
+                leave_out_single_valued(property);
+            }
+        }
+    }
+    serde_json::from_value(JsonValue::Object(root)).unwrap_or_else(|_| offered.clone())
+}
+
+/// Leave out of `schema` each field that can hold only one value and isn't
+/// required, which is one runx states.
+fn leave_out_single_valued(schema: &mut JsonObject) {
+    let required = match schema.get("required") {
+        Some(JsonValue::Array(required)) => required
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        _ => BTreeSet::new(),
+    };
+    if let Some(JsonValue::Object(properties)) = schema.get_mut("properties") {
+        properties
+            .retain(|name, property| required.contains(name) || only_value(property).is_none());
+    }
 }
 
 /// State in `answer` each field its contract `full` allows one value of and
@@ -492,7 +532,7 @@ fn only_value(schema: &JsonValue) -> Option<JsonValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fill, offered};
+    use super::{fill, offered, shown};
     use runx_contracts::JsonValue;
 
     fn json(value: serde_json::Value) -> JsonValue {
@@ -597,6 +637,15 @@ mod tests {
             at(&answer, "/draft/schema"),
             Some(serde_json::json!("acme.draft.v1"))
         );
+
+        // A model runx drives is shown the answer less what runx states.
+        let seen = shown(&schema);
+        assert_eq!(at(&seen, "/properties/draft/properties/schema"), None);
+        assert_eq!(
+            at(&seen, "/properties/draft/required"),
+            Some(serde_json::json!(["tree"]))
+        );
+        assert!(at(&seen, "/properties/draft/properties/tree/properties/name").is_some());
     }
 
     /// A reference's own constraint beside it holds with the target's:

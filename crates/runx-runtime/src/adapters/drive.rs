@@ -453,7 +453,8 @@ const DRIVE_MEETS: [runx_contracts::TurnRequirement; 1] =
 struct TurnCalls<'a> {
     turn: &'a mut dyn Turn,
     host: &'a mut dyn Host,
-    /// The output `turn_complete` takes.
+    /// The output an answer is checked against. `turn_complete` is shown
+    /// it less each field runx states.
     complete_schema: JsonValue,
     /// The turn's tools as its model is offered them, with the turn's
     /// controls: the engine's projection, the same for every model.
@@ -500,7 +501,7 @@ impl TurnCalls<'_> {
             || !envelope.historical_context.is_empty();
         self.offered = Offered::new(
             tools,
-            Some(&self.complete_schema),
+            Some(&crate::answer_schema::shown(&self.complete_schema)),
             unread,
             self.holds.as_deref(),
         )?;
