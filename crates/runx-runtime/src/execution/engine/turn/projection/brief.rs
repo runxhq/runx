@@ -119,12 +119,33 @@ pub(crate) fn brief(
     } else {
         format!("\n\nCalls already made in this turn, each with the start of its result:{made}")
     };
+    // The rest of its manual is listed where its instructions are, a line a
+    // section, and only where it can read.
+    let manual = if can_read {
+        envelope
+            .current_context
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry.r#type.as_str() == crate::execution::skill_context::MANUAL_SECTION_TYPE
+            })
+            .map(|(index, entry)| {
+                format!(
+                    "\n- {} {}",
+                    TurnLocator::Current(index),
+                    entry
+                        .summary
+                        .as_ref()
+                        .map_or("", |summary| summary.as_str())
+                )
+            })
+            .collect::<String>()
+    } else {
+        String::new()
+    };
     // turn_read is offered only when the turn holds something it reads, so
-    // only then is it named.
-    let readable = can_read
-        && (inline_current.len() < envelope.current_context.len()
-            || !envelope.historical_context.is_empty()
-            || !calls.is_empty());
+    // only then is it named: here, for what the context and its calls hold.
+    let readable = can_read && (!envelope.historical_context.is_empty() || !calls.is_empty());
     // What runx says of the turn's context, only where the turn holds what
     // it speaks of: the labels where it has entries, reading where it has
     // something to read, and a loaded manual's reach where it loaded one.
@@ -143,6 +164,11 @@ pub(crate) fn brief(
         instructions.push_str("\n\n");
     }
     instructions.push_str(&envelope.instructions);
+    if !manual.is_empty() {
+        instructions.push_str(&format!(
+            "\n\nThe rest of this skill's manual, each section read whole with {TURN_READ_TOOL} by its locator when it helps:{manual}"
+        ));
+    }
     if !manuals.is_empty() {
         instructions.push_str("\n\n");
         instructions.push_str(LOADED_MANUALS);
@@ -377,10 +403,10 @@ impl<'a> AgentPromptContext<'a> {
             .current_context
             .iter()
             .enumerate()
-            .filter(|(_, entry)| can_read || !reference(entry))
+            .filter(|(_, entry)| !reference(entry))
             .map(|(index, entry)| PromptContextEntry {
                 line: PromptContextLine::of(TurnLocator::Current(index), entry),
-                data: (!reference(entry)).then(|| Cow::Owned(for_model(entry))),
+                data: Some(Cow::Owned(for_model(entry))),
             })
             .collect();
         let historical_context = if can_read {

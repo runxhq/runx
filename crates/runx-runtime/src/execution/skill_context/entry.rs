@@ -104,20 +104,27 @@ pub(crate) fn manual_section_entries(
         .into_iter()
         .map(|section| {
             let text = &markdown[section.span.clone()];
+            // Its first line of prose: what it says first, past a comment
+            // for its maintainers and the start of a block of code.
             let opening = text
                 .lines()
                 .skip(1)
                 .map(str::trim)
-                .find(|line| !line.is_empty())
+                .find(|line| {
+                    !line.is_empty()
+                        && !line.starts_with("<!--")
+                        && !line.starts_with("```")
+                        && !line.starts_with("~~~")
+                })
                 .unwrap_or_default();
             let opening = match opening.char_indices().nth(160) {
                 Some((at, _)) => format!("{}…", &opening[..at]),
                 None => opening.to_owned(),
             };
             let summary = if opening.is_empty() {
-                format!("{skill}'s manual, {}", section.heading)
+                section.heading.clone()
             } else {
-                format!("{skill}'s manual, {}: {opening}", section.heading)
+                format!("{}: {opening}", section.heading)
             };
             let mut data = JsonObject::new();
             insert_string(&mut data, "section", &section.heading);

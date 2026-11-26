@@ -965,7 +965,7 @@ fn opening_parts(sent: &runx_contracts::ModelCallSent, policy: u64) -> String {
         ("the calls it made", sent.calls),
         ("its tools", sent.tools),
     ];
-    parts.sort_by(|left, right| right.1.cmp(&left.1));
+    parts.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
     let said = parts
         .iter()
         .filter(|(_, bytes)| *bytes > 0)

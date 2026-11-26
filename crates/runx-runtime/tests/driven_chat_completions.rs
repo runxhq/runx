@@ -1258,25 +1258,25 @@ fn a_turn_reads_the_rest_of_its_manual_by_locator() -> Result<(), Box<dyn std::e
         system.contains("Lead with the reader's problem.") && system.contains("Write the note."),
         "{system}"
     );
+    // Neither section the task doesn't use is given whole, nor its Uses: line.
     for left in [
-        "for its callers",
-        "Stop when the evidence runs out.",
+        "# Fixture\n",
+        "## Stop conditions",
+        "Never guess a fact.",
         "Uses:",
     ] {
         assert!(!system.contains(left), "{left} in {system}");
     }
-    // Each other section is a line: what it is and its locator.
+    // Each other section is a line beside the instructions: its locator,
+    // its heading and how it starts.
     assert!(
-        opening.contains("\"current:0\"")
-            && opening.contains("fixture-writer's manual, Fixture: What the skill is"),
-        "{opening}"
+        system.contains("The rest of this skill's manual")
+            && system.contains("\n- current:0 Fixture: What the skill is, for its callers.")
+            && system.contains("\n- current:1 Stop conditions: Stop when the evidence runs out."),
+        "{system}"
     );
-    assert!(
-        opening.contains("\"current:1\"")
-            && opening.contains("fixture-writer's manual, Stop conditions"),
-        "{opening}"
-    );
-    assert!(!opening.contains("Never guess a fact."), "{opening}");
+    assert!(!system.contains("Never guess a fact."), "{system}");
+    assert!(!opening.contains("runx.skill.section"), "{opening}");
     let read = requests[1]["messages"]
         .as_array()
         .and_then(|messages| {
