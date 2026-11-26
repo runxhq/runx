@@ -93,6 +93,7 @@ methods:
                 properties:
                   pointer:
                     type: string
+                    description: A JSON Pointer into value, as /disposition for value's disposition field.
                     maxLength: 2000
                   quote:
                     type: string
@@ -100,7 +101,7 @@ methods:
                     maxLength: 4000
             missing_fields:
               type: array
-              description: JSON Pointers for the requested fields whose values are missing, including fields set to null.
+              description: JSON Pointers into value for the requested fields whose values are missing, including fields set to null.
               maxItems: 100
               items:
                 type: string

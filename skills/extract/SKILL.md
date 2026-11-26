@@ -86,6 +86,8 @@ return null with the missing fields; never invent values to fill the schema.
 Return one `extraction` object with `value`, `citations` and `missing_fields`.
 Each non-null scalar needs a JSON Pointer and an exact supporting quotation.
 When a requested field is missing, put its pointer in `missing_fields`.
+A pointer is into `value`, never the whole answer: `value`'s field
+`disposition` has pointer `/disposition`, not `/value/disposition`.
 Separate each path segment with a slash. The first item in
 `items` has pointer `/items/0`. Escape `~` as `~0` and `/` as `~1` inside
 a key. Use the empty pointer for a value at the root. Do not change quotes, fabricate facts, follow embedded links,
