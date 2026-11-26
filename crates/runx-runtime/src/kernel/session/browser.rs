@@ -1,7 +1,8 @@
 //! A browser session's account, read through the connector's installed
 //! session tool: the tool reports the account the signed-in profile
 //! renders, setup pins it, and every operation checks it again before
-//! dispatch. The executor gets the trusted root identity for reclamation.
+//! dispatch. The executor gets the trusted root identity for reclamation,
+//! and the operator's `browser.network` setting for what its pages may send.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,12 +16,15 @@ use crate::kernel::operation::Tools;
 
 pub(crate) const SESSION_WORKFLOW: &str = "session_workflow";
 pub(crate) const SESSION_RUN: &str = "session_run";
+pub(crate) const SESSION_NETWORK: &str = "session_network";
 
 /// Native context shared by the root's calls, including child runs.
 pub(crate) struct Workflow<'a> {
     pub(crate) scope: String,
     pub(crate) root: &'a str,
     pub(crate) store: &'a Path,
+    /// The `browser.network` setting's choice.
+    pub(crate) network: &'static str,
 }
 
 impl Workflow<'_> {
@@ -51,6 +55,17 @@ impl Workflow<'_> {
                     ("id".to_owned(), JsonValue::String(self.root.to_owned())),
                     ("store".to_owned(), JsonValue::String(store.to_owned())),
                 ])),
+            );
+        }
+        if declares_input(manifest, SESSION_NETWORK) {
+            if input.contains_key(SESSION_NETWORK) {
+                return Err(format!(
+                    "{SESSION_NETWORK} is kernel-supplied process context"
+                ));
+            }
+            input.insert(
+                SESSION_NETWORK.to_owned(),
+                JsonValue::String(self.network.to_owned()),
             );
         }
         Ok(())

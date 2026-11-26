@@ -299,12 +299,23 @@ try {
   await unlink(socket);
   await listen();
 }
+// The live view, where a person works a session's tab from wherever they are.
+let view;
+if (config.view !== undefined) {
+  const port = config.view.port;
+  if (!Number.isInteger(port) || port < 0 || port > 65535)
+    throw Error("Choose a live view port from 0 to 65535.");
+  const { serveView } = await import("./view.mjs");
+  view = await serveView(port, sessions, join(root, profile + ".view"));
+}
 process.stdout.write("ready\n");
 
 async function close() {
   clearInterval(sweep);
   stopReader();
   server.close();
+  view?.close();
+  view?.closeAllConnections();
   for (const { context } of sessions.values()) await context.close().catch(() => {});
   if (browser) await browser.close();
   server.closeAllConnections();

@@ -616,7 +616,12 @@ through. `runx config unset <key>` returns a setting to runx's default.
 - `driver.spend` (`bounded` or `unbounded`, default `bounded`): how runx's
   driver spends working an attached session's children on a model that
   charges: within a money limit the session states, or, `unbounded`, with
-  none where it states none.
+  none where it states none;
+- `browser.network` (`open` or `held`, default `open`): what a browser
+  binding's pages may send. `open` lets them reach the network as a person's
+  browser does. `held` does too until the agent first clicks, fills or
+  selects on a page; from then that page sends nothing but its loading
+  assets and Cloudflare's check until runx releases an approved submission.
 
 `driver.skill.<skill>` and `driver.skill.<skill>#<method>`, set to
 `default`, name runx's own driver for one skill's children, or one method's,

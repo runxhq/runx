@@ -76,6 +76,10 @@
     "proposal": {
       "type": "string",
       "optional": true
+    },
+    "session_network": {
+      "type": "string",
+      "optional": true
     }
   }
 }

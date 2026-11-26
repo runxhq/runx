@@ -313,13 +313,19 @@ pub enum Choice {
     /// session states (`bounded`), or with none where it states none
     /// (`unbounded`), as the person may say (D33).
     DriverSpend,
+    /// `browser.network`: what a browser binding's pages may send. As a
+    /// person's browser does (`open`), or, `held`, as such until the agent
+    /// first clicks, fills or selects on a page, and from then nothing but
+    /// its loading assets and Cloudflare's check until an approved release.
+    BrowserNetwork,
 }
 
 impl Choice {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::ProfileSharing,
         Self::DriverAttached,
         Self::DriverSpend,
+        Self::BrowserNetwork,
     ];
 
     #[must_use]
@@ -328,6 +334,7 @@ impl Choice {
             Self::ProfileSharing => "profile.sharing",
             Self::DriverAttached => "driver.attached",
             Self::DriverSpend => "driver.spend",
+            Self::BrowserNetwork => "browser.network",
         }
     }
 
@@ -337,6 +344,7 @@ impl Choice {
             Self::ProfileSharing => &["configured_model", "local_only"],
             Self::DriverAttached => &["none", "default"],
             Self::DriverSpend => &["bounded", "unbounded"],
+            Self::BrowserNetwork => &["open", "held"],
         }
     }
 
@@ -423,6 +431,7 @@ impl Setting {
             Self::Choice(Choice::ProfileSharing) => "RUNX_PROFILE_SHARING",
             Self::Choice(Choice::DriverAttached) => "RUNX_DRIVER_ATTACHED",
             Self::Choice(Choice::DriverSpend) => "RUNX_DRIVER_SPEND",
+            Self::Choice(Choice::BrowserNetwork) => "RUNX_BROWSER_NETWORK",
         }
     }
 

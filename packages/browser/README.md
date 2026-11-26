@@ -108,17 +108,40 @@ proposal cannot release a form after restart. If reconciliation establishes
 that another submission is needed, prepare the current form and obtain
 approval for its new proposal.
 
+## What pages may send
+
+The tab itself only moves within the bound origins. What its pages may send
+is runx's `browser.network` setting, which runx passes with each operation.
+`open`, the default, lets them reach the network as a person's browser does,
+so a site's scripts, frames and bot checks work. `held` does the same until
+the agent first clicks, fills or selects on a page. From then that page sends
+nothing but its loading assets and Cloudflare's check until runx releases an
+approved submission. Set it with `runx config set browser.network held`.
+
+## Bot checks and the person
+
 When Cloudflare's managed challenge stands in for a page, `page.open` and
 `follow` admit the challenge's own traffic (Cloudflare's challenge hosts and
 the site's `/cdn-cgi/challenge-platform/` path), tick its checkbox once if it
 shows one, and return the page Cloudflare releases. The site's clearance
-cookie then serves later pages in the same run. If Cloudflare challenges again
-after the click, the operation refuses and the challenge stays open in the
-window. Suspend the agent step with the native human handoff, let the person
-clear it in the open browser, then open the page again. Actions on a page
-with an open challenge are refused. Headed operation requires access to the
-renderer's display. On a server, run the executor headed (`headless: false`)
-under a virtual display such as `xvfb-run`.
+cookie then serves later pages in the same run. Other checks that score the
+page as it loads run as they would for a person.
+
+A check the browser cannot pass, such as a slider or a site that refuses the
+browser outright, needs the person. The operation refuses and says so, the
+agent asks the person through the native human handoff, and the person works
+the tab in the live view. Add `"view": { "port": 7788 }` to the config to
+serve it on `127.0.0.1:7788`. The executor writes its access link, with a
+fresh token, beside its socket as `<binding>.view`. The view streams only the
+session's tab and sends the person's clicks, drags and keys into it, so it
+works headed, headless or attached, from any device that reaches the port.
+On a server, reach it through an SSH tunnel or the host's gateway. While the
+person works the tab, their own requests go out as theirs. The agent's next
+operation takes the tab back and observes it afresh. Actions on a page with
+an open Cloudflare challenge are refused until it clears.
+
+On a server, run the executor headed (`headless: false`) under a virtual
+display such as `xvfb-run`.
 
 Browser routing scopes ordinary page requests. Run public browsing inside a
 disposable machine with network controls that deny access to other tenants,

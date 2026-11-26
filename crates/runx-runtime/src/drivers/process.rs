@@ -458,7 +458,9 @@ mod tests {
 
     #[test]
     fn browser_session_workflow_is_native_context() -> Result<(), String> {
-        use crate::kernel::session::browser::{SESSION_RUN, SESSION_WORKFLOW, Workflow};
+        use crate::kernel::session::browser::{
+            SESSION_NETWORK, SESSION_RUN, SESSION_WORKFLOW, Workflow,
+        };
         let tool = Tool {
             runs: RefCell::new(Vec::new()),
         };
@@ -469,6 +471,7 @@ mod tests {
                 "inputs": {
                     (SESSION_WORKFLOW): { "type": "string" },
                     (SESSION_RUN): { "type": "object" },
+                    (SESSION_NETWORK): { "type": "string" },
                 }
             }))
             .map_err(|error| error.to_string())?,
@@ -480,6 +483,7 @@ mod tests {
             scope: "native".to_owned(),
             root: "root",
             store: Path::new("/workspace/.runx/kernel-v2.sqlite"),
+            network: "held",
         };
         let drive = |arguments: &JsonValue| {
             let call = AdmittedCall::for_tests(arguments, &parameters, &env, OperationAccess::Read);
@@ -512,7 +516,13 @@ mod tests {
                 .map_err(|error| error.to_string())?
             ),
         );
-        for key in [SESSION_WORKFLOW, SESSION_RUN] {
+        assert_eq!(
+            tool.runs.borrow()[0]
+                .get(SESSION_NETWORK)
+                .and_then(JsonValue::as_str),
+            Some("held")
+        );
+        for key in [SESSION_WORKFLOW, SESSION_RUN, SESSION_NETWORK] {
             let forged = JsonValue::Object(JsonObject::from([(key.to_owned(), JsonValue::Null)]));
             assert!(matches!(
                 drive(&forged),

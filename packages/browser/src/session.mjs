@@ -44,6 +44,11 @@ export async function browserSession(context, policy, existingTab, guestId) {
   page.setDefaultTimeout(TIMEOUT);
   const navigation = new Map();
   const challenges = new Map();
+  const touched = new Set();
+  const sockets = new Set();
+  // runx's browser.network setting, sent with each operation.
+  let network = "open";
+  let attended = false;
   let staged;
   let sending;
   let revision = 0;
@@ -53,10 +58,31 @@ export async function browserSession(context, policy, existingTab, guestId) {
     return policy.origins.has(url.origin);
   }
 
-  // The host also enforces its network boundary outside the browser.
-  // Page scripts may fetch the managed document's ordinary assets while it
-  // loads. Exploration clicks never get a general network allowance.
-  await context.routeWebSocket("**/*", socket => socket.close());
+  // What a page may send besides moving the tab. Open, as a person's
+  // browser does. Held, the same until the agent first acts on the page, then
+  // only Cloudflare's check, which keeps working through a form.
+  function sends(tab, url) {
+    return network === "open" || !touched.has(tab) || challengeHost(url);
+  }
+
+  function touch(tab) {
+    touched.add(tab);
+    if (network !== "held") return;
+    for (const socket of sockets) void socket.close().catch(() => {});
+    sockets.clear();
+  }
+
+  // The host also enforces its network boundary outside the browser. The
+  // tab moves only within the bound origins, and a held page's assets load
+  // only while runx navigates it.
+  await context.routeWebSocket("**/*", socket => {
+    let url;
+    try { url = httpUrl(socket.url().replace(/^ws/, "http")); }
+    catch { return socket.close(); }
+    if (!attended && !sends(page, url)) return socket.close();
+    socket.connectToServer();
+    sockets.add(socket);
+  });
   await context.route("**/*", async route => {
     const request = route.request();
     let frame;
@@ -66,10 +92,13 @@ export async function browserSession(context, policy, existingTab, guestId) {
     let url;
     try { url = httpUrl(request.url()); }
     catch { return route.abort("blockedbyclient"); }
+    // The person working the live view acts for themselves.
+    if (attended && tab === page) return route.continue();
+    const top = frame === tab.mainFrame();
     const challenge = challenges.get(tab);
-    if (challenge && challengeTraffic(challenge, url, request, frame === tab.mainFrame()))
-      return route.continue();
-    if (frame !== tab.mainFrame()) return route.abort("blockedbyclient");
+    if (challenge && challengeTraffic(challenge, url, request, top)) return route.continue();
+    if (!(top && request.isNavigationRequest()) && sends(tab, url)) return route.continue();
+    if (!top) return route.abort("blockedbyclient");
     const scope = navigation.get(tab);
     if (scope && ["GET", "HEAD"].includes(request.method()) && admitted(url) &&
         (request.isNavigationRequest() ? url.href === scope.href :
@@ -111,6 +140,8 @@ export async function browserSession(context, policy, existingTab, guestId) {
     const url = httpUrl(address);
     requireThat(admitted(url), "The address is outside the bound browser scope.");
     endChallenge(tab);
+    touched.delete(tab);
+    if (tab === page) sockets.clear();
     // Playwright request routes apply only to the first hop. The browser's
     // response-stage hook prevents additional navigation from a redirect.
     const client = await context.newCDPSession(tab);
@@ -134,8 +165,10 @@ export async function browserSession(context, policy, existingTab, guestId) {
         response = await passChallenge(tab, url, client, signal);
         await tab.waitForLoadState("domcontentloaded", { timeout: TIMEOUT });
       }
-      requireThat(response?.ok() && new URL(tab.url()).origin === url.origin,
-        "The site did not return the admitted page.");
+      const refused = [403, 429].includes(response?.status());
+      requireThat(response?.ok() && new URL(tab.url()).origin === url.origin, refused
+        ? "The site refused this browser. If its page asks for a person, hand off to the person to clear it in the live view, then read the page again."
+        : "The site did not return the admitted page.");
     } finally {
       navigation.delete(tab);
       if (challenges.get(tab)?.client !== client) await client.detach().catch(() => {});
@@ -292,6 +325,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
     // action may change the page even if its acknowledgement is lost.
     revision++;
     staged = undefined;
+    if (["click", "fill", "select"].includes(input.action)) touch(page);
     await perform();
     return publicView(await observe());
   }
@@ -338,6 +372,20 @@ export async function browserSession(context, policy, existingTab, guestId) {
   }
 
   async function handle(input, signal) {
+    if (input.session_network !== undefined) {
+      requireThat(["open", "held"].includes(input.session_network),
+        "runx sent an unknown browser.network setting.");
+      network = input.session_network;
+    }
+    if (attended) {
+      // The agent takes the tab back. The page may hold what the person
+      // typed, and its observations are stale.
+      attended = false;
+      endChallenge(page);
+      touch(page);
+      staged = undefined;
+      revision++;
+    }
     switch (input.connector_operation) {
       case "session": return principal();
       case "page.open":
@@ -357,11 +405,17 @@ export async function browserSession(context, policy, existingTab, guestId) {
     }
   }
 
-  return { call(input, signal) {
-    const next = tail.then(() => handle(input, signal));
-    tail = next.catch(() => {});
-    return next;
-  }};
+  return {
+    page,
+    call(input, signal) {
+      const next = tail.then(() => handle(input, signal));
+      tail = next.catch(() => {});
+      return next;
+    },
+    // The person is working the tab through the live view until the
+    // agent's next operation.
+    attend() { attended = true; },
+  };
 }
 
 function publicView({ tree, ...value }) {

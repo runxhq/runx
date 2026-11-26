@@ -585,6 +585,8 @@ struct LaneInputs {
     /// Where a gate's payload goes when it is too large to carry inline.
     artifacts: PathBuf,
     store: PathBuf,
+    /// The `browser.network` setting, for a host browser's operations.
+    browser_network: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -614,6 +616,7 @@ impl OperationAdmission {
             scope: runx_contracts::sha256_hex(&scope),
             root,
             store: &self.lanes.store,
+            network: self.lanes.browser_network,
         }
     }
 
@@ -759,6 +762,9 @@ impl Grounds {
             run_id: request.run_id.to_owned(),
             artifacts: paths.artifacts(),
             store: store.path().to_path_buf(),
+            browser_network: crate::settings::Choice::BrowserNetwork
+                .read(request.env)
+                .map_err(|error| invalid(error.to_string()))?,
         };
         let scope = ConnectorScope::of_operation(target, request.workflow_dir, &paths)
             .map_err(|error| invalid(error.to_string()))?;
