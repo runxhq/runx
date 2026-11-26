@@ -87,6 +87,30 @@ pub trait Turn {
     /// How each call the turn made so far ended.
     fn calls(&self) -> Result<Vec<TurnCallResult>, RuntimeError>;
 
+    /// `input` as runx takes it from the turn's agent: each digest it sent
+    /// by its start, as it was shown one, whole again
+    /// (`projection::digests`). Taken before anything checks, admits or
+    /// records it.
+    fn taken_back(&self, mut input: JsonObject) -> Result<JsonObject, RuntimeError> {
+        let envelope = &self.invocation().envelope;
+        let mut shown = projection::digests::Shown::default();
+        shown.gather_object(&envelope.inputs);
+        for entry in envelope
+            .current_context
+            .iter()
+            .chain(&envelope.historical_context)
+        {
+            shown.gather_object(&entry.data);
+        }
+        for call in self.calls()? {
+            let call = JsonValue::from_serialize(&call)
+                .map_err(|error| RuntimeError::effect_state("reading a call", error.to_string()))?;
+            shown.gather(&call);
+        }
+        shown.take_back_object(&mut input);
+        Ok(input)
+    }
+
     /// How the call at this index stands, if the turn holds it.
     fn call_at(&self, index: u32) -> Result<Option<TurnCallResult>, RuntimeError> {
         Ok(self.calls()?.into_iter().find(|call| call.index == index))
@@ -116,11 +140,14 @@ pub trait Turn {
     /// A page of what `locator` names in this turn: an entry of its act's
     /// context, an input of its act, or a call it made. A locator the turn
     /// does not hold is refused, so a read never reaches past its turn.
+    /// `short` reads each digest by its start, for runx's own driver, which
+    /// takes back whatever its model sends (`projection::digests`).
     fn read(
         &self,
         locator: &str,
         offset: u64,
         limit: Option<u64>,
+        short: bool,
     ) -> Result<TurnReadPage, RuntimeError> {
         let refused = || RuntimeError::ContinuationRejected {
             reason: format!(
@@ -137,7 +164,7 @@ pub trait Turn {
                 .get(index)
                 .map(|entry| JsonValue::Object(projection::brief::shown(entry).into_owned()))
         };
-        let value = match &named {
+        let mut value = match &named {
             TurnLocator::Current(index) => entry(&envelope.current_context, *index),
             TurnLocator::Historical(index) => entry(&envelope.historical_context, *index),
             TurnLocator::Input(name) => envelope.inputs.get(name).cloned(),
@@ -148,6 +175,9 @@ pub trait Turn {
                 .map_err(|error| RuntimeError::effect_state("reading a call", error.to_string()))?,
         }
         .ok_or_else(refused)?;
+        if short {
+            projection::digests::shorten(&mut value);
+        }
         let text = match value {
             JsonValue::String(text) => text,
             other => serde_json::to_string_pretty(&other)
@@ -4174,6 +4204,9 @@ where
         target: CallTarget,
         input: JsonObject,
     ) -> Result<Admission, RuntimeError> {
+        // Whoever makes it, a digest it names by its start is that digest
+        // before the call is matched, checked or recorded.
+        let input = self.taken_back(input)?;
         if let Some(call_id) = &call_id {
             if call_id.is_empty()
                 || call_id.len() > CALL_ID_BYTES

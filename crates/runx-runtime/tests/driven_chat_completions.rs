@@ -436,13 +436,13 @@ fn a_driven_turn_executes_a_governed_tool_round_trip() -> Result<(), Box<dyn std
             .is_some_and(
                 |messages| messages.iter().any(|message| message["role"] == "tool"
                     && message["tool_call_id"] == "call-digest"
-                    && message["content"]
-                        .as_str()
-                        .is_some_and(|content| content.contains(
+                    && message["content"].as_str().is_some_and(|content| content
+                        .contains("\"sha256:c1cda2636282\"")
+                        && !content.contains(
                             "c1cda26362828b69266512052b97cb3729e3b052e4ade47c0a1e3383defe73c7"
                         )))
             ),
-        "the step must replay the actual native digest result"
+        "the step replays the native digest's result, its digest by its start as a model reads one"
     );
     // What the call returned reaches the model without what runx keeps for
     // itself: no input digest or bound closure.
@@ -1179,6 +1179,99 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     Ok(())
 }
 
+/// A model reads a digest by its start, and names one by its start: runx takes
+/// it back whole before the answer is checked, so an answer that must hold
+/// the whole digest holds it, and the model never copies 64 characters.
+#[test]
+fn a_driven_model_reads_and_names_a_digest_by_its_start() -> Result<(), Box<dyn std::error::Error>>
+{
+    const DIGEST: &str = "sha256:044b6db14dc5fe90cb5abbb75638f95b43b033e461b82e49582fa89896b0bde0";
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: fixture-citer\ndescription: fixture-citer fixture.\n---\n# Fixture\n\n## Agent task: cite\n\nCite the evidence's source.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  cite:\n    inputs:\n      evidence: {type: object}\n    steps:\n      - id: cite\n        agent: cite\n        inputs: $input\n        outputs:\n          cited:\n            type: object\n            properties:\n              digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}\n            required: [digest]\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"cited\":{\"digest\":\"sha256:044b6db14dc5\"}}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::from([(
+                "evidence".to_owned(),
+                runx_contracts::JsonValue::from_serialize(&json!({
+                    "claim": "Northwind ships twice a week.",
+                    "source_digest": DIGEST,
+                    "note": format!("Admitted as {DIGEST}."),
+                }))?,
+            )]),
+            env,
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(1))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(&result.output)?;
+    assert_eq!(output["status"], "sealed", "{output}");
+    assert_eq!(output["result"]["cited"]["digest"], DIGEST, "{output}");
+    let requests = finish_server(server)?;
+    let opening = requests[0]["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    assert!(
+        opening.contains("\"source_digest\":\"sha256:044b6db14dc5\""),
+        "{opening}"
+    );
+    // A sentence that holds a digest is left as it was written.
+    assert!(
+        opening.contains(&format!("Admitted as {DIGEST}.")),
+        "{opening}"
+    );
+    assert_eq!(opening.matches(DIGEST).count(), 1, "{opening}");
+    Ok(())
+}
+
 /// A field an answer can hold one value of decides nothing, and a provider's
 /// tool calling can't always send that value. So a driven model isn't shown
 /// it, and runx states it in the answer the model gives without it.
@@ -1280,15 +1373,30 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
             "turn_read",
             json!({"locator": "historical:0", "offset": "the second page"}),
         ),
-        ("turn_read", json!({"locator": "historical:0", "offset": null})),
-        ("turn_read", json!({"locator": "historical:0", "offset": -1})),
-        ("turn_read", json!({"locator": "historical:0", "offset": 1.5})),
-        ("turn_read", json!({"locator": "historical:0", "offset": 1e20})),
+        (
+            "turn_read",
+            json!({"locator": "historical:0", "offset": null}),
+        ),
+        (
+            "turn_read",
+            json!({"locator": "historical:0", "offset": -1}),
+        ),
+        (
+            "turn_read",
+            json!({"locator": "historical:0", "offset": 1.5}),
+        ),
+        (
+            "turn_read",
+            json!({"locator": "historical:0", "offset": 1e20}),
+        ),
         (
             "turn_read",
             json!({"locator": "historical:0", "offest": 32000}),
         ),
-        ("turn_read", json!({"locator": "historical:0", "limit": null})),
+        (
+            "turn_read",
+            json!({"locator": "historical:0", "limit": null}),
+        ),
     ];
     let mut responses = invalid
         .iter()

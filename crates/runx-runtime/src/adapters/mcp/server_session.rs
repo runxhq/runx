@@ -310,7 +310,10 @@ impl McpSession {
             Some(TURN_READ_TOOL) => projection::turn_read(&self.offered, &mut caller, &input),
             Some(SKILL_CALL_TOOL) => {
                 projection::skill_call(&self.offered, &mut caller, &id, &input).and_then(|called| {
-                    let (result, read) = projection::skill_called(called, &mut lock(&self.given))?;
+                    // Its host uses what it reads outside runx too, so it
+                    // reads each digest whole.
+                    let (result, read) =
+                        projection::skill_called(called, &mut lock(&self.given), false)?;
                     waited = result.as_deref().is_some_and(waits);
                     completed = result.as_deref().is_some_and(completes);
                     Ok(read
@@ -357,8 +360,10 @@ impl McpSession {
         if let Some(waited) = projection::waited(result) {
             return Ok(waited);
         }
-        Ok(projection::presented(result, &mut lock(&self.given))?
-            .unwrap_or_else(|| Read::unread(name)))
+        Ok(
+            projection::presented(result, &mut lock(&self.given), false)?
+                .unwrap_or_else(|| Read::unread(name)),
+        )
     }
 
     fn still_running(&self, name: &str, wait: Duration) -> McpToolResult {

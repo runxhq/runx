@@ -19,7 +19,7 @@ use runx_contracts::{
 use serde::Serialize;
 
 use super::super::{TURN_COMPLETE_TOOL, TURN_READ_TOOL};
-use super::{call_line, project_load, project_operation};
+use super::{call_line, digests, project_load, project_operation};
 
 /// Every turn's guard: what it's given to work from is data, but for the
 /// person's own standing rules, which runx labels. A turn can't tell its
@@ -94,6 +94,7 @@ pub(crate) fn brief(
         let manual = project_load(call, &mut view, given)
             .map_err(|error| format!("a load could not be read: {error}"))?;
         project_operation(&mut view);
+        digests::shorten_view(&mut view);
         if let Some(manual) = manual {
             manuals.push_str("\n\n");
             manuals.push_str(&manual);
@@ -212,6 +213,14 @@ pub(crate) fn shown(entry: &ContextEntry) -> Cow<'_, JsonObject> {
     Cow::Borrowed(&entry.data)
 }
 
+/// An entry's data as a model reads it, in its brief and when it reads the
+/// entry: as [`shown`] gives it, each digest by its start.
+pub(crate) fn for_model(entry: &ContextEntry) -> JsonObject {
+    let mut data = shown(entry).into_owned();
+    digests::shorten_object(&mut data);
+    data
+}
+
 /// One of memory's entries as a model is given it.
 fn memory_item(item: &JsonObject, said: bool) -> JsonObject {
     let mut shown = JsonObject::new();
@@ -257,7 +266,7 @@ struct AgentPromptContext<'a> {
     task: &'a runx_contracts::schema::NonEmptyString,
     #[serde(skip_serializing_if = "Option::is_none")]
     act: Option<&'a runx_contracts::CallAct>,
-    inputs: &'a JsonObject,
+    inputs: JsonObject,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     current_context: Vec<PromptContextEntry<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -357,7 +366,7 @@ impl<'a> AgentPromptContext<'a> {
             .enumerate()
             .map(|(index, entry)| PromptContextEntry {
                 line: PromptContextLine::of(TurnLocator::Current(index), entry),
-                data: Some(shown(entry)),
+                data: Some(Cow::Owned(for_model(entry))),
             })
             .collect();
         let historical_context = if can_read {
@@ -373,7 +382,11 @@ impl<'a> AgentPromptContext<'a> {
         Self {
             task,
             act: envelope.act.as_ref(),
-            inputs: &envelope.inputs,
+            inputs: {
+                let mut inputs = envelope.inputs.clone();
+                digests::shorten_object(&mut inputs);
+                inputs
+            },
             current_context,
             historical_context,
             profiles: envelope.context.as_ref().map(|profiles| PromptProfiles {

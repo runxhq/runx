@@ -29,6 +29,7 @@ use super::{TURN_COMPLETE_TOOL, TURN_FORWARD_TOOL, TURN_READ_TOOL, script_name};
 use crate::RuntimeError;
 
 pub(crate) mod brief;
+pub(crate) mod digests;
 mod tools;
 
 #[cfg(any(feature = "agent", test))]
@@ -498,8 +499,9 @@ fn within(schema: &JsonObject, fields: &[&str]) -> Option<String> {
 }
 
 /// A call as its model reads it: its view, a page at most, with a load's
-/// manual as guidance the first time `given` sees it. None while the call
-/// waits on a person.
+/// manual as guidance the first time `given` sees it, and each digest by its
+/// start where `short` says its reader takes back what it sends
+/// ([`digests`]). None while the call waits on a person.
 ///
 /// # Errors
 ///
@@ -507,6 +509,7 @@ fn within(schema: &JsonObject, fields: &[&str]) -> Option<String> {
 pub(crate) fn presented(
     result: &TurnCallResult,
     given: &mut BTreeSet<String>,
+    short: bool,
 ) -> Result<Option<Read>, RuntimeError> {
     let is_error = match &result.outcome {
         TurnCallOutcome::Pending { .. } => return Ok(None),
@@ -519,6 +522,9 @@ pub(crate) fn presented(
     let mut view = TurnCallView::from(result);
     let guidance = project_load(result, &mut view, given)?;
     project_operation(&mut view);
+    if short {
+        digests::shorten_view(&mut view);
+    }
     let mut content = json_text(&view)?;
     if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
         let preview = call_line(&view)?;
@@ -607,11 +613,12 @@ pub(crate) fn waited(result: &TurnCallResult) -> Option<Read> {
 pub(crate) fn skill_called(
     called: SkillCalled,
     given: &mut BTreeSet<String>,
+    short: bool,
 ) -> Result<(Option<Box<TurnCallResult>>, Option<Read>), RuntimeError> {
     match called {
         SkillCalled::Unasked(why) => Ok((None, Some(Read::refused(why)))),
         SkillCalled::Made { result, takes } => {
-            let mut read = presented(&result, given)?;
+            let mut read = presented(&result, given, short)?;
             if let (Some(read), Some(takes)) = (&mut read, takes) {
                 read.content = format!(
                     "{}\nThe method's inputs, as it takes them: {}",

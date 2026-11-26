@@ -525,7 +525,7 @@ impl TurnCaller for InTurn<'_> {
                 ),
             });
         }
-        self.turn.read(locator, offset, limit)
+        self.turn.read(locator, offset, limit, true)
     }
 }
 
@@ -576,7 +576,17 @@ impl ToolExecutor for TurnCalls<'_> {
 
     fn complete(&mut self, tool: &str, input: &JsonValue) -> Result<JsonValue, String> {
         if tool == TURN_COMPLETE_TOOL {
-            return Ok(input.clone());
+            // A digest the answer names by its start is that digest before
+            // the answer is checked. A forwarded result is the call's own,
+            // and never taken back.
+            return match input {
+                JsonValue::Object(answer) => self
+                    .turn
+                    .taken_back(answer.clone())
+                    .map(JsonValue::Object)
+                    .map_err(|error| error.to_string()),
+                other => Ok(other.clone()),
+            };
         }
         let completion = input
             .clone()
@@ -659,7 +669,7 @@ impl TurnCalls<'_> {
         }
         if tool == SKILL_CALL_TOOL {
             let called = projection::skill_call(&self.offered, &mut through, id, input)?;
-            let (result, read) = projection::skill_called(called, &mut self.given)?;
+            let (result, read) = projection::skill_called(called, &mut self.given, true)?;
             if let Some(result) = &result {
                 self.present(&TurnCallView::from(result.as_ref()));
             }
@@ -702,7 +712,8 @@ impl TurnCalls<'_> {
             *reason = told;
         }
         self.present(&TurnCallView::from(&result));
-        Ok(projection::presented(&result, &mut self.given)?.map_or(ToolOutcome::Paused, outcome))
+        Ok(projection::presented(&result, &mut self.given, true)?
+            .map_or(ToolOutcome::Paused, outcome))
     }
 }
 

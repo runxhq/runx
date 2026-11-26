@@ -1403,7 +1403,7 @@ impl Host for RunHost {
                     locator,
                     offset,
                     limit,
-                } => TurnActed::Read(Box::new(turn.read(&locator, offset, limit)?)),
+                } => TurnActed::Read(Box::new(turn.read(&locator, offset, limit, false)?)),
                 TurnAction::Admit {
                     tool,
                     call_id,
