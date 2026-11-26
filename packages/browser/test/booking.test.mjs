@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cp, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -453,6 +453,31 @@ async function executor(t, runtime, maxContexts) {
   });
   return { tmp, start, client, store, binding, socketPath };
 }
+
+test("the connector starts its binding's browser when none runs, and the browser stops once nothing is open", async t => {
+  const binding = "auto-" + randomUUID().slice(0, 8);
+  const tmp = await mkdtemp(join(await realpath("/tmp"), "runx-browser-test-"));
+  t.after(() => rm(tmp, { recursive: true }));
+  // The package's command, where an installed package puts it on PATH.
+  const host = fileURLToPath(new URL("../src/host.mjs", import.meta.url));
+  await writeFile(join(tmp, "runx-browser"), `#!/bin/sh\nexec "${process.execPath}" "${host}" "$@"\n`, { mode: 0o755 });
+  const inputs = join(tmp, "inputs.json");
+  await writeFile(inputs, JSON.stringify({ parameters: { profile: binding }, operation: "session" }));
+  const tool = fileURLToPath(new URL("../../../connectors/browser/tools/browser/session/client.mjs", import.meta.url));
+  const socket = join(await realpath("/tmp"), "runx-browser-" + process.getuid(), binding + ".sock");
+  const standing = () => lstat(socket).then(() => true, () => false);
+  for (const round of ["on first use", "again once it stopped"]) {
+    assert.equal(await standing(), false, round);
+    const { stdout } = await promisify(execFile)(process.execPath, [tool], {
+      env: { PATH: `${tmp}:${process.env.PATH}`, HOME: process.env.HOME, RUNX_INPUTS_PATH: inputs },
+    });
+    assert.deepEqual(JSON.parse(stdout), { id: binding, login: "guest" }, round);
+    while (await standing()) await delay(50);
+  }
+  // The connector starts the package version it ships with.
+  const pinned = (await readFile(tool, "utf8")).match(/"@runxhq\/browser@([^"]+)"/)[1];
+  assert.equal(pinned, JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version);
+});
 
 test("isolates workflows, allows independent concurrency and recovers after the host dies during a submit", { timeout: 60_000 }, async t => {
   records = new Map();

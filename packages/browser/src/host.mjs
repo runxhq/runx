@@ -1,15 +1,24 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, stat as fileStat, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
-import { isAbsolute, join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join } from "node:path";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { chromium } from "playwright-core";
 import { browserSession, Refused, sitePolicy } from "./session.mjs";
 import { liveView } from "./view.mjs";
 
-const config = JSON.parse(await readFile(process.argv[2], "utf8"));
+// A config names the binding's sites, profile and browser. Started by the
+// connector for a binding with no executor running (`--binding <name>`), it
+// is that binding's own headless browser for any public site, and it stops
+// once its last run is done.
+const started = process.argv[2] === "--binding";
+const config = started
+  ? { binding: process.argv[3], backend: "local" }
+  : JSON.parse(await readFile(process.argv[2], "utf8"));
 const policy = sitePolicy(config.site);
 if (!["local", "cdp"].includes(config.backend))
   throw Error("Choose a local or pre-provisioned CDP browser.");
@@ -43,13 +52,32 @@ let agent;
 const headless = config.headless !== false;
 const options = {
   headless,
-  ...(config.executablePath
-    ? { executablePath: config.executablePath }
-    : { channel: config.channel ?? "chromium" }),
+  ...(config.backend === "local" ? await installed() : {}),
   // A person's browser, which pages don't see as automated. Headless, it has
   // no screen of its own: it sits on a desktop of this machine's kind.
   args: ["--disable-blink-features=AutomationControlled", ...(headless ? desktop() : [])],
 };
+
+// The browser the binding names, else the pinned Chromium, else this
+// machine's Chrome, else the pinned Chromium installed now, once.
+async function installed() {
+  if (config.executablePath) return { executablePath: config.executablePath };
+  if (config.channel) return { channel: config.channel };
+  if (existsSync(chromium.executablePath())) return { channel: "chromium" };
+  const chrome = await chromium.launch({ channel: "chrome", headless: true }).catch(() => null);
+  if (chrome) {
+    await chrome.close();
+    return { channel: "chrome" };
+  }
+  const cli = join(dirname(createRequire(import.meta.url).resolve("playwright-core/package.json")), "cli.js");
+  const install = spawn(process.execPath, [cli, "install", "chromium"], { stdio: "ignore" });
+  const [code] = await new Promise((resolve, reject) => {
+    install.once("error", reject);
+    install.once("exit", (...ending) => resolve(ending));
+  });
+  if (code !== 0) throw Error("Chromium could not be installed for the browser.");
+  return { channel: "chromium" };
+}
 
 function desktop() {
   return process.platform === "darwin"
@@ -149,6 +177,7 @@ async function sessionFor(scope, operation, run) {
     session.context.once("close", () => {
       if (sessions.get(scope) === session) sessions.delete(scope);
       if (!sessions.size) stopReader();
+      settle();
     });
   }
   return session.driver;
@@ -249,10 +278,19 @@ const operations = new Set([
   "page.release",
   "page.prepare",
 ]);
+// Started for a binding, the executor stops once it holds nothing open: no
+// run's context and no call. A call that reaches it as it stops is told so,
+// before anything is done, and the connector starts another.
+let calls = 0;
+let stopping = false;
+function settle() {
+  if (!started || stopping || calls || sessions.size) return;
+  stopping = true;
+  void close().then(() => process.exit(0), () => process.exit(1));
+}
+
 const view = liveView(sessions);
 const server = createServer(async (req, res) => {
-  // The person's view of a run's tab, which runx's host reads (control.md §12).
-  if (req.url?.startsWith("/view/")) return view(req, res);
   const response = (code, value) => {
     res.writeHead(code, {
       "content-type": "application/json",
@@ -260,6 +298,11 @@ const server = createServer(async (req, res) => {
     });
     res.end(JSON.stringify(value));
   };
+  if (stopping) return response(503, { refused: "The browser is stopping. Call again." });
+  calls++;
+  res.once("close", () => { calls--; settle(); });
+  // The person's view of a run's tab, which runx's host reads (control.md §12).
+  if (req.url?.startsWith("/view/")) return view(req, res);
   const operation = req.url?.slice(1);
   if (req.method !== "POST" || !operations.has(operation))
     return response(404, { refused: "Unknown operation." });

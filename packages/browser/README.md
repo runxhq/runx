@@ -22,14 +22,25 @@ the task, and runx keeps authority, decisions and receipts.
 
 ## Start a browser
 
-The executor uses Unix-domain sockets and currently runs on POSIX hosts.
-It uses the same browser operations with Chromium installed on macOS or Linux
-or attached over CDP. Native Windows support is pending.
+There is nothing to start. Load `connectors/browser` into the runx project
+and bind it with
+`runx connector use browser --session --parameter profile=sources --scope browser.read`.
+A binding's first call starts its executor, `runx-browser` from this package
+(on `PATH` once the package is installed, else through `npx`), in a session
+of its own so it outlives the call. It stops once nothing it holds is open:
+no run's context and no call. A run's context lasts until the run seals,
+through a wait on a person included. The next call starts it again. It
+uses Playwright's pinned Chromium, else this machine's Chrome, else it
+installs the pinned Chromium on its first start.
 
-From the runx workspace with Node.js 22 or newer and dependencies installed,
-install the pinned Chromium using
-`pnpm --filter @runxhq/browser exec playwright-core install chromium`.
-Save this config on that machine as `browser.json`.
+The executor needs Node.js 22 or newer and uses Unix-domain sockets, so it
+runs on macOS and Linux. Native Windows support is pending.
+
+A binding started this way has no `site`: it goes wherever a person's
+browser goes, apart from loopback, private, link-local and metadata
+addresses, which it reaches only by listing them. A binding that lists
+sites, brings a signed-in profile, opens a window or attaches over CDP runs
+from a config. Save it as `browser.json`
 
 ```json
 {
@@ -39,14 +50,9 @@ Save this config on that machine as `browser.json`.
 }
 ```
 
-A binding with no `site` goes wherever a person's browser goes, apart from
-loopback, private, link-local and metadata addresses, which it reaches only
-by listing them.
-
-Start `node packages/browser/src/host.mjs browser.json` in a supervised
-process and load `connectors/browser` into the runx project. From that
-project, bind it with
-`runx connector use browser --session --parameter profile=sources --scope browser.read`.
+and run `runx-browser browser.json` (`node packages/browser/src/host.mjs
+browser.json` from the runx workspace) as a supervised process. The connector
+uses the executor it finds running and starts none.
 
 ```yaml
 calls:
@@ -58,7 +64,7 @@ the browser it is: the user agent the same Chromium sends from a window, no
 automation flag, and a desktop window and screen of the machine's kind.
 Set `headless` to `false` for a window. Set `channel` to `chrome` to use
 installed Chrome, or set `executablePath` to an installed Chromium-compatible
-browser such as Brave. Run one supervised executor per binding. runx gives
+browser such as Brave. One executor serves each binding. runx gives
 each root run an isolated browser context, shared by its child skills.
 Separate runs have separate pages, cookies, and web storage, and can operate
 concurrently. The executor closes a context when its root run seals, after
