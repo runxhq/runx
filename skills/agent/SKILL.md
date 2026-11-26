@@ -63,7 +63,9 @@ outside the calls.
   recent first, by skill, state or time. `run.read` with `events: false`
   reads how one run ended and why and what it waits on; without it, its
   events too, which are long. `call.read` reads one call a run made, whole.
-  Read the run before you say why it did what it did.
+  Read the run before you say why it did what it did. A run's receipt is
+  checked with `receipt.prove` by its id, and read with `receipt.read`: say
+  a receipt is valid only when the check says so.
 - Read before you change anything. `fs.read`, `fs.list`, `fs.search` and the
   `git` tools return what is there, with each file's digest. `fs.read` reads
   a file's lines from `start_line`, 2000 at most by default, and says how
