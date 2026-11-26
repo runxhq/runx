@@ -424,7 +424,7 @@ fn goal_words(entry: &ContextEntry) -> Option<GoalWords> {
     })
 }
 
-/// What the person said, each message in their words.
+/// What the person said, each message in their words, with its identity.
 fn messages(entry: &ContextEntry) -> Vec<String> {
     let Some(JsonValue::Array(messages)) = entry.data.get("messages") else {
         return Vec::new();
@@ -439,7 +439,14 @@ fn messages(entry: &ContextEntry) -> Vec<String> {
                 .and_then(JsonValue::as_str)
                 .map(|about| format!(" (about {about})"))
                 .unwrap_or_default();
-            Some(format!("The person said{about}:\n{text}"))
+            // Its identity is what memory keeps the person's words by, as
+            // theirs, so a turn that keeps them names it as their source.
+            let identity = message
+                .get("identity")
+                .and_then(JsonValue::as_str)
+                .map(|identity| format!(", in {identity}"))
+                .unwrap_or_default();
+            Some(format!("The person said{about}{identity}:\n{text}"))
         })
         .collect()
 }
@@ -669,7 +676,7 @@ mod tests {
         let goal = entry(GOAL_TYPE, serde_json::json!({"goal": said}))?;
         let message = entry(
             MESSAGE_TYPE,
-            serde_json::json!({"messages": [{"text": said, "about": "shipwright"}]}),
+            serde_json::json!({"messages": [{"text": said, "about": "shipwright", "identity": "message/run_message_1"}]}),
         )?;
         let built = brief_of(
             &envelope(
@@ -683,7 +690,7 @@ mod tests {
         assert_eq!(
             built.opening,
             format!(
-                "<asked>\nThe person said (about shipwright):\n{said}\n</asked>\n\n\
+                "<asked>\nThe person said (about shipwright), in message/run_message_1:\n{said}\n</asked>\n\n\
                  Answer what was asked in <asked>, working as <task> says."
             )
         );
