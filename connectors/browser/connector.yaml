@@ -12,7 +12,7 @@ parameters:
   additionalProperties: false
   required: [profile]
   properties:
-    profile: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$'}
+    profile: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', default: default}
 placements:
   local:
     auth: [session]
