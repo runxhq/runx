@@ -160,6 +160,20 @@ pub enum SetupRequirement {
         method: String,
         variables: Vec<String>,
     },
+    /// A slot several connectors fill, none of which can serve its call now:
+    /// connecting any one of them answers it (skill-composition §7.2.5).
+    Slot {
+        slot: NonEmptyString,
+        operation: OperationName,
+        /// Each connector of the slot in the order runx tries them: why it
+        /// can't serve now, what a call costs, and, where connecting it
+        /// would let it serve, how.
+        choices: Vec<Readiness>,
+        /// The money limit the run states, in micro-USD; absent where it
+        /// states none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        money_limit_micro_usd: Option<u64>,
+    },
 }
 
 impl SetupRequirement {
@@ -168,6 +182,18 @@ impl SetupRequirement {
             Self::Connector { readiness } => readiness.setup.as_ref(),
             _ => None,
         }
+    }
+
+    /// Each connection that answers this requirement: its one connector's,
+    /// or any one of a slot's.
+    pub fn connector_setups(&self) -> impl Iterator<Item = &ConnectorSetupRequirement> {
+        let choices: &[Readiness] = match self {
+            Self::Slot { choices, .. } => choices,
+            _ => &[],
+        };
+        self.connector()
+            .into_iter()
+            .chain(choices.iter().filter_map(|choice| choice.setup.as_ref()))
     }
 }
 

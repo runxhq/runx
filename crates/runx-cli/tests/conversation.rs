@@ -1154,3 +1154,69 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
     );
     Ok(())
 }
+
+/// A run that connects a connector not connected yet waits on the person
+/// connecting it in runx's own form: its setup names that connector, with
+/// what a call costs and how it's connected, and the run is never given a
+/// key or asked to approve before it.
+#[test]
+fn a_runs_connect_of_a_connector_not_connected_waits_on_its_setup() -> TestResult {
+    let root = temp_root("runx-run-connect");
+    let paid = root.join("connectors/paid");
+    fs::create_dir_all(&paid)?;
+    fs::write(
+        paid.join("connector.yaml"),
+        "schema: runx.connector.v1\nname: paid\ntitle: Paid\ndescription: A priced search.\nauth:\n  credentials:\n    api_key:\n      kind: api_key\n      fields: [{name: api_key, label: key}]\n      delivery: {env: PAID_API_KEY}\n      audience: [paid.fixture.invalid]\nplacements:\n  local:\n    auth: [credentials]\noperations:\n  search.query:\n    description: Search.\n    verb: read\n    scopes: [search.read]\n    credentials: [api_key]\n    cost: {usd_micro: 14000, per: request, source: docs, source_url: 'https://paid.fixture.invalid/pricing'}\n    target: {template: 'https://paid.fixture.invalid/search'}\n    input_schema: {type: object, additionalProperties: false, required: [query], properties: {query: {type: string}}}\n    result_fields: [search]\n    implementation:\n      http:\n        allowed_hosts: [paid.fixture.invalid]\n        auth: {api_key: {type: bearer, field: api_key}}\n        requests:\n          - http_method: GET\n            url: https://paid.fixture.invalid/search\n            query: {q: {$argument: /query}}\n",
+    )?;
+    let connecter = root.join("skills/connecter");
+    fs::create_dir_all(&connecter)?;
+    fs::write(
+        connecter.join("SKILL.md"),
+        "---\nname: connecter\ndescription: Connects a connector.\n---\n\nConnects.\n",
+    )?;
+    fs::write(
+        connecter.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  act:\n    answers: messages\n    steps:\n      - id: act\n        script: {module: connecter.mjs, export: act}\n        calls:\n          operations: [runx/connector.connect]\n        max_calls: 1\n        outputs:\n          connected: {type: boolean}\n",
+    )?;
+    fs::write(
+        connecter.join("connecter.mjs"),
+        "export async function act(ctx) {\n  await ctx.operation(\"runx/connector.connect\", { connector: \"paid\", operation: \"search.query\" }, { idempotency_key: \"connecter:paid\" });\n  return { connected: true };\n}\n",
+    )?;
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("loops/connecter.yaml"),
+        "calls: ./skills/connecter#act\nbrief: Connect what the person asks for.\ncommands:\n  give: [connector.connect]\n",
+    )?;
+    ok(&runx(&root, &["start", "connecter"])?)?;
+    ok(&runx(
+        &root,
+        &["loop", "message", "connecter", "use paid for my searches"],
+    )?)?;
+    let loops = runx_loops::Loops::open(
+        env(&root),
+        &root,
+        runx_cli::runtime::local_orchestrator(&env(&root))?,
+    )?;
+    let name = runx_loops::LoopName::new("connecter")?;
+    let woke = loops.pass(&name, runx_loops::now())?;
+    let run = woke
+        .woke
+        .clone()
+        .ok_or_else(|| format!("connecter didn't wake: {woke:?}"))?;
+    let read: serde_json::Value =
+        serde_json::from_slice(&runx(&root, &["history", &run, "--json"])?.stdout)?;
+    let request = &read["waiting"][0]["request"];
+    assert_eq!(request["kind"], "setup", "{read:#}");
+    let readiness = &request["requirements"][0]["readiness"];
+    assert_eq!(readiness["connector"], "paid", "{read:#}");
+    assert_eq!(readiness["cost"]["usd_micro"], 14000, "{read:#}");
+    assert!(
+        readiness["setup"]["choices"]
+            .as_array()
+            .is_some_and(|choices| choices
+                .iter()
+                .any(|choice| choice["kind"] == "bind_credential")),
+        "connected by its key, in runx's form: {read:#}"
+    );
+    Ok(())
+}

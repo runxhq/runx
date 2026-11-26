@@ -753,8 +753,9 @@ fn a_slot_is_served_by_its_first_connector_that_can_serve() -> TestResult {
         assert_eq!(report["status"], "passed", "{report:#}");
         assert_eq!(report["case_count"], cases, "{report}");
     }
-    // With none able to serve, the run waits on connecting the one that
-    // charges nothing.
+    // With none able to serve, the run waits on the person connecting any
+    // one of the slot's connectors, each in its order, with what it costs and
+    // how it would be connected.
     let output = crate::support::unsigned_runx_command_at(&root)
         .env("RUNX_CWD", &root)
         .args([
@@ -777,10 +778,21 @@ fn a_slot_is_served_by_its_first_connector_that_can_serve() -> TestResult {
             .ok_or("the run waits on no request")?,
     )?)?;
     assert_eq!(request["kind"], "setup", "{request:#}");
+    let slot = &request["requirements"][0];
+    assert_eq!(slot["kind"], "slot", "{request:#}");
+    assert_eq!(slot["slot"], "find", "{request:#}");
+    assert_eq!(slot["choices"][0]["connector"], "paid", "{request:#}");
     assert_eq!(
-        request["requirements"][0]["readiness"]["connector"], "nearby",
+        slot["choices"][0]["cost"]["usd_micro"], 14000,
         "{request:#}"
     );
+    assert_eq!(slot["choices"][1]["connector"], "nearby", "{request:#}");
+    for choice in slot["choices"].as_array().ok_or("no choices")? {
+        assert!(
+            choice["setup"]["binding"].is_object(),
+            "each is connectable: {choice:#}"
+        );
+    }
     // The receipts say which connector each search passed over, and why.
     let mut said = String::new();
     for entry in walk(&root.join("receipts").join("finder"))? {

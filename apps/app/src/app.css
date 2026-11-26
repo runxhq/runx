@@ -1546,3 +1546,81 @@ img.tile { background: var(--raise); }
   .st-foot ul { flex-direction: column; gap: 12px; }
   .st-foot li { max-width: none; }
 }
+
+/* A connector, drawn one way everywhere (ui/connector.tsx): its own mark on a light plate, so a vendor's colours read
+   as theirs in either theme; its name; and its terms, each a phrase. */
+/* A plate's padding is fixed per size: a percentage would be of the row it sits in, not of the plate. */
+img.tile.cmark { background: oklch(99.4% 0.002 85); box-shadow: inset 0 0 0 1px oklch(89% 0.004 85); padding: 3px; object-fit: contain; }
+img.tile.cmark.md { padding: 5px; }
+img.tile.cmark.lg { padding: 6.5px; }
+img.tile.cmark.xl { padding: 7.5px; }
+.cchip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 9px 2px 3px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--hair); color: var(--text); font-size: 12.5px; vertical-align: middle; }
+.cchip > .tile { width: 18px; height: 18px; border-radius: 999px; }
+.cchip > img.tile.cmark { padding: 3px; }
+.cchip b { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cchip.sm { gap: 5px; padding: 1px 7px 1px 2px; font-size: 11.5px; margin-right: 7px; }
+.cchip.sm > .tile { width: 15px; height: 15px; }
+.cchip.sm > img.tile.cmark { padding: 2.5px; }
+.cstack { display: inline-flex; align-items: center; flex: none; }
+.cstack > .tile { box-shadow: 0 0 0 2.5px var(--panel), inset 0 0 0 1px oklch(89% 0.004 85); }
+.cstack > .tile + .tile { margin-left: -10px; }
+.slot-more .cstack > .tile + .tile { margin-left: -6px; }
+.slot-more .cstack > img.tile.cmark { padding: 3.5px; }
+.slot-choice > header .cstack > img.tile.cmark { padding: 7.5px; }
+/* A row's icon names what it connects: one connector's mark fills the cell, two sit as a pair across it. */
+.ri.cri { background: none; overflow: visible; }
+.ri.cri .cstack { position: relative; width: 28px; height: 28px; }
+.ri.cri .cstack > .tile { position: absolute; top: 0; left: 0; width: 28px; height: 28px; border-radius: 8px; margin: 0; box-shadow: inset 0 0 0 1px oklch(89% 0.004 85); }
+.ri.cri .cstack > .tile:nth-child(2) { box-shadow: 0 0 0 2px var(--bg), inset 0 0 0 1px oklch(89% 0.004 85); }
+.ri.cri .cstack > .tile:nth-child(n+2) { top: auto; left: auto; right: -3px; bottom: -3px; width: 19px; height: 19px; border-radius: 6px; }
+.ri.cri .cstack:has(> .tile:nth-child(2)) > .tile:first-child { width: 21px; height: 21px; border-radius: 6px; }
+.ri.cri .cstack > .tile:nth-child(n+3) { display: none; }
+.ri.cri .cstack > img.tile.cmark { padding: 3.5px; }
+.ri.cri .cstack > img.tile.cmark:nth-child(2) { padding: 2.5px; }
+.slot-choice > header .cstack > .tile { width: 40px; height: 40px; border-radius: 11px; }
+.crow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 13px; align-items: center; min-width: 0; }
+.crow-what { display: grid; gap: 3px; min-width: 0; }
+.crow-what > b { font-size: 14.5px; font-weight: 600; letter-spacing: -.012em; color: var(--text); }
+.crow-terms { display: flex; flex-wrap: wrap; align-items: baseline; color: var(--sec); font-size: 12.5px; line-height: 1.5; }
+.crow-terms > span + span::before { content: "·"; margin: 0 7px; color: var(--faint); }
+.crow-terms .free { color: var(--good); font-weight: 600; }
+.crow-terms .paid { color: var(--text); font-weight: 600; }
+.crow-terms .unpriced { color: var(--mut); }
+.crow-terms .reach { font: 400 11.5px var(--mono); color: var(--mut); }
+.crow-note { color: var(--sec); font-size: 12.5px; }
+.crow-act { display: flex; align-items: center; gap: 8px; }
+.crow-act .btn { min-width: 84px; justify-content: center; height: 34px; }
+.crow.framed { padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.gate .crow.framed { margin-top: 12px; }
+.setup-done { display: grid; place-items: center; width: 26px; height: 26px; margin-left: auto; border-radius: 999px; background: var(--good-soft); color: var(--good); }
+.setup-done .ic { width: 14px; }
+
+/* A slot's choice: every connector that could serve, free first, as one grouped list. */
+.slot-choice { display: grid; gap: 16px; min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+.slot-choice > header { display: flex; align-items: center; gap: 14px; }
+.slot-choice > header h3 { color: var(--text); font-size: 17px; letter-spacing: -.024em; }
+.slot-choice > header p { margin: 3px 0 0; color: var(--sec); font-size: 13px; line-height: 1.5; }
+.slot-list { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+.slot-list > li { padding: 13px 14px; }
+.slot-list > li + li { border-top: 1px solid var(--hair); }
+.slot-list > li.more { padding: 0; }
+.slot-more { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 14px; color: var(--sec); font-size: 13px; text-align: left; }
+.slot-more:hover { background: var(--raise); color: var(--text); }
+.slot-more > .ic { width: 12px; margin-left: auto; }
+.slot-more .cstack > .tile { width: 22px; height: 22px; border-radius: 6px; }
+.slot-picked { display: grid; gap: 14px; }
+.slot-picked > .crow.on { padding: 13px 14px; border: 1px solid var(--line); border-radius: 13px; background: var(--bg); }
+.slot-picked .setup-action { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.slot-choice > .crow.on { padding: 2px 0; }
+.slot-spend { display: grid; gap: 7px; padding: 13px 14px; border-radius: 12px; background: var(--orange-soft); }
+.slot-spend label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text); font-size: 14px; font-weight: 500; }
+.slot-spend .money-in { display: inline-flex; align-items: center; height: 32px; padding: 0 9px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-family: var(--mono); }
+.slot-spend .money-in i { color: var(--mut); font-style: normal; }
+.slot-spend .money-in input { appearance: none; width: 50px; height: auto; min-height: 0; margin: 0; padding: 0 0 0 3px; border: 0; border-radius: 0; box-shadow: none; background: transparent; font: 600 14px var(--mono); color: var(--text); outline: 0; }
+.slot-spend .money-in:focus-within { box-shadow: inset 0 0 0 1.5px var(--text); }
+.slot-spend p { margin: 0; color: var(--sec); font-size: 12.5px; line-height: 1.5; }
+.trail li.passed { border-top: 0; padding-top: 0; }
+.trail li.passed span { grid-column: 1 / -1; display: flex; align-items: center; color: var(--mut); white-space: normal; font-size: 11.5px; }
+.trail li.passed .cchip { filter: grayscale(1); opacity: .8; }
+.trail em .cchip.sm { vertical-align: -3px; }
+.srow.conn img.tile.cmark { padding: 6px; }

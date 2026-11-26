@@ -23,6 +23,8 @@ const valid = (id: string, view: unknown) => {
 function unagreed<T>(view: T, kind: "loops" | "loop" | "today" | "run" | "settings"): T {
   const copy = structuredClone(view) as any;
   if (kind === "today") for (const run of copy.waiting) for (const request of run.requests) delete request.limits;
+  // Proposed (§7, edge 27): the connector that served a slot's call.
+  if (kind === "run") for (const step of copy.steps) for (const call of [...(step.calls ?? []), ...(step.rounds ?? []).flatMap((round: { calls: unknown[] }) => round.calls)]) delete (call as { served?: unknown }).served;
   return copy;
 }
 
@@ -39,6 +41,7 @@ describe.each(situations.order)("the %s fixture", (key) => {
     }
     valid("settings", unagreed(world.settings(), "settings"));
     valid("skills", world.skills());
+    valid("connectors", world.connectors());
     valid("memory", world.memory());
     valid("registry", world.registry(""));
   });

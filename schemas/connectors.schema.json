@@ -1,0 +1,26 @@
+{
+  "$id": "https://schemas.runx.ai/runx/connectors/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`runx://connectors`.",
+  "properties": {
+    "connectors": {
+      "description": "Those runx carries, then each served workspace's own, by name.",
+      "items": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorEntry"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorsViewSchema"
+    }
+  },
+  "required": [
+    "schema",
+    "connectors"
+  ],
+  "title": "ConnectorsView",
+  "type": "object",
+  "x-runx-packet": true,
+  "x-runx-schema": "runx.connectors.v1"
+}

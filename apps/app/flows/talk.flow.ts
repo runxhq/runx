@@ -103,16 +103,45 @@ test("a skill runx makes for itself is saved on the person's approval, its files
   await expect(install.locator(".asked")).toHaveCount(0);
 });
 
-test("a search the conversation makes asks for its account where it's made, in the thread", async ({ page, open }) => {
+test("a search nothing can serve asks, in the thread, for any one of its slot's connectors, the free one first", async ({ page, open }) => {
   await open("heavy", "#talk");
   const asked = page.locator(".thread .t-turn").filter({ hasText: "Rust 2024 edition" }).locator(".asked");
-  await expect(asked).toContainText("Connect Exa");
-  await expect(asked.getByRole("button", { name: "Use an API key" })).toBeVisible();
-  await expect(asked.getByRole("button", { name: "Continue run" })).toBeVisible();
+  await expect(asked).toContainText("Connect one for search");
+  const rows = asked.locator(".slot-list > li");
+  // runx's browser first: free, no account; then Exa, with its price.
+  await expect(rows.first()).toContainText("runx's browser");
+  await expect(rows.first()).toContainText("Free");
+  await expect(rows.nth(1)).toContainText("$0.014 a search");
+  // Choosing Exa opens its key's entry at once, under what the conversation may spend a day.
+  await rows.nth(1).getByRole("button", { name: "Connect" }).click();
+  await expect(asked.locator(".slot-spend")).toContainText("Talk to runx may spend up to");
+  await expect(asked.getByRole("textbox", { name: "Stored secret name" })).toBeVisible();
   // What the card folds is drawn clear of what follows it once it's open.
   await asked.getByText("Review permissions").click();
   await expect(asked).toContainText("search.read");
   expect(await overlapping(page)).toEqual([]);
+  // Changing their mind, the person uses runx's browser: it's connected at a press, and the run goes on.
+  await asked.getByRole("button", { name: "Change" }).click();
+  await rows.first().getByRole("button", { name: "Use" }).click();
+  await expect(page.locator(".thread .t-turn").filter({ hasText: "Rust 2024 edition" }).locator(".slot-choice")).toHaveCount(0);
+});
+
+test("asked to use a connector, the conversation connects it in runx's own form, with what it may spend a day", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const asked = page.locator(".thread .t-turn").filter({ hasText: "use Exa for my web searches" }).locator(".asked");
+  await expect(asked).toContainText("Connect Exa");
+  await expect(asked.locator(".slot-spend")).toContainText("Talk to runx may spend up to");
+  await expect(asked.locator(".slot-spend")).toContainText("$0.014 a search");
+  await expect(asked.getByRole("button", { name: "Use an API key" })).toBeVisible();
+  expect(await overlapping(page)).toEqual([]);
+});
+
+test("a call a slot served names its connector, and the one passed over says why", async ({ page, open }) => {
+  await open("quiet", "#talk");
+  const turn = page.locator(".thread .t-turn").filter({ hasText: "PostgreSQL 18" });
+  await turn.locator(".t-work").click();
+  await expect(turn.locator(".trail .cchip").filter({ hasText: "runx's browser" })).toHaveCount(1);
+  await expect(turn.locator(".trail li.passed")).toContainText("Talk to runx may spend $0 a day");
 });
 
 test("Stop ends the turn answering, which then says it was stopped; a turn the model failed says why", async ({ page, open }) => {

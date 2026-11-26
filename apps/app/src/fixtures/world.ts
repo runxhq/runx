@@ -4,22 +4,75 @@ import type { SetupRequirementContract } from "@runxhq/contracts";
    data is made up; everything it returns is typed as runx's own views, so the
    screens draw a fixture exactly as they draw a person's runx. Its clock
    stands still at the situation's time, today, in the person's zone. */
-import type { JsonObject, JsonValue } from "@runxhq/contracts";
+import type { JsonObject, JsonValue, ReadinessContract } from "@runxhq/contracts";
 import type { Args, Executed, FileTrigger, Source, Tool } from "../runx/source.js";
 import { Refused } from "../runx/source.js";
 import type {
   RegistrySkill, RegistryView,
   Actor, ActsOn, LoopMessage, LoopProposal, MessageAnswer, Call, Ending, FailingLoop, Finding, Limit, LoopState, LoopSummary, LoopView, LoopsView, MemoryEntry, MemoryView, NextWake, Overdue, Request,
   RunView, ScheduleLane, ScheduleView, SettingsView, SkillsView, Step, TodayView, Trigger, Unready, Wake, WaitingProposal, WaitingRequest, WaitingRun, WokenBy,
+  Connector, ConnectorsView,
 } from "../runx/views.js";
 import { TOOLS } from "./tools.js";
 import { SITUATIONS, type ChangedFile, type On, type Raw, type RawLoop, type RawMemoryEntry, type RawRequest, type Script, type TrailCall, type What } from "./situations.js";
 import coldOutreach from "./marks/skill-cold-outreach.svg?raw";
 import leadEnrichment from "./marks/skill-lead-enrichment.svg?raw";
 import leadQualify from "./marks/skill-lead-qualify.svg?raw";
+import browserMark from "./marks/connector-browser.svg?raw";
+import exaMark from "./marks/connector-exa.svg?raw";
+import githubMark from "./marks/connector-github.svg?raw";
+import linearMark from "./marks/connector-linear.svg?raw";
+import linkMark from "./marks/connector-link.svg?raw";
+import notionMark from "./marks/connector-notion.svg?raw";
+import osvMark from "./marks/connector-osv.svg?raw";
+import paypalMark from "./marks/connector-paypal.svg?raw";
+import slackMark from "./marks/connector-slack.svg?raw";
+import stripeMark from "./marks/connector-stripe.svg?raw";
 
 /** The marks round 9 drew, as their packages carry them. */
 const MARKS: Record<string, string> = { "cold-outreach": coldOutreach, "lead-enrichment": leadEnrichment, "lead-qualify": leadQualify };
+
+/** The connectors a person can connect, as runx reads them from their manifests: the marks are each connector's own
+    mark.svg (runx's browser's is drawn for it), and a connector that ships none has its initials. Tavily, Brave Search
+    and Firecrawl stand for connectors §7.4 adds to the search slot, with no price stated until they declare one. */
+const CONNECTORS: Connector[] = [
+  { name: "browser", title: "runx's browser", description: "Reads the web as a person does, in a browser runx runs on this machine.", mark: browserMark, connects: ["session"], reaches: ["duckduckgo.com", "bing.com", "mojeek.com"], costs: { "search.query": 0, "page.open": 0 } },
+  { name: "exa", title: "Exa", description: "A search engine built for agents, on your Exa account.", mark: exaMark, connects: ["key"], reaches: ["api.exa.ai"], costs: { "search.query": 14000 } },
+  { name: "tavily", title: "Tavily", description: "A search API for agents.", connects: ["key"], reaches: ["api.tavily.com"] },
+  { name: "brave-search", title: "Brave Search", description: "Brave's own index, through its search API.", connects: ["key"], reaches: ["api.search.brave.com"] },
+  { name: "firecrawl", title: "Firecrawl", description: "Search and read pages through Firecrawl.", connects: ["key"], reaches: ["api.firecrawl.dev"] },
+  { name: "github", title: "GitHub", description: "Issues, pull requests and repositories.", mark: githubMark, connects: ["account"], reaches: ["api.github.com"] },
+  { name: "linear", title: "Linear", description: "Issues and projects.", mark: linearMark, connects: ["account"], reaches: ["api.linear.app"] },
+  { name: "link", title: "Link", description: "Pay with a saved card through Link.", mark: linkMark, connects: ["account"], reaches: ["api.link.com"] },
+  { name: "notion", title: "Notion", description: "Pages and databases.", mark: notionMark, connects: ["account"], reaches: ["api.notion.com"] },
+  { name: "osv", title: "OSV", description: "Open source vulnerabilities.", mark: osvMark, connects: ["nothing"], reaches: ["api.osv.dev"], costs: { "query.batch": 0 } },
+  { name: "paypal", title: "PayPal", description: "Payments and refunds.", mark: paypalMark, connects: ["account"], reaches: ["api-m.paypal.com"] },
+  { name: "slack", title: "Slack", description: "Channels, threads and messages.", mark: slackMark, connects: ["account"], reaches: ["slack.com"] },
+  { name: "stripe", title: "Stripe", description: "Charges, refunds and disputes.", mark: stripeMark, connects: ["key"], reaches: ["api.stripe.com"] },
+  { name: "gmail", title: "Gmail", description: "Your mail, through Google.", connects: ["account"], reaches: ["gmail.googleapis.com"] },
+  { name: "google-calendar", title: "Google Calendar", description: "Your calendars, through Google.", connects: ["account"], reaches: ["www.googleapis.com"] },
+  { name: "nitrosend", title: "Nitrosend", description: "Send mail from your own domain.", connects: ["account"], reaches: ["api.nitrosend.com"] },
+];
+
+/** How a slot's connector is connected: runx's browser at a press, a keyed one by its key. */
+const slotSetup = (connector: string): NonNullable<ReadinessContract["setup"]> => ({
+  binding: { connector, connector_digest: setupRevision, manifest_digest: setupRevision },
+  reason: "missing_instance",
+  scopes: [connector === "browser" ? "browser.search" : "search.read"],
+  uses: [`search=${connector}`],
+  ...(connector === "browser" ? { parameters: { type: "object", required: ["profile"], properties: { profile: { type: "string" } } } } : {}),
+  choices: CONNECTORS.find((c) => c.name === connector)?.connects.includes("session") ? [{ kind: "confirm_local_session" }] : [{ kind: "bind_credential", credential: "api_key" }],
+});
+/** Why a slot's connector can't serve a search now, as runx projects it: not connected, its quote, how to connect it. */
+const slotChoice = (slot: string, operation: string, connector: string): ReadinessContract => {
+  const quote = CONNECTORS.find((c) => c.name === connector)?.costs?.[operation];
+  return {
+    requirement: slot, connector, operation, ready: false,
+    reasons: [{ check: "instance", outcome: "fail", detail: `no instance is selected for connector ${connector}` }],
+    setup: slotSetup(connector),
+    ...(quote != null ? { cost: { usd_micro: quote, per: "request", source: quote ? "docs" : "observed" } } : {}),
+  };
+};
 
 export const WORKSPACE = "ws_7c21e0a94f3b8d6c1e5a2f907b4d3c18";
 /** The workspaces runx serves, by id, as the person named them: the 24-loop situation serves a second. */
@@ -56,6 +109,8 @@ type Run = {
   usage: { inp: number; out: number; cached: number }; waitFrom?: number; waited?: [number, number]; by?: "person";
   /** The run that woke it, when a turn of the conversation did. */
   asked?: string;
+  /** The script its calls follow, where it isn't its skill's own. */
+  script?: string;
   /** Who retried the failed batch it runs again, when a retry started it. */
   retried?: Actor;
   /** The loop's method it ran, when that turn ran one of them rather than waking the loop (loop.run). */
@@ -161,6 +216,7 @@ const needsSetup = (connector: string, operation: string, scope: string): SetupR
   kind: "connector",
   readiness: {
     connector, requirement: connector, operation, ready: false, reasons: [],
+    ...(CONNECTORS.find((c) => c.name === connector)?.costs?.[operation] ? { cost: { usd_micro: CONNECTORS.find((c) => c.name === connector)!.costs![operation], per: "request", source: "docs" } } : {}),
     setup: {
       binding: { connector, connector_digest: setupRevision, manifest_digest: setupRevision },
       reason: "missing_instance",
@@ -290,7 +346,7 @@ export class World {
     // Said while the turn before it is open, it waits in the inbox until that turn ends.
     if (m.queued) return;
     const r = prng(`${CONVERSATION}@${m.at}`), done = m.reply != null, secs = done ? m.took ?? 20 : 0, inp = Math.round(lerp(loop.typical.inp, r()));
-    const run: Run = { id: "r" + hex(r), loop: CONVERSATION, calls: loop.calls, wake: m.at, due: null, at: m.at, end: done ? m.at + secs / 60 : null, secs, on: { trigger: "message", source: "you" }, by: "person",
+    const run: Run = { id: "r" + hex(r), loop: CONVERSATION, calls: loop.calls, ...(m.script ? { script: m.script } : {}), wake: m.at, due: null, at: m.at, end: done ? m.at + secs / 60 : null, secs, on: { trigger: "message", source: "you" }, by: "person",
       outcome: done ? "done" : "running", requests: [], rounds: 2, usage: done ? { inp, out: Math.round(lerp(loop.typical.out, r())), cached: Math.round(inp * 0.4) } : { inp: 0, out: 0, cached: 0 } };
     // A turn still at work when the model went down ends then, unavailable, with no reply.
     if (down && run.end == null && this.now >= down.from) Object.assign(run, { outcome: "unavailable", failure: down.failure, end: down.from, secs: (down.from - m.at) * 60 });
@@ -512,7 +568,7 @@ export class World {
     return {
       address: `${step}/${i}`, claimed: true, started: this.iso(at), ...(end != null && !c.waiting ? { ended: this.iso(end) } : {}), target,
       outcome: c.waiting && c.asks ? { status: "pending", address: this.addressOf(c.asks), request_digest: `sha256:${c.asks.digest}` } : c.bad ? { status: "failed", reason: c.result } : { status: "completed", succeeded: true, receipt_id: `rc_${hex(prng(c.target + c.arg), 10)}`, ...(output ? { output } : {}) },
-      subject: c.arg, result: c.result,
+      subject: c.arg, result: c.result, ...(c.served ? { served: c.served } : {}),
     };
   }
   private trail(q: RawRequest): Call[] {
@@ -539,6 +595,7 @@ export class World {
         ...(w.note ? [{ id: "note", prompt: "Anything to say with it?", description: "Kept with your answer, in your words.", type: "text", required: false, free_text: true as const }] : [])] };
       case "retry": return { kind: "retry", id: q.id, reason: w.failure.reason, retry_after_seconds: 600 };
       case "setup": return { kind: "setup", id: q.id, requirements: [needsSetup(w.connector, w.operation, w.scope)] };
+      case "slot": return { kind: "setup", id: q.id, requirements: [{ kind: "slot", slot: w.slot, operation: w.operation, choices: w.choices.map((connector) => slotChoice(w.slot, w.operation, connector)), money_limit_micro_usd: 0 }] };
       default: throw new Refused(`no request for ${w.type}`);
     }
   }
@@ -653,6 +710,11 @@ export class World {
       stranded: (this.raw.stranded ?? []).map((s) => ({ workspace: this.wsOf(s.loop ?? ""), ...(s.loop ? { loop: s.loop } : {}), run: s.run, skill: s.calls.split("#")[0], method: s.calls.split("#")[1], started_by: "sha256:3f9a0c41d2e8b7a65c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b", why: STRANDED, since: this.iso(s.since) })),
       tally: { waiting: open.length + proposals.length, running: today.filter((run) => run.outcome === "running").length, unready: unready.length, failing: failing.length, overdue: overdue.length, ran: this.runs.filter((run) => run.outcome !== "couldnt_run" && run.end != null && run.end >= 0 && run.end <= this.now).length },
     };
+  }
+
+  /** The connectors a person can connect, each as runx reads its manifest and mark. */
+  connectors(): ConnectorsView {
+    return { schema: "runx.connectors.v1", connectors: CONNECTORS };
   }
 
   skills(): SkillsView {
@@ -808,7 +870,7 @@ export class World {
   run(id: string): RunView {
     const run = this.runs.find((r) => r.id === id);
     if (!run) throw new Refused(`no run ${id} in ${WORKSPACE}`);
-    const script: Script | undefined = this.raw.scripts[run.calls];
+    const script: Script | undefined = this.raw.scripts[run.script ?? run.calls];
     const bad = run.outcome === "failed" || run.outcome === "couldnt_run" || run.outcome === "unavailable";
     const rounds = script && !bad ? script.rounds : [
       { step: "recall", calls: [{ target: "runx/memory#index", arg: "personal, workspace", ms: 96, result: bad ? "" : "lines",
@@ -888,6 +950,13 @@ export class World {
     if (tool === "setup_apply") {
       const setup = args as Args["setup_apply"];
       const connector = setup.binding.connector;
+      // A slot's connector, connected for the run that waits on it: runx's browser at a press, a keyed one by its key.
+      if (setup.subject.kind === "run" && setup.uses?.some((use) => use.startsWith("search="))) {
+        if (setup.action.kind === "open_secure_entry") return { said: "Enter your credential on the runx host", at: this.at(), connection: { status: "entry_opened" } };
+        this.connected.add(connector);
+        this.seq++;
+        return { said: "Confirmed the connection", at: this.at(), connection: { status: "selected", instance: `fixture-${connector}` } };
+      }
       if (setup.subject.kind !== "loop" || setup.subject.loop !== setupLoop || setup.subject.revision !== setupRevision) throw new Refused("The loop revision changed.");
       const authorization = { status: "pending", session_id: `fixture-${connector}`, authorization_url: "https://example.invalid/authorize" } as const;
       if (setup.action.kind === "begin_connect") {
@@ -927,6 +996,16 @@ export class World {
       return { at: this.at(), said: `started ${loop!.name}'s ${a.method}`, run: id };
     }
     switch (tool) {
+      // A run whose setup is connected now goes on: what it waited on is answered.
+      case "setup_retry": {
+        const run = this.runs.find((r) => r.id === a.run);
+        const q = run?.requests.find((r) => !r.decided && `sha256:${r.digest}` === a.request_digest);
+        if (!run || !q) throw new Refused(`${a.run} doesn't wait on a setup`);
+        q.decided = { at: this.now, label: "Connected", entry: null };
+        this.settle();
+        said = "took the run on";
+        break;
+      }
       case "answer": {
         const run = this.runs.find((r) => r.id === a.run);
         if (!run) throw new Refused(`no run ${a.run}`);
@@ -1078,6 +1157,7 @@ export function fixtureSource(key: string, today?: Date): Source & { world: Worl
         : kind === "schedule" ? world.schedule_(url.searchParams.get("from")!, url.searchParams.get("until")!)
         : kind === "settings" ? world.settings()
         : kind === "skills" ? world.skills()
+        : kind === "connectors" ? world.connectors()
         : kind === "memory" ? world.memory()
         : kind === "registry" ? world.registry(url.searchParams.get("q") ?? "", url.searchParams.get("cursor") ?? undefined)
         : null;

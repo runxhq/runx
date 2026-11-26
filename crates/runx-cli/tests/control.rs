@@ -538,6 +538,34 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
     assert!(settings["model"].get("last_call").is_none(), "{settings}");
     assert!(settings.get("link").is_none(), "{settings}");
 
+    // The connectors a person can connect, each drawn one way: those runx
+    // carries, with their marks, prices, ways in and hosts, then the
+    // workspace's own.
+    let connectors = client.read("runx://connectors")?.remove(0);
+    let connector = |name: &str| {
+        connectors["connectors"]
+            .as_array()
+            .and_then(|all| all.iter().find(|entry| entry["name"] == name))
+            .cloned()
+            .ok_or(format!("no {name} in {connectors}"))
+    };
+    let browser = connector("browser")?;
+    assert!(
+        browser["mark"]
+            .as_str()
+            .is_some_and(|mark| mark.starts_with("<svg")),
+        "{browser}"
+    );
+    assert_eq!(browser["connects"], json!(["session"]), "{browser}");
+    assert_eq!(browser["costs"]["search.query"], 0, "{browser}");
+    let exa = connector("exa")?;
+    assert_eq!(exa["connects"], json!(["key"]), "{exa}");
+    assert_eq!(exa["costs"]["search.query"], 14000, "{exa}");
+    assert_eq!(exa["reaches"], json!(["api.exa.ai"]), "{exa}");
+    assert!(exa.get("workspace").is_none(), "{exa}");
+    let forge = connector("fixture/forge")?;
+    assert_eq!(forge["workspace"], json!(workspace), "{forge}");
+
     // The skills a loop here can call: runx's own, vouched for as its own,
     // and the workspace's, each method weighed and joined to its loops.
     let skills = client.read("runx://skills")?.remove(0);

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 mod browser;
+mod connectors;
 mod loops;
 mod memory;
 mod registry;
@@ -15,6 +16,7 @@ mod skills;
 mod today;
 
 pub use browser::*;
+pub use connectors::*;
 pub use loops::*;
 pub use memory::*;
 pub use registry::*;

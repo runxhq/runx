@@ -331,6 +331,20 @@ const REQUESTS = [
 
 /* What a run's record holds, by the method it ran. */
 const SCRIPTS = {
+  // A turn that searched the web: its search's slot passed Exa over, at the conversation's $0 money limit, and runx's
+  // browser served it; then the page it found was read.
+  "converse:searched": {
+    findings: [],
+    rounds: [
+      { step: "converse", text: "I'll search for the release notes, then read the page itself.", ms: 2600,
+        sent: { policy: 1180, budget: 240, work: 600, step: 1400, manuals: 3100, context: 2100, tools: 1700, transcript: 900 }, usage: { inp: 9800, out: 230, cached: 4100 },
+        calls: [
+          { target: "runx/web-search#search", arg: "PostgreSQL 18 release notes", ms: 3400, result: "8 sources",
+            inside: [{ target: "search/search.query", arg: "PostgreSQL 18 release notes", ms: 3100, result: "8 results",
+              served: { connector: "browser", passed: [{ connector: "exa", why: "it quotes $0.014 a search, and Talk to runx may spend $0 a day" }] } }] },
+          { target: "runx/web-fetch#web-fetch", arg: "postgresql.org/docs/18/release-18.html", ms: 1200, result: "read 41 KB",
+            inside: [{ target: "web/page.read", arg: "postgresql.org/docs/18/release-18.html", ms: 1100, result: "41 KB" }] }] },
+      { step: "reply", text: "Replied with the notes' headline changes and the page it read.", ms: 3900, usage: { inp: 14100, out: 520, cached: 9800 }, calls: [] }] },
   "cold-outreach#batch": {
     findings: [
       { rule: "repeated", part: "manuals", chars: 8400, rounds: 4, of: 4, share: 0.47 },
@@ -435,6 +449,9 @@ function quiet() {
   // The person had runx retry it once the advisory feed answered again.
   s.messages.push({ loop: "runx", who: "you", text: "osv is back up, try deps-audit again", at: H(17, 30), took: 11, woke: "deps-audit", retried: true,
     reply: "Retried `deps-audit`'s failed batch, and its run has started." });
+  // Later, a turn that searched the web: its slot passed Exa over and runx's browser served it.
+  s.messages.push({ loop: "runx", who: "you", text: "find the PostgreSQL 18 release notes", at: H(20, 15), took: 19, script: "converse:searched",
+    reply: "PostgreSQL 18's release notes are on postgresql.org. The headline changes are an asynchronous I/O subsystem, faster upgrades that keep planner statistics, and virtual generated columns by default. I read them from the page itself: postgresql.org/docs/18/release-18.html." });
   s.changed = [
     { loop: "outreach", what: "4 messages sent, each read back from gmail", at: H(16, 54) },
     { loop: "issues", what: "pull request #482 opened", at: H(16, 59) },
@@ -565,12 +582,24 @@ function heavy() {
       { target: "runx/skill-lab#build", arg: "rate-check", ms: 48000, result: "3 files" },
       { target: "runx/skill-lab#test", arg: "rate-check", ms: 9400, result: "4 of 4 cases pass" }],
     options: [{ id: "approve", label: "Save the skill", primary: true }, { id: "decline", label: "Decline" }] });
-  // Asked something only the web knows, the conversation's run searches it, and web-search's first call waits for the
-  // person to connect its account: the conversation starts with nothing set up but a model, so a call asks at the call.
+  // Asked something only the web knows, the conversation's run searches it, and nothing in web-search's search slot can
+  // serve yet: the call waits on the person connecting any one, runx's browser first, as it needs no key or money.
   s.messages.push({ loop: "runx", who: "you", text: "what changed in the Rust 2024 edition?", at: H(13, 30) });
   s.requests.push({ id: "q46", kind: "setup", loop: "runx", run: ["runx", H(13, 30)], since: H(13, 31), digest: "9c4f1e07a3b2d856", proof: false,
-    what: { type: "setup", connector: "exa", operation: "search.query", scope: "search.read" },
+    what: { type: "slot", slot: "search", operation: "search.query", choices: ["exa", "browser"] },
     trail: [{ target: "runx/web-search#search", arg: "Rust 2024 edition changes", result: "needs a connection", waiting: true }],
+    options: [] });
+  // Asked to use Exa for searches, the conversation's run connects it: runx/connector.connect waits on the person
+  // connecting Exa in runx's own form, its key never reaching the chat, with what the conversation may spend a day.
+  s.messages.push({ loop: "runx", who: "you", text: "use Exa for my web searches from now on", at: H(13, 40) });
+  s.requests.push({ id: "q47", kind: "setup", loop: "runx", run: ["runx", H(13, 40)], since: H(13, 40.2), digest: "e2a7c90d41b65f38", proof: false,
+    what: { type: "setup", connector: "exa", operation: "search.query", scope: "search.read" },
+    trail: [{ target: "connector.connect", arg: "exa", result: "needs a connection", waiting: true }],
+    options: [] });
+  // A loop's search with more ways to serve it than one card shows at once: the free one, then each keyed one.
+  s.requests.push({ id: "q48", kind: "setup", loop: "seo-watch", run: ["seo-watch", H(6)], since: H(6, 1), digest: "5b19e3a07c2d84f6", proof: false,
+    what: { type: "slot", slot: "search", operation: "search.query", choices: ["exa", "tavily", "brave-search", "firecrawl", "browser"] },
+    trail: [{ target: "runx/web-search#search", arg: "quaywise freight software", result: "needs a connection", waiting: true }],
     options: [] });
   // Asked to install a skill, the conversation's run gives runx/skill.install, which waits on the person's approval.
   s.messages.push({ loop: "runx", who: "you", text: "install the redact-pii skill", at: H(13, 5) });

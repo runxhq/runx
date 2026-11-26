@@ -37,6 +37,7 @@ pub enum Command {
     SetupRetry(SetupRetryArgs),
     SkillInstall(InstallArgs),
     SkillRemove(SkillArgs),
+    ConnectorConnect(ConnectArgs),
     BrowserInput(BrowserInputArgs),
 }
 
@@ -52,6 +53,12 @@ pub struct SetupApplyArgs {
     #[serde(default)]
     pub parameters: JsonObject,
     pub action: SetupAction,
+    /// What the loop of the run waiting on this setup may spend a day, in
+    /// USD, written to its file as the connection is selected: a priced
+    /// connector of a slot is connected with the limit that lets it serve
+    /// (skill-composition §7.5, call 3).
+    #[serde(default)]
+    pub per_day_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
@@ -427,6 +434,18 @@ pub struct SkillArgs {
     pub skill: NonEmptyString,
 }
 
+/// A connector to connect, as runx://connectors names it, and the operation
+/// it's wanted for, when it's wanted for one.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectArgs {
+    /// The connector's name, as runx://connectors gives it.
+    pub connector: crate::connector::ConnectorName,
+    /// The operation it's wanted for; its first when none is given.
+    #[serde(default)]
+    pub operation: Option<crate::connector::OperationName>,
+}
+
 /// Each command apart from its arguments, in the order its tools are
 /// listed: one list makes both the kinds and that order, and every kind
 /// decides below what its tool is, what it does, what it takes and whether
@@ -468,6 +487,7 @@ kinds!(
     SetupRetry,
     SkillInstall,
     SkillRemove,
+    ConnectorConnect,
     BrowserInput,
 );
 
@@ -497,6 +517,7 @@ impl Kind {
             Self::SetupRetry => "setup_retry",
             Self::SkillInstall => "skill_install",
             Self::SkillRemove => "skill_remove",
+            Self::ConnectorConnect => "connector_connect",
             Self::BrowserInput => "browser_input",
         }
     }
@@ -558,6 +579,14 @@ impl Kind {
             // does.
             Self::SkillInstall => by_run("skill.install", "", true),
             Self::SkillRemove => by_run("skill.remove", "", true),
+            // Connecting is the person's: a connector not connected yet waits
+            // on them connecting it in runx's own form, where a key goes
+            // without passing through the run, and that is their consent.
+            Self::ConnectorConnect => by_run(
+                "connector.connect",
+                "From a run, a connector not connected yet waits on the person connecting it in runx's own form; its key never reaches the run.",
+                false,
+            ),
             // A run calls a skill it needs as its own child. Giving skill.run
             // is another act: it asks the person to start a root run of a
             // skill in their workspace, under its standing authority, as a
@@ -632,6 +661,9 @@ impl Kind {
             Self::SkillRemove => {
                 "Remove a registry skill from a workspace; refused while a loop calls it."
             }
+            Self::ConnectorConnect => {
+                "Connect a connector to the workspace, so the skills that use it can: one connected already says so."
+            }
             Self::BrowserInput => {
                 "Work a run's browser as the person: a press, move, release, wheel, text or key on its tab, at a point given as fractions of its view's image. The agent's next step takes the tab back."
             }
@@ -663,6 +695,7 @@ impl Kind {
             Self::SetupRetry => SetupRetryArgs::accepted_schema(),
             Self::SkillInstall => InstallArgs::accepted_schema(),
             Self::SkillRemove => SkillArgs::accepted_schema(),
+            Self::ConnectorConnect => ConnectArgs::accepted_schema(),
             Self::BrowserInput => BrowserInputArgs::accepted_schema(),
         }
     }
@@ -758,6 +791,7 @@ impl Command {
             Self::SetupRetry(_) => Kind::SetupRetry,
             Self::SkillInstall(_) => Kind::SkillInstall,
             Self::SkillRemove(_) => Kind::SkillRemove,
+            Self::ConnectorConnect(_) => Kind::ConnectorConnect,
             Self::BrowserInput(_) => Kind::BrowserInput,
         }
     }
@@ -803,6 +837,7 @@ pub fn from_tool(tool: &str, arguments: Map<String, Value>) -> Result<Command, S
         Kind::SetupRetry => Command::SetupRetry(args(tool, arguments)?),
         Kind::SkillInstall => Command::SkillInstall(args(tool, arguments)?),
         Kind::SkillRemove => Command::SkillRemove(args(tool, arguments)?),
+        Kind::ConnectorConnect => Command::ConnectorConnect(args(tool, arguments)?),
         Kind::BrowserInput => Command::BrowserInput(args(tool, arguments)?),
     })
 }
@@ -946,7 +981,13 @@ enum Does<'a> {
 /// or the loop it acts on.
 fn target_of(schema: &Value) -> &'static str {
     let names = |field: &str| schema["properties"].get(field).is_some();
-    if names("skill") { "/skill" } else { "/loop" }
+    if names("skill") {
+        "/skill"
+    } else if names("connector") {
+        "/connector"
+    } else {
+        "/loop"
+    }
 }
 
 /// Text as a YAML scalar: JSON's quoting is YAML's.

@@ -91,7 +91,7 @@ methods:
         agent: session
         calls:
           tools: [skill.search, skill.inspect, run.list, run.read, call.read, receipt.read]
-          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.run, runx/loop.message, runx/loop.retry, runx/loop.skip, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.run, runx/loop.message, runx/loop.retry, runx/loop.skip, runx/loop.stop, runx/skill.install, runx/skill.remove, runx/connector.connect]
           load: [{registry: {trust: verified}}, {project: true}]
           # A host runs its own code: runx gives it calls, not a script.
           script: false
@@ -122,7 +122,7 @@ methods:
           entries: [$steps.recall.entries]
         calls:
           tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]
-          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.start, runx/loop.remove, runx/loop.stop, runx/skill.install, runx/skill.remove]
+          operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.message, runx/loop.run_now, runx/loop.run, runx/loop.retry, runx/loop.skip, runx/loop.edit, runx/loop.new, runx/loop.start, runx/loop.remove, runx/loop.stop, runx/skill.install, runx/skill.remove, runx/connector.connect]
           skills: [runx/web-search#search, runx/web-fetch#web-fetch, runx/memory#search, runx/memory#read, runx/memory#observe, runx/memory#remember, runx/memory#correct, runx/memory#disable, runx/skill-lab#design, runx/skill-lab#build, runx/skill-lab#improve, runx/skill-lab#test, runx/skill-lab#save]
           load: [{registry: {trust: verified}}, {project: true}]
           ask: true

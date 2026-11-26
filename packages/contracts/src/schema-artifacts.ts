@@ -1097,6 +1097,32 @@ export const runxSchemaArtifacts = {
     "type": "object",
     "x-runx-schema": "runx.connector.v1"
   } as JsonSchema,
+  "connectors.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/connectors/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://connectors`.",
+    "properties": {
+      "connectors": {
+        "description": "Those runx carries, then each served workspace's own, by name.",
+        "items": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorEntry"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorsViewSchema"
+      }
+    },
+    "required": [
+      "schema",
+      "connectors"
+    ],
+    "title": "ConnectorsView",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.connectors.v1"
+  } as JsonSchema,
   "context-entry.schema.json": {
     "$id": "https://schemas.runx.ai/runx/context-entry/v1.json",
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2760,6 +2786,17 @@ export const runxSchemaArtifacts = {
         "title": "CommandPlanSchema",
         "type": "string"
       },
+      "ConnectWay": {
+        "description": "A way a connector can be connected.",
+        "enum": [
+          "nothing",
+          "session",
+          "key",
+          "account"
+        ],
+        "title": "ConnectWay",
+        "type": "string"
+      },
       "Connection": {
         "additionalProperties": false,
         "properties": {
@@ -2862,6 +2899,73 @@ export const runxSchemaArtifacts = {
           }
         },
         "title": "ConnectorAuth",
+        "type": "object"
+      },
+      "ConnectorEntry": {
+        "additionalProperties": false,
+        "description": "One connector, as its manifest and mark describe it.",
+        "properties": {
+          "connects": {
+            "description": "Each way it can be connected, simplest first.",
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectWay"
+            },
+            "type": "array"
+          },
+          "costs": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "What a call of each operation that states a price quotes, in micro-USD; an operation that states none is left out, never called free.",
+            "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+            },
+            "type": "object"
+          },
+          "description": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "mark": {
+            "description": "Its `mark.svg`, which a screen draws as an image; absent where it ships none.",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 129,
+            "not": {
+              "pattern": "^versions(?:/|$)|/versions$"
+            },
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:/[a-z][a-z0-9-]{0,62}[a-z0-9])?$",
+            "type": "string"
+          },
+          "reaches": {
+            "description": "The hosts its calls go to, as its implementations allow them.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "title": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace whose own connector it is; absent for one runx carries.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "connects"
+        ],
+        "title": "ConnectorEntry",
         "type": "object"
       },
       "ConnectorFeed": {
@@ -3231,6 +3335,13 @@ export const runxSchemaArtifacts = {
         ],
         "title": "ConnectorSetupRequirement",
         "type": "object"
+      },
+      "ConnectorsViewSchema": {
+        "enum": [
+          "runx.connectors.v1"
+        ],
+        "title": "ConnectorsViewSchema",
+        "type": "string"
       },
       "Content": {
         "anyOf": [
@@ -13759,6 +13870,44 @@ export const runxSchemaArtifacts = {
               "skill",
               "method",
               "variables"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A slot several connectors fill, none of which can serve its call now: connecting any one of them answers it (skill-composition §7.2.5).",
+            "properties": {
+              "choices": {
+                "description": "Each connector of the slot in the order runx tries them: why it can't serve now, what a call costs, and, where connecting it would let it serve, how.",
+                "items": {
+                  "$ref": "https://schemas.runx.ai/runx/readiness/v1.json"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "slot",
+                "type": "string"
+              },
+              "money_limit_micro_usd": {
+                "description": "The money limit the run states, in micro-USD; absent where it states none.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "operation": {
+                "maxLength": 100,
+                "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                "type": "string"
+              },
+              "slot": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "slot",
+              "operation",
+              "choices"
             ],
             "type": "object"
           }

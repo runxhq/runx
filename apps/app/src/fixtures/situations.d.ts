@@ -24,7 +24,7 @@ export type RawLoop = {
   ends?: LoopEndsContract;
 };
 /** A call a run made. A skill call's `inside` is what the run it started called, its one step's calls. */
-export type TrailCall = { target: string; arg: string; ms?: number; result: string; bad?: boolean; waiting?: boolean; view?: { kind: "lines"; lines: string[] } | { kind: "table"; cols: string[]; rows: string[][] }; inside?: TrailCall[] };
+export type TrailCall = { target: string; arg: string; ms?: number; result: string; bad?: boolean; waiting?: boolean; served?: { connector: string; passed?: { connector: string; why: string }[] }; view?: { kind: "lines"; lines: string[] } | { kind: "table"; cols: string[]; rows: string[][] }; inside?: TrailCall[] };
 export type ChangedFile = { path: string; add: number; del: number; hunks?: { at: string; lines: [string, string][] }[] };
 export type What =
   | { type: "message"; channel: string; from: string; to: string; subject: string; body: string[] }
@@ -40,6 +40,8 @@ export type What =
   | { type: "retry"; target: string; arg: string; attempts: number; failure: Failure }
   /** A connection a run's call needs and doesn't have, asked at the call. */
   | { type: "setup"; connector: string; operation: string; scope: string }
+  /** A slot none of whose connectors can serve, each in the order runx tries them (skill-composition §7.2.5). */
+  | { type: "slot"; slot: string; operation: string; choices: string[] }
   | { type: "proposal"; target: string; validated: boolean; checks: string[]; changes: { field: string; before: string; after: string }[] }
   /** A start or a removal of a loop the conversation's run proposes, which only the person's accept does. */
   | { type: "start" | "remove"; target: string }
@@ -90,7 +92,7 @@ export type Raw = {
   /** `woke` names a loop the turn woke; with `method`, it ran that method of the loop's skill instead of its own, and
       with `retried`, it retried the loop's failed batch. One `queued` was said while the turn before it was open, and
       no run has taken it yet. */
-  messages: { loop: string; who: string; text: string; at: number; took?: number; reply?: string; woke?: string; method?: string; retried?: true; queued?: true }[];
+  messages: { loop: string; who: string; text: string; at: number; took?: number; reply?: string; woke?: string; method?: string; retried?: true; queued?: true; script?: string }[];
   changed: { loop: string; what: string; at: number }[];
   overdue: { loop: string; due: number; why: string; queued: number }[];
 };

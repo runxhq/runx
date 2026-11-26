@@ -10,9 +10,9 @@ use chrono::{DateTime, Duration, NaiveTime, Utc};
 use runx_contracts::Actor;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
-    DayTally, InstalledSkill, MemoryView, MemoryViewSchema, Position, RegistryView,
-    RegistryViewSchema, ScheduleView, ScheduleViewSchema, SkillLoop, SkillsView, SkillsViewSchema,
-    TodayView, TodayViewSchema, UnreadMemory, Unready, UnreadyWhat,
+    ConnectorsView, ConnectorsViewSchema, DayTally, InstalledSkill, MemoryView, MemoryViewSchema,
+    Position, RegistryView, RegistryViewSchema, ScheduleView, ScheduleViewSchema, SkillLoop,
+    SkillsView, SkillsViewSchema, TodayView, TodayViewSchema, UnreadMemory, Unready, UnreadyWhat,
 };
 use runx_runtime::WorkspaceEnv;
 use serde_json::Value;
@@ -102,6 +102,11 @@ pub const VIEWS: &[HomeView] = &[
         description: "The registry runx installs from: one page of its skills for ?q=&cursor=&limit=, each with its publisher, how far the registry vouches for it, and the served workspaces it's installed in.",
     },
     HomeView {
+        uri: "runx://connectors",
+        name: "connectors",
+        description: "Every connector a person can connect: its mark, its name, what a call of each operation costs, the ways it can be connected and where its calls go.",
+    },
+    HomeView {
         uri: "runx://skills",
         name: "skills",
         description: "Every skill a loop here can call: who made it, how far the registry vouches for it, each method's inputs, whether a run can stop for the person or move money, and the loops that call it.",
@@ -184,6 +189,7 @@ pub fn read(
             ))
         }
         ["skills"] => one(serde_json::to_value(skills(home)?)),
+        ["connectors"] => one(serde_json::to_value(connectors(home)?)),
         ["memory"] => one(serde_json::to_value(memory(home)?)),
         ["registry"] => one(serde_json::to_value(registry(home, &query)?)),
         ["runs", workspace, run] => {
@@ -430,6 +436,23 @@ fn skills(home: &dyn Home) -> Result<SkillsView, String> {
             .map(|held| held.skill)
             .collect(),
         broken,
+    })
+}
+
+/// Every connector a person can connect, as every screen draws one: those
+/// runx carries once, then each served workspace's own, a name listed once.
+fn connectors(home: &dyn Home) -> Result<ConnectorsView, String> {
+    let mut connectors = runx_runtime::carried_connectors()?;
+    for (id, workspace) in home.served()? {
+        for entry in runx_runtime::workspace_connectors(workspace.env(), workspace.cwd(), &id)? {
+            if !connectors.iter().any(|known| known.name == entry.name) {
+                connectors.push(entry);
+            }
+        }
+    }
+    Ok(ConnectorsView {
+        schema: ConnectorsViewSchema::V1,
+        connectors,
     })
 }
 

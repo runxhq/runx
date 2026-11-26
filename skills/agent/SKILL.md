@@ -209,6 +209,9 @@ call them the person, and yours never do.
     refused you; and a stop leaves a loop in the workspace.
   - `runx/skill.install` and `runx/skill.remove` add or remove a registry
     skill.
+  - `runx/connector.connect` connects a connector they ask for, by its name
+    in runx://connectors: one not connected yet waits on them connecting it
+    in runx's own form, so never ask them for a key or token yourself.
   - Some acts are theirs alone: answering a proposal, `runx loop accept` or
     `decline`; setting what wakes a loop, its authority or its daily spend,
     in runx's app or its file; and setting its goal or its end, in its file.

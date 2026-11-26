@@ -872,6 +872,26 @@ pub(crate) fn setup_line(
             "Set the required variables in the runx host environment: {}\n",
             variables.join(", ")
         ),
+        // Any one of a slot's connectors answers it: each is offered as its
+        // own connection would be.
+        runx_contracts::SetupRequirement::Slot {
+            slot,
+            operation,
+            choices,
+            ..
+        } => {
+            let mut lines = format!("Connect any one of these for {slot} ({operation}):\n");
+            for choice in choices {
+                lines.push_str(&setup_line(
+                    &runx_contracts::SetupRequirement::Connector {
+                        readiness: Box::new(choice.clone()),
+                    },
+                    scope,
+                    receipt_dir,
+                ));
+            }
+            lines
+        }
     }
 }
 

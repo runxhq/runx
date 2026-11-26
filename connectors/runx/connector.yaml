@@ -204,3 +204,15 @@ operations:
     input_schema: {"additionalProperties":false,"description":"A registry skill a workspace holds, `<publisher>/<name>`.","properties":{"skill":{"description":"The skill's package, `<publisher>/<name>`.","minLength":1,"type":"string"}},"required":["skill"],"type":"object"}
     implementation:
       control: {command: skill_remove}
+  connector.connect:
+    description: "Connect a connector to the workspace, so the skills that use it can: one connected already says so. From a run, a connector not connected yet waits on the person connecting it in runx's own form; its key never reaches the run."
+    verb: write
+    scopes: [runx.connector.connect]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    target:
+      template: {"$argument": "/connector"}
+    guarantees: {readback: unavailable}
+    input_schema: {"additionalProperties":false,"description":"A connector to connect, as runx://connectors names it, and the operation it's wanted for, when it's wanted for one.","properties":{"connector":{"description":"The connector's name, as runx://connectors gives it.","maxLength":129,"not":{"pattern":"^versions(?:/|$)|/versions$"},"pattern":"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:/[a-z][a-z0-9-]{0,62}[a-z0-9])?$","type":"string"},"operation":{"description":"The operation it's wanted for; its first when none is given.","maxLength":100,"pattern":"^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$","type":"string"}},"required":["connector"],"type":"object"}
+    implementation:
+      control: {command: connector_connect}

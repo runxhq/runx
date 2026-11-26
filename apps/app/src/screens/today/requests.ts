@@ -172,6 +172,8 @@ export function titleOf(r: Request, trail?: readonly Call[]): string {
     case "table": return `${c.rows?.length ?? 0}`;
   }
   if (r.kind === "approval") return r.gate.reason;
+  // A slot none of whose connectors can serve asks for any one of them (§7.2.5).
+  if (r.kind === "setup") { const slot = r.requirements.find((req) => req.kind === "slot"); if (slot?.kind === "slot") return `Connect one for ${slot.slot}`; }
   if (r.kind === "setup") { const named = [...new Set(r.requirements.flatMap((req) => (req.kind === "connector" ? [req.readiness.setup?.binding.connector ?? req.readiness.connector] : [])).filter(Boolean))]; return named.length ? `Connect ${named.map((id) => connectorWords(String(id))).join(" and ")}` : "Connect the accounts this run needs"; }
   if (r.kind === "input") return r.questions[0]?.prompt ?? "";
   if (r.kind === "retry") { const failed = trail?.at(-1); return failed ? [targetOf(failed), failed.subject].filter(Boolean).join(" · ") : r.reason; }
@@ -233,10 +235,21 @@ export const answerOf = (value: Record<string, { option?: string; text?: string 
 
 /** The answers a request takes: each binds an approval in runx.resume.v1, or closes the run. The first is the one A answers. */
 export type Option = { readonly label: string; readonly primary?: boolean; readonly close?: true; readonly approval?: (reason?: string) => Omit<Approval, "request_digest"> };
+/** The connector an approval asks to connect, where its payload names one. */
+export const connectorOf = (r: Request): string | undefined => {
+  const given = r.kind === "approval" ? r.gate.payload : undefined;
+  return given && typeof given === "object" && !Array.isArray(given) && typeof (given as Record<string, unknown>).connector === "string" ? String((given as Record<string, unknown>).connector) : undefined;
+};
+/** The connectors a setup asks to connect: any one of a slot's, or each the run needs. */
+export const setupConnectors = (r: Request): string[] => r.kind !== "setup" ? [] : [...new Set(r.requirements.flatMap((req) => {
+  return req.kind === "slot" ? req.choices.map((choice) => choice.setup?.binding.connector ?? choice.connector ?? "") : req.kind === "connector" ? [req.readiness.setup?.binding.connector ?? req.readiness.connector ?? ""] : [];
+}).filter(Boolean))];
+
 export function options(r: Request): Option[] {
   const why = (reason?: string) => (reason ? { reason } : {});
   if (r.kind === "approval") {
-    const c = content(r), yes = c?.kind === "payment" ? `Pay ${money(c.amount_minor ?? 0, c.currency ?? "")}` : APPROVE[c?.kind ?? ""] ?? "Approve";
+    const c = content(r), named = connectorOf(r);
+    const yes = c?.kind === "payment" ? `Pay ${money(c.amount_minor ?? 0, c.currency ?? "")}` : named ? `Connect ${connectorWords(named)}` : APPROVE[c?.kind ?? ""] ?? "Approve";
     return [{ label: yes, primary: true, approval: (reason) => ({ approved: true, ...why(reason) }) }, { label: "Decline", approval: (reason) => ({ approved: false, ...why(reason) }) }];
   }
   // One question that takes only a choice is answered by its choices, as round 9 draws it; any other is a form (questionsOf).

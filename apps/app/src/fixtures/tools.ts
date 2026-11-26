@@ -29,6 +29,7 @@ const approval: Schema = { type: "object", additionalProperties: false, required
 export const TOOLS: readonly ToolSpec[] = [
   { name: "setup_inspect", description: "Read the written loop's setup requirements without starting it.", inputSchema: ref() },
   { name: "setup_apply", description: "Apply a selected connector action.", inputSchema: { type: "object" } },
+  { name: "setup_retry", description: "Take a run on once what it waited on is set up.", inputSchema: { type: "object" } },
   { name: "loop_new", description: "Make a loop: its file written, not started.", inputSchema: { type: "object", additionalProperties: false, required: ["workspace", "loop", "calls", "brief", "on"], properties: { workspace, loop, calls, brief, inputs, on } } },
   { name: "loop_edit", description: "Edit a loop as its file was read.", inputSchema: ref({ revision: { type: "string", title: "Revision", minLength: 1 }, brief, inputs, on, authority: { type: "string" }, per_day_usd: { type: "number", minimum: 0 } }, ["revision"]) },
   { name: "loop_remove", description: "Remove a loop: stopped, and its file deleted. Its record stays.", inputSchema: ref({ expected_revision: { type: "string" }, draft_only: { type: "boolean" } }) },

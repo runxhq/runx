@@ -10,6 +10,7 @@ import type { ComponentChildren } from "preact";
 import { useMemo } from "preact/hooks";
 
 import { rememberLoopSetup, SetupWait } from "../../forms/SetupConnections.js";
+import { ConnectorChip } from "../../ui/connector.js";
 import { forgetLoopDrafts } from "../../forms/setupDrafts.js";
 import { Bare, Control, useForm, type FieldProps } from "../../forms/Form.js";
 import { at, type Schema } from "../../forms/schema.js";
@@ -223,7 +224,7 @@ function GroupInsp({ run }: { readonly run: WaitingRun }) {
       <div class="ex">{run.requests.map((q, i) => <div class="one"><button type="button" class="n" title={KIND[q.waited.request.kind]} onClick={() => { ui.today.sel.value = qid(run, q); ui.picked.value = true; }}>{i + 1}</button><Exhibit r={q.waited.request} rkey={qid(run, q)} run={run} /></div>)}</div>
       {labels.length || first.through ? <aside class="as"><Block label="What your answer binds">
         {labels.map((label) => { const each = run.requests.flatMap((q) => (q.limits ?? []).filter((l) => l.label === label)); return <LimitBar limit={each[0]} add={each.reduce((sum, l) => sum + (l.adds ?? 0), 0)} />; })}
-        <Facts rows={[first.through && ["Through", `${first.through.connector} · ${first.through.operation}`]]} />
+        <Facts rows={[first.through && ["Through", <><ConnectorChip name={first.through.connector} /><code>{first.through.operation}</code></>]]} />
       </Block></aside> : null}
     </div>
     <Foot run={run} qs={run.requests} />
@@ -315,8 +316,8 @@ function ProposalInsp({ p }: { readonly p: WaitingProposal }) {
 /** What a run asks of the person, drawn outside Today's window on the same paper with the same answers: a turn of the
     conversation asks in its thread, and what's answered there leaves what waits as it does from here. */
 export function Asked({ run, q }: { readonly run: WaitingRun; readonly q: WaitingRequest }) {
-  const r = q.waited.request, key = qid(run, q);
-  if (r.kind === "setup") return <div class="asked"><SetupWait workspace={run.workspace} run={run.run} waited={q.waited} /></div>;
+  const r = q.waited.request, key = qid(run, q), { nameOf } = useCore();
+  if (r.kind === "setup") return <div class="asked"><SetupWait workspace={run.workspace} run={run.run} waited={q.waited} who={run.loop ? nameOf(run.workspace, run.loop) : undefined} /></div>;
   if (r.kind === "input" && !byChoice(r)) return <AskedQuestions key={key} run={run} q={q} />;
   return <div class="asked"><Exhibit r={r} rkey={key} run={run} /><Foot run={run} qs={[q]} /></div>;
 }

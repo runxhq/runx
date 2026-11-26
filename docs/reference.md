@@ -1371,9 +1371,12 @@ with only `from` is served by the first connector in that order that can serve
 the call: one that's here, connected, and whose quote the run's money limit
 covers. One that would need the person is passed over without asking them, and
 the call's receipt names each connector passed over and why. When none can
-serve, the call waits on connecting the first that charges nothing, else the
-first that needs connecting. web-search's search is such a slot, and every
-connector in it answers in the same format:
+serve and connecting one would let it, the call waits on one setup request, a
+`slot` requirement listing each of the slot's connectors with why it can't
+serve now, what a call costs and how it would be connected; connecting any one
+answers it, and a priced one is connected with the daily limit its loop may
+spend. web-search's search is such a slot, and every connector in it answers
+in the same format:
 
 ```yaml
 connectors:
@@ -1385,6 +1388,13 @@ methods:
       - id: search
         operation: search/search.query
 ```
+
+`runx://connectors` lists every connector a person can connect, as every
+screen draws one: its mark, its name, what a call of each operation costs, the
+ways it can be connected (`nothing`, `session`, `key`, `account`) and the
+hosts its calls go to. A run connects one with `runx/connector.connect`: one
+not connected yet waits on the person connecting it in runx's own form, so a
+key never reaches the run.
 
 A slot with `choose: $input.<path>` as well is served by the connector the
 run's input names, which must be one of `from`: a refund goes to the

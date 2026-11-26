@@ -28,6 +28,9 @@ import type {
   ProposalContract,
   PurchaseRequestContract,
   QuestionContract,
+  ConnectorEntryContract,
+  ConnectorsViewContract,
+  SetupRequirementContract,
   ResolutionRequestContract,
   RunCallContract,
   RunRoundContract,
@@ -127,7 +130,17 @@ export type Late = LateContract;
     and what this answer adds to it. */
 export type Limit = { readonly label: string; readonly used: number; readonly adds?: number; readonly of: number; readonly unit?: string };
 
-export type Call = RunCallContract;
+export type Call = RunCallContract & {
+  /** proposed (skill-composition §7, edge 27): the connector that served a call of a slot, and each passed over before
+      it with why, as its receipt records them. */
+  readonly served?: { readonly connector: string; readonly passed?: readonly { readonly connector: string; readonly why: string }[] };
+};
+
+/** The connectors a person can connect, as `runx://connectors` serves them: every screen draws a connector one way. */
+export type ConnectorsView = ConnectorsViewContract;
+export type Connector = ConnectorEntryContract;
+/** A slot none of whose connectors can serve a call, answered by connecting any one of them (§7.2.5). */
+export type SlotSetup = Extract<SetupRequirementContract, { kind: "slot" }>;
 export type WaitingRequest = WaitingRequestContract & {
   /** agreed: the limits runx enforces that this answer uses. */
   readonly limits?: readonly Limit[];
@@ -147,6 +160,7 @@ export const uri = {
   today: (from?: Date, until?: Date) => (from && until ? `runx://today?from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}` : "runx://today"),
   settings: () => "runx://settings",
   skills: () => "runx://skills",
+  connectors: () => "runx://connectors",
   memory: () => "runx://memory",
   registry: (q: string, cursor?: string) => `runx://registry?q=${encodeURIComponent(q)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
   loops: () => "runx://loops",

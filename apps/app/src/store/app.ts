@@ -6,7 +6,7 @@ import { createContext } from "preact";
 import { useContext, useEffect, useMemo } from "preact/hooks";
 
 import { answered, type Args, type Executed, type Source, type Tool } from "../runx/source.js";
-import { uri, type LoopsView, type LoopSummary, type MemoryView, type SettingsView, type Skill, type SkillsView, type StartCard, type TodayView } from "../runx/views.js";
+import { uri, type Connector, type ConnectorsView, type LoopsView, type LoopSummary, type MemoryView, type SettingsView, type Skill, type SkillsView, type StartCard, type TodayView } from "../runx/views.js";
 import { TALK } from "../ui/labels.js";
 import { loopHref } from "../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../ui/time.js";
@@ -137,6 +137,7 @@ export type Loop = LoopSummary & { readonly workspace: string };
 export function useRunx() {
   const day = useView<TodayView>(useApp().day.value), loopsRead = useViews<LoopsView>(uri.loops()), skillsRead = useView<SkillsView>(uri.skills());
   const memoryRead = useView<MemoryView>(uri.memory()), settingsRead = useView<SettingsView>(uri.settings());
+  const connectors = useView<ConnectorsView>(uri.connectors()).data;
   const today = day.data, loopsDocs = loopsRead.docs, skills = skillsRead.data, memory = memoryRead.data, settings = settingsRead.data;
   // Why runx couldn't read a view a screen stands on, while nothing of it is kept: the screen says so, never blank.
   const unread = { today: day.error, loops: loopsRead.error, skills: skillsRead.error, memory: memoryRead.error, settings: settingsRead.error };
@@ -163,8 +164,10 @@ export function useRunx() {
     const skillNamed = (name: string): Skill | undefined => { const all = skills?.skills.filter((skill) => skill.name === name) ?? []; return all.find((skill) => skill.workspace) ?? all[0]; };
     /** Who it is: its publisher, or the workspace that holds it. */
     const publisherOf = (skill: Skill) => (skill.workspace ? wsName(skill.workspace) : skill.package.split("/")[0]);
-    return { today, loopsDocs, loops, skills, memory, settings, unread, loopAt, isConversation, nameOf, hrefOf, homeOf, wsName, skillNamed, publisherOf, served: loopsDocs !== undefined };
-  }, [today, loopsDocs, every, loops, conversations, skills, memory, settings, unread.today, unread.loops, unread.skills, unread.memory, unread.settings]);
+    /** A connector by its name, as every screen draws it. */
+    const connectorNamed = (name: string): Connector | undefined => connectors?.connectors.find((connector) => connector.name === name);
+    return { today, loopsDocs, loops, skills, memory, settings, unread, loopAt, isConversation, nameOf, hrefOf, homeOf, wsName, skillNamed, publisherOf, connectorNamed, served: loopsDocs !== undefined };
+  }, [today, loopsDocs, every, loops, conversations, skills, memory, settings, connectors, unread.today, unread.loops, unread.skills, unread.memory, unread.settings]);
 }
 export type Runx = ReturnType<typeof useRunx>;
 

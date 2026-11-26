@@ -1437,10 +1437,10 @@ pub(crate) fn admit_declared(
 /// Which connector of the slot `key` serves a call of `operation`: the first
 /// in the slot's order that's ready for it, connected and within the run's
 /// money limit, so one that would need the person never asks them while a
-/// later one can serve. When none can, the call waits on the setup of the
-/// first that needs only connecting and charges nothing, then the first
-/// that needs connecting at all; with none to connect, the refusal names
-/// each connector and why.
+/// later one can serve. When none can and connecting one would let it, the
+/// call waits on the person connecting any one of them, each with why it
+/// can't serve now and what it costs (§7.2.5); with none to connect, the
+/// refusal names each connector and why.
 pub(crate) fn slot_choice(
     key: &str,
     requirement: &ConnectorRequirement,
@@ -1448,7 +1448,7 @@ pub(crate) fn slot_choice(
     authority: Option<&RunAuthority>,
     (chain, run_id, clock): (&[crate::identity::ChainLink], &str, &crate::RunClock),
     context: Context<'_>,
-) -> Result<crate::effects::SlotChoice, AdmitError> {
+) -> Result<crate::effects::SlotChoice, SlotRefused> {
     let caller = Caller {
         authority,
         chain,
@@ -1457,6 +1457,7 @@ pub(crate) fn slot_choice(
         starting: false,
     };
     let mut refused = Vec::new();
+    let mut choices = Vec::new();
     for reference in &requirement.from {
         let (projected, verb) =
             readiness(key, reference, requirement, operation, &[], caller, context);
@@ -1477,6 +1478,7 @@ pub(crate) fn slot_choice(
             .iter()
             .find(|reason| reason.outcome == CheckOutcome::Fail)
             .map_or(AdmissionCheck::Requirement, |reason| reason.check);
+        choices.push(projected.clone());
         let setup = projected
             .setup
             .is_some()
@@ -1491,27 +1493,19 @@ pub(crate) fn slot_choice(
             },
         ));
     }
-    let free = |refusal: &Refusal| {
-        refusal.setup.as_ref().is_some_and(|readiness| {
-            readiness
-                .cost
-                .as_ref()
-                .and_then(|cost| cost.usd_micro)
-                .unwrap_or(0)
-                == 0
-        })
-    };
-    let connect = refused
-        .iter()
-        .position(|(_, refusal)| free(refusal))
-        .or_else(|| {
-            refused
-                .iter()
-                .position(|(_, refusal)| refusal.setup.is_some())
-        });
-    match connect {
-        Some(index) => Err(AdmitError::Refused(refused.swap_remove(index).1)),
-        None => every_choice_refused(
+    if choices.iter().any(|choice| choice.setup.is_some()) {
+        return Err(SlotRefused::Setup(Box::new(
+            runx_contracts::SetupRequirement::Slot {
+                slot: key.into(),
+                operation: operation.clone(),
+                choices,
+                money_limit_micro_usd: authority
+                    .and_then(|authority| authority.max_spend_micro_usd),
+            },
+        )));
+    }
+    Err(SlotRefused::Refused(
+        every_choice_refused(
             key,
             operation,
             refused
@@ -1521,14 +1515,62 @@ pub(crate) fn slot_choice(
         )
         .map_or_else(
             || {
-                Err(Reasons(Vec::new(), None).refuse(
+                Reasons(Vec::new(), None).refuse(
                     AdmissionCheck::Requirement,
                     format!("slot {key} lists no connector"),
-                ))
+                )
             },
-            |refusal| Err(AdmitError::Refused(refusal)),
+            AdmitError::Refused,
         ),
-    }
+    ))
+}
+
+/// How `connector` stands for `operation`, or its first operation: a run's
+/// `connector.connect` waits on the person connecting it when it has no
+/// connection (control.md §7, skill-composition §7, edge 26).
+pub(crate) fn connection_readiness(
+    connector: &str,
+    operation: Option<&OperationName>,
+    evaluation: &Evaluation<'_>,
+) -> Result<Readiness, String> {
+    let loaded = evaluation
+        .context
+        .scope
+        .connector(connector)
+        .map_err(|error| error.to_string())?;
+    let operation = operation
+        .cloned()
+        .or_else(|| loaded.manifest.operations.keys().next().cloned())
+        .ok_or_else(|| format!("connector {connector} has no operation"))?;
+    let requirement = ConnectorRequirement {
+        operations: vec![operation.clone()],
+        manifest_digest: None,
+        choose: None,
+        from: Vec::new(),
+    };
+    let (projected, _) = readiness(
+        connector,
+        connector,
+        &requirement,
+        &operation,
+        &[],
+        Caller {
+            authority: evaluation.run_authority,
+            chain: evaluation.chain,
+            run_id: evaluation.run_id,
+            clock: evaluation.clock,
+            starting: false,
+        },
+        evaluation.context,
+    );
+    Ok(projected)
+}
+
+/// Why no connector of a slot serves a call: it waits on the person
+/// connecting one, or it's refused.
+pub(crate) enum SlotRefused {
+    Setup(Box<runx_contracts::SetupRequirement>),
+    Refused(AdmitError),
 }
 
 /// The refusal of a step whose every choice for `key` refused `operation`:

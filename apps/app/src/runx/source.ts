@@ -100,6 +100,8 @@ export type Args = {
     readonly target?: string;
     readonly parameters?: Readonly<Record<string, unknown>>;
     readonly action: SetupAction;
+    /** What the waiting run's loop may spend a day, in USD, written as a priced connector of a slot is connected. */
+    readonly per_day_usd?: number;
   };
   skill_install: { readonly workspace: string; readonly skill: string; readonly version?: string };
   skill_remove: { readonly workspace: string; readonly skill: string };

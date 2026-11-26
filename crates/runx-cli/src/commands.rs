@@ -815,7 +815,7 @@ pub(crate) fn execute(
             let requested = {
                 requirements
                     .iter()
-                    .filter_map(runx_contracts::SetupRequirement::connector)
+                    .flat_map(runx_contracts::SetupRequirement::connector_setups)
                     .find(|needed| {
                         needed.binding == args.binding
                             && needed.uses == args.uses
@@ -867,7 +867,7 @@ pub(crate) fn execute(
             } = &args.action
             {
                 for check in checks {
-                    let needed = requirements.iter().filter_map(runx_contracts::SetupRequirement::connector)
+                    let needed = requirements.iter().flat_map(runx_contracts::SetupRequirement::connector_setups)
                         .find(|needed| {
                             !requested.uses.is_empty()
                                 && needed.binding == requested.binding
@@ -902,6 +902,26 @@ pub(crate) fn execute(
                                 log.bind_setup(request_digest.as_str(), &args.uses, &selection)
                             })
                             .map_err(|error| error.to_string())?;
+                        // The daily limit the person gave as they connected
+                        // it, on the loop the run is a wake of.
+                        if let Some(amount) = args.per_day_usd {
+                            let (name, revision) = loops
+                                .loop_of(run.as_str())
+                                .map_err(fail)?
+                                .ok_or_else(|| {
+                                    format!("run {run} is no loop's run here, so it has no daily limit to set")
+                                })?;
+                            loops
+                                .edit(
+                                    &name,
+                                    &revision,
+                                    runx_loops::Edit {
+                                        per_day_usd: Some(amount),
+                                        ..runx_loops::Edit::default()
+                                    },
+                                )
+                                .map_err(fail)?;
+                        }
                     }
                     SetupSubject::Loop { name, revision } => loops
                         .bind_setup(
@@ -931,6 +951,27 @@ pub(crate) fn execute(
             version.as_ref().map(NonEmptyString::as_str),
         )?,
         Command::SkillRemove(SkillArgs { skill }) => remove(workspace, &loops, skill.as_str())?,
+        // A run's call reaches here once its connector is connected: its
+        // admission waited on the person connecting it in runx's own form.
+        // Asked by a person, it says whether it is, and how to connect it.
+        Command::ConnectorConnect(runx_contracts::control::ConnectArgs { connector, .. }) => {
+            let instances = runx_runtime::Instances::new(
+                runx_runtime::KernelStore::for_project(workspace.paths())
+                    .map_err(|error| error.to_string())?,
+            );
+            match instances
+                .selected(connector.as_str())
+                .map_err(|error| error.to_string())?
+            {
+                Some(_) => format!("{connector} is connected"),
+                None => {
+                    return Err(format!(
+                        "{connector} isn't connected yet: connect it in runx's setup, or with runx connector use {connector}"
+                    )
+                    .into());
+                }
+            }
+        }
     };
     if drive.is_none() && !matches!(command, Command::SetupInspect(_)) {
         crate::always_on::ring(workspace);

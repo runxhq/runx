@@ -644,6 +644,25 @@ export type ConnectorBindingContract = {
   readonly manifest_digest: string;
 };
 
+/** One connector, as its manifest and mark describe it. */
+export type ConnectorEntryContract = {
+  /** Each way it can be connected, simplest first. */
+  readonly connects: readonly ConnectWayContract[];
+  /** What a call of each operation that states a price quotes, in micro-USD; an operation that states none is left out, never called free. */
+  readonly costs?: {
+    readonly [key: string]: number;
+  };
+  readonly description: string;
+  /** Its `mark.svg`, which a screen draws as an image; absent where it ships none. */
+  readonly mark?: string;
+  readonly name: string;
+  /** The hosts its calls go to, as its implementations allow them. */
+  readonly reaches?: readonly string[];
+  readonly title: string;
+  /** The workspace whose own connector it is; absent for one runx carries. */
+  readonly workspace?: string;
+};
+
 /** A feed a connector offers: its events, read a page at a time after a cursor through one of its free reads, so a host resumes from its cursor after any disconnect or sleep and dedupes at-least-once delivery by each event's provider id. */
 export type ConnectorFeedContract = {
   readonly cursor: FeedCursorContract;
@@ -789,6 +808,18 @@ export type ConnectorSetupRequirementContract = {
   /** Stable requirement addresses under the subject's pinned method or feed. */
   readonly uses?: readonly string[];
 };
+
+/** `runx://connectors`. */
+export type ConnectorsViewContract = {
+  /** Those runx carries, then each served workspace's own, by name. */
+  readonly connectors: readonly ConnectorEntryContract[];
+  readonly schema: ConnectorsViewSchemaContract;
+};
+
+export type ConnectorsViewSchemaContract = "runx.connectors.v1";
+
+/** A way a connector can be connected. */
+export type ConnectWayContract = "nothing" | "session" | "key" | "account";
 
 /** What a payload is, as a person reads it. */
 export type ContentContract = {
@@ -4427,6 +4458,14 @@ export type SetupRequirementContract = {
   readonly method: string;
   readonly skill: string;
   readonly variables: readonly string[];
+} | {
+  /** Each connector of the slot in the order runx tries them: why it can't serve now, what a call costs, and, where connecting it would let it serve, how. */
+  readonly choices: readonly ReadinessContract[];
+  readonly kind: "slot";
+  /** The money limit the run states, in micro-USD; absent where it states none. */
+  readonly money_limit_micro_usd?: number;
+  readonly operation: string;
+  readonly slot: string;
 };
 
 /** Who vouches for a source's arrival, and on what evidence. */

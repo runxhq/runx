@@ -30,6 +30,7 @@ use thiserror::Error;
 
 use crate::paths::RunxPaths;
 
+pub mod view;
 pub mod references;
 mod runtime_capabilities;
 mod tools;

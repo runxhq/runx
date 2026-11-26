@@ -8,6 +8,9 @@ import type { SettingsView } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
 import { Btn, Chip, Facts, Seg, Tile, Unread } from "../ui/kit.js";
 import { SERVING } from "../ui/labels.js";
+import { ConnectorMark, useConnector } from "../ui/connector.js";
+
+const ConnectorTitle = ({ name }: { readonly name: string }) => <>{useConnector(name).title}</>;
 import { ago, instant, ms, num, stamp, when } from "../ui/time.js";
 
 type Model = NonNullable<SettingsView["model"]>;
@@ -92,7 +95,7 @@ export function Settings() {
       </div></section> : null}
       <Notifications />
       <section><h2>Connections<span class="count">{s.connections.length}</span></h2><div class="box">
-        {s.connections.map((c) => <div class="srow conn"><Tile name={c.connector} cls="md" /><b>{c.connector}<em>{c.account ?? c.instance}</em></b><span class="cl"><code>{wsName(c.workspace)}</code></span>{c.selected ? <Chip text="default" cls="ok" /> : null}</div>)}
+        {s.connections.map((c) => <div class="srow conn"><ConnectorMark name={c.connector} cls="md" /><b><ConnectorTitle name={c.connector} /><em>{c.account ?? c.instance}</em></b><span class="cl"><code>{wsName(c.workspace)}</code></span>{c.selected ? <Chip text="default" cls="ok" /> : null}</div>)}
         {s.connections.length ? null : <div class="srow"><em>None yet: <code>runx connector use</code> connects one</em></div>}
       </div></section>
       <section><h2>Linked clients<span class="count">{s.clients.length}</span></h2><div class="box">

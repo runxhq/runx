@@ -146,6 +146,35 @@ fn bundled_skill(name: &str) -> Result<Option<&'static BundledSkill>, String> {
         .find(|skill| skill.skill_id == name || skill.package.metadata.name == name))
 }
 
+/// Each connector the bundled skills carry, as its `connector.yaml` and its
+/// `mark.svg` where it ships one, once each, by where it sits in its package.
+pub(crate) fn carried_connector_files() -> Result<Vec<(String, Option<String>)>, String> {
+    let mut carried = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for skill in bundled_skills()? {
+        let files = &skill.package.package_files;
+        for file in files {
+            let Some(directory) = file
+                .path
+                .strip_prefix("connectors/")
+                .and_then(|rest| rest.strip_suffix("/connector.yaml"))
+            else {
+                continue;
+            };
+            if !seen.insert(directory.to_owned()) {
+                continue;
+            }
+            let mark_path = format!("connectors/{directory}/{}", runx_parser::mark::MARK_FILE);
+            let mark = files
+                .iter()
+                .find(|file| file.path == mark_path)
+                .map(|file| file.content.clone());
+            carried.push((file.content.clone(), mark));
+        }
+    }
+    Ok(carried)
+}
+
 pub(crate) fn bundled_skills() -> Result<&'static [BundledSkill], String> {
     Ok(&BUNDLE.as_ref().map_err(Clone::clone)?.skills)
 }

@@ -367,6 +367,16 @@ fn runtime_effect_error(step: &WorkflowStep, source: RuntimeEffectError) -> Runt
                 child: None,
             }
         }
+        // Any one of a slot's connectors answers it, as one setup request.
+        RuntimeEffectError::SlotSetup { requirement } => RuntimeError::ResolutionPending {
+            step_id: step.id.clone(),
+            reason: "no connector of its slot can serve it until one is connected".to_owned(),
+            request: Box::new(runx_contracts::ResolutionRequest::Setup {
+                id: format!("setup/{}", step.id).into(),
+                requirements: vec![*requirement],
+            }),
+            child: None,
+        },
         RuntimeEffectError::Denied { verb, message, .. } => authority_denied(step, verb, message),
         RuntimeEffectError::Declined { message, .. } => RuntimeError::Declined {
             step_id: step.id.clone(),

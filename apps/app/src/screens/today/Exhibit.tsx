@@ -12,6 +12,7 @@ import { uri, type Call, type Limit, type Request, type RunView, type Step, type
 import { Icon } from "../../ui/icons.js";
 import { Block, Chip, Facts } from "../../ui/kit.js";
 import { LoopName, LoopTile } from "../../ui/tiles.js";
+import { ConnectorChip, ConnectorRow } from "../../ui/connector.js";
 import { callBad, callMs, callWait, stepAddressOf, stepCalls, targetOf } from "../../ui/runs.js";
 import { instant, ms, num, took, when } from "../../ui/time.js";
 import { content, diffLines, money, unmapped } from "./requests.js";
@@ -93,8 +94,13 @@ export function Exhibit({ r, rkey, run, revised }: { readonly r: Request; readon
   // An approval runx presents no content for, such as one of its own commands: what it does, and what it's given. An
   // ask is given its own reason, which binds the person's yes to that sentence: it's said once, as what it does.
   if (r.kind === "approval") {
-    const given = r.gate.payload, fields = given && typeof given === "object" && !Array.isArray(given) ? Object.entries(given).filter(([, value]) => value !== r.gate.reason) : null;
+    const given = r.gate.payload, all = given && typeof given === "object" && !Array.isArray(given) ? Object.entries(given).filter(([, value]) => value !== r.gate.reason) : null;
+    // A connector it names is drawn as every screen draws one, with what it takes, costs and reaches.
+    const connector = all?.find(([name, value]) => name === "connector" && typeof value === "string")?.[1] as string | undefined;
+    const operation = all?.find(([name, value]) => name === "operation" && typeof value === "string")?.[1] as string | undefined;
+    const fields = connector ? all!.filter(([name]) => name !== "connector" && name !== "operation") : all;
     return many(<div class="gate"><div class="what">{r.gate.reason}</div>
+      {connector ? <ConnectorRow name={connector} operation={operation} cls="framed" /> : null}
       {fields ? (fields.length ? <Facts rows={fields.map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value)] as const)} /> : null) : given != null ? <pre class="res">{JSON.stringify(given, null, 2)}</pre> : null}
     </div>, <Unmapped u={u} />);
   }
@@ -119,7 +125,11 @@ export function Nested({ under, address, row = (c) => <CallRow c={c} /> }: { rea
     <Nested under={under} address={step.address} row={row} />])}</ol></li>;
 }
 
-export const CallRow = ({ c }: { readonly c: Call }) => <li class={callBad(c) ? "bad" : callWait(c) ? "wait" : ""}><code>{targetOf(c)}</code><span>{c.subject ?? ""}</span><em>{c.result ?? ("reason" in c.outcome ? c.outcome.reason : "")}</em><i>{ms(callMs(c))}</i></li>;
+/** A call on its line; a call a slot served names its connector, and, quietly, each passed over before it. */
+export const CallRow = ({ c }: { readonly c: Call }) => <>
+  <li class={callBad(c) ? "bad" : callWait(c) ? "wait" : ""}><code>{targetOf(c)}</code><span>{c.subject ?? ""}</span><em>{c.served ? <ConnectorChip name={c.served.connector} cls="sm" /> : null}{c.result ?? ("reason" in c.outcome ? c.outcome.reason : "")}</em><i>{ms(callMs(c))}</i></li>
+  {c.served?.passed?.map((passed) => <li key={passed.connector} class="passed"><span><ConnectorChip name={passed.connector} cls="sm" />passed over: {passed.why}</span></li>)}
+</>;
 
 /** What a call returned, where its record keeps it: rows as a table, anything else as it is. */
 export function Result({ c }: { readonly c: Call }) {
@@ -157,7 +167,7 @@ function Beside({ q, run }: { readonly q: WaitingRequest; readonly run: { readon
       {returned ? <button type="button" class="more" aria-expanded={results} onClick={() => setResults(!results)}>What each returned<Icon name="chevron" /></button> : null}</Block> : null}
     {q.limits?.length || q.through ? <Block label="What your answer binds">
       {q.limits?.map((limit) => <LimitBar limit={limit} add={limit.adds} />)}
-      <Facts rows={[q.through && ["Through", `${q.through.connector} · ${q.through.operation}`]]} />
+      <Facts rows={[q.through && ["Through", <><ConnectorChip name={q.through.connector} /><code>{q.through.operation}</code></>]]} />
     </Block> : null}
   </aside>;
 }

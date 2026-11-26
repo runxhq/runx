@@ -902,6 +902,34 @@ fn file_store_holds(
     crate::drivers::store::file_holds(&made, recorded)
 }
 
+/// A run's `runx/connector.connect` of a connector with no connection waits
+/// on the person connecting it, in runx's own form, before anything is
+/// given: what it needs is its setup, and connecting it is their consent.
+/// One connected already goes on, to say so.
+fn connects(evaluation: &admission::Evaluation<'_>) -> Result<(), RuntimeEffectError> {
+    if evaluation.step.requirement != runx_parser::CONTROL_CONNECTOR
+        || evaluation.step.operation.as_ref().map(|name| name.as_str()) != Some("connector.connect")
+    {
+        return Ok(());
+    }
+    let inputs = &evaluation.call.inputs;
+    let Some(connector) = inputs.get("connector").and_then(JsonValue::as_str) else {
+        return Ok(());
+    };
+    let operation = inputs
+        .get("operation")
+        .and_then(JsonValue::as_str)
+        .and_then(runx_contracts::connector::OperationName::new);
+    let readiness = admission::connection_readiness(connector, operation.as_ref(), evaluation)
+        .map_err(invalid)?;
+    if readiness.setup.is_some() {
+        return Err(RuntimeEffectError::Setup {
+            readiness: Box::new(readiness),
+        });
+    }
+    Ok(())
+}
+
 impl RuntimeEffect for OperationEffect {
     fn family(&self) -> &'static str {
         OPERATION_EFFECT_FAMILY
@@ -1011,14 +1039,11 @@ impl RuntimeEffect for OperationEffect {
                     cwd: request.workflow_dir,
                 },
             )
-            .map_err(|error| match error {
-                AdmitError::Refused(mut refusal) if refusal.setup.is_some() => {
-                    match refusal.setup.take() {
-                        Some(readiness) => RuntimeEffectError::Setup { readiness },
-                        None => refused(AdmitError::Refused(refusal)),
-                    }
+            .map_err(|refusal| match refusal {
+                admission::SlotRefused::Setup(requirement) => {
+                    RuntimeEffectError::SlotSetup { requirement }
                 }
-                other => refused(other),
+                admission::SlotRefused::Refused(error) => refused(error),
             })
         };
         Some(choose())
@@ -1166,6 +1191,7 @@ impl RuntimeEffect for OperationEffect {
         let shape = call.shape().map_err(invalid)?;
         let grounds = Grounds::of(request, target)?;
         let mut evaluation = self.evaluation(request, target, &call, &grounds);
+        connects(&evaluation)?;
         let mut admitted = admission::admit(&evaluation).map_err(|error| match error {
             AdmitError::Refused(mut refusal) if refusal.setup.is_some() => {
                 match refusal.setup.take() {

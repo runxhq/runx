@@ -6,6 +6,8 @@ import { draftValue, forgetDrafts, readDraft, writeDraft } from "./setupDrafts.j
 import { useApp, useCore, useTool } from "../store/app.js";
 import { Btn, Confirm } from "../ui/kit.js";
 import { Icon } from "../ui/icons.js";
+import { ConnectorMark, ConnectorRow, ConnectorStack, costOf, useConnector } from "../ui/connector.js";
+import type { SlotSetup } from "../runx/views.js";
 import { connectorWords as words } from "../ui/labels.js";
 import { loopHref } from "../ui/runs.js";
 import { inWorkspace } from "../ui/skills.js";
@@ -55,10 +57,12 @@ export function useLoopSetup() {
   } : undefined;
 }
 
-export function SetupWait({ workspace, run, waited }: {
+export function SetupWait({ workspace, run, waited, who }: {
   readonly workspace: string;
   readonly run: string;
   readonly waited: WaitedRequestContract;
+  /** The loop the run is of, by the name the person knows it. */
+  readonly who?: string;
 }) {
   const { commands, draftScope } = useApp();
   const retry = !!useTool("setup_retry");
@@ -66,7 +70,8 @@ export function SetupWait({ workspace, run, waited }: {
   if (waited.request.kind !== "setup") return null;
   const wait = { run, request_digest: waited.request_digest };
   return <>
-    <SetupConnections key={wait.request_digest} workspace={workspace} requirements={waited.request.requirements} subject={{ kind: "run", ...wait }} />
+    <SetupConnections key={wait.request_digest} workspace={workspace} requirements={waited.request.requirements} subject={{ kind: "run", ...wait }} who={who}
+      continues={retry ? () => void commands.run("setup_retry", { workspace, ...wait }) : undefined} />
     <div class="setup-buttons">
       <Btn disabled={!retry} onClick={() => void commands.run("setup_retry", { workspace, ...wait })}>Continue run</Btn>
       {canClose ? <Confirm label="Stop setup" ask="Close this run" says="Completed work stays in the run’s record." act={async () => {
@@ -77,12 +82,18 @@ export function SetupWait({ workspace, run, waited }: {
   </>;
 }
 
-export function SetupConnections({ workspace, requirements, subject, verified }: {
+export function SetupConnections({ workspace, requirements, subject, verified, who, continues }: {
   readonly workspace: string;
   readonly requirements: readonly SetupRequirementContract[];
   readonly subject?: SetupSubject;
   readonly verified?: () => void;
+  readonly who?: string;
+  /** Takes the waiting run on, once connecting one of a slot's connectors has answered what it waited on. */
+  readonly continues?: () => void;
 }) {
+  // A slot none of whose connectors can serve is answered by connecting any one of them (§7.2.5).
+  const slot = requirements.find((row): row is SlotSetup => row.kind === "slot");
+  if (slot) return <section aria-label="Setup required" class="conn-setup"><SlotChoice workspace={workspace} slot={slot} subject={subject} who={who} verified={() => { verified?.(); continues?.(); }} /></section>;
   const { draftScope } = useApp();
   const namespace = subject?.kind === "loop"
     ? ["setup", workspace, subject.loop, subject.revision]
@@ -120,22 +131,28 @@ export function SetupConnections({ workspace, requirements, subject, verified }:
   const connectors = [...slots.values()].map((items) => items[0].setup.binding.connector);
   const useKey = group ? [group.setup.binding, group.setup.target, group.setup.scopes, group.setup.uses, group.setup.skill_scope] : [];
   const draftKey = [...namespace, "connection", ...useKey];
+  // A priced connector connected for a run is connected with what its loop may spend a day, or the run would pass it
+  // over at a limit of nothing.
+  const needed = group ? requirements.find((row): row is Extract<SetupRequirementContract, { kind: "connector" }> => row.kind === "connector" && JSON.stringify(row.readiness.setup) === group.key) : undefined;
+  const priced = !!needed?.readiness.cost?.usd_micro && subject?.kind === "run";
+  const [perDay, setPerDay] = useState("1.00");
   return requirements.length ? <section aria-label="Setup required" class="conn-setup">
     {group ? <div class={`setup-grid${showProgress ? "" : " single"}`}>
       {showProgress ? <aside class="setup-rail" aria-label="Connection progress">
         <h3>Connections</h3>
         {completed.map(([key, item]) => <div key={key} class="setup-rail-complete">
-          <span class="setup-rail-icon"><Icon name="check" /></span>
+          <ConnectorMark name={item.connector} cls="md" />
           <span><strong>{words(item.connector)}</strong><small>{item.credential ? "Credential attached" : "Connected"}</small></span>
         </div>)}
         {[...slots].map(([key, items]) => <button key={key} type="button" aria-pressed={key === active} disabled={applying} onClick={() => pick(key)}>
-          <span class="setup-rail-icon"><Icon name="key" /></span>
+          <ConnectorMark name={items[0].setup.binding.connector} cls="md" />
           <span><strong>{words(items[0].setup.binding.connector)}</strong>{connectors.indexOf(items[0].setup.binding.connector) !== connectors.lastIndexOf(items[0].setup.binding.connector)
             ? <small>{items[0].setup.target ?? items[0].operations.map(words).join(", ")}</small> : null}</span>
           <Icon name="chevron" />
         </button>)}
       </aside> : null}
-      <Connection key={group.key} workspace={workspace} setup={group.setup} checks={checks} subject={subject}
+      <Connection key={group.key} workspace={workspace} setup={group.setup} checks={checks} subject={subject} perDayUsd={priced ? Number(perDay) : undefined}
+        spend={priced ? <SlotSpend connector={group.setup.binding.connector} operation={checks[0].operations[0]} who={who} perDay={perDay} setPerDay={setPerDay} /> : undefined}
         draft={drafts.get(group.key) ?? readDraft<ConnectionDraft>(draftScope, draftKey)} savedName={active ? saved.get(active) : undefined}
         sessionKey={[...namespace, "authorization", ...useKey]}
         keepDraft={(draft) => {
@@ -193,7 +210,13 @@ function SkillRecord({ requirement, workspace }: {
   </div></div>;
 }
 
-function Connection({ workspace, setup, checks, subject, draft, savedName, sessionKey, keepDraft, busyChanged, verified }: {
+function Connection({ workspace, setup, checks, subject, draft, savedName, sessionKey, keepDraft, busyChanged, verified, bare = false, perDayUsd, spend }: {
+  /** What the loop may spend a day on a priced connector, set as it's connected: drawn under its heading. */
+  readonly spend?: preact.ComponentChildren;
+  /** Drawn under a row that already names the connector, as a slot's choice does: no heading of its own. */
+  readonly bare?: boolean;
+  /** The daily limit the person gave for a priced slot connector, saved with the connection. */
+  readonly perDayUsd?: number;
   readonly workspace: string;
   readonly setup: Requirement;
   readonly checks: readonly (AccessCheck & { key: string })[];
@@ -221,7 +244,9 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
   const [failure, setFailure] = useState("");
-  const [keyEntry, showKeyEntry] = useState(draft?.keyEntry ?? Boolean(savedName));
+  // Under a choice's row, a connector a key is the only way into opens its entry at once.
+  const onlyKey = bare && !setup.instances?.length && setup.choices.every((choice) => choice.kind === "bind_credential");
+  const [keyEntry, showKeyEntry] = useState(draft?.keyEntry ?? (Boolean(savedName) || onlyKey));
   const [entryOpened, setEntryOpened] = useState(draft?.entryOpened ?? false);
   const [useStored, setUseStored] = useState(draft?.useStored ?? Boolean(savedName));
   const [secret, setSecret] = useState(draft?.name ?? savedName ?? "");
@@ -253,6 +278,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
         scopes: setup.scopes,
         ...(setup.target ? { target: setup.target } : {}),
         ...(values ? { parameters: values } : {}),
+        ...(perDayUsd != null && Number.isFinite(perDayUsd) ? { per_day_usd: perDayUsd } : {}),
         action,
       });
       if (done.connection?.status === "pending") {
@@ -315,7 +341,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     };
   }, [session, ready, waitingForProvider, pollAfter, failure]);
   const credential = setup.choices.flatMap((choice) => "credential" in choice && choice.credential ? [choice.credential] : [])[0];
-  const provider = words(setup.binding.connector);
+  const provider = useConnector(setup.binding.connector).title;
   const useLabel = credential === "api_key" ? "Use an API key" : "Use a stored credential";
   const local = setup.choices.find((choice) => choice.kind === "bind_credential");
   const actions = applyTool?.properties?.action;
@@ -326,12 +352,13 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
   const authorize = setup.choices.find((choice) => choice.kind === "begin_connect");
   const providerUrl = authorizationLink(pending?.authorization_url);
   if (connected) return <div class="setup-action">
-    <header><span class="setup-action-icon"><Icon name="check" /></span><h3 role="status">{connected === "credential" ? "Stored credential attached" : `${provider} connected`}</h3></header>
+    <header><ConnectorMark name={setup.binding.connector} cls="xl" /><h3 role="status">{connected === "credential" ? "Stored credential attached" : `${provider} connected`}</h3><span class="setup-done"><Icon name="check" /></span></header>
   </div>;
   return <div class="setup-action">
-    <header><span class="setup-action-icon"><Icon name="key" /></span><h3>{pending ? "Authorize" : setup.pinned ? "Reconnect" : "Connect"} {provider}</h3></header>
+    {bare ? null : <header><ConnectorMark name={setup.binding.connector} cls="xl" /><h3>{pending ? "Authorize" : setup.pinned ? "Reconnect" : "Connect"} {provider}</h3></header>}
+    {pending ? null : spend}
     {failure ? <p role="alert" class="setup-error">{failure}</p> : null}
-    {!pending ? setup.pinned ? <p>Restore access to <strong>{setup.pinned.account ?? setup.pinned.principal}</strong> to continue.</p>
+    {bare && !pending && !setup.pinned ? null : !pending ? setup.pinned ? <p>Restore access to <strong>{setup.pinned.account ?? setup.pinned.principal}</strong> to continue.</p>
       : keyEntry && local ? <p>Choose the credential this {subject?.kind === "loop" ? "loop" : "run"} will use. Review the access it needs below.</p>
         : <p>Choose the account this {subject?.kind === "loop" ? "loop" : "run"} will use.</p> : null}
     {pending ? <div class="setup-authorization">
@@ -386,5 +413,100 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     </details>
     {!ready ? <p class="setup-note">This action needs a connected runx host.</p> : null}
     {parameters.foot ? <p role="alert" class="setup-error">{parameters.foot}</p> : null}
+  </div>;
+}
+
+/** A slot none of whose connectors can serve: each that could, free ones first, with what it takes, costs and reaches,
+    and the person connects any one. A connector that needs nothing but this machine is used at a press; one that needs
+    a key or an account opens its own connection in place, and one that charges sets what the loop may spend a day. */
+function SlotChoice({ workspace, slot, subject, who, verified }: {
+  readonly workspace: string;
+  readonly slot: SlotSetup;
+  readonly subject?: SetupSubject;
+  readonly who?: string;
+  readonly verified?: () => void;
+}) {
+  const { commands } = useApp(), core = useCore();
+  const ready = !!useTool("setup_apply") && !!subject;
+  const [chosen, choose] = useState<string>();
+  const [more, showMore] = useState(false);
+  const [done, setDone] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [perDay, setPerDay] = useState((slot.money_limit_micro_usd ? slot.money_limit_micro_usd / 1_000_000 : 1).toFixed(2));
+  // A choice costs nothing when its quote is zero; one that states no price isn't free.
+  const free = (choice: ReadinessContract) => choice.cost?.usd_micro === 0;
+  // Free ones first, each kept in the order runx tries them; one connecting can't make serve, after them.
+  const order = [...slot.choices].sort((a, b) => Number(!a.setup) - Number(!b.setup) || Number(!free(a)) - Number(!free(b)));
+  const nameOf = (choice: ReadinessContract) => choice.setup?.binding.connector ?? choice.connector ?? choice.requirement;
+  const names = order.map(nameOf);
+  const unit = slot.operation.split(".")[0];
+  const fold = order.length > 4 && !more;
+  const shown = fold ? order.slice(0, 3) : order;
+  const picked = order.find((choice) => nameOf(choice) === chosen)?.setup;
+  const pickedFree = order.some((choice) => nameOf(choice) === chosen && free(choice));
+  const use = async (setup: Requirement) => {
+    if (!subject) return;
+    setBusy(true);
+    try {
+      await commands.attempt("setup_apply", { workspace, subject, binding: setup.binding, uses: setup.uses ?? [], scopes: setup.scopes, ...(setup.parameters ? { parameters: { profile: "default" } } : {}), action: { kind: "confirm_local_session" } });
+      setDone(setup.binding.connector);
+      verified?.();
+    } finally { setBusy(false); }
+  };
+  if (done) return <div class="slot-choice">
+    <ConnectorRow name={done} operation={slot.operation} cls="on" note={`Connected. runx uses it for ${slot.slot} from now on.`}><span class="setup-done"><Icon name="check" /></span></ConnectorRow>
+  </div>;
+  return <div class="slot-choice">
+    <header>
+      <ConnectorStack names={names} />
+      <div>
+        <h3>Connect one for {slot.slot}</h3>
+        <p>{order.length === 1 ? `This connector can serve this ${unit}.` : order.length === 2 ? `Either can serve this ${unit}.` : `Any of these ${order.length} can serve this ${unit}.`} Connect one, and runx uses it from then on.</p>
+      </div>
+    </header>
+    {picked ? <div class="slot-picked">
+      <ConnectorRow name={picked.binding.connector} operation={slot.operation} cls="on">
+        <button type="button" class="setup-text-button" onClick={() => choose(undefined)}>Change</button>
+      </ConnectorRow>
+      {pickedFree ? null : <SlotSpend connector={picked.binding.connector} operation={slot.operation} who={who} perDay={perDay} setPerDay={setPerDay} />}
+      <Connection bare workspace={workspace} setup={picked} checks={[{ key: chosen!, setup: picked, operations: [slot.operation] }]} subject={subject} perDayUsd={pickedFree ? undefined : Number(perDay)}
+        sessionKey={["slot", workspace, slot.slot, picked.binding.connector]} keepDraft={() => undefined} busyChanged={() => undefined}
+        verified={() => { setDone(picked.binding.connector); verified?.(); }} />
+    </div> : <>
+      <ul class="slot-list">{shown.map((choice) => {
+        const connector = nameOf(choice), setup = choice.setup;
+        // A session on this machine is used at a press; anything else opens its own connection.
+        const atPress = !!setup && setup.choices.every((way) => way.kind === "confirm_local_session") && !setup.instances?.length;
+        const why = choice.reasons.find((reason) => reason.outcome === "fail")?.detail;
+        return <li key={connector}><ConnectorRow name={connector} operation={slot.operation} note={setup ? undefined : why}>
+          {!setup ? null : atPress ? <Btn cls="ink" disabled={!ready || busy} onClick={() => void use(setup)}>Use</Btn>
+            : <Btn disabled={!ready || busy} onClick={() => choose(connector)}>Connect</Btn>}
+        </ConnectorRow></li>;
+      })}
+        {fold ? <li class="more"><button type="button" class="slot-more" onClick={() => showMore(true)}>
+          <ConnectorStack names={order.slice(3).map(nameOf)} /><span>{`${order.length - 3} more ways to ${unit}`}</span><Icon name="chevron" />
+        </button></li> : null}
+      </ul>
+    </>}
+    {!ready ? <p class="setup-note">This action needs a connected runx host.</p> : null}
+  </div>;
+}
+
+/** What a loop may spend a day on a connector that charges: its money limit, set as it's connected (§7.5, call 3). */
+function SlotSpend({ connector, operation, who, perDay, setPerDay }: {
+  readonly connector: string;
+  readonly operation: string;
+  readonly who?: string;
+  readonly perDay: string;
+  readonly setPerDay: (value: string) => void;
+}) {
+  const card = useConnector(connector), quote = card.costs?.[operation] ?? 0, unit = operation.split(".")[0];
+  const usd = Number(perDay), calls = quote && usd > 0 ? Math.floor((usd * 1_000_000) / quote) : 0;
+  return <div class="slot-spend">
+    <label><span>{who ?? "This loop"} may spend up to</span>
+      <span class="money-in"><i>$</i><input inputMode="decimal" value={perDay} onInput={(event) => setPerDay(event.currentTarget.value)} /></span>
+      <span>a day</span>
+    </label>
+    <p>{calls ? `About ${calls.toLocaleString()} ${unit === "search" ? "searches" : `${unit}s`} a day at ${costOf(card, operation).words}.` : "Nothing is spent until you set a limit."} {card.title} bills your account; runx stops at this limit.</p>
   </div>;
 }

@@ -19,6 +19,12 @@ pub enum RuntimeEffectError {
     Setup {
         readiness: Box<runx_contracts::Readiness>,
     },
+    /// No connector of a slot can serve the call, and connecting any one of
+    /// them would let it: the run waits on the person connecting one.
+    #[error("no connector of a slot can serve its call until one is connected")]
+    SlotSetup {
+        requirement: Box<runx_contracts::SetupRequirement>,
+    },
     /// A person declined the approval the call waited on.
     #[error("effect family {family}: a person declined: {message}")]
     Declined { family: String, message: String },
