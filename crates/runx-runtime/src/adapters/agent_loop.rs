@@ -72,6 +72,10 @@ pub enum AgentLoopFailureReason {
     NotRecorded,
     /// The run's money limit couldn't cover its next call to the model.
     CostLimitExceeded,
+    /// Its model submitted again an answer that had failed the output
+    /// contract: the contract is the same and so is the answer, so it can
+    /// only fail again.
+    AnswerResubmitted,
 }
 
 impl AgentLoopFailureReason {
@@ -87,6 +91,7 @@ impl AgentLoopFailureReason {
             Self::RoundBudgetExhausted => SealReason::DriveRoundBudgetExhausted,
             Self::NotRecorded => SealReason::DriveResolutionFailed,
             Self::CostLimitExceeded => SealReason::CostLimitExceeded,
+            Self::AnswerResubmitted => SealReason::DriveResolutionFailed,
         }
     }
 }
@@ -1059,6 +1064,8 @@ where
     let mut tools: Vec<String> = Vec::new();
     let mut tool_executions: Vec<AgentToolExecutionTrace> = Vec::new();
     let mut seen_tool_call_ids = BTreeSet::new();
+    // The answers that failed the output contract this pass, each by digest.
+    let mut failed_answers = BTreeSet::new();
     // Whether the model has been told its reply called nothing.
     let mut corrected = false;
     // The server's count of the last request it answered, and its bytes.
@@ -1228,12 +1235,17 @@ where
                     ),
                 ));
             }
-            let checked = submitted
-                .ok_or_else(|| "Submit one JSON object matching the response schema.".to_owned())
-                .and_then(|value| {
+            let checked = match submitted {
+                Some(value) => {
                     check_completion(config, executor, &config.final_result_tool, &value)
-                        .map_err(|rejection| rejection.message)
-                });
+                }
+                None => Err(CompletionRejection {
+                    kind: "completion_source_refused",
+                    rule: None,
+                    message: "Submit one JSON object matching the response schema.".to_owned(),
+                    failed: None,
+                }),
+            };
             match checked {
                 Ok(value) => {
                     return Ok(AgentLoopEnd {
@@ -1248,8 +1260,22 @@ where
                         ),
                     });
                 }
-                Err(reason) => {
-                    transcript.push(AgentTurn::User(reason));
+                Err(rejection) => {
+                    if rejection.resubmitted(&mut failed_answers) {
+                        return Err(AgentLoopFailure::new(
+                            AgentLoopFailureReason::AnswerResubmitted,
+                            rejection.resubmitted_reason(),
+                            telemetry(
+                                round,
+                                model_calls,
+                                usage,
+                                tool_calls,
+                                tools,
+                                tool_executions,
+                            ),
+                        ));
+                    }
+                    transcript.push(AgentTurn::User(rejection.message));
                     continue;
                 }
             }
@@ -1321,6 +1347,9 @@ where
                 let value = match check_completion(config, executor, &use_.name, &use_.input) {
                     Ok(value) => value,
                     Err(rejection) => {
+                        let resubmitted = rejection
+                            .resubmitted(&mut failed_answers)
+                            .then(|| rejection.resubmitted_reason());
                         tool_executions.push(AgentToolExecutionTrace {
                             tool: use_.name.clone(),
                             status: "failure".to_owned(),
@@ -1328,6 +1357,20 @@ where
                             resolution_kind: Some(rejection.kind.to_owned()),
                             rule: rejection.rule,
                         });
+                        if let Some(reason) = resubmitted {
+                            return Err(AgentLoopFailure::new(
+                                AgentLoopFailureReason::AnswerResubmitted,
+                                reason,
+                                telemetry(
+                                    round,
+                                    model_calls,
+                                    usage,
+                                    tool_calls,
+                                    tools,
+                                    tool_executions,
+                                ),
+                            ));
+                        }
                         results.push(AgentToolResult {
                             tool_use_id: use_.id.clone(),
                             content: rejection.message,
@@ -1549,6 +1592,34 @@ struct CompletionRejection {
     kind: &'static str,
     rule: Option<String>,
     message: String,
+    /// The digest of an answer that failed the output contract. The check
+    /// is a function of the answer alone, so the same answer fails it again
+    /// whatever its model did between; an answer refused for any other
+    /// reason may pass later, and has none.
+    failed: Option<String>,
+}
+
+impl CompletionRejection {
+    /// Whether this answer already failed the output contract in this pass,
+    /// keeping it as failed when it hadn't.
+    fn resubmitted(&self, failed: &mut BTreeSet<String>) -> bool {
+        self.failed
+            .as_ref()
+            .is_some_and(|digest| !failed.insert(digest.clone()))
+    }
+
+    /// Why the turn ends on an answer submitted again, by the contract's own
+    /// rule and never the answer's words.
+    fn resubmitted_reason(&self) -> String {
+        match &self.rule {
+            Some(rule) => format!(
+                "its model submitted again an answer that had failed the output contract at {rule}"
+            ),
+            None => {
+                "its model submitted again an answer that had failed the output contract".to_owned()
+            }
+        }
+    }
 }
 
 /// Resolve the submitted value and apply the same contract in either wire format.
@@ -1564,11 +1635,16 @@ fn check_completion<T: ToolExecutor + ?Sized>(
             kind: "completion_source_refused",
             rule: None,
             message,
+            failed: None,
         })?;
     validate_final_result(config, &value).map_err(|error| CompletionRejection {
         kind: "output_contract_failed",
         rule: error.rule().map(str::to_owned),
         message: format!("Final result does not match the declared output contract at {error}."),
+        // A value's object keys are kept in order, so its bytes are its own.
+        failed: serde_json::to_vec(&value)
+            .ok()
+            .map(|bytes| runx_contracts::sha256_prefixed(&bytes)),
     })?;
     Ok(value)
 }
@@ -2367,6 +2443,95 @@ mod tests {
                 && attempt.status == "failure"
                 && attempt.resolution_kind.as_deref() == Some("output_contract_failed")
         }));
+        Ok(())
+    }
+
+    /// A turn with no round limit still ends: an answer that failed the
+    /// output contract fails it again, so its model submitting one a second
+    /// time, here after another between, is where the turn stops.
+    #[test]
+    fn a_model_that_submits_a_failed_answer_again_ends_its_turn() -> Result<(), String> {
+        struct TwoWrongAnswers(std::cell::Cell<u32>);
+        impl ModelCaller for TwoWrongAnswers {
+            fn reply(
+                &self,
+                _tools: &AgentToolNameMap,
+                _transcript: &[AgentTurn],
+                _ask: &ModelAsk,
+            ) -> Result<ModelReply, RuntimeError> {
+                let call = self.0.get();
+                self.0.set(call + 1);
+                // The same two answers in turn, neither with the output, and
+                // the first with its fields in another order the second time.
+                let fields: [(&str, &str); 2] = match call {
+                    0 => [("schema", "a draft"), ("title", "first")],
+                    1 => [("note", "another"), ("title", "second")],
+                    _ => [("title", "first"), ("schema", "a draft")],
+                };
+                Ok(unmetered(vec![AgentToolUse {
+                    id: format!("final-{call}"),
+                    name: FINAL.to_owned(),
+                    input: JsonValue::Object(
+                        fields
+                            .into_iter()
+                            .map(|(field, value)| {
+                                (field.to_owned(), JsonValue::String(value.to_owned()))
+                            })
+                            .collect(),
+                    ),
+                    sent: None,
+                }]))
+            }
+        }
+
+        let model = TwoWrongAnswers(std::cell::Cell::new(0));
+        let config = AgentLoopConfig {
+            model: "fixture-model".to_owned(),
+            pricing: None,
+            max_rounds: None,
+            limits: DriveLimits::default(),
+            wait: Waiter::sleeping(),
+            max_empty_turn_resamples: 0,
+            prompt: PromptParts::default(),
+            final_result_tool: FINAL.to_owned(),
+            final_result_output: Some(BTreeMap::from([(
+                "change_draft".to_owned(),
+                OutputField {
+                    schema: JsonObject::from([(
+                        "type".to_owned(),
+                        JsonValue::String("object".to_owned()),
+                    )]),
+                    optional: false,
+                    packet: None,
+                },
+            )])),
+            final_result_schema: None,
+            window: None,
+            counted: None,
+        };
+        let Err(failure) = run_agent_loop(
+            &config,
+            &model,
+            &mut OkExecutor,
+            vec![AgentTurn::User("design".to_owned())],
+        ) else {
+            return Err("a failed answer submitted again must end the turn".to_owned());
+        };
+
+        assert_eq!(failure.reason(), AgentLoopFailureReason::AnswerResubmitted);
+        assert!(
+            failure
+                .sanitized_message()
+                .starts_with("its model submitted again an answer that had failed"),
+            "{}",
+            failure.sanitized_message()
+        );
+        assert!(
+            !failure.sanitized_message().contains("a draft"),
+            "the reason holds none of the answer's words"
+        );
+        assert_eq!(model.0.get(), 3, "it ends at the answer it had seen fail");
+        assert_eq!(failure.telemetry().rounds, Some(3));
         Ok(())
     }
 
