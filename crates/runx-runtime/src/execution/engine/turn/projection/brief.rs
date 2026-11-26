@@ -9,11 +9,12 @@
 // runx's own driver is its one caller until a session serves it.
 #![cfg_attr(not(feature = "agent"), allow(dead_code))]
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use runx_contracts::{
-    AgentContextEnvelope, ContextEntry, ContextPurpose, ContextTrust, JsonObject, TurnCallResult,
-    TurnCallView, TurnLocator,
+    AgentContextEnvelope, ContextEntry, ContextPurpose, ContextTrust, JsonObject, JsonValue,
+    TurnCallResult, TurnCallView, TurnLocator,
 };
 use serde::Serialize;
 
@@ -175,6 +176,72 @@ pub(crate) fn context_json(value: &impl Serialize) -> Result<String, String> {
         .map_err(|error| format!("the driven turn's context could not be serialized: {error}"))
 }
 
+/// What a model is given of an entry's data, in its brief and when it reads
+/// the entry: its data, but for memory's own entries. Those hold what
+/// memory's code reads beside what a turn acts on, so a model is given each
+/// of their entries' handle, words, dates, subject and the question it
+/// answers, an observation's sources, and why a disabled one stopped; never
+/// the stream's kind, the version and the purpose again, which the handle
+/// and the labels say, nor the line the entry's summary already shows.
+pub(crate) fn shown(entry: &ContextEntry) -> Cow<'_, JsonObject> {
+    let kind = entry.r#type.as_str();
+    if !kind.starts_with("memory.") {
+        return Cow::Borrowed(&entry.data);
+    }
+    let said = kind == "memory.said";
+    if let Some(JsonValue::Array(items)) = entry.data.get("entries") {
+        let mut data = entry.data.clone();
+        data.insert(
+            "entries".to_owned(),
+            JsonValue::Array(
+                items
+                    .iter()
+                    .map(|item| match item {
+                        JsonValue::Object(item) => JsonValue::Object(memory_item(item, said)),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+        );
+        return Cow::Owned(data);
+    }
+    // One entry read by its handle is its data whole.
+    if entry.data.contains_key("handle") {
+        return Cow::Owned(memory_item(&entry.data, said));
+    }
+    Cow::Borrowed(&entry.data)
+}
+
+/// One of memory's entries as a model is given it.
+fn memory_item(item: &JsonObject, said: bool) -> JsonObject {
+    let mut shown = JsonObject::new();
+    for (key, value) in item {
+        match key.as_str() {
+            "kind" | "version" | "purpose" | "summary" => {}
+            "type" => {
+                if value.as_str() == Some("memory.disabled") {
+                    shown.insert("disabled".to_owned(), JsonValue::Bool(true));
+                }
+            }
+            // The person's own words come from them: where runx heard them
+            // is its record.
+            "sources" if said => {}
+            "answers" => {
+                if let Some(question) = value
+                    .as_object()
+                    .and_then(|answers| answers.get("question"))
+                {
+                    shown.insert("question".to_owned(), question.clone());
+                }
+            }
+            _ => {
+                shown.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    shown
+}
+
 /// What a driven turn's model is given of its turn, its brief: the turn's
 /// view, with its instructions given apart, as the system's, and its answer
 /// as the tool that ends it. runx drives the turn, so it is the turn's host,
@@ -207,7 +274,7 @@ struct PromptContextEntry<'a> {
     #[serde(flatten)]
     line: PromptContextLine<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<&'a JsonObject>,
+    data: Option<Cow<'a, JsonObject>>,
 }
 
 /// One context entry as its model reads it in the index: its locator, what
@@ -290,7 +357,7 @@ impl<'a> AgentPromptContext<'a> {
             .enumerate()
             .map(|(index, entry)| PromptContextEntry {
                 line: PromptContextLine::of(TurnLocator::Current(index), entry),
-                data: Some(&entry.data),
+                data: Some(shown(entry)),
             })
             .collect();
         let historical_context = if can_read {
@@ -316,5 +383,108 @@ impl<'a> AgentPromptContext<'a> {
             }),
             voice_profile: envelope.voice_profile.as_ref().map(PromptFile::of),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(kind: &str, data: serde_json::Value) -> Result<ContextEntry, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "schema": "runx.context_entry.v1",
+            "type": kind,
+            "summary": "memory:said:workspace:ws_1\naaaaaaaa@1 2026-11-26 Use the size criterion when revising plans.",
+            "data": data,
+            "labels": {"purpose": "mandate", "trust": "person_confirmed", "sharing": "configured_model"},
+            "sources": [],
+            "origin": {
+                "artifact_id": "memory:said:workspace:ws_1",
+                "step_id": null,
+                "producer": {"skill": "runx", "method": "rules"},
+                "created_at": "2026-11-26T00:00:00Z",
+                "digest": "sha256:0",
+                "size_bytes": 1,
+            },
+        }))
+    }
+
+    #[test]
+    fn a_rule_is_given_as_the_persons_words_not_as_its_store_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let rule = entry(
+            "memory.said",
+            serde_json::json!({"entries": [{
+                "handle": "memory:said:workspace:ws_1#aaaaaaaa11@1",
+                "kind": "said",
+                "version": 1,
+                "type": "memory.remembered",
+                "date": "2026-11-26",
+                "text": "When you next revise the plan, use the size criterion.",
+                "summary": "Use the size criterion when revising plans.",
+                "sources": ["message/run_message_1"],
+                "purpose": "mandate",
+                "answers": {"asked_by": "person_1", "question": "How should the plan read?", "source": "message/run_message_1"},
+                "valid_until": "2027-11-26",
+            }]}),
+        )?;
+        let shown = serde_json::to_value(shown(&rule).as_ref())?;
+        assert_eq!(
+            shown,
+            serde_json::json!({"entries": [{
+                "handle": "memory:said:workspace:ws_1#aaaaaaaa11@1",
+                "date": "2026-11-26",
+                "text": "When you next revise the plan, use the size criterion.",
+                "question": "How should the plan read?",
+                "valid_until": "2027-11-26",
+            }]})
+        );
+        // Its data is still what memory's code reads.
+        assert_eq!(
+            rule.data
+                .get("entries")
+                .and_then(JsonValue::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_observation_keeps_where_it_came_from_and_a_disabled_rule_says_so()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let observed = entry(
+            "memory.observed",
+            serde_json::json!({
+                "handle": "memory:observed:workspace:ws_1#bbbbbbbb@2",
+                "kind": "observed",
+                "version": 2,
+                "type": "memory.disabled",
+                "date": "2026-11-20",
+                "text": "Parcelbird ships weekly.",
+                "summary": "Parcelbird ships weekly.",
+                "sources": ["https://parcelbird.example/changelog"],
+                "reason": "It moved to daily releases.",
+            }),
+        )?;
+        let shown = serde_json::to_value(shown(&observed).as_ref())?;
+        assert_eq!(
+            shown["sources"],
+            serde_json::json!(["https://parcelbird.example/changelog"])
+        );
+        assert_eq!(shown["disabled"], serde_json::json!(true));
+        assert_eq!(shown["reason"], "It moved to daily releases.");
+        for gone in ["kind", "version", "type", "summary"] {
+            assert!(shown.get(gone).is_none(), "{gone} in {shown}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn any_other_entry_is_given_as_its_data() -> Result<(), Box<dyn std::error::Error>> {
+        let data = serde_json::json!({"kind": "kept", "summary": "its own", "version": 3});
+        let other = entry("runx.loop.wake", data.clone())?;
+        assert_eq!(serde_json::to_value(shown(&other).as_ref())?, data);
+        Ok(())
     }
 }

@@ -130,10 +130,12 @@ pub trait Turn {
         };
         let named = TurnLocator::parse(locator).ok_or_else(refused)?;
         let envelope = &self.invocation().envelope;
+        // An entry reads as the brief gives it, so a read never brings back
+        // what the opening left out.
         let entry = |entries: &[runx_contracts::ContextEntry], index: usize| {
             entries
                 .get(index)
-                .map(|entry| JsonValue::Object(entry.data.clone()))
+                .map(|entry| JsonValue::Object(projection::brief::shown(entry).into_owned()))
         };
         let value = match &named {
             TurnLocator::Current(index) => entry(&envelope.current_context, *index),
