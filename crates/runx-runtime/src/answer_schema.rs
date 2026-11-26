@@ -42,9 +42,10 @@ pub(crate) fn offered(full: &runx_contracts::JsonValue) -> runx_contracts::JsonV
 
 /// The answer as a model runx drives is shown it, from `offered`: less each
 /// field runx states, at the answer's root and in each output, where `fill`
-/// states them. Its answer is still checked against `offered`, so one that
-/// states such a field at its one value passes, and one that states another
-/// is refused.
+/// states them, and with each array's `maxItems` in words, as a call's input
+/// is shown it. Its answer is still checked against `offered`, so one that
+/// states such a field at its one value passes, one that states another is
+/// refused, and so is one past an array's bound.
 #[cfg(any(feature = "agent", test))]
 #[must_use]
 pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::JsonValue {
@@ -59,7 +60,12 @@ pub(crate) fn shown(offered: &runx_contracts::JsonValue) -> runx_contracts::Json
             }
         }
     }
-    serde_json::from_value(JsonValue::Object(root)).unwrap_or_else(|_| offered.clone())
+    let mut shown =
+        serde_json::from_value(JsonValue::Object(root)).unwrap_or_else(|_| offered.clone());
+    if let runx_contracts::JsonValue::Object(schema) = &mut shown {
+        crate::execution::engine::turn::projection::caps_in_words(schema);
+    }
+    shown
 }
 
 /// Leave out of `schema` each field that can hold only one value and isn't
@@ -648,6 +654,47 @@ mod tests {
             Some(serde_json::json!(["tree"]))
         );
         assert!(at(&seen, "/properties/draft/properties/tree/properties/name").is_some());
+    }
+
+    /// A model runx drives is told an array's bound in words, as
+    /// taste-profile's answer nests one inside another, which Gemini refused
+    /// as a constraint; the answer is still checked against the bound.
+    #[test]
+    fn a_driven_model_is_told_an_arrays_bound_in_words() {
+        let full = json(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "preferences": {
+                    "type": "array",
+                    "maxItems": 600,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "source_ids": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "string"}},
+                        },
+                    },
+                },
+            },
+        }));
+        let schema = offered(&full);
+        assert_eq!(
+            at(&schema, "/properties/preferences/maxItems"),
+            Some(serde_json::json!(600))
+        );
+        let seen = shown(&schema);
+        assert_eq!(
+            at(&seen, "/properties/preferences"),
+            Some(serde_json::json!({
+                "type": "array",
+                "description": "At most 600 items.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "source_ids": {"type": "array", "minItems": 1, "description": "At most 50 items.", "items": {"type": "string"}},
+                    },
+                },
+            }))
+        );
     }
 
     /// A reference's own constraint beside it holds with the target's:

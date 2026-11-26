@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use runx_contracts::schema::{SCHEMA_KEYWORDS, SCHEMA_LIST_KEYWORDS, SCHEMA_MAP_KEYWORDS};
 use runx_contracts::{JsonObject, JsonValue};
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,7 @@ pub struct AgentToolDefinition {
 ///   is its turn's, and a model that writes it is refused for its shape.
 /// - `title` and `pattern` say nothing a description doesn't, and a schema's
 ///   own address and an `x-runx-` annotation are runx's.
+/// - An array's `maxItems` is said in words ([`caps_in_words`]).
 #[must_use]
 pub fn written_schema(schema: &JsonObject) -> JsonObject {
     let stated_act = schema
@@ -30,10 +32,56 @@ pub fn written_schema(schema: &JsonObject) -> JsonObject {
         .and_then(JsonValue::as_object)
         .is_some_and(|act| act.get("title").and_then(JsonValue::as_str) == Some("CallAct"));
     let mut written = written_node(schema);
+    caps_in_words(&mut written);
     if stated_act && let Some(JsonValue::Object(properties)) = written.get_mut("properties") {
         properties.insert("act".to_owned(), JsonValue::Object(act_purpose()));
     }
     written
+}
+
+/// `schema` with each array's `maxItems` said in its description, at every
+/// depth, where a model reads it, rather than as a constraint. A provider
+/// that decodes a tool call's arguments to its schema unrolls every item an
+/// array could hold, so a bound of hundreds, or one array's inside
+/// another's, gives more states than it serves, and Gemini refuses the call
+/// outright. runx checks a call's input and a turn's answer against the
+/// bound all the same.
+pub(crate) fn caps_in_words(schema: &mut JsonObject) {
+    if let Some(most) = schema.get("maxItems").and_then(JsonValue::as_u64) {
+        schema.remove("maxItems");
+        let said = if most == 1 {
+            "At most 1 item.".to_owned()
+        } else {
+            format!("At most {most} items.")
+        };
+        match schema.get_mut("description") {
+            Some(JsonValue::String(description)) if !description.trim().is_empty() => {
+                description.push(' ');
+                description.push_str(&said);
+            }
+            _ => {
+                schema.insert("description".to_owned(), JsonValue::String(said));
+            }
+        }
+    }
+    let within = |value: &mut JsonValue| {
+        if let JsonValue::Object(schema) = value {
+            caps_in_words(schema);
+        }
+    };
+    for (keyword, value) in schema.iter_mut() {
+        let keyword = keyword.as_str();
+        match value {
+            JsonValue::Object(named) if SCHEMA_MAP_KEYWORDS.contains(&keyword) => {
+                named.values_mut().for_each(within);
+            }
+            JsonValue::Array(schemas) if SCHEMA_LIST_KEYWORDS.contains(&keyword) => {
+                schemas.iter_mut().for_each(within);
+            }
+            value if SCHEMA_KEYWORDS.contains(&keyword) => within(value),
+            _ => {}
+        }
+    }
 }
 
 /// A call's act as a model writes it: why the call is made.
@@ -253,6 +301,49 @@ mod tests {
                     {"type": "object", "description": "An artifact a call of this turn returned, passed back exactly as it was returned."},
                 ]},
                 "act": {"type": "object", "description": "Why the call is made.", "properties": {"purpose": {"type": "string"}}, "required": ["purpose"]},
+            },
+        }))?;
+        assert_eq!(written, expected);
+        Ok(())
+    }
+
+    /// A call's input states an array's bound in words, at every depth,
+    /// beside what its description says, and keeps every other constraint;
+    /// a field named `maxItems` is a field.
+    #[test]
+    fn an_arrays_bound_is_said_in_words() -> Result<(), Box<dyn std::error::Error>> {
+        let schema: JsonValue = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "maxItems": {"type": "integer"},
+                "citations": {
+                    "type": "array",
+                    "description": "Exact quotations.",
+                    "maxItems": 500,
+                    "items": {"type": "object", "properties": {"quote": {"type": "string", "maxLength": 4000}}},
+                },
+                "value": {"anyOf": [
+                    {"type": "object", "properties": {"met": {"type": "array", "maxItems": 8, "minItems": 1}}},
+                    {"type": "null"},
+                ]},
+                "one": {"type": "array", "maxItems": 1},
+            },
+        }))?;
+        let written = JsonValue::Object(written_schema(schema.as_object().ok_or("an object")?));
+        let expected: JsonValue = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "maxItems": {"type": "integer"},
+                "citations": {
+                    "type": "array",
+                    "description": "Exact quotations. At most 500 items.",
+                    "items": {"type": "object", "properties": {"quote": {"type": "string", "maxLength": 4000}}},
+                },
+                "value": {"anyOf": [
+                    {"type": "object", "properties": {"met": {"type": "array", "minItems": 1, "description": "At most 8 items."}}},
+                    {"type": "null"},
+                ]},
+                "one": {"type": "array", "description": "At most 1 item."},
             },
         }))?;
         assert_eq!(written, expected);

@@ -30,6 +30,8 @@ use crate::RuntimeError;
 
 mod tools;
 
+#[cfg(any(feature = "agent", test))]
+pub(crate) use tools::caps_in_words;
 pub use tools::{AgentToolDefinition, AgentToolNameMap, wire_tool_name, written_schema};
 
 /// The one call a turn runs a found skill's method by.
