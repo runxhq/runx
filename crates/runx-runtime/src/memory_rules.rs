@@ -81,7 +81,14 @@ pub(crate) fn standing_rules(
                     .is_none_or(|until| until >= day)
         })
         .collect::<Vec<_>>();
-    entries(&streams, &rules)
+    // The rules instruct the turn as the project's files do, so they may be
+    // sent where those may: `profile.sharing` keeps both on this machine.
+    let sharing = match crate::settings::Choice::ProfileSharing.read(env) {
+        Ok("local_only") => "local_only",
+        Ok(_) => "configured_model",
+        Err(error) => return Err(format!("profile.sharing: {error}")),
+    };
+    entries(&streams, &rules, sharing)
 }
 
 /// Whether `authority` lets a call read memory's stream `stream` on the
@@ -122,7 +129,11 @@ fn purpose(event: &OwnedEvent) -> Option<&str> {
 }
 
 /// The rules, as memory's index gives them: an entry per stream and purpose.
-fn entries(streams: &[String], rules: &[OwnedEvent]) -> Result<Vec<ContextEntry>, String> {
+fn entries(
+    streams: &[String],
+    rules: &[OwnedEvent],
+    sharing: &str,
+) -> Result<Vec<ContextEntry>, String> {
     let mut entries = Vec::new();
     for stream in streams {
         let held = rules
@@ -142,7 +153,7 @@ fn entries(streams: &[String], rules: &[OwnedEvent]) -> Result<Vec<ContextEntry>
             if group.is_empty() {
                 continue;
             }
-            entries.push(entry(stream, kept_as, &group, &keys)?);
+            entries.push(entry(stream, kept_as, &group, &keys, sharing)?);
         }
     }
     Ok(entries)
@@ -156,6 +167,7 @@ fn entry(
     kept_as: &str,
     group: &[&OwnedEvent],
     keys: &[&str],
+    sharing: &str,
 ) -> Result<ContextEntry, String> {
     let header = format!("memory:{stream}");
     let lines = group.iter().map(|rule| {
@@ -194,7 +206,7 @@ fn entry(
         "type": "memory.said",
         "summary": summary,
         "data": data,
-        "labels": { "purpose": kept_as, "trust": "person_confirmed", "sharing": "configured_model" },
+        "labels": { "purpose": kept_as, "trust": "person_confirmed", "sharing": sharing },
         "sources": sources,
         "origin": {
             "artifact_id": header,
@@ -366,7 +378,7 @@ mod tests {
             rule(&stream, "bbbbbbbbbbbb", "procedure", "2026-11-25T00:00:01Z"),
             rule(&stream, "aaaaaaaa12", "mandate", "2026-11-25T00:00:02Z"),
         ];
-        let entries = entries(std::slice::from_ref(&stream), &rules)?;
+        let entries = entries(std::slice::from_ref(&stream), &rules, "configured_model")?;
         assert_eq!(entries.len(), 2);
         let mandates = serde_json::to_value(&entries[0]).map_err(|error| error.to_string())?;
         assert_eq!(mandates["type"], "memory.said");
@@ -386,6 +398,25 @@ mod tests {
         );
         let procedures = serde_json::to_value(&entries[1]).map_err(|error| error.to_string())?;
         assert_eq!(procedures["labels"]["purpose"], "procedure");
+        Ok(())
+    }
+
+    /// The rules go where the project's files may: `profile.sharing` set to
+    /// `local_only` keeps them on this machine too.
+    #[test]
+    fn rules_are_shared_as_the_project_files_are() -> Result<(), String> {
+        let stream = "said:workspace:ws_1".to_owned();
+        let rules = vec![rule(
+            &stream,
+            "aaaaaaaa11",
+            "mandate",
+            "2026-11-25T00:00:00Z",
+        )];
+        for sharing in ["configured_model", "local_only"] {
+            let entries = entries(std::slice::from_ref(&stream), &rules, sharing)?;
+            let entry = serde_json::to_value(&entries[0]).map_err(|error| error.to_string())?;
+            assert_eq!(entry["labels"]["sharing"], sharing);
+        }
         Ok(())
     }
 }

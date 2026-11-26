@@ -1086,7 +1086,7 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
         serve_responses(
             listener,
             [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"current:2\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"historical:0\"}"}}]}}]}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
             ],
         )
@@ -1108,8 +1108,8 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
     crate::support::insert_test_signing_env(&mut env);
     let result = LocalOrchestrator::default().run_skill_with_binding(
         &SkillRunRequest {
-            current_context: vec![memory, shared, large],
-            historical_context: Vec::new(),
+            current_context: vec![memory, shared],
+            historical_context: vec![large],
             run_authority: None,
             act: None,
             skill_path: skill_dir,
@@ -1135,14 +1135,14 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
                 .iter()
                 .find(|tool| tool["function"]["name"] == "turn_read")
         })
-        .ok_or("the large local-only memory can be read")?;
+        .ok_or("the earlier local-only memory can be read")?;
     // A locator is named where the model is given what it reads, never listed.
     assert!(
         read_tool["function"]["parameters"]["properties"]["locator"]
             .get("enum")
             .is_none()
     );
-    assert!(serde_json::to_string(&requests[0]["messages"])?.contains("current:2"));
+    assert!(serde_json::to_string(&requests[0]["messages"])?.contains("historical:0"));
     let sent = serde_json::to_string(&requests)?;
     assert!(!sent.contains("Ambient memory runx never reads."), "{sent}");
     let prompt = requests[0]["messages"]
@@ -1154,7 +1154,7 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
         .unwrap_or_default();
     assert!(
         prompt.contains("current:0") && prompt.contains("Kam's launch date"),
-        "the memory is a line of the act's index: {prompt}"
+        "the memory the turn is given is whole, beside its locator: {prompt}"
     );
     assert!(
         prompt.contains("third of November") && !prompt.contains("local_only"),
@@ -1278,17 +1278,17 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
         // is read as that number, by the tool's schema.
         (
             "turn_read",
-            json!({"locator": "current:0", "offset": "the second page"}),
+            json!({"locator": "historical:0", "offset": "the second page"}),
         ),
-        ("turn_read", json!({"locator": "current:0", "offset": null})),
-        ("turn_read", json!({"locator": "current:0", "offset": -1})),
-        ("turn_read", json!({"locator": "current:0", "offset": 1.5})),
-        ("turn_read", json!({"locator": "current:0", "offset": 1e20})),
+        ("turn_read", json!({"locator": "historical:0", "offset": null})),
+        ("turn_read", json!({"locator": "historical:0", "offset": -1})),
+        ("turn_read", json!({"locator": "historical:0", "offset": 1.5})),
+        ("turn_read", json!({"locator": "historical:0", "offset": 1e20})),
         (
             "turn_read",
-            json!({"locator": "current:0", "offest": 32000}),
+            json!({"locator": "historical:0", "offest": 32000}),
         ),
-        ("turn_read", json!({"locator": "current:0", "limit": null})),
+        ("turn_read", json!({"locator": "historical:0", "limit": null})),
     ];
     let mut responses = invalid
         .iter()
@@ -1298,7 +1298,7 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
             tool_call(
                 &format!("page-{offset}"),
                 "turn_read",
-                &json!({"locator": "current:0", "offset": offset}),
+                &json!({"locator": "historical:0", "offset": offset}),
             )
         }))
         .chain([runx_runtime::scripted_model::complete(
@@ -1339,8 +1339,8 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
     }))?;
     let result = LocalOrchestrator::default().run_skill_with_binding(
         &SkillRunRequest {
-            current_context: vec![context],
-            historical_context: Vec::new(),
+            current_context: Vec::new(),
+            historical_context: vec![context],
             run_authority: None,
             act: None,
             skill_path: skill,
@@ -1371,7 +1371,7 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
             .get("enum")
             .is_none()
     );
-    assert!(requests[0]["messages"].to_string().contains("current:0"));
+    assert!(requests[0]["messages"].to_string().contains("historical:0"));
     assert_eq!(tools[1]["function"]["name"], "turn_complete");
     assert!(
         requests[0]["messages"]
