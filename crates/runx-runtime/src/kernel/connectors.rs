@@ -30,10 +30,10 @@ use thiserror::Error;
 
 use crate::paths::RunxPaths;
 
-pub mod view;
 pub mod references;
 mod runtime_capabilities;
 mod tools;
+pub mod view;
 
 pub use tools::ConnectorTool;
 
