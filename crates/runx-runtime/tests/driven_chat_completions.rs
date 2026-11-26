@@ -1180,10 +1180,12 @@ fn a_driven_turn_reads_the_memory_its_run_is_given_by_locator()
 }
 
 /// A turn whose manual says what it uses is given those sections and its
-/// own; every other section of the manual is a line of its index, which it
-/// reads whole by its locator when it helps.
+/// own, and nothing else of the manual: no other section is listed, and it
+/// is offered nothing to read, only its answer. A model given a list to
+/// read reads it (`plans/evidence/brief-real-model-runs-2026-11-26.md`).
 #[test]
-fn a_turn_reads_the_rest_of_its_manual_by_locator() -> Result<(), Box<dyn std::error::Error>> {
+fn a_turn_is_given_its_task_and_what_it_uses_with_nothing_to_read()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let skill_dir = temp.path().join("skill");
     fs::create_dir_all(&skill_dir)?;
@@ -1201,7 +1203,6 @@ fn a_turn_reads_the_rest_of_its_manual_by_locator() -> Result<(), Box<dyn std::e
         serve_responses(
             listener,
             [
-                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-read","type":"function","function":{"name":"turn_read","arguments":"{\"locator\":\"current:1\"}"}}]}}]}),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"note\":\"hello\"}"}}]}}]}),
             ],
         )
@@ -1267,31 +1268,19 @@ fn a_turn_reads_the_rest_of_its_manual_by_locator() -> Result<(), Box<dyn std::e
     ] {
         assert!(!system.contains(left), "{left} in {system}");
     }
-    // Each other section is a line beside the instructions: its locator,
-    // its heading and how it starts.
-    assert!(
-        system.contains("The rest of this skill's manual")
-            && system.contains("\n- current:0 Fixture: What the skill is, for its callers.")
-            && system.contains("\n- current:1 Stop conditions: Stop when the evidence runs out."),
-        "{system}"
-    );
-    assert!(!system.contains("Never guess a fact."), "{system}");
+    // No other section is listed, and the turn's one tool is its answer.
+    for listed in ["The rest of this skill's manual", "current:", "turn_read"] {
+        assert!(!system.contains(listed), "{listed} in {system}");
+    }
     assert!(!opening.contains("runx.skill.section"), "{opening}");
-    let read = requests[1]["messages"]
+    let tools = requests[0]["tools"]
         .as_array()
-        .and_then(|messages| {
-            messages
-                .iter()
-                .find(|message| message["tool_call_id"] == "call-read")
-        })
-        .ok_or("the read's result is replayed")?;
-    assert!(
-        read["content"]
-            .as_str()
-            .is_some_and(|content| content
-                .contains("Stop when the evidence runs out.\\n\\nNever guess a fact.")),
-        "{read}"
-    );
+        .into_iter()
+        .flatten()
+        .map(|tool| tool["function"]["name"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(tools, ["turn_complete"], "{tools:?}");
+    assert_eq!(requests.len(), 1);
     Ok(())
 }
 

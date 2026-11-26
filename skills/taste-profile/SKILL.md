@@ -88,8 +88,6 @@ blanket rule—so a downstream designer does not turn “dense” into clutter.
 
 ## Agent task: taste-profile-synthesize
 
-Uses: [Stop conditions](#stop-conditions).
-
 Infer a few reusable preferences from the sources. Return
 `decision: ready` with a `preferences` array of {kind, rule, source_ids,
 confidence}, or `decision: needs_more_evidence` when the examples are too weak.

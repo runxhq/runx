@@ -150,29 +150,6 @@ fn outside_code(markdown: &str) -> Vec<(usize, &str)> {
     lines
 }
 
-/// A section's first line of prose: what it says first, past its heading,
-/// a comment for its maintainers, a heading of its own and any code. None
-/// when it says nothing in prose.
-#[must_use]
-pub fn first_prose(section: &str) -> Option<&str> {
-    let mut comment = false;
-    outside_code(section)
-        .into_iter()
-        .skip(1)
-        .map(|(_, line)| line.trim())
-        .find(|line| {
-            if comment {
-                comment = !line.contains("-->");
-                return false;
-            }
-            if line.starts_with("<!--") {
-                comment = !line.contains("-->");
-                return false;
-            }
-            !line.is_empty() && !line.starts_with('#') && fence_of(line).is_none()
-        })
-}
-
 /// One section of a manual: a heading of level one or two outside code, and
 /// everything up to the next, its own `###` headings among it. What comes
 /// before the first heading, front matter included, is no section.
@@ -390,8 +367,8 @@ pub fn check_uses(markdown: &str) -> Result<(), String> {
 
 /// The manual a turn performing `task` is given. Where the manual's tasks
 /// say what they use, it is its task's section and the sections it uses,
-/// each once, in the manual's order, its `Uses:` line left out: everything
-/// else is the manual's reference, which [`manual_reference`] gives. Where
+/// each once, in the manual's order, its `Uses:` line left out, and nothing
+/// else of the manual: a turn is given what its task says it needs. Where
 /// they don't, it is all of it with every other task's section left out, so
 /// the turn reads the skill's shared procedure and its own task, and never
 /// another task's instructions. A turn of the [`SESSION_TASK`] is given its
@@ -458,38 +435,6 @@ pub fn agent_task_manual(markdown: &str, task: &str) -> Result<Option<String>, S
     }
     manual.push_str(&markdown[kept_from..]);
     Ok(Some(manual))
-}
-
-/// The sections of the manual a turn performing `task` isn't given and may
-/// read, where the manual's tasks say what they use: every section that is
-/// no task's and that `task` doesn't use, as its heading and its text, in
-/// the manual's order. None are where they don't, since the turn is given
-/// them all.
-///
-/// # Errors
-///
-/// Returns an error when the manual's sections are malformed, as
-/// [`agent_task_manual`] says.
-pub fn manual_reference(markdown: &str, task: &str) -> Result<Vec<ManualSection>, String> {
-    if task == SESSION_TASK {
-        return Ok(Vec::new());
-    }
-    let sections = manual_sections(markdown);
-    if !declared(markdown, &sections)? {
-        return Ok(Vec::new());
-    }
-    let Some(own) = sections
-        .iter()
-        .find(|section| section.task.as_deref() == Some(task))
-    else {
-        return Ok(Vec::new());
-    };
-    let used = used(markdown, &sections, own)?;
-    Ok(sections
-        .iter()
-        .filter(|section| section.task.is_none() && !used.contains(section))
-        .cloned()
-        .collect())
 }
 
 /// The manual as a caller of the skill reads it: all of it but its tasks'
@@ -560,7 +505,7 @@ fn capture_string(captures: &regex::Captures<'_>, index: usize) -> Result<String
 mod tests {
     use super::{
         SESSION_WORDS_BYTES, agent_task_manual, agent_task_sections, caller_manual, check_uses,
-        manual_reference, manual_sections,
+        manual_sections,
     };
 
     const DECLARED: &str = "---\nname: ghost\ndescription: Ghost.\n---\n# Ghost\n\nWhat the skill is.\n\n## Writing standard\n\nLead with the reader.\n\n### Tone\n\nPlain.\n\n## Inputs and result\n\nFor callers.\n\n## Agent task: draft\n\nUses: [Writing standard](#writing-standard).\n\nDraft it.\n\n## Agent task: read\n\nUses: nothing else of this manual.\n\nRead it.\n";
@@ -580,28 +525,16 @@ mod tests {
             agent_task_manual(DECLARED, "read")?.as_deref(),
             Some("## Agent task: read\n\nRead it.\n")
         );
-        let headings = |task| -> Result<Vec<String>, String> {
-            Ok(manual_reference(DECLARED, task)?
-                .into_iter()
-                .map(|section| section.heading)
-                .collect())
-        };
-        assert_eq!(headings("draft")?, ["Ghost", "Inputs and result"]);
-        assert_eq!(
-            headings("read")?,
-            ["Ghost", "Writing standard", "Inputs and result"]
-        );
         Ok(())
     }
 
-    /// A manual whose tasks say nothing is given as it always was, with
-    /// nothing left to read.
+    /// A manual whose tasks say nothing is given as it always was: all of
+    /// it but the other tasks' sections.
     #[test]
-    fn a_manual_whose_tasks_say_nothing_has_no_reference() -> Result<(), String> {
+    fn a_manual_whose_tasks_say_nothing_is_given_whole() -> Result<(), String> {
         let manual = DECLARED
             .replace("Uses: [Writing standard](#writing-standard).\n\n", "")
             .replace("Uses: nothing else of this manual.\n\n", "");
-        assert!(manual_reference(&manual, "draft")?.is_empty());
         let draft = agent_task_manual(&manual, "draft")?.unwrap_or_default();
         assert!(
             draft.contains("For callers.") && !draft.contains("Read it."),
@@ -668,18 +601,6 @@ mod tests {
             .map(|section| section.anchor)
             .collect::<Vec<_>>();
         assert_eq!(anchors, ["skill", "example", "example-1", "example-1-1"]);
-    }
-
-    /// A section's first line of prose is past its heading, comments, its
-    /// own headings and code.
-    #[test]
-    fn a_sections_first_line_of_prose_is_prose() {
-        let section = "## Stop conditions\n\n<!-- For maintainers:\nkeep this list short. -->\n\n### When\n\n```text\nnot prose\n```\n\nStop when the evidence is private.\n";
-        assert_eq!(
-            super::first_prose(section),
-            Some("Stop when the evidence is private.")
-        );
-        assert_eq!(super::first_prose("## Empty\n\n```\ncode\n```\n"), None);
     }
 
     /// A caller reads the skill without its turns' instructions.

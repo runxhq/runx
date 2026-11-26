@@ -75,8 +75,6 @@ richer evidence, such as `github-issue-triage` for a GitHub issue.
 
 ## Agent task: conversation-review
 
-Uses: [Conversation Review](#conversation-review), [Procedure](#procedure).
-
 Return one `draft` with `kind`, `summary`, `reason`, `request_quote`, and
 optional `follow_up_task`. Use `kind: coding` only for a request to change code, tests,
 documentation, or a software product, and copy the supporting request phrase

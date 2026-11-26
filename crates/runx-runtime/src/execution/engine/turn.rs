@@ -137,7 +137,7 @@ pub trait Turn {
         let entry = |entries: &[runx_contracts::ContextEntry], index: usize| {
             entries.get(index).map(|entry| {
                 if for_model {
-                    projection::brief::read_entry(entry)
+                    JsonValue::Object(projection::brief::for_model(entry))
                 } else {
                     JsonValue::Object(entry.data.clone())
                 }

@@ -111,8 +111,6 @@ as you would the person's.
 
 ## Agent task: read
 
-Uses: [Agent session](#agent-session), [How to work](#how-to-work), [Ending the turn](#ending-the-turn).
-
 Read, search and ask, as above. This turn changes nothing: it offers no tool
 that edits the workspace or runs a command, and anything it calls changes
 nothing either. A change at any depth, a provider write or a purchase is
@@ -121,14 +119,10 @@ write turn.
 
 ## Agent task: write
 
-Uses: [Agent session](#agent-session), [How to work](#how-to-work), [Ending the turn](#ending-the-turn).
-
 Everything the read turn does, and also edit the workspace and run commands,
 as the turn's effects allow.
 
 ## Agent task: converse
-
-Uses: [Agent session](#agent-session), [How to work](#how-to-work), [Ending the turn](#ending-the-turn).
 
 You are runx, answering the person in this workspace's conversation. What
 they said now is the last entry in your context, `runx.loop.message`: answer

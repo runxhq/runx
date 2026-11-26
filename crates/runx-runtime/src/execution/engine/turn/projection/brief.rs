@@ -85,7 +85,6 @@ pub(crate) fn brief(
         .current_context
         .iter()
         .enumerate()
-        .filter(|(_, entry)| !manual_section(entry))
         .map(|(index, _)| index)
         .collect::<BTreeSet<_>>();
     let lines = !prompt_context.historical_context.is_empty()
@@ -117,28 +116,6 @@ pub(crate) fn brief(
     } else {
         format!("\n\nCalls already made in this turn, each with the start of its result:{made}")
     };
-    // The rest of its manual is listed where its instructions are, a line a
-    // section, and only where it can read.
-    let manual = if can_read {
-        envelope
-            .current_context
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| manual_section(entry))
-            .map(|(index, entry)| {
-                format!(
-                    "\n- {} {}",
-                    TurnLocator::Current(index),
-                    entry
-                        .summary
-                        .as_ref()
-                        .map_or("", |summary| summary.as_str())
-                )
-            })
-            .collect::<String>()
-    } else {
-        String::new()
-    };
     // turn_read is offered only when the turn holds something it reads, so
     // only then is it named: here, for what the context and its calls hold.
     let readable = can_read && (!envelope.historical_context.is_empty() || !calls.is_empty());
@@ -160,11 +137,6 @@ pub(crate) fn brief(
         instructions.push_str("\n\n");
     }
     instructions.push_str(&envelope.instructions);
-    if !manual.is_empty() {
-        instructions.push_str(&format!(
-            "\n\nThe rest of this skill's manual, each section read whole with {TURN_READ_TOOL} by its locator when it helps:{manual}"
-        ));
-    }
     if !manuals.is_empty() {
         instructions.push_str("\n\n");
         instructions.push_str(LOADED_MANUALS);
@@ -211,16 +183,6 @@ pub(crate) fn context_json(value: &impl Serialize) -> Result<String, String> {
 /// observed: the entries [`shown`] renders.
 const MEMORY_TYPES: [&str; 2] = ["memory.said", "memory.observed"];
 
-/// Whether `entry` is a section of the turn's own manual that runx made,
-/// which the turn's index lists beside its instructions. `ask_turn` refuses
-/// a turn any other entry of its type reaches, and an entry of the type that
-/// isn't the skill's own instructions is given as any other entry is.
-pub(crate) fn manual_section(entry: &ContextEntry) -> bool {
-    entry.r#type.as_str() == crate::execution::skill_context::MANUAL_SECTION_TYPE
-        && entry.labels.trust == ContextTrust::SkillInstructions
-        && entry.labels.purpose == ContextPurpose::Procedure
-}
-
 /// What a model is given of an entry's data, in its brief and when it reads
 /// the entry: its data, but for memory's own entries. Those hold what
 /// memory's code reads beside what a turn acts on, so a model is given all
@@ -255,19 +217,6 @@ pub(crate) fn shown(entry: &ContextEntry) -> Cow<'_, JsonObject> {
         return Cow::Owned(memory_item(&entry.data, said));
     }
     Cow::Borrowed(&entry.data)
-}
-
-/// An entry as a model reads it by its locator: its data as its opening
-/// gives it ([`for_model`]), whose line, its summary among it, the opening
-/// already shows, whole or in its index. A section of the turn's own manual
-/// reads as its words.
-pub(crate) fn read_entry(entry: &ContextEntry) -> JsonValue {
-    if manual_section(entry)
-        && let Some(JsonValue::String(text)) = entry.data.get("text")
-    {
-        return JsonValue::String(text.clone());
-    }
-    JsonValue::Object(for_model(entry))
 }
 
 /// An entry's data as a model reads it, in its brief and when it reads the
@@ -411,13 +360,10 @@ impl<'a> AgentPromptContext<'a> {
         // envelope. Every current entry is one the turn needs, so each is
         // given whole, whatever its size: a turn is never left to find the
         // person's rules or what its step named behind a read.
-        // The sections of its own manual it isn't given are lines of its
-        // index, read when they help, and only where it can read.
         let current_context = envelope
             .current_context
             .iter()
             .enumerate()
-            .filter(|(_, entry)| !manual_section(entry))
             .map(|(index, entry)| PromptContextEntry {
                 line: PromptContextLine::of(TurnLocator::Current(index), entry),
                 data: Some(Cow::Owned(for_model(entry))),
@@ -561,29 +507,6 @@ mod tests {
             let other = entry(kind, data.clone())?;
             assert_eq!(serde_json::to_value(shown(&other).as_ref())?, data);
         }
-        Ok(())
-    }
-
-    /// A section of the turn's manual is listed beside its instructions only
-    /// when runx labels it the skill's instructions; one labelled otherwise is
-    /// given as any entry is.
-    #[test]
-    fn only_runxs_own_manual_section_is_listed_beside_the_instructions()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut section = entry(
-            crate::execution::skill_context::MANUAL_SECTION_TYPE,
-            serde_json::json!({"section": "Stop conditions", "text": "## Stop conditions\n\nStop."}),
-        )?;
-        section.labels.purpose = ContextPurpose::Procedure;
-        section.labels.trust = ContextTrust::SkillInstructions;
-        assert!(manual_section(&section));
-        assert_eq!(
-            read_entry(&section),
-            JsonValue::String("## Stop conditions\n\nStop.".to_owned())
-        );
-        section.labels.trust = ContextTrust::UntrustedEvidence;
-        assert!(!manual_section(&section));
-        assert!(matches!(read_entry(&section), JsonValue::Object(_)));
         Ok(())
     }
 }

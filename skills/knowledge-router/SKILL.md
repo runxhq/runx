@@ -114,8 +114,6 @@ dispatched or message sent by a routed result.
 
 ## Agent task: knowledge-router-propose
 
-Uses: [Procedure](#procedure), [Selection limits](#selection-limits).
-
 Route the question through only the supplied knowledge map. Return route_proposal with
 verdict, route, source_matches, owner_recommendation, and next_skill. Every selected source_id,
 owner_id, and skill must exactly match a supplied id. Choose the smallest useful source

@@ -89,8 +89,6 @@ Combined from two community contributions: the forecast skill (#63, @why123-boop
 
 ## Agent task: open-meteo-select-location
 
-Uses: [Failure, retry, and stop conditions](#failure-retry-and-stop-conditions).
-
 Read the actual geocoding results and the operator's location intent. Return
 selection with decision selected, selected_id set to one returned integer id,
 and a concise reason only when that candidate matches the intended location.

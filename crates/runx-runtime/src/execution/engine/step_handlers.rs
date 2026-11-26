@@ -1596,36 +1596,6 @@ pub(crate) fn ask_turn(
     if agent.context_inherit == Some(true) {
         invocation.historical_context = historical_context.to_vec();
     }
-    // A section of the turn's manual is runx's to give, from the manual its
-    // run admitted: one that reaches it from anywhere else is refused, so no
-    // entry is ever listed beside its instructions that its manual doesn't
-    // hold.
-    if let Some(entry) = invocation
-        .current_context
-        .iter()
-        .chain(&invocation.historical_context)
-        .find(|entry| entry.r#type.as_str() == crate::execution::skill_context::MANUAL_SECTION_TYPE)
-    {
-        return Err(RuntimeError::step_failed(
-            step.id.clone(),
-            format!(
-                "its context holds an entry of type {}, from {}, and that type is runx's own, for a section of the turn's manual",
-                entry.r#type, entry.origin.artifact_id
-            ),
-        ));
-    }
-    // What its manual holds besides what it's given, last, so every other
-    // entry keeps its place: each a line of its index, read whole when it
-    // helps.
-    invocation
-        .current_context
-        .extend(crate::execution::skill_context::manual_section_entries(
-            &package.package,
-            agent.task.as_str(),
-            &step.id,
-            env,
-            admitted_at,
-        )?);
     // A `local_only` entry never reaches a model that may run elsewhere: a
     // turn whose host can't say its model runs here is given none.
     if !reads_local_only {

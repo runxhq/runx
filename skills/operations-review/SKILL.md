@@ -259,8 +259,6 @@ present and the latest funding receipt is already verified.
 
 ## Agent task: operations-review
 
-Uses: [Operating Model](#operating-model), [Delegation Model](#delegation-model), [Procedure](#procedure), [Edge cases and stop conditions](#edge-cases-and-stop-conditions), [Reference Loading](#reference-loading), [Decision rules](#decision-rules).
-
 Return one runx/operations-review.desk.v1 for the objective and scope. Summarize
 only the dashboard areas the supplied evidence actually covers. Omit unobserved
 areas. An empty list establishes what that list recorded within its coverage,
@@ -285,8 +283,6 @@ needs_input for missing scope/objective/evidence/authority/approval or missing e
 return refused for gate bypass, forged proof, secret leakage, or hidden private workarounds.
 
 ## Agent task: operations-review-action-review
-
-Uses: [Delegation Model](#delegation-model), [Edge cases and stop conditions](#edge-cases-and-stop-conditions), [Decision rules](#decision-rules).
 
 Review one proposed ops desk action. Classify its consequence, approval requirement, blockers,
 and verification evidence. If the proposal moves money, sends publicly, mutates a provider,

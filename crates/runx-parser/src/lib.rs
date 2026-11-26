@@ -44,8 +44,8 @@ pub use skill::{
     ConnectorRequirement, InputMode, ManualSection, OutputArtifacts, RawSkillIr, SESSION_TASK,
     SkillInput, SkillMethodDefinition, USES, ValidateSkillMode, ValidateSkillOptions,
     ValidatedSkill, agent_task_manual, agent_task_sections, caller_manual, check_uses,
-    constrained_input_schema, first_prose, manual_reference, manual_sections, parse_skill_markdown,
-    validate_input_examples, validate_skill, validate_skill_with_options,
+    constrained_input_schema, manual_sections, parse_skill_markdown, validate_input_examples,
+    validate_skill, validate_skill_with_options,
 };
 pub use test_fixture::{
     ReceiptExpectation, TestExpectation, TestFixture, TestHost, TestHttpExchangeFixture,

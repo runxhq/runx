@@ -87,8 +87,6 @@ receipt.
 
 ## Agent task: brand-voice-synthesize
 
-Uses: [Stop conditions](#stop-conditions).
-
 Derive the voice guide only from the supplied source index. Every released
 principle and safe claim must bind to an admitted source reference, and safe claims
 must include approved evidence. Return applicability, writing rules, evidence

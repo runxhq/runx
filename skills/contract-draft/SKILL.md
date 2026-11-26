@@ -64,8 +64,6 @@ approval and performs no delivery.
 
 ## Agent task: contract-draft-assemble
 
-Uses: [Procedure](#procedure).
-
 Read `template`, `parties`, and `terms` from step inputs. Return `draft_doc`
 with `title`, `clauses` (each `id`, `heading`, `text`), and `deviations` as an
 array of `clause_id` plus `reason` entries. Render every placeholder from

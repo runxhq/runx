@@ -69,8 +69,6 @@ no operator state and requires no hosted service or connector.
 
 ## Agent task: code-intake
 
-Uses: [Choose the next step](#choose-the-next-step).
-
 Return intake_draft with category (bug, feature_request, docs, billing, account,
 question or other), severity (low, medium, high or critical), summary,
 suggested_reply, recommended_lane, rationale, target_surfaces, shared_invariants,

@@ -107,8 +107,6 @@ accepts `snapshot`, `objective` and the optional decision context.
 
 ## Agent task: prior-art-research
 
-Uses: [Direct use](#direct-use), [Executable procedure](#executable-procedure).
-
 Use the retained native source text in `inspected_bundle` and the skill descriptions in
 `evidence_index`. No direct filesystem tools are needed in this judgment phase.
 Do not reopen a path and substitute changed bytes for its admitted snapshot. Return prior_art_draft with decision, findings, skill_fit, quality_bar,

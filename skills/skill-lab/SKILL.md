@@ -94,8 +94,6 @@ authoring.
 
 ## Agent task: skill-lab-repair-source
 
-Uses: nothing else of this manual.
-
 Choose the method that makes the wrong decision described in the evidence.
 Use any exact operator `feedback` to read what was wrong with the proposal.
 A later operation may have surfaced the problem. When the evidence describes
@@ -109,8 +107,6 @@ evidence from the part that records a human decision. Add other exact
 `paths` only if more supporting source or a case is needed.
 
 ## Agent task: skill-lab-repair
-
-Uses: nothing else of this manual.
 
 Use the supplied failure and the target's captured source to decide whether
 it needs a change. The failure holds the receipt, a human summary and any
@@ -193,8 +189,6 @@ its caller independently proves it before approval and application.
 
 ## Agent task: skill-lab-recorded-repair
 
-Uses: nothing else of this manual.
-
 Implement the full behavior in `expectation.requirement`. Find the
 assignment that emits `expectation.actual` for the recorded behavior and
 change it to emit `expectation.exact` under the required condition.
@@ -211,8 +205,6 @@ the decision. Return `no_change`, null `path`, `line` and `replacement`,
 and a short reason when one line cannot implement the requirement safely.
 
 ## Agent task: skill-lab-author
-
-Uses: [Setup for a method](#setup-for-a-method), [A skill that keeps running](#a-skill-that-keeps-running), [Captured source artifacts](#captured-source-artifacts).
 
 ### Authoring rules
 
@@ -769,11 +761,7 @@ whose returned object is the step's output; its `calls` are what the script
 may call, as an agent step's are, `max_calls` its hard stop, required, and
 `concurrency` how many run at once, one unless it says. An `agent` step names
 its task, and `SKILL.md` must hold that task's `## Agent task: <name>` section
-with its instructions. The section holds what its turn needs, and names each
-other section of the manual its turn needs on one line,
-`Uses: [Writing standard](#writing-standard).`, so its turn is given those
-whole and reads the rest of the manual only when it helps; a manual whose
-tasks name nothing is given whole. Its `calls` lists what the turn may call (`tools`,
+with its instructions; its `calls` lists what the turn may call (`tools`,
 `operations` as `<connector>/<operation>`, `skills` as `<ref>#<method>`,
 `load`, `ask: true`), its `context.skills` the skills it reads first, and its
 `context.entries` the entries an earlier step gives it. A `skill` step names
