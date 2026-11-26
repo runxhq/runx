@@ -628,7 +628,7 @@ pub(super) fn bound_installed_connectors(
         for reference in requirement.references(key) {
             // An unavailable connector is the run's to refuse, not a staging
             // error. No other installed version belongs in the case.
-            let Ok(connector) = scope.requirement(&reference, requirement) else {
+            let Ok(connector) = scope.requirement(reference, requirement) else {
                 continue;
             };
             if matches!(
