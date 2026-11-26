@@ -14,6 +14,8 @@ const CHALLENGE_HOST = "challenges.cloudflare.com";
 const CHALLENGE_PATH = "/cdn-cgi/challenge-platform/";
 const SAMPLE = 250;
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+// The keys an agent presses as a person does: to submit, move and dismiss.
+const KEYS = /^(Enter|Tab|Escape|Backspace|Delete|Space|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right))$/;
 
 function digest(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -420,6 +422,15 @@ export async function browserSession(context, policy, existingTab, guestId) {
     } else if (input.action === "select") {
       requireThat(typeof input.value === "string", "Select needs an option label.");
       perform = () => target.selectOption({ label: input.value });
+    } else if (input.action === "press") {
+      requireThat(typeof input.value === "string" && KEYS.test(input.value), "Press needs a key such as Enter, Tab or ArrowDown.");
+      // The keyboard, as a person's: no wait on a navigation the key starts.
+      perform = async () => {
+        await target.focus();
+        await page().keyboard.press(input.value === "Space" ? " " : input.value);
+      };
+    } else if (input.action === "hover") {
+      perform = () => target.hover();
     } else if (input.action === "scroll") {
       perform = () => target.scrollIntoViewIfNeeded();
     } else {
@@ -429,7 +440,7 @@ export async function browserSession(context, policy, existingTab, guestId) {
     // action may change the page even if its acknowledgement is lost.
     revision++;
     const tab = page();
-    if (["click", "fill", "select"].includes(input.action)) touch(tab);
+    if (["click", "fill", "select", "press"].includes(input.action)) touch(tab);
     acting = { sent: [] };
     try {
       await perform();

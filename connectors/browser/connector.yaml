@@ -46,7 +46,7 @@ operations:
     result_fields: [url, snapshot, page, forms, next_offset, tabs, pending]
     implementation: {process: {tool: browser.session}}
   page.act:
-    description: Use the current page URL, snapshot and control reference from the same observation. Follow opens a rendered link. Click, fill, select and scroll work as a person's do, a submit button and a sign-in included; sent lists what the action sent that changes something. On a held page those wait in pending for page.release.
+    description: Use the current page URL, snapshot and control reference from the same observation. Follow opens a rendered link. Click, fill, select, press a key, hover and scroll work as a person's do, a submit button, Enter in a search box and a sign-in included; sent lists what the action sent that changes something. On a held page those wait in pending for page.release.
     verb: read
     cost: {usd_micro: 0, per: request, source: observed}
     scopes: [browser.read]
@@ -59,8 +59,8 @@ operations:
         url: {type: string, format: uri, maxLength: 2048}
         snapshot: {type: string, pattern: '^[0-9a-f]{64}$'}
         ref: {type: string, pattern: '^(f[0-9]{1,8})?e[0-9]{1,8}$'}
-        action: {enum: [follow, click, fill, select, scroll]}
-        value: {type: string, maxLength: 2048}
+        action: {enum: [follow, click, fill, select, press, hover, scroll]}
+        value: {type: string, maxLength: 2048, description: "What fill types, the option label select chooses, or the key press presses: Enter, Tab, Escape, Backspace, Delete, Space, Home, End, PageUp, PageDown or an arrow."}
     result_fields: [url, snapshot, page, forms, next_offset, tabs, pending, sent]
     implementation: {process: {tool: browser.session}}
   page.release:

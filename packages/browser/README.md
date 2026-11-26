@@ -5,8 +5,8 @@ agent step that works a site. The browser works as a person's does: pages run
 their scripts, follow redirects, open popups and tabs, and sign in through a
 provider when the profile is signed in there. The agent sees the URL,
 accessibility tree and fresh control references on each call, and can follow
-a link, click, fill, choose an option or scroll, a submit button and a
-"Sign in with ..." button included. Each action's result lists what it sent
+a link, click, fill, choose an option, press a key, hover or scroll, a submit
+button, Enter in a search box and a "Sign in with ..." button included. Each action's result lists what it sent
 that changes something on a site (`sent`). If the page exceeds the response
 limit, pass its `next_offset` and `snapshot` to `page.read`. If a page or
 account changes, inspect it again before issuing an action.

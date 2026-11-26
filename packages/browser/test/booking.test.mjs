@@ -147,7 +147,8 @@ before(async () => {
       return response.end(`<a href="/records/${id}">View reservation</a>`);
     }
     if (url === "/script") {
-      return response.end(`<button id="book">Book</button><p id="out"></p><script>
+      return response.end(`<input id="q" aria-label="Search"><button id="book">Book</button><p id="out"></p><script>
+        q.onkeydown = event => { if (event.key === 'Enter') out.textContent = 'Searched ' + q.value; };
         book.onclick = async () => {
           const answer = await fetch('/api/book', { method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ guest: 'Morgan Test', time: '19:00' }) });
@@ -254,7 +255,9 @@ test("a script's submission goes as a person's does on an open page and waits on
   }
   const { call, action, read } = await session(t, "open");
   const booked = await call("page.open", { url: origin + "/script" });
-  await action(booked, '"Book"', "click");
+  const typed = await action(booked, '"Search"', "fill", "slots");
+  assert.match((await action(typed, '"Search"', "press", "Enter")).page, /Searched slots/);
+  await action(await call("page.read"), '"Book"', "click");
   await read(/Booked R-1/);
   assert.deepEqual(records.get("R-1"), { guest: "Morgan Test", time: "19:00" });
 });
