@@ -246,9 +246,12 @@ fn settle_wakes(trial: &Trial) {
             .runx_json(&["loops", "--json"], &BTreeMap::new())
             .ok()
             .and_then(|listed| {
+                // The conversation is listed beside the person's loops, and
+                // a turn answering them is lost to runx going off as a wake is.
                 listed["loops"].as_array().map(|loops| {
                     loops
                         .iter()
+                        .chain(listed.get("conversation"))
                         .all(|each| each["waiting"] == 0 && each["state"] != "waking")
                 })
             })
