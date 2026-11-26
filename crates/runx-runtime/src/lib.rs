@@ -54,6 +54,7 @@ mod path_util;
 pub mod paths;
 mod private_file;
 pub use private_file::{DirectoryProblem, PrivateFileFault};
+mod memory_rules;
 mod memory_view;
 mod process;
 pub mod process_invocation;

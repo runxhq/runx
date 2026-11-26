@@ -348,6 +348,12 @@ pub struct RuntimeOptions {
     pub(crate) chain: Vec<crate::identity::ChainLink>,
     /// What the run reads once and holds for the rest of it.
     pub(crate) reads: RunReads,
+    /// The person's standing rules where the run works (memory-scope.md):
+    /// read when its root run starts, under the root's authority, and held
+    /// for its life, its child runs' too. Every turn of it is given them,
+    /// beside the instruction files, but for a stream whose rules the turn's
+    /// own step recalled.
+    pub(crate) rules: Vec<runx_contracts::ContextEntry>,
     /// The workspace the run runs in, whose id `$run.workspace_id` reads; a
     /// child run runs in its parent's. None for a runtime no workspace's run
     /// made, as a test replay.
@@ -570,6 +576,7 @@ impl RuntimeOptions {
             stream_scope: None,
             chain: Vec::new(),
             reads: RunReads::default(),
+            rules: Vec::new(),
             workspace: None,
             max_concurrency: crate::settings::Count::Concurrency.default_count(),
             max_receipts: None,

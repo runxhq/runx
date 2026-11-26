@@ -242,3 +242,37 @@ fn an_operand_is_one_reference_and_never_a_literal() {
         );
     }
 }
+
+/// Where a run works in memory is a value a step reads whole, and never a
+/// condition: a list decides nothing.
+#[test]
+fn the_runs_memory_is_a_value_and_never_a_condition() {
+    let (_, bindings) = parse_call(
+        &object(serde_json::json!({"levels": "$run.memory"})),
+        &steps(&[]),
+        "inputs",
+    )
+    .expect("values parse");
+    assert_eq!(
+        bindings,
+        [Binding {
+            at: at(&["levels"]),
+            source: Source::Memory,
+        }]
+    );
+    assert_eq!(Source::Memory.reference(), "$run.memory");
+    let error = parse_operand(
+        &JsonValue::String("$run.memory".to_owned()),
+        &steps(&[]),
+        "when.value",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("a literal decides nothing"), "{error}");
+    let error = parse_call(
+        &object(serde_json::json!({"levels": "$run.memory.0"})),
+        &steps(&[]),
+        "inputs",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("$run.memory"), "{error}");
+}

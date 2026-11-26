@@ -1380,12 +1380,33 @@ impl Loops {
                 .unwrap_or_default(),
         };
         // A run of the loop's skill reads and keeps the memory its file
-        // declares, and gives the commands it declares; nothing else that
-        // acts under the loop's authority does.
+        // declares, in this workspace alone, and gives the commands it
+        // declares; nothing else that acts under the loop's authority does.
+        // Its place is what its file's memory reads, its runs' steps' and
+        // their child runs' too, else what its authority states.
+        let workspace = if file.memory.read.is_empty() {
+            None
+        } else {
+            match runx_runtime::workspace_ids::workspace_id(&paths, &stamp(now)) {
+                Ok(id) => id,
+                // A home that fell back mints no id: the person's own memory
+                // is read, and no workspace's.
+                Err(runx_runtime::workspace_ids::WorkspaceIdError::HomeFellBack) => None,
+                Err(error) => return Err(format!("its memory's workspace: {error}")),
+            }
+        };
+        let mut authority = authority;
+        if !file.memory.read.is_empty() {
+            authority.memory = Some(file.memory.place());
+        }
         let mut authority = match owner {
             Some(owner) => with_terms(
-                with_terms(authority, "private", file.memory.terms(owner))
-                    .map_err(|error| format!("its memory's terms: {error}"))?,
+                with_terms(
+                    authority,
+                    "private",
+                    file.memory.terms(owner, workspace.as_deref()),
+                )
+                .map_err(|error| format!("its memory's terms: {error}"))?,
                 runx_parser::CONTROL_CONNECTOR,
                 file.commands
                     .terms(owner)

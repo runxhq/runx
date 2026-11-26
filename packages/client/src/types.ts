@@ -93,6 +93,12 @@ export interface RunAuthority {
    */
   readonly reach?: "workspace" | "inputs";
   /**
+   * Where the run works in the person's memory: the levels its reads take
+   * when a call names none, and whose standing rules every turn of it is
+   * given. Absent, the person's own and the workspace's. It grants nothing.
+   */
+  readonly memory?: readonly ("personal" | "workspace" | { readonly brand: string } | { readonly project: string })[];
+  /**
    * The person's standing approvals of the writes the run's approval floor
    * holds under `effects: ask`; the person replaces them through `runx resume`.
    */

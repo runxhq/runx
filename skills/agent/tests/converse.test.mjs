@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answer } from "../converse.mjs";
+import { answer, recall } from "../converse.mjs";
 
 const run = "run_skills-count_01a203285824d3610508f292";
 const uri = "runx://loops/ws/orders";
@@ -52,4 +52,34 @@ test("typed nouns are part of the reference, without double labels", () => {
   const reply = `Run \`${run}\` finished and produced a result with digest \`${digest}\`.`;
   assert.equal(answer(context("How did orders do?"), {turn: {reply}}).loop.reply,
     "The latest orders run finished and produced a result with the recorded digest.");
+});
+
+test("recall reads where the run works and where each loop it's told about works", async () => {
+  const asked = [];
+  const ctx = {
+    context: { current: [
+      {type: "runx.loop.message", data: {messages: [{text: "Keep to the 50 to 500 staff criterion.", about: "shipwright"}]}},
+      {type: "runx.loop.about", data: {loop: "shipwright", view: {file: {reads_memory: [
+        {level: "personal"}, {level: "workspace"}, {level: "brand", brand: "shipwright"},
+      ]}}}},
+      {type: "runx.loop.about", data: {loop: "tidy", view: {file: {reads_memory: [{level: "brand", brand: "tidy"}]}}}},
+    ]},
+    skill: async (ref, inputs) => {
+      asked.push({ref, inputs});
+      return {entries: []};
+    },
+    read: async (value) => value,
+  };
+  await recall(ctx, {place: [{level: "personal"}, {level: "workspace"}]});
+  const index = asked.find(({ref}) => ref === "runx/memory#index");
+  assert.deepEqual(index.inputs.levels, [
+    {level: "personal"}, {level: "workspace"}, {level: "brand", brand: "shipwright"},
+  ], "a loop nobody spoke of isn't read, and no level twice");
+  asked.length = 0;
+  await recall({...ctx, context: {current: [
+    {type: "runx.loop.message", data: {messages: [{text: "Hello", about: "runx"}]}},
+    {type: "runx.loop.about", data: {loop: "runx", view: {file: {reads_memory: [{level: "brand", brand: "*"}]}}}},
+  ]}}, {place: [{level: "personal"}]});
+  assert.deepEqual(asked.find(({ref}) => ref === "runx/memory#index").inputs.levels, [{level: "personal"}],
+    "every brand is no one stream to read");
 });

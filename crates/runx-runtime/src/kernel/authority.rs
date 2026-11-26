@@ -67,6 +67,13 @@ pub struct RunAuthority {
     /// run's inputs name. Its methods and steps only narrow it.
     #[serde(default, skip_serializing_if = "runx_contracts::schema::is_default")]
     pub reach: Reach,
+    /// Where the run works in the person's memory (memory-scope.md): the
+    /// levels its steps read when a call names none, `$run.memory`, its child
+    /// runs' too. A loop's file sets it from the levels its memory reads.
+    /// Absent, the person's own and the workspace's. It grants nothing: a
+    /// stream the run's terms don't reach is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Vec<crate::loop_file::MemoryLevel>>,
     /// The person's standing approvals of the writes the run's floor holds
     /// under `effects: ask`; a host sets the first set when it starts the
     /// run, and the person replaces it through `runx resume`.

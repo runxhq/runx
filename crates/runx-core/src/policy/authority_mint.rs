@@ -135,6 +135,13 @@ impl ConnectorBoundsComparator {
             .iter()
             .all(|bound| matches!(bound.bound, "targets" | "uses"))
     }
+
+    /// Whether `parent` covers every one of `child`'s bounds, its targets
+    /// among them: what a read the runtime makes for a run, through no call,
+    /// is held to, as a call to the same target would be.
+    pub fn covers_bounds(child: &AuthorityBounds, parent: &AuthorityBounds) -> bool {
+        uncovered(child, parent).is_empty()
+    }
 }
 
 impl FamilySubsetComparator for ConnectorBoundsComparator {

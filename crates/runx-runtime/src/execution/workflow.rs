@@ -214,6 +214,44 @@ pub(crate) fn bind_known_inputs(
     Ok(workflow)
 }
 
+/// Where a run runs, as its `$run` references read it: the workspace's paths,
+/// where its id is minted, and the authority that places it in the person's
+/// memory.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RunPlace<'a> {
+    pub workspace: Option<&'a crate::paths::RunxPaths>,
+    pub authority: Option<&'a crate::RunAuthority>,
+}
+
+impl<'a> RunPlace<'a> {
+    /// Where a run with `options` runs.
+    pub(crate) fn of(options: &'a crate::execution::engine::RuntimeOptions) -> Self {
+        Self {
+            workspace: options.workspace.as_ref(),
+            authority: options.run_authority.as_ref(),
+        }
+    }
+}
+
+/// Where the run works in the person's memory, as `$run.memory` reads it and
+/// memory takes it: the levels its authority places it at, `*` none of them,
+/// else the person's own and the workspace's (memory-scope.md).
+fn run_memory(authority: Option<&crate::RunAuthority>) -> Result<JsonValue, RuntimeError> {
+    use crate::loop_file::MemoryLevel;
+    let levels = authority
+        .and_then(|authority| authority.memory.clone())
+        .unwrap_or_else(|| vec![MemoryLevel::Personal, MemoryLevel::Workspace]);
+    let place = levels
+        .iter()
+        .filter(|level| level.is_place())
+        .map(MemoryLevel::as_memory)
+        .collect::<Vec<_>>();
+    JsonValue::from_serialize(&place).map_err(|error| RuntimeError::EngineInvariant {
+        context: "binding where the run works in memory",
+        message: error.to_string(),
+    })
+}
+
 /// Bind what the run was invoked as into every step: each reference to the
 /// run's input, each `$run.act` inside an `act:`, and each `$run.id` in an
 /// operation's key takes its value, and an absent one leaves itself out of
@@ -225,9 +263,10 @@ pub(crate) fn bind_run_inputs(
     workflow_inputs: &JsonObject,
     act: Option<&CallAct>,
     run_id: &str,
-    workspace: Option<&crate::paths::RunxPaths>,
+    run: RunPlace<'_>,
 ) -> Result<Workflow, RuntimeError> {
-    let workspace_id = run_workspace_id(&workflow, workspace)?;
+    let workspace_id = run_workspace_id(&workflow, run.workspace)?;
+    let memory = run_memory(run.authority)?;
     let run_act = act
         .map(JsonValue::from_serialize)
         .transpose()
@@ -245,6 +284,7 @@ pub(crate) fn bind_run_inputs(
         ),
         Source::RunId => Some(Some(JsonValue::String(run_id.to_owned()))),
         Source::WorkspaceId => Some(Some(workspace_id.clone())),
+        Source::Memory => Some(Some(memory.clone())),
         // A step's own references, and its principal, which is read when
         // the step runs.
         Source::Step { .. } | Source::Principal { .. } => None,
@@ -1215,6 +1255,7 @@ pub(crate) fn materialize_step_invocation_provenance_with_index(
             | Source::Act { .. }
             | Source::RunId
             | Source::WorkspaceId
+            | Source::Memory
             | Source::Principal { .. } => None,
         })
         .collect()
@@ -1259,7 +1300,7 @@ mod tests {
     use runx_contracts::{JsonObject, JsonValue};
     use runx_parser::{Operand, Workflow};
 
-    use super::bind_run_inputs;
+    use super::{RunPlace, bind_run_inputs};
 
     #[test]
     fn a_supplied_output_schema_composes_without_binding_literal_values() -> Result<(), String> {
@@ -1299,7 +1340,7 @@ methods:
             serde_json::json!({"schema": {"type": "not-a-type"}}),
         ] {
             assert!(
-                bind_run_inputs(workflow(source)?, &object(inputs), None, "run", None).is_err()
+                bind_run_inputs(workflow(source)?, &object(inputs), None, "run", RunPlace::default()).is_err()
             );
         }
         for schema in [serde_json::json!(true), serde_json::json!(false)] {
@@ -1310,7 +1351,7 @@ methods:
                 &object(serde_json::json!({"schema": schema})),
                 None,
                 "run",
-                None,
+                RunPlace::default(),
             )
             .map_err(|error| error.to_string())?;
             let output = runx_contracts::parse_output_contract(
@@ -1468,7 +1509,7 @@ methods:
             })),
             None,
             "run",
-            None,
+            RunPlace::default(),
         )
         .map_err(|error| error.to_string())?;
         let consume = &bound.steps[1];
@@ -1505,7 +1546,7 @@ methods:
             &object(serde_json::json!({"payload": "text"})),
             None,
             "run",
-            None,
+            RunPlace::default(),
         )
         .err()
         .ok_or("a whole input that is not an object binds nothing")?;
@@ -1519,7 +1560,7 @@ methods:
             &object(serde_json::json!({"first": 1, "third": 3})),
             None,
             "run",
-            None,
+            RunPlace::default(),
         )
         .map_err(|error| error.to_string())?;
         assert_eq!(
@@ -1534,7 +1575,7 @@ methods:
         let mixed = workflow(
             "minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n      - id: discover\n        tool: {module: discover.mjs}\n        outputs: {id: {type: string}}\n      - id: take\n        tool: {module: take.mjs}\n        inputs: {ids: [$input.optional, $steps.discover.id, {of: $steps.discover.id}]}\n",
         )?;
-        let bound = bind_run_inputs(mixed, &JsonObject::new(), None, "run", None)
+        let bound = bind_run_inputs(mixed, &JsonObject::new(), None, "run", RunPlace::default())
             .map_err(|error| error.to_string())?;
         let take = &bound.steps[1];
         assert_eq!(
@@ -1570,7 +1611,7 @@ methods:
 "#;
         let inputs = object(serde_json::json!({"seconds": 3600}));
         let key = |run_id: &str| -> Result<Option<JsonValue>, String> {
-            let bound = bind_run_inputs(workflow(source)?, &inputs, None, run_id, None)
+            let bound = bind_run_inputs(workflow(source)?, &inputs, None, run_id, RunPlace::default())
                 .map_err(|error| error.to_string())?;
             assert!(
                 bound.steps[0].bindings.is_empty(),
@@ -1597,7 +1638,7 @@ methods:
             &object(serde_json::json!({"mode": "apply", "label": "$steps.produce.value"})),
             None,
             "run",
-            None,
+            RunPlace::default(),
         )
         .map_err(|error| error.to_string())?;
         assert_eq!(

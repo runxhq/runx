@@ -76,11 +76,16 @@ takes no goal of its own: a loop's goal comes from a skill's loop the
 person accepts, or from their own `loop.edit`.
 
 - **Memory** a loop's runs read and keep is its file's to say:
-  `memory: {read: [personal, workspace], keep: [said, observed]}`. runx makes
-  it the run's terms on memory's streams, for the loop's own skill and memory
-  alone. The person's words are kept only as memory asks them to confirm, and
-  observations only in the workspace's. A file that declares more waits for
-  a start.
+  `memory: {read: [personal, workspace, {brand: shipwright}], keep: [said,
+  observed]}`. A level is the person's own, the workspace's, or a brand's or
+  a project's in the workspace, `*` naming every one. runx makes it the run's
+  terms on memory's streams in this workspace alone, for the loop's own skill
+  and memory alone. The levels are where its runs work: what a read of memory
+  takes when it names no level (`$run.memory`), and whose standing rules every
+  turn of the run is given, beside the project's instruction files, read as
+  the run starts. The person's words are kept only as memory asks them to
+  confirm, and observations in the workspace's and each brand's or project's
+  it reads. A file that declares more waits for a start.
 - **Commands** a loop's runs give are its file's to say too:
   `commands: {give: [loop.list, loop.read, today.read, loop.message,
   loop.run_now, loop.edit, loop.new], write: [tidy]}`. They're the operations

@@ -24,6 +24,7 @@ methods:
         # The workspace's documents described before memory is read, as the
         # conversation's recall does, so a person's page is found under them.
         script: {module: converse.mjs, export: recall}
+        inputs: {place: $run.memory}
         calls:
           skills: [runx/memory#index, runx/memory#describe]
         max_calls: 2
@@ -59,6 +60,7 @@ methods:
         # The workspace's documents described before memory is read, as the
         # conversation's recall does, so a person's page is found under them.
         script: {module: converse.mjs, export: recall}
+        inputs: {place: $run.memory}
         calls:
           skills: [runx/memory#index, runx/memory#describe]
         max_calls: 2
@@ -106,6 +108,7 @@ methods:
       - id: recall
         # Their memory, what bears on what they said now first.
         script: {module: converse.mjs, export: recall}
+        inputs: {place: $run.memory}
         calls:
           skills: [runx/memory#index, runx/memory#describe]
         max_calls: 2

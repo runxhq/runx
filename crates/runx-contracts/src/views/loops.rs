@@ -427,6 +427,21 @@ pub enum LoopAction {
     Skip,
 }
 
+/// A level of the person's memory a loop's runs read, as memory takes it, so
+/// a turn can name it to memory as it reads it here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoopMemoryLevel {
+    pub level: super::memory::MemoryLevel,
+    /// The brand's name, when the level is a brand's; `*` for every brand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<NonEmptyString>,
+    /// The project's name, when the level is a project's; `*` for every
+    /// project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<NonEmptyString>,
+}
+
 /// A loop's file as it runs: what it calls, its brief, what wakes it and how
 /// far each is taken, and its inputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
@@ -444,10 +459,13 @@ pub struct LoopFileView {
     /// The active daily spending limit in USD, including zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_day_usd: Option<f64>,
-    /// The person's memory its runs read, each level by name: `personal`,
-    /// `workspace`.
+    /// The person's memory its runs read, each level as memory takes it:
+    /// `{level: personal}`, `{level: workspace}`, or a brand's or a project's
+    /// in the workspace, `{level: brand, brand: <name>}`, `*` naming every
+    /// one. Its runs read the levels but `*` when a call names none, and keep
+    /// the person's words at any of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reads_memory: Vec<String>,
+    pub reads_memory: Vec<LoopMemoryLevel>,
     /// What its runs keep in memory: `said`, the person's words, only as
     /// they confirm them; `observed`, what a run found, in the workspace's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

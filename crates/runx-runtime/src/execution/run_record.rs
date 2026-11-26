@@ -809,12 +809,17 @@ struct SealedEvent {
     closed_by: Option<runx_contracts::Actor>,
 }
 
-/// The caller's context, stored as one blob.
+/// The caller's context, stored as one blob, and the person's standing
+/// rules where the run works, read as it started and held for its life.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CallerContext {
     pub current: Vec<ContextEntry>,
     pub historical: Vec<ContextEntry>,
+    /// The person's standing rules, which runx read, never the caller's:
+    /// a continuation's host brings none of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<ContextEntry>,
 }
 
 /// An answer a step consumed: who gave it, and the request it was bound to.

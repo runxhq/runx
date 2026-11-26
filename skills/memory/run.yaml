@@ -388,9 +388,9 @@ methods:
           described_by_name: { type: integer, description: "Files described by their names alone, their folder past what one search reads." }
           folders_past_a_listing: { type: integer, description: "Folders that hold more files than one listing reads, the rest of each not described." }
   index:
-    description: A bounded index of the entries the run may read, for a turn's context, as one entry per stream and purpose, its lines under a header, memory:<stream>. Each line is <key>@<version> <date> <summary>, its key the shortest start of the entry's key, at least 8 characters, that no other line of its stream shares, which read takes with the header as a short handle. The person's standing rules first, every one, oldest first, then facts, the person's words before observations, newest first or the ones that match the focus first. Every line shows its summary, facts fill the room the rules leave whole and the first that doesn't fit ends them, and a rule's line never goes, only its summary, when the rules alone pass the limit. An entry whose end date has passed is left out.
+    description: A bounded index of the entries the run may read, at the levels named or, named none, where the run works ($run.memory), for a turn's context, as one entry per stream and purpose, its lines under a header, memory:<stream>. Each line is <key>@<version> <date> <summary>, its key the shortest start of the entry's key, at least 8 characters, that no other line of its stream shares, which read takes with the header as a short handle. The person's standing rules first, every one, oldest first, then facts, the person's words before observations, newest first or the ones that match the focus first. Every line shows its summary, facts fill the room the rules leave whole and the first that doesn't fit ends them, and a rule's line never goes, only its summary, when the rules alone pass the limit. An entry whose end date has passed is left out.
     inputs:
-      levels: {}
+      levels: { optional: true, description: "The levels to read. Left out, where the run works: its loop's levels, else the person's own memory and this workspace's." }
       max_characters: { type: integer, minimum: 256, maximum: 32768, default: 4096, optional: true, description: The most characters the index may hold. }
       standing_only: {type: boolean, optional: true, description: Recall standing operator rules only.}
       focus: { type: string, minLength: 1, maxLength: 512, optional: true, description: "What the turn is about to do. The facts that match it come first, ranked by search, and the rest follow newest first." }
@@ -399,7 +399,7 @@ methods:
     steps:
       - id: index
         script: { module: memory.mjs, export: index }
-        inputs: { levels: $input.levels, max_characters: $input.max_characters, focus: $input.focus, standing_only: $input.standing_only, workspace_id: $run.workspace_id }
+        inputs: { levels: $input.levels, place: $run.memory, max_characters: $input.max_characters, focus: $input.focus, standing_only: $input.standing_only, workspace_id: $run.workspace_id }
         calls:
           operations: [private/keys.list, private/keys.search, private/key.inspect]
           tools: [data.digest]
@@ -412,13 +412,13 @@ methods:
   search:
     description: Find what memory holds by a question, a name, or an email address. What's kept about a person whose address the query holds comes first, exactly. The workspace's documents are searched too, and one whose lines answer the question comes with those lines. Reading an entry's history is explicit, with read.
     inputs:
-      levels: { optional: true, description: "The levels to search. Left out, the person's own memory and this workspace's." }
+      levels: { optional: true, description: "The levels to search. Left out, where the run works: its loop's levels, else the person's own memory and this workspace's." }
       query: { type: string, minLength: 1, maxLength: 512, description: "The question, or the name, email address or path to look up." }
       limit: { type: integer, minimum: 1, maximum: 50, default: 10, optional: true }
     steps:
       - id: search
         script: { module: memory.mjs, export: search }
-        inputs: { levels: $input.levels, query: $input.query, limit: $input.limit, workspace_id: $run.workspace_id }
+        inputs: { levels: $input.levels, place: $run.memory, query: $input.query, limit: $input.limit, workspace_id: $run.workspace_id }
         calls:
           operations: [private/keys.search]
           tools: [fs.search]

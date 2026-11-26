@@ -696,7 +696,7 @@ fn reused_workflow_run<A>(
         &record.inputs,
         record.act.as_ref(),
         &source.run_id,
-        runtime.options.workspace.as_ref(),
+        crate::execution::workflow::RunPlace::of(&runtime.options),
     )?;
     let run = super::sealed_workflow_run(workflow, record, log.store())?;
     if run.receipt.id.as_str() != source.receipt_id {
@@ -824,7 +824,7 @@ where
         nested.inputs,
         nested.act,
         log.run_id(),
-        runtime.options.workspace.as_ref(),
+        crate::execution::workflow::RunPlace::of(&runtime.options),
     )?;
     let recorded = log.load()?;
     if recorded.is_none()
@@ -870,6 +870,7 @@ where
         call_stops: parent.call_stops.clone(),
         stream_scope: parent.stream_scope.clone(),
         reads: parent.reads.clone(),
+        rules: parent.rules.clone(),
         workspace: parent.workspace.clone(),
         max_concurrency: parent.max_concurrency,
         max_receipts: parent.max_receipts,
@@ -1485,6 +1486,9 @@ pub(crate) struct TurnAsk<'a> {
     pub env: &'a BTreeMap<String, String>,
     pub current_context: &'a [ContextEntry],
     pub historical_context: &'a [ContextEntry],
+    /// The person's standing rules where the run works, read as its root
+    /// started (memory-scope.md).
+    pub rules: &'a [ContextEntry],
     /// When its run was admitted, which dates the act's context skills.
     pub admitted_at: &'a str,
     /// The package its run admitted, whose manual instructs the act.
@@ -1516,6 +1520,7 @@ pub(crate) fn ask_turn(
         env,
         current_context,
         historical_context,
+        rules,
         admitted_at,
         package,
         act,
@@ -1557,6 +1562,22 @@ pub(crate) fn ask_turn(
         env: env.clone(),
         credential_delivery: crate::credentials::CredentialDelivery::none(),
     };
+    // The person's standing rules reach every turn, an isolated one's too,
+    // as the instruction files do; a stream whose rules the turn's own step
+    // recalled is given as that recall has it, which is newer.
+    let recalled = |rule: &ContextEntry| {
+        context_entries.iter().any(|entry| {
+            entry.r#type == rule.r#type
+                && entry.labels.purpose == rule.labels.purpose
+                && entry.origin.artifact_id == rule.origin.artifact_id
+        })
+    };
+    let rules = rules
+        .iter()
+        .filter(|rule| !recalled(rule))
+        .cloned()
+        .collect::<Vec<_>>();
+    invocation.current_context.extend(rules);
     // Selected entries belong to this step. By default a turn also receives
     // the run's current context (including its wake). An isolated turn gets
     // only its own selection, even when a wake contains several people's mail.
@@ -1650,6 +1671,7 @@ where
         env: &runtime.options.env,
         current_context: &runtime.options.current_context,
         historical_context: &runtime.options.historical_context,
+        rules: &runtime.options.rules,
         admitted_at: &admitted_at,
         package: &package,
         act: act.as_ref(),

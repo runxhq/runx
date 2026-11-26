@@ -1378,6 +1378,7 @@ pub(super) fn operand_value<'a>(
             | Source::Act { .. }
             | Source::RunId
             | Source::WorkspaceId
+            | Source::Memory
             | Source::Principal { .. },
         ) => None,
     }
@@ -1683,7 +1684,13 @@ methods:
             runx_contracts::JsonValue::String("preview".to_owned()),
         )]);
         let workflow =
-            crate::execution::workflow::bind_run_inputs(workflow, &inputs, None, "run", None)
+            crate::execution::workflow::bind_run_inputs(
+                workflow,
+                &inputs,
+                None,
+                "run",
+                crate::execution::workflow::RunPlace::default(),
+            )
                 .expect("the run input binds");
         let skipped = when_skipped_steps(&workflow, &[], &BTreeSet::new());
 
@@ -1721,7 +1728,7 @@ methods:
             &runx_contracts::JsonObject::new(),
             None,
             "run",
-            None,
+            crate::execution::workflow::RunPlace::default(),
         )
         .expect("the run input binds");
 
@@ -1767,7 +1774,7 @@ methods:
             &runx_contracts::JsonObject::new(),
             None,
             "run",
-            None,
+            crate::execution::workflow::RunPlace::default(),
         )
         .expect("the run input binds");
 

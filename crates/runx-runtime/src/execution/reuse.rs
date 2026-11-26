@@ -356,7 +356,7 @@ fn unchanged(
         &record.inputs,
         record.act.as_ref(),
         &today.run_id,
-        today.options.workspace.as_ref(),
+        super::workflow::RunPlace::of(today.options),
     )?;
     let runs = record
         .facts
@@ -528,6 +528,7 @@ fn turn_unchanged(
         env: &today.env,
         current_context: &today.current_context,
         historical_context: &today.options.historical_context,
+        rules: &today.options.rules,
         admitted_at: &today.options.clock.now(),
         package: &package,
         act: today.act,
@@ -744,12 +745,20 @@ pub(crate) fn reads(
             context: "reading a reuse source",
             message: format!("run {run_id} has no record"),
         })?;
+    // Where the source run worked in memory is its own authority's.
+    let authority = match &record.origin {
+        super::run_record::Origin::Run(started) => started.run_authority.clone(),
+        _ => None,
+    };
     let bound = super::workflow::bind_run_inputs(
         workflow.clone(),
         &record.inputs,
         record.act.as_ref(),
         run_id,
-        workspace,
+        super::workflow::RunPlace {
+            workspace,
+            authority: authority.as_ref(),
+        },
     )?;
     let runs = record
         .facts

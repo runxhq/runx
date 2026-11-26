@@ -105,6 +105,7 @@ impl TestOptions {
             stream_scope: None,
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
+            rules: Vec::new(),
             workspace: None,
             max_concurrency,
             max_receipts,
@@ -805,7 +806,7 @@ where
         &inputs,
         fixture.host.act.as_ref(),
         &run_id,
-        None,
+        crate::execution::workflow::RunPlace::default(),
     )?;
     let mut options = options.runtime(&run_id, fixture, &target.skill_dir, &target.method.name)?;
     // The run holds the authority the test states, as a host gives a run

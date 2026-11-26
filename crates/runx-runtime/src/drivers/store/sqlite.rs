@@ -267,6 +267,22 @@ impl Sqlite {
         Ok((u64::try_from(position).unwrap_or_default(), events))
     }
 
+    /// Every standing key of `stream`, by its newest event, oldest commit
+    /// first, from the keys table's own index: the person's rules there,
+    /// which a run reads whole as it starts.
+    pub(super) fn standing_keys(&self, stream: &str) -> Result<Vec<(String, EventRecord)>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT key, {EVENT_COLUMNS} FROM store_keys WHERE stream = ?1 AND standing = 1 ORDER BY committed_at ASC, key ASC"
+            ))
+            .map_err(|error| database("reading a stream's standing keys", &error))?;
+        statement
+            .query_map(params![stream], |row| Ok((row.get(0)?, record_at(row, 1)?)))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|error| database("reading a stream's standing keys", &error))
+    }
+
     /// The value of `pragma` on this store's connection.
     #[cfg(test)]
     pub(super) fn pragma(&self, pragma: &str) -> i64 {

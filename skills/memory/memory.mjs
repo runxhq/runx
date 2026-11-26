@@ -33,9 +33,13 @@ const KINDS = {
     trust: "untrusted_evidence",
   },
 };
-/// The levels a search reads when its caller names none: the person's own
-/// memory and this workspace's.
+/// The levels a read takes when its caller names none and its run has no
+/// place: the person's own memory and this workspace's. A run's place,
+/// `$run.memory`, is its loop's levels, else these (memory-scope.md).
 const READ_LEVELS = [{ level: "personal" }, { level: "workspace" }];
+/// The levels a read takes: those its caller names, else where its run
+/// works, else the person's own and this workspace's.
+const readLevels = (levels, place) => levels ?? place ?? READ_LEVELS;
 /// The most subjects one question or focus is looked up under exactly.
 const NAMED_SUBJECTS = 4;
 /// Where a document's entry is kept: `docs/<its path>`.
@@ -401,9 +405,23 @@ function named(handle, current) {
   return words ? `"${words.length > 160 ? `${words.slice(0, 159)}…` : words}"` : handle;
 }
 
+/// Whose work a stream's words are for, as the person reads it in a gate:
+/// all theirs, this workspace's, or a brand's or a project's here.
+function whoseWork(stream) {
+  const [, level, , name] = stream.split(":");
+  switch (level) {
+    case "personal":
+      return "all your work";
+    case "workspace":
+      return "this workspace's work";
+    default:
+      return `${level} ${name}'s work in this workspace`;
+  }
+}
+
 const DESCRIBED = {
   "memory.remembered": ({ stream, data }) =>
-    `Keep these exact words on ${stream}, as ${PURPOSES[data.purpose]}: "${data.text}"${answering(data, stream)} (${dated(data)}). The index shows them as: ${data.summary}`,
+    `Keep these exact words for ${whoseWork(stream)} (${stream}), as ${PURPOSES[data.purpose]}: "${data.text}"${answering(data, stream)} (${dated(data)}). The index shows them as: ${data.summary}`,
   "memory.corrected": ({ handle, current, data }) =>
     `Replace ${named(handle, current)} with these exact words, as ${PURPOSES[data.purpose]}: "${data.text}"${answering(data, handle.slice("memory:".length).split("#")[0])} (${dated(data)}). The index shows them as: ${data.summary}`,
   "memory.disabled": ({ handle, current, data }) => `Stop ${named(handle, current)} applying, because: ${data.reason}`,
@@ -882,7 +900,8 @@ async function kept(ctx, streams, subject, query) {
 /// summaries go, newest first, which keeps the request's prefix, and the index
 /// says so. It says when it cut entries, which search and read reach, and
 /// counts nothing.
-export async function index(ctx, { levels, max_characters = 4096, focus, standing_only = false, workspace_id }) {
+export async function index(ctx, { levels: named, place, max_characters = 4096, focus, standing_only = false, workspace_id }) {
+  const levels = readLevels(named, place);
   const streams = streamsOf(levels, workspace_id);
   const documentStreams = streamsOf(levels.filter(({ level }) => level === "workspace"), workspace_id).observed;
   const valid_at = today(ctx);
@@ -1032,13 +1051,14 @@ export async function index(ctx, { levels, max_characters = 4096, focus, standin
   return { entries: await shown.entries(ctx), entries_omitted: omitted, over_budget };
 }
 
-/// Matches among the current entries of the streams the run may read, the
-/// person's own memory and the workspace's when no level is named. What's
+/// Matches among the current entries of the streams the run may read, where
+/// the run works when no level is named. What's
 /// kept under a person or a thing the question names outright comes first,
 /// exactly. Then one search of each stream by the question's words, merged
 /// by score, a person's words before an observation, then newest first,
 /// then by key.
-export async function search(ctx, { levels = READ_LEVELS, query, limit = 10, workspace_id }) {
+export async function search(ctx, { levels: named, place, query, limit = 10, workspace_id }) {
+  const levels = readLevels(named, place);
   const streams = streamsOf(levels, workspace_id);
   // What's kept under a person or a thing the question names outright,
   // found by its subject exactly, before anything its words only match.

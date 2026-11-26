@@ -135,10 +135,23 @@ impl BoundRun {
             host.answers.pass_over_applied(&waiting, &log.applied()?);
         }
         host.answers.check_waiting(log.run_id(), &waiting)?;
-        let request_context = CallerContext {
+        let mut request_context = CallerContext {
             current: request.current_context.clone(),
             historical: request.historical_context.clone(),
+            rules: Vec::new(),
         };
+        // A new run reads the person's standing rules where it works, under
+        // the authority its host gives it, and holds them for its life;
+        // a continuation holds those it started with.
+        if existing.is_none() {
+            request_context.rules = crate::memory_rules::standing_rules(
+                self.workspace.env(),
+                self.workspace.paths(),
+                request.run_authority.as_ref(),
+                &crate::time::now_iso8601(),
+            )
+            .map_err(|error| invalid(format!("the person's standing rules can't be read: {error}")))?;
+        }
         let javascript = self.overrides.javascript.clone().unwrap_or_default();
         let (workflow_inputs, run_act, run_context, run_authority, prepared, started) =
             match &existing {
@@ -318,7 +331,12 @@ impl BoundRun {
         )?;
         // The run starts as its own method needs: its scripts' declared
         // operations admitted, then its worker started if it runs JavaScript.
-        let workflow = self.workflow(&workflow_inputs, run_act.as_ref(), log.run_id())?;
+        let workflow = self.workflow(
+            &workflow_inputs,
+            run_act.as_ref(),
+            log.run_id(),
+            runtime.options().run_authority.as_ref(),
+        )?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
         match started {
             Some(_) if prior_setup.is_some() => {
@@ -543,6 +561,7 @@ impl BoundRun {
         inputs: &JsonObject,
         act: Option<&CallAct>,
         run_id: &str,
+        authority: Option<&RunAuthority>,
     ) -> Result<Workflow, RuntimeError> {
         match self.purchase() {
             Some(reference) => Ok(crate::execution::workflow::purchase_workflow(
@@ -555,7 +574,10 @@ impl BoundRun {
                 inputs,
                 act,
                 run_id,
-                Some(self.workspace.paths()),
+                crate::execution::workflow::RunPlace {
+                    workspace: Some(self.workspace.paths()),
+                    authority,
+                },
             ),
         }
     }
@@ -598,6 +620,7 @@ impl BoundRun {
             stream_scope: granted.stream_scope,
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
+            rules: context.rules,
             workspace: Some(self.workspace.paths().clone()),
             max_concurrency: self.max_concurrency,
             max_receipts: self.max_receipts,
@@ -712,7 +735,16 @@ impl BoundRun {
             .sealed
             .clone()
             .ok_or_else(|| invalid("the run has no seal"))?;
-        let workflow = self.workflow(&record.inputs, record.act.as_ref(), log.run_id())?;
+        let authority = match &record.origin {
+            crate::execution::run_record::Origin::Run(started) => started.run_authority.clone(),
+            _ => None,
+        };
+        let workflow = self.workflow(
+            &record.inputs,
+            record.act.as_ref(),
+            log.run_id(),
+            authority.as_ref(),
+        )?;
         let run = sealed_workflow_run(workflow, record, log.store())?;
         write_workflow_receipts(
             &self.request,
@@ -778,8 +810,10 @@ fn continuation_identity<'a>(
     if !request_inputs.is_empty() && request_inputs != record.inputs {
         return Err(refuse("inputs"));
     }
+    // The host's context, never the rules runx read as the run started.
     if (!request_context.current.is_empty() || !request_context.historical.is_empty())
-        && request_context != &record.context
+        && (&request_context.current, &request_context.historical)
+            != (&record.context.current, &record.context.historical)
     {
         return Err(refuse("agent context"));
     }

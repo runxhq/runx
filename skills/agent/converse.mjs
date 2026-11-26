@@ -107,9 +107,35 @@ function renderReply(ctx, reply, message) {
 /** The longest focus memory's index takes. */
 const FOCUS = 512;
 
+/** The levels a turn reads: where its run works, `place`, and where each
+ * loop a message is about works, as its view says, so what was kept for
+ * that loop is in view. A level naming every brand or project, `*`, names
+ * no one stream, and is read by none. */
+function levelsOf(ctx, place) {
+  const about = new Set(said(ctx).map((message) => message.about).filter(Boolean));
+  const levels = [...(Array.isArray(place) ? place : [])];
+  for (const { type, data } of ctx.context?.current ?? []) {
+    if (type !== "runx.loop.about" || !about.has(data?.loop)) continue;
+    for (const level of data.view?.file?.reads_memory ?? []) {
+      const name = level?.brand ?? level?.project;
+      if (name !== "*") levels.push(level);
+    }
+  }
+  const seen = new Set();
+  return levels
+    .filter((level) => {
+      const key = `${level?.level}:${level?.brand ?? level?.project ?? ""}`;
+      return !seen.has(key) && seen.add(key);
+    })
+    .slice(0, INDEX_LEVELS);
+}
+
+/** The most levels memory's index reads at once. */
+const INDEX_LEVELS = 8;
+
 /** Their memory for this turn: the index of what the run may read, the
  * entries that match what they said now first. */
-export async function recall(ctx) {
+export async function recall(ctx, { place } = {}) {
   // Memory's description of the workspace's documents is current before the
   // turn reads it: one pass, where one pass covers the workspace, which
   // takes under a second for one that hasn't changed. A larger workspace is
@@ -123,8 +149,9 @@ export async function recall(ctx) {
   }
   // What they said, with the loop each thing was said about.
   const focus = said(ctx).map((message) => (message.about ? `${message.text} (about ${message.about})` : message.text)).join(" / ").replace(/\s+/g, " ").trim().slice(0, FOCUS);
+  const levels = levelsOf(ctx, place);
   const index = await ctx.skill("runx/memory#index", {
-    levels: [{ level: "personal" }, { level: "workspace" }],
+    ...(levels.length ? { levels } : {}),
     ...(focus ? { focus } : {}),
   });
   return { entries: await ctx.read(index.entries) };

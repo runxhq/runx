@@ -56,6 +56,7 @@ pub runx_core::policy::AttenuationRequest::verbs: alloc::vec::Vec<runx_contracts
 pub struct runx_core::policy::ConnectorBoundsComparator
 impl runx_core::policy::ConnectorBoundsComparator
 pub const runx_core::policy::ConnectorBoundsComparator::ALGORITHM: &'static str
+pub fn runx_core::policy::ConnectorBoundsComparator::covers_bounds(child: &runx_contracts::authority::AuthorityBounds, parent: &runx_contracts::authority::AuthorityBounds) -> bool
 pub fn runx_core::policy::ConnectorBoundsComparator::covers_operation(child: &runx_contracts::authority::AuthorityBounds, parent: &runx_contracts::authority::AuthorityBounds) -> bool
 impl runx_core::policy::FamilySubsetComparator for runx_core::policy::ConnectorBoundsComparator
 pub fn runx_core::policy::ConnectorBoundsComparator::bounds_subset(&self, child: &runx_contracts::authority::AuthorityTerm, parent: &runx_contracts::authority::AuthorityTerm) -> bool

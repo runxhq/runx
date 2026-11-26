@@ -14,6 +14,9 @@
 //! - `$run.workspace_id`: the id of the workspace the run runs in, minted in
 //!   the runx home and never read from the workspace, or `null` where there's
 //!   no workspace (memory.md).
+//! - `$run.memory`: where the run works in the person's memory, the levels a
+//!   read of memory takes when its call names none, as memory takes them:
+//!   its loop's, or the person's own and the workspace's (memory-scope.md).
 //!
 //! Paths are dotted; a numeric segment indexes a list. A literal string that
 //! begins with `$` is written `$$`, everywhere a value is written, including
@@ -43,6 +46,8 @@ pub enum Source {
     RunId,
     /// The id of the workspace the run runs in.
     WorkspaceId,
+    /// Where the run works in the person's memory.
+    Memory,
     /// The principal the run's instance of the package's `connector` acts
     /// as, `{ id, login }`, or the field at `path`: the provider's account,
     /// read when the step runs, so a key made from its `id` follows the
@@ -63,6 +68,7 @@ impl Source {
             | Self::Act { .. }
             | Self::RunId
             | Self::WorkspaceId
+            | Self::Memory
             | Self::Principal { .. } => None,
         }
     }
@@ -76,6 +82,7 @@ impl Source {
             Self::Act { path } => ("$run.act".to_owned(), path),
             Self::RunId => return "$run.id".to_owned(),
             Self::WorkspaceId => return "$run.workspace_id".to_owned(),
+            Self::Memory => return "$run.memory".to_owned(),
             Self::Principal { connector, path } => (format!("$run.principals.{connector}"), path),
         };
         std::iter::once(head)
@@ -165,8 +172,9 @@ pub(crate) fn parse_operand(
         Source::Input { path } | Source::Act { path } | Source::Step { path, .. } => {
             !path.is_empty()
         }
-        // A principal is read when its step runs, after every condition.
-        Source::RunId | Source::Principal { .. } => false,
+        // A principal is read when its step runs, after every condition, and
+        // where a run works in memory is a list, which decides nothing.
+        Source::RunId | Source::Memory | Source::Principal { .. } => false,
         Source::WorkspaceId => true,
     };
     source
@@ -387,6 +395,7 @@ fn reference(
         "$run" => match rest.split_first() {
             Some((id, [])) if id == "id" => Ok(Some(Source::RunId)),
             Some((id, [])) if id == "workspace_id" => Ok(Some(Source::WorkspaceId)),
+            Some((memory, [])) if memory == "memory" => Ok(Some(Source::Memory)),
             Some((act, path)) if act == "act" => Ok(Some(Source::Act {
                 path: path.to_vec(),
             })),
@@ -397,7 +406,7 @@ fn reference(
                 }))
             }
             _ => Err(validation_error(format!(
-                "{field} reference {text:?} reads the run: write $run.id, $run.workspace_id, $run.principals.<connector>, or $run.act.<field> in an act:."
+                "{field} reference {text:?} reads the run: write $run.id, $run.workspace_id, $run.memory, $run.principals.<connector>, or $run.act.<field> in an act:."
             ))),
         },
         "$steps" => {
@@ -417,7 +426,7 @@ fn reference(
             }))
         }
         _ => Err(validation_error(format!(
-            "{field} {text:?} is not a reference: write $input.<path>, $steps.<id>.<path>, $run.workspace_id, $run.act.<field> in an act:, or $run.id in an idempotency_key, and a literal that begins with $ as $$."
+            "{field} {text:?} is not a reference: write $input.<path>, $steps.<id>.<path>, $run.workspace_id, $run.memory, $run.act.<field> in an act:, or $run.id in an idempotency_key, and a literal that begins with $ as $$."
         ))),
     }
 }

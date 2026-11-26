@@ -794,7 +794,9 @@ impl Commands {
 
 /// The person's memory a loop's runs may read and keep (memory.md), as its
 /// file writes it, none when absent: runx makes it the run's terms on memory's
-/// own streams, for the loop's skill and memory alone.
+/// own streams, in the loop's workspace, for the loop's skill and memory alone.
+/// The levels it reads are its runs' place (memory-scope.md): what they read
+/// when a call names no levels.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Memory {
@@ -804,38 +806,124 @@ pub struct Memory {
     pub read: Vec<MemoryLevel>,
     /// What its runs keep: `said`, the person's words at the levels it
     /// reads, only as memory's own gate has them confirm; and `observed`,
-    /// what a run found, at the workspace level alone.
+    /// what a run found, in the workspace's and each brand's or project's it
+    /// reads, never the person's own.
     #[serde(default)]
     pub keep: Vec<MemoryKind>,
 }
 
-/// A level of memory a loop reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// A level of memory a loop reads: the person's own, the workspace's, or a
+/// brand's or a project's in the workspace, by its name. `*` names every
+/// brand or every project in the workspace, as the conversation, which
+/// answers about every loop there, reads and keeps them; it's no place a run
+/// reads by default, since it names no one stream.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MemoryLevel {
     Personal,
     Workspace,
+    Brand(String),
+    Project(String),
+}
+
+/// Every brand's or every project's in the workspace.
+const EVERY: &str = "*";
+
+/// The package whose streams hold the person's memory: the one runx bundles.
+pub(crate) const MEMORY_PACKAGE: &str = "runx/memory";
+
+/// The longest name memory takes for a brand or a project.
+const MEMORY_NAME_LENGTH: usize = 64;
+
+/// Whether `name` is a brand's or project's name as memory takes it:
+/// `[A-Za-z0-9][A-Za-z0-9._-]*`, at most 64 characters, or `*`.
+fn memory_name(name: &str) -> bool {
+    name == EVERY
+        || (name.len() <= MEMORY_NAME_LENGTH
+            && name.chars().next().is_some_and(|first| first.is_ascii_alphanumeric())
+            && name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character)))
 }
 
 impl MemoryLevel {
-    /// The level by its name.
+    /// The level as memory takes it, `{level: brand, brand: <name>}`: how a
+    /// run's place is given to its steps, and how a loop's view shows it.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_memory(&self) -> Value {
         match self {
-            Self::Personal => "personal",
-            Self::Workspace => "workspace",
+            Self::Personal => serde_json::json!({"level": "personal"}),
+            Self::Workspace => serde_json::json!({"level": "workspace"}),
+            Self::Brand(name) => serde_json::json!({"level": "brand", "brand": name}),
+            Self::Project(name) => serde_json::json!({"level": "project", "project": name}),
         }
     }
 
-    /// The target of memory's `kind` stream at this level: the person's own
-    /// is one stream, a workspace's one per workspace.
-    fn target(self, kind: &str) -> String {
+    /// Whether the level names one stream a run reads by default: not `*`.
+    #[must_use]
+    pub fn is_place(&self) -> bool {
+        !matches!(self, Self::Brand(name) | Self::Project(name) if name == EVERY)
+    }
+
+    /// Memory's `kind` stream at this level in the workspace whose id is
+    /// `workspace`, as memory names it (memory.md): the person's own is one
+    /// stream, every other level is the workspace's. A level of a workspace
+    /// with no id has none.
+    pub(crate) fn stream(&self, kind: &str, workspace: Option<&str>) -> Option<String> {
+        Some(match (self, workspace) {
+            (Self::Personal, _) => format!("{kind}:personal"),
+            (Self::Workspace, Some(workspace)) => format!("{kind}:workspace:{workspace}"),
+            (Self::Brand(name), Some(workspace)) => format!("{kind}:brand:{workspace}:{name}"),
+            (Self::Project(name), Some(workspace)) => {
+                format!("{kind}:project:{workspace}:{name}")
+            }
+            (_, None) => return None,
+        })
+    }
+
+    /// The target of memory's `kind` stream at this level, under memory's
+    /// own package, as a term names it.
+    fn target(&self, kind: &str, workspace: Option<&str>) -> Option<String> {
+        self.stream(kind, workspace)
+            .map(|stream| format!("{MEMORY_PACKAGE}/{stream}"))
+    }
+}
+
+impl Serialize for MemoryLevel {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Personal => format!("runx/memory/{kind}:personal"),
-            Self::Workspace => format!("runx/memory/{kind}:workspace:*"),
+            Self::Personal => serializer.serialize_str("personal"),
+            Self::Workspace => serializer.serialize_str("workspace"),
+            Self::Brand(name) => serde_json::json!({"brand": name}).serialize(serializer),
+            Self::Project(name) => serde_json::json!({"project": name}).serialize(serializer),
         }
     }
 }
+
+impl<'de> Deserialize<'de> for MemoryLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let written = Value::deserialize(deserializer)?;
+        let named = |name: &Value, level: fn(String) -> Self| match name.as_str() {
+            Some(name) if memory_name(name) => Ok(level(name.to_owned())),
+            _ => Err(serde::de::Error::custom(
+                "a brand's or a project's name is letters, digits, `.`, `_` and `-`, at most 64, starting with a letter or digit, or `*` for every one in the workspace",
+            )),
+        };
+        match &written {
+            Value::String(level) if level == "personal" => Ok(Self::Personal),
+            Value::String(level) if level == "workspace" => Ok(Self::Workspace),
+            Value::Object(level) if level.len() == 1 => match level.iter().next() {
+                Some((key, name)) if key == "brand" => named(name, Self::Brand),
+                Some((key, name)) if key == "project" => named(name, Self::Project),
+                _ => Err(serde::de::Error::custom(LEVELS)),
+            },
+            _ => Err(serde::de::Error::custom(LEVELS)),
+        }
+    }
+}
+
+/// The levels a loop's memory reads, as its file writes them.
+const LEVELS: &str =
+    "a level of memory is personal, workspace, {brand: <name>} or {project: <name>}";
 
 /// What a loop keeps in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -857,23 +945,51 @@ impl MemoryKind {
 }
 
 impl Memory {
-    /// The terms on the private store that let a run of package `owner`, and
-    /// memory as it calls it, read and keep what this declares; none when it
-    /// declares nothing.
+    /// The levels its runs read when a call names none: those it reads but
+    /// `*`, which names no one stream.
     #[must_use]
-    pub fn terms(&self, owner: &str) -> Vec<Value> {
-        let packages = serde_json::json!([owner, "runx/memory"]);
+    pub fn place(&self) -> Vec<MemoryLevel> {
+        self.read
+            .iter()
+            .filter(|level| level.is_place())
+            .cloned()
+            .collect()
+    }
+
+    /// The terms on the private store that let a run of package `owner`, and
+    /// memory as it calls it, read and keep what this declares, in the
+    /// workspace whose id is `workspace`: never another workspace's, and,
+    /// with none, the person's own alone. None when it declares nothing.
+    #[must_use]
+    pub fn terms(&self, owner: &str, workspace: Option<&str>) -> Vec<Value> {
+        let packages = serde_json::json!([owner, MEMORY_PACKAGE]);
         let read: Vec<String> = self
             .read
             .iter()
-            .flat_map(|level| ["said", "observed"].map(|kind| level.target(kind)))
+            .flat_map(|level| {
+                ["said", "observed"]
+                    .into_iter()
+                    .filter_map(|kind| level.target(kind, workspace))
+            })
             .collect();
         let mut kept = Vec::new();
         if self.keep.contains(&MemoryKind::Said) {
-            kept.extend(self.read.iter().map(|level| level.target("said")));
+            kept.extend(
+                self.read
+                    .iter()
+                    .filter_map(|level| level.target("said", workspace)),
+            );
         }
+        // What a run found is kept in the workspace's, and in each brand's or
+        // project's it reads, never as the person's own.
         if self.keep.contains(&MemoryKind::Observed) {
-            kept.push(MemoryLevel::Workspace.target("observed"));
+            kept.extend(MemoryLevel::Workspace.target("observed", workspace));
+            kept.extend(
+                self.read
+                    .iter()
+                    .filter(|level| matches!(level, MemoryLevel::Brand(_) | MemoryLevel::Project(_)))
+                    .filter_map(|level| level.target("observed", workspace)),
+            );
         }
         let term = |verb: &str, scope: &str, targets: &[String]| serde_json::json!({"verbs": [verb], "bounds": {"operations": ["private/*"], "scopes": [scope], "targets": targets, "packages": packages}});
         let mut terms = Vec::new();

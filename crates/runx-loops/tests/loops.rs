@@ -570,9 +570,10 @@ fn messages_of(loops: &Loops, name: &str, range: Range) -> TestResult<Vec<serde_
 }
 
 /// A loop's memory is its file's to declare, and becomes its runs' terms on
-/// memory's own streams for its package and memory alone: what it reads at
-/// each level, the person's words it keeps only at those levels, and what it
-/// observes only in the workspace's. Declaring it widens what the loop does.
+/// memory's own streams in its workspace alone, for its package and memory
+/// alone: what it reads at each level, the person's words it keeps only at
+/// those levels, and what it observes in the workspace's and each brand's or
+/// project's it reads. Declaring it widens what the loop does.
 #[test]
 fn a_loops_memory_is_its_runs_terms_for_its_package_and_memory_alone() -> TestResult {
     let file = runx_loops::LoopFile::parse(
@@ -580,20 +581,90 @@ fn a_loops_memory_is_its_runs_terms_for_its_package_and_memory_alone() -> TestRe
     )?;
     let packages = serde_json::json!(["runx/agent", "runx/memory"]);
     assert_eq!(
-        serde_json::json!(file.memory.terms("runx/agent")),
+        serde_json::json!(file.memory.terms("runx/agent", Some("ws_1"))),
         serde_json::json!([
             {"verbs": ["read"], "bounds": {"operations": ["private/*"], "scopes": ["store.read"], "packages": packages, "targets": [
                 "runx/memory/said:personal", "runx/memory/observed:personal",
-                "runx/memory/said:workspace:*", "runx/memory/observed:workspace:*",
+                "runx/memory/said:workspace:ws_1", "runx/memory/observed:workspace:ws_1",
             ]}},
             {"verbs": ["write"], "bounds": {"operations": ["private/*"], "scopes": ["store.append"], "packages": packages, "targets": [
-                "runx/memory/said:personal", "runx/memory/said:workspace:*", "runx/memory/observed:workspace:*",
+                "runx/memory/said:personal", "runx/memory/said:workspace:ws_1", "runx/memory/observed:workspace:ws_1",
+            ]}},
+        ])
+    );
+    // A home with no workspace id gives the person's own alone.
+    assert_eq!(
+        serde_json::json!(file.memory.terms("runx/agent", None)),
+        serde_json::json!([
+            {"verbs": ["read"], "bounds": {"operations": ["private/*"], "scopes": ["store.read"], "packages": packages, "targets": [
+                "runx/memory/said:personal", "runx/memory/observed:personal",
+            ]}},
+            {"verbs": ["write"], "bounds": {"operations": ["private/*"], "scopes": ["store.append"], "packages": packages, "targets": [
+                "runx/memory/said:personal",
             ]}},
         ])
     );
     let bare = runx_loops::LoopFile::parse(b"calls: runx/agent#converse\nbrief: Answer.\n")?;
-    assert!(bare.memory.terms("runx/agent").is_empty());
+    assert!(bare.memory.terms("runx/agent", Some("ws_1")).is_empty());
     assert!(bare.widened_by(&file));
+    Ok(())
+}
+
+/// A loop's memory names a brand's or a project's in its workspace, or `*`
+/// for every one: its runs read and keep there, observe there too, and work
+/// there when a read names no level, `*` never being one place.
+#[test]
+fn a_loops_memory_names_a_brand_or_every_one_in_its_workspace() -> TestResult {
+    let file = runx_loops::LoopFile::parse(
+        b"calls: ./skills/outreach#cycle\nbrief: Write.\nmemory:\n  read: [personal, workspace, {brand: shipwright}]\n  keep: [said, observed]\n",
+    )?;
+    assert_eq!(
+        file.memory
+            .place()
+            .iter()
+            .map(runx_loops::MemoryLevel::as_memory)
+            .collect::<Vec<_>>(),
+        vec![
+            serde_json::json!({"level": "personal"}),
+            serde_json::json!({"level": "workspace"}),
+            serde_json::json!({"level": "brand", "brand": "shipwright"}),
+        ]
+    );
+    let terms = serde_json::json!(file.memory.terms("project:outreach", Some("ws_1")));
+    assert_eq!(
+        terms[1]["bounds"]["targets"],
+        serde_json::json!([
+            "runx/memory/said:personal",
+            "runx/memory/said:workspace:ws_1",
+            "runx/memory/said:brand:ws_1:shipwright",
+            "runx/memory/observed:workspace:ws_1",
+            "runx/memory/observed:brand:ws_1:shipwright",
+        ])
+    );
+    let every = runx_loops::LoopFile::parse(
+        b"calls: runx/agent#converse\nbrief: Answer.\nmemory: {read: [personal, workspace, {brand: \"*\"}, {project: \"*\"}], keep: [said]}\n",
+    )?;
+    assert_eq!(every.memory.place().len(), 2, "every brand is no one place");
+    assert_eq!(
+        serde_json::json!(every.memory.terms("runx/agent", Some("ws_1")))[0]["bounds"]["targets"],
+        serde_json::json!([
+            "runx/memory/said:personal", "runx/memory/observed:personal",
+            "runx/memory/said:workspace:ws_1", "runx/memory/observed:workspace:ws_1",
+            "runx/memory/said:brand:ws_1:*", "runx/memory/observed:brand:ws_1:*",
+            "runx/memory/said:project:ws_1:*", "runx/memory/observed:project:ws_1:*",
+        ])
+    );
+    for wrong in ["{brand: \"Ship wright\"}", "brand", "{team: shipwright}"] {
+        let refused = runx_loops::LoopFile::parse(
+            format!("calls: runx/agent#converse\nbrief: Answer.\nmemory: {{read: [{wrong}]}}\n").as_bytes(),
+        )
+        .err()
+        .ok_or_else(|| format!("{wrong} was read as a level of memory"))?;
+        assert!(
+            refused.to_string().contains("level of memory") || refused.to_string().contains("brand's or a project's name"),
+            "{wrong}: {refused}"
+        );
+    }
     Ok(())
 }
 

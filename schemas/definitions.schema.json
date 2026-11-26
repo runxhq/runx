@@ -5431,9 +5431,9 @@
           "type": "number"
         },
         "reads_memory": {
-          "description": "The person's memory its runs read, each level by name: `personal`, `workspace`.",
+          "description": "The person's memory its runs read, each level as memory takes it: `{level: personal}`, `{level: workspace}`, or a brand's or a project's in the workspace, `{level: brand, brand: <name>}`, `*` naming every one. Its runs read the levels but `*` when a call names none, and keep the person's words at any of them.",
           "items": {
-            "type": "string"
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/LoopMemoryLevel"
           },
           "minItems": 1,
           "type": "array"
@@ -5551,6 +5551,30 @@
         "criterion"
       ],
       "title": "LoopGoalFailure",
+      "type": "object"
+    },
+    "LoopMemoryLevel": {
+      "additionalProperties": false,
+      "description": "A level of the person's memory a loop's runs read, as memory takes it, so a turn can name it to memory as it reads it here.",
+      "properties": {
+        "brand": {
+          "description": "The brand's name, when the level is a brand's; `*` for every brand.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "level": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/MemoryLevel"
+        },
+        "project": {
+          "description": "The project's name, when the level is a project's; `*` for every project.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "title": "LoopMemoryLevel",
       "type": "object"
     },
     "LoopMessage": {

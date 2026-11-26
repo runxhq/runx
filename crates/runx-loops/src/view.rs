@@ -533,6 +533,35 @@ fn notice(notice: &Notice) -> LoopNotice {
     }
 }
 
+/// A level of memory a loop's file reads, as memory takes it.
+fn memory_level(level: &crate::MemoryLevel) -> runx_contracts::views::LoopMemoryLevel {
+    use runx_contracts::schema::NonEmptyString;
+    use runx_contracts::views::MemoryLevel as Level;
+    let named = |name: &str| NonEmptyString::new(name.to_owned());
+    match level {
+        crate::MemoryLevel::Personal => runx_contracts::views::LoopMemoryLevel {
+            level: Level::Personal,
+            brand: None,
+            project: None,
+        },
+        crate::MemoryLevel::Workspace => runx_contracts::views::LoopMemoryLevel {
+            level: Level::Workspace,
+            brand: None,
+            project: None,
+        },
+        crate::MemoryLevel::Brand(name) => runx_contracts::views::LoopMemoryLevel {
+            level: Level::Brand,
+            brand: named(name),
+            project: None,
+        },
+        crate::MemoryLevel::Project(name) => runx_contracts::views::LoopMemoryLevel {
+            level: Level::Project,
+            brand: None,
+            project: named(name),
+        },
+    }
+}
+
 /// The loop's file as it runs: each trigger with how far its events are
 /// taken.
 fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopError> {
@@ -568,12 +597,7 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
         inputs,
         authority: file.authority.clone(),
         per_day_usd: Some(file.policy.spend.per_day_usd),
-        reads_memory: file
-            .memory
-            .read
-            .iter()
-            .map(|level| level.as_str().to_owned())
-            .collect(),
+        reads_memory: file.memory.read.iter().map(memory_level).collect(),
         keeps_memory: file
             .memory
             .keep

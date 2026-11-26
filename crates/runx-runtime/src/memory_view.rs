@@ -31,17 +31,9 @@ pub fn workspace_memory(
     cwd: &Path,
 ) -> Result<(String, u64, Vec<MemoryEntry>), String> {
     let paths = RunxPaths::resolve(env, cwd);
-    let private = ConnectorScope::runtime_capabilities()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .find(|connector| connector.name.as_str() == "private")
-        .ok_or("runx carries no private connector")?;
-    let instance =
-        Instances::new(KernelStore::for_project(&paths).map_err(|error| error.to_string())?)
-            .resolve(&private, env)
-            .map_err(|error| error.to_string())?;
+    let parameters = private_parameters(env, &paths)?;
     let (path, position, events) =
-        private_events(env, &instance.parameters, MEMORY).map_err(|error| error.to_string())?;
+        private_events(env, &parameters, MEMORY).map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
     let mut events = events.into_iter().peekable();
     while let Some(first) = events.next() {
@@ -55,6 +47,23 @@ pub fn workspace_memory(
     }
     entries.sort_by(|left, right| right.kept.cmp(&left.kept));
     Ok((path.display().to_string(), position, entries))
+}
+
+/// The parameters of the `private` instance the runs of the workspace at
+/// `paths` keep memory in: where a call there would read it.
+pub(crate) fn private_parameters(
+    env: &BTreeMap<String, String>,
+    paths: &RunxPaths,
+) -> Result<JsonObject, String> {
+    let private = ConnectorScope::runtime_capabilities()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|connector| connector.name.as_str() == crate::drivers::store::PRIVATE)
+        .ok_or("runx carries no private connector")?;
+    Instances::new(KernelStore::for_project(paths).map_err(|error| error.to_string())?)
+        .resolve(&private, env)
+        .map(|instance| instance.parameters)
+        .map_err(|error| error.to_string())
 }
 
 /// One key's events, in version order, as the entry it is now: none when

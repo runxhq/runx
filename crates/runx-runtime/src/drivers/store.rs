@@ -697,6 +697,47 @@ pub(crate) fn private_events(
     Ok((path, position, events))
 }
 
+/// Each standing key of `owner`'s `private` `streams`, by its newest event,
+/// stream by stream, oldest commit first, in the store `parameters` names
+/// for `env`: the person's rules a run reads as it starts, through no call,
+/// as runx reading its own, under the run's own terms. A file not made yet
+/// holds none. A server store is read only by a run's calls, with its
+/// password, so a run there takes its rules from its own steps' recall, and
+/// none are read here.
+pub(crate) fn private_standing(
+    env: &std::collections::BTreeMap<String, String>,
+    parameters: &JsonObject,
+    owner: &str,
+    streams: &[String],
+) -> Result<Vec<OwnedEvent>, StoreError> {
+    let location = Location::of(Kind::Private, parameters, env)?;
+    #[cfg(feature = "store")]
+    let Location::Sqlite(path) = location else {
+        return Ok(Vec::new());
+    };
+    #[cfg(not(feature = "store"))]
+    let Location::Sqlite(path) = location;
+    if !path.exists() || streams.is_empty() {
+        return Ok(Vec::new());
+    }
+    let store = sqlite::Sqlite::open(&path, Kind::Private)?;
+    let mut events = Vec::new();
+    for stream in streams {
+        for (key, record) in store.standing_keys(&format!("{owner}/{stream}"))? {
+            events.push(OwnedEvent {
+                stream: stream.clone(),
+                key,
+                version: record.version,
+                event_type: record.event_type,
+                data: record.data,
+                committed_at: record.committed_at,
+                valid_until: record.valid_until,
+            });
+        }
+    }
+    Ok(events)
+}
+
 /// One event of a history a probe lays down: on a stream as it's stored,
 /// under its package, written by `writer_package`.
 #[cfg(feature = "probe-fixtures")]

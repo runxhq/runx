@@ -4,10 +4,12 @@
 # loop. Each message wakes it; nothing else does.
 calls: .#converse
 brief: Answer what the person tells runx about this workspace, from the record of its runs and loops, its files and their memory, and do what they ask as far as they allow.
-# It reads the person's memory and the workspace's, and keeps what they
-# confirm and what it finds about the workspace.
+# It reads the person's memory and the workspace's, keeps what they confirm
+# and what it finds about the workspace, and, since it answers about every
+# loop here, reads and keeps each brand's and project's in the workspace, so
+# what they say about a loop is kept where that loop reads it.
 memory:
-  read: [personal, workspace]
+  read: [personal, workspace, {brand: "*"}, {project: "*"}]
   keep: [said, observed]
 # It gives runx's own commands, the ones its method declares, which runx
 # writes below as it makes this file. It reads what the person's app draws;

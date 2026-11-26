@@ -329,7 +329,14 @@ as a `CLAUDE.md` linked to its `AGENTS.md`, is read once. The project's files
 instruct whatever agent works in it, so they reach the configured model, as
 `CLAUDE.md` reaches Claude Code's; `profile.sharing` set to `local_only`
 keeps them on this machine, and a model served elsewhere is then refused by the
-file's name. `turn_read {turn, locator, offset?, limit?}`
+file's name. Beside them, every turn of a run is given the person's standing
+rules where it works, their words kept as a `mandate` or a `procedure`, read
+once as the run starts and held for its life, child runs included: one context
+entry per stream and purpose, as memory's index gives them, for each stream of
+the run's place its authority reads (a loop's file's `memory`, else the
+person's own and the workspace's). A run its host gives no authority is given
+none, and a stream whose rules a turn's own step recalled is given as that
+recall has it. `turn_read {turn, locator, offset?, limit?}`
 reads an entry by its locator (`current:<n>`, `historical:<n>`), an input of
 the act as `input:<name>`, or a call of the turn as `call:<index>`: a string
 as it is, anything else as JSON, a page of at most 32,000 characters with the

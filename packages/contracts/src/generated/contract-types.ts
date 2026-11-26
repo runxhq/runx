@@ -1950,8 +1950,8 @@ export type LoopFileViewContract = {
   readonly keeps_memory?: readonly string[];
   /** The active daily spending limit in USD, including zero. */
   readonly per_day_usd?: number;
-  /** The person's memory its runs read, each level by name: `personal`, `workspace`. */
-  readonly reads_memory?: readonly string[];
+  /** The person's memory its runs read, each level as memory takes it: `{level: personal}`, `{level: workspace}`, or a brand's or a project's in the workspace, `{level: brand, brand: <name>}`, `*` naming every one. Its runs read the levels but `*` when a call names none, and keep the person's words at any of them. */
+  readonly reads_memory?: readonly LoopMemoryLevelContract[];
   readonly wakes_on?: readonly TriggerContract[];
   /** The loops whose files its runs' `loop.edit` writes outright, waiting for no one. */
   readonly writes_loops?: readonly string[];
@@ -1992,6 +1992,15 @@ export type LoopGoalFailureContract = {
   readonly actual?: string;
   readonly criterion: string;
   readonly expected?: string;
+};
+
+/** A level of the person's memory a loop's runs read, as memory takes it, so a turn can name it to memory as it reads it here. */
+export type LoopMemoryLevelContract = {
+  /** The brand's name, when the level is a brand's; `*` for every brand. */
+  readonly brand?: string;
+  readonly level: MemoryLevelContract;
+  /** The project's name, when the level is a project's; `*` for every project. */
+  readonly project?: string;
 };
 
 /** A message the person sent a loop, and how it's answered. */

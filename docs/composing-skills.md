@@ -423,6 +423,13 @@ A step receives exactly what it binds. Its `inputs`, and an operation step's
   person can say, rebinding gives it back its memory and standing authority,
   and if it wasn't, `runx workspace forget <old path>`, which the person runs,
   removes that path and everything kept under its id.
+- `$run.memory`: where the run works in the person's memory, the levels a
+  read of memory takes when its call names none, as `runx/memory` takes them:
+  `[{level: personal}, {level: workspace}, {level: brand, brand: shipwright}]`.
+  A loop's runs work where its file's `memory` reads, its child runs too, and
+  any other run in the person's own memory and the workspace's. It's a value,
+  never a condition, and grants nothing: a stream the run's terms don't reach
+  is passed over.
 
 Paths are dotted, and a numeric segment indexes a list. A step's result is
 the values it declares: a reference reads an output's value, never the
