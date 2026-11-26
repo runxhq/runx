@@ -168,7 +168,7 @@ The operating sequence is evidence → grounded plan or deterministic selection
 → exact native approval → bounded execution → status or native recovery.
 Codex supplies judgment and relays the person's decisions. It needs no X HTTP,
 SQL, batching, canonical hashing or private operator scripts. The host owns
-ongoing goals, brand/taste context, longer-lived memory and future wakeups;
+ongoing goals, brand voice context, longer-lived memory and future wakeups;
 the same skill and native evidence work from either host.
 
 ### Connector implementations
@@ -313,7 +313,7 @@ For the `plan` method, build `twitter_plan` this way:
   provenance naming the provider answers or archive artifact by digest.
 - `plan` returns `runx/twitter.plan.v1` as `twitter_plan`, with its digest as
   `digest_result.digest`. Each act carries its consequence and
-  rationale, and `context_bindings` preserve the exact brand or taste context
+  rationale, and `context_bindings` preserve the exact brand voice context
   the planner applied.
 - `select` returns `runx/twitter.selection.v1`: the matched records and the
   `twitter_plan` a driver hands to `execute`, with `plan_digest` bound so the

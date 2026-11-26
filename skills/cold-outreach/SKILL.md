@@ -1,6 +1,6 @@
 ---
 name: cold-outreach
-description: Prepare one relevant, evidence-bound cold email for an exact prospect using scoped brand and taste context, a first contact or a follow-up to its sequence, or first contact for each lead of a batch; hold unsafe or unsupported contact and leave delivery to an approved mail capability.
+description: Prepare one relevant, evidence-bound cold email for an exact prospect using scoped brand voice context, a first contact or a follow-up to its sequence, or first contact for each lead of a batch; hold unsafe or unsupported contact and leave delivery to an approved mail capability.
 ---
 
 # Cold outreach

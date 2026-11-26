@@ -34,7 +34,7 @@ function brief(act, input) {
   const guide = [
     text(input.operator_policy),
     text(input.operator_context),
-    Object.keys(voice).length ? "The brand's voice and taste, as the plan applied them: " + JSON.stringify(voice).slice(0, 4000) : "",
+    Object.keys(voice).length ? "The brand's voice, as the plan applied it: " + JSON.stringify(voice).slice(0, 4000) : "",
   ].filter(Boolean).join("\n");
   return {
     objective: "Write " + shape + " as " + text(input.principal) + ". " + text(act.rationale),

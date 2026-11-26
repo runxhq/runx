@@ -12,7 +12,7 @@ methods:
         optional: true
       source_material:
         type: array
-        description: Selected source records with exact kind, content and optional label. At least one approved example is needed; this run accepts up to 50 selected examples.
+        description: Selected source records with exact kind, content, optional label and the person's note on each. The workspace's VOICE.md is read as an approved source of its own; without it, at least one approved example is needed. This run accepts up to 50 selected examples.
         maxItems: 50
         items:
           type: object
@@ -34,6 +34,10 @@ methods:
             label:
               type: string
               maxLength: 1000
+            note:
+              type: string
+              maxLength: 2000
+              description: The person's own words about this example, such as why they declined it.
       channel:
         type: string
         description: Downstream channel for this packet.
@@ -58,10 +62,20 @@ methods:
             label: old tagline
             content: The world's most revolutionary cloud platform.
     steps:
+      # The workspace's own voice guide, by its digest: each turn is given
+      # its words whole in <voice>, so the index names it and never repeats it.
+      - id: voice
+        tool: fs.read_bundle
+        inputs:
+          paths: [VOICE.md]
+          on_missing: report
+          max_bytes: 131072
+
       - id: index
         inputs:
           brand: $input.brand
           source_material: $input.source_material
+          voice: $steps.voice.file_read_bundle
         tool: {module: brand-voice.mjs, export: indexSources}
         outputs:
           source_index: {type: object}
@@ -96,12 +110,11 @@ methods:
           brand_voice_draft:
             type: object
             properties:
-              decision:
-                type: string
               brand:
                 type: string
               applicability:
                 type: object
+                required: [channels, audience, boundaries]
                 properties:
                   channels:
                     type: array
@@ -115,6 +128,7 @@ methods:
                       type: string
               brand_voice:
                 type: object
+                required: [voice_principles, vocabulary, cadence, claim_rules, channel_adjustments]
                 properties:
                   voice_principles:
                     type: array
@@ -127,9 +141,10 @@ methods:
                         source_ids:
                           type: array
                           minItems: 1
-                          items: {type: string, pattern: '^source:[1-9][0-9]*$'}
+                          items: {type: string, pattern: '^(voice|source:[1-9][0-9]*)$'}
                   vocabulary:
                     type: object
+                    required: [use, avoid]
                     properties:
                       use:
                         type: array
@@ -145,6 +160,7 @@ methods:
                       type: string
                   claim_rules:
                     type: object
+                    required: [safe, requires_proof, forbidden]
                     properties:
                       safe:
                         type: array
@@ -157,7 +173,7 @@ methods:
                             source_ids:
                               type: array
                               minItems: 1
-                              items: {type: string, pattern: '^source:[1-9][0-9]*$'}
+                              items: {type: string, pattern: '^(voice|source:[1-9][0-9]*)$'}
                       requires_proof:
                         type: array
                         items:
@@ -176,27 +192,18 @@ methods:
                 type: array
                 items:
                   type: string
-            required:
-              - decision
-            if:
-              properties:
-                decision:
-                  pattern: ^ready
-            then:
-              required:
-                - brand
-                - applicability
-                - brand_voice
-                - redactions
-                - stop_conditions
+              decision:
+                type: string
+                enum: [ready, needs_more_evidence]
+            # What's derived before whether it's ready: a model writes an
+            # answer's fields in this order.
+            required: [brand, applicability, brand_voice, redactions, stop_conditions, decision]
         inputs:
           brand: $input.brand
           channel: $input.channel
           audience: $input.audience
           constraints: $input.constraints
-          source_index: $steps.index.source_index
-          evidence_digest: $steps.digest.digest_result.digest
-          source_material: $input.source_material
+          sources: $steps.index.source_index.sources
 
       - id: finalize
         when:

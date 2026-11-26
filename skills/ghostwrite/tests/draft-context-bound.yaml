@@ -85,57 +85,6 @@ inputs:
     validation:
       status: pass
       findings: []
-  taste_context:
-    decision: ready
-    subject: runx operators
-    applicability:
-      surfaces:
-        - brief
-      audience: operators
-      expires_when:
-        - The evidence set changes materially.
-    taste_profile:
-      principles:
-        - Make the workflow visible.
-      likes:
-        - Dense operational surfaces.
-      dislikes:
-        - Decorative filler.
-      decision_rules:
-        - Choose operational clarity.
-      examples_to_emulate: []
-      examples_to_avoid: []
-    evidence:
-      evidence_digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
-      sources:
-        - source_id: source:1
-          kind: liked
-          label: Operator-approved surface.
-      bindings:
-        - rule: Make the workflow visible.
-          source_ids:
-            - source:1
-          confidence: explicit
-        - rule: Dense operational surfaces.
-          source_ids:
-            - source:1
-          confidence: explicit
-        - rule: Decorative filler.
-          source_ids:
-            - source:1
-          confidence: explicit
-        - rule: Choose operational clarity.
-          source_ids:
-            - source:1
-          confidence: explicit
-    redactions: []
-    stop_conditions: []
-    receipt_notes:
-      authority: context-only
-      mutation: false
-    validation:
-      status: pass
-      findings: []
 host:
   answers:
     reader:
@@ -158,12 +107,6 @@ host:
               scope_review:
                 decision: applies
                 reason: The admitted source profile and this task address the declared operator brief; retain factual evidence separately.
-            - packet_digest: sha256:92ccc3ae4b3e587c0337bdbbf85324fb105f4e28debaa6317fee8bf631f062a8
-              applied_rules:
-                - Choose operational clarity.
-              scope_review:
-                decision: applies
-                reason: The admitted source profile and this task address the declared operator brief; retain factual evidence separately.
         review_checklist: []
 expect:
   status: sealed
@@ -183,11 +126,6 @@ expect:
             required:
               - type: brand_voice
                 packet_digest: sha256:a960280bd6e5800f0427a0f8119cdcc8622f281f3fa661407bada999fffe562d
-                scope:
-                  audience: operators
-                  channel: brief
-              - type: taste_profile
-                packet_digest: sha256:92ccc3ae4b3e587c0337bdbbf85324fb105f4e28debaa6317fee8bf631f062a8
                 scope:
                   audience: operators
                   channel: brief

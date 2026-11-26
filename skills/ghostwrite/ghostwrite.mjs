@@ -110,13 +110,6 @@ export function prepareEvidence(inputs) {
       scope,
       blockers,
     ),
-    admitWritingContext(
-      inputs.taste_context,
-      "taste_profile",
-      inputs.taste_context_digest,
-      scope,
-      blockers,
-    ),
   ].filter(Boolean);
 
   if (!isDigest(evidencePacketDigest))
@@ -288,10 +281,9 @@ export function prepareHandoff(inputs) {
 }
 
 // The applicability field each writing-context packet declares its channels in:
-// runx/brand-voice.context.v1 names `channels`, runx/taste-profile.context.v1 names `surfaces`.
+// runx/brand-voice.context.v1 names `channels`.
 const CONTEXT_CHANNEL_FIELD = {
   brand_voice: "channels",
-  taste_profile: "surfaces",
 };
 
 function admitWritingContext(raw, type, packetDigest, scope, blockers) {

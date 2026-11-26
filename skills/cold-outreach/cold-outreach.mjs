@@ -60,7 +60,7 @@ function addressee(prospect) {
 
 export function admitContact({
   sender, prospect, audience, purpose, offer, required_footer, contact_policy, qualification,
-  evidence_pack, facts, brand_context, taste_context, memory, recipient_memory = true, follows,
+  evidence_pack, facts, brand_context, memory, recipient_memory = true, follows,
 }) {
   const blockers = [];
   if (qualification) {
@@ -93,7 +93,6 @@ export function admitContact({
     ...(evidence_pack !== undefined ? { evidence_pack } : {}),
     ...(facts !== undefined ? { facts } : {}),
     ...(brand_context !== undefined ? { brand_context } : {}),
-    ...(taste_context !== undefined ? { taste_context } : {}),
     quoted: [offer],
     footer: required_footer,
     ...(thread ? { follows: thread } : {}),

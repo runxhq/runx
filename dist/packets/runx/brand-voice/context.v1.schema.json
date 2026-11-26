@@ -171,7 +171,7 @@
               },
               "source_ids": {
                 "items": {
-                  "pattern": "^source:[1-9][0-9]*$",
+                  "pattern": "^(voice|source:[1-9][0-9]*)$",
                   "type": "string"
                 },
                 "maxItems": 50,
@@ -211,7 +211,11 @@
                 "type": "string"
               },
               "source_id": {
-                "pattern": "^source:[1-9][0-9]*$",
+                "pattern": "^(voice|source:[1-9][0-9]*)$",
+                "type": "string"
+              },
+              "digest": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               }
             },
@@ -222,7 +226,7 @@
             ],
             "type": "object"
           },
-          "maxItems": 50,
+          "maxItems": 51,
           "type": "array"
         }
       },

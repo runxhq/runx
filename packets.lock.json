@@ -7,7 +7,7 @@
     },
     {
       "id": "runx/brand-voice.context.v1",
-      "digest": "sha256:9934bfa51b4ab7dee6a3f3bc9b9fdbf3afccc2af2f378ae0a3857449ffdf55f1"
+      "digest": "sha256:6a030d02b4916915167c1be5e725f95703dfcadb9410f5a7a6dab448afffa9a7"
     },
     {
       "id": "runx/code-intake.intake.v1",
@@ -228,10 +228,6 @@
     {
       "id": "runx/support-triage.reply.v1",
       "digest": "sha256:0b18d0dba2eb0a9e7a26c2795bf9121cd56fc35435dc91ae9c09ece83d64b9de"
-    },
-    {
-      "id": "runx/taste-profile.context.v1",
-      "digest": "sha256:2eb131ab9569f2eaef60f9284db7d456b3243d57a15719593a7e37f55ac67261"
     },
     {
       "id": "runx/team-delegate.delegation.v1",

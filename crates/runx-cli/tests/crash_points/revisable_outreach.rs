@@ -372,7 +372,6 @@ fn project(root: &Path, reuse: bool) -> TestResult<PathBuf> {
         "ghostwrite",
         "extract",
         "brand-voice",
-        "taste-profile",
         "research",
     ] {
         crate::support::copy_dir(

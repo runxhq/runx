@@ -3,8 +3,7 @@
 Prepare useful first contact, or a follow-up to it, for one prospect, or first
 contact for each lead of a batch, never a campaign's schedule or an email
 transport. Reuse
-supplied prospect research, approved offer facts, `brand-voice` and `taste-profile`
-context. The calling application selects that workspace context; this skill never
+supplied prospect research, approved offer facts and `brand-voice` context. The calling application selects that workspace context; this skill never
 searches global memory or a private credential database.
 
 `prepare` checks the supplied contact-policy status and suppression state,
@@ -36,7 +35,7 @@ the `idempotency_key` its send is made under, made from the campaign and the
 recipient and never the draft, so a revised batch never sends a lead twice. The
 batch runs under `effects: none` and sends nothing: a mail capability sends each
 approved draft under its key. Memory levels it's given go to each lead's
-`prepare`, and so do the brand and taste contexts.
+`prepare`, and so does the brand voice context.
 
 Lead qualification checks current evidence and contact eligibility for each
 batch. The commercial assessment is reused for up to one week when its
@@ -111,8 +110,8 @@ For known prospect/offer facts, supply `facts` instead; ghostwrite's admission b
 that source directly without a research run. Never supply both source forms.
 These facts remain caller-supplied assertions, not independently verified
 research or contact-policy evidence. `audience` names the reader segment the prospect
-belongs to. Brand and taste packets apply only when their declared scope names
-that audience and the email channel, and they keep their structured profiles,
+belongs to. A brand voice packet applies only when its declared scope names
+that audience and the email channel, and it keeps its structured profile,
 evidence bindings and stop conditions through ghostwrite's admission.
 
 The result includes an `outreach_review`, a `runx/cold-outreach.review.v1`

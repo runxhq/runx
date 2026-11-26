@@ -1552,7 +1552,7 @@ The runx-maintained skills are explicit about why each package is public:
   `skill-lab`, `skill-review`, `least-privilege`, `skill-adopt`,
   `policy-draft`, `receipt-audit`, `refund`, `operations-review`, `message`, `pay`,
   `invoice-pay`, `weather`
-- context skills: `brand-voice`, `taste-profile`
+- context skills: `brand-voice`
 
 Other bundled packages stay in the same `SKILL.md` + `run.yaml` shape, but are
 internal, with `visibility: internal`. Owned workflow stages live below
@@ -1591,8 +1591,8 @@ Reference reusable judgement, operating procedure, or capability skills from an
 ```yaml
 context:
   skills:
-    - ../taste-profile
-    - registry:runx/taste-profile@1.0.0
+    - ../brand-voice
+    - registry:runx/brand-voice@0.2.9
 ```
 
 The runtime injects each referenced `SKILL.md` as a generic

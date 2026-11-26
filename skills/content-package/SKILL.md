@@ -51,7 +51,7 @@ acknowledgement, and readback.
 - `objective` states what the content should change for its reader.
 - `paths` and `urls` select sources to read. `source_packets` reuse completed
   governed reads; `from-research` instead accepts their completed `research_packet`.
-- Optional `brand_context` and `taste_context` retain their declared audience
+- Optional `brand_context` retains its declared audience
   and channel scope through canonical writing admission.
 - `audience`, `channel`, and `domain` shape the artifact.
 - `operator_context` and `target_entities` narrow interpretation but are not

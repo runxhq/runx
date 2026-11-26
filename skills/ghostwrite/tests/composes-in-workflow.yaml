@@ -22,12 +22,6 @@ host:
               scope_review:
                 decision: applies
                 reason: The admitted source profile and this task address the declared operator brief; retain factual evidence separately.
-            - packet_digest: sha256:92ccc3ae4b3e587c0337bdbbf85324fb105f4e28debaa6317fee8bf631f062a8
-              applied_rules:
-                - Choose operational clarity.
-              scope_review:
-                decision: applies
-                reason: The admitted source profile and this task address the declared operator brief; retain factual evidence separately.
         review_checklist: []
 expect:
   status: sealed

@@ -68,14 +68,14 @@ context:
 
 ```yaml
 steps:
-  - id: apply_taste
-    agent: apply-taste
+  - id: apply_voice
+    agent: apply-voice
     outputs:
       summary: {type: string}
     context:
       skills:
-        - taste-profile
-        - registry:runx/taste-profile@1.0.0
+        - brand-voice
+        - registry:runx/brand-voice@0.2.9
 ```
 
 Each entry becomes a `runx.skill.context` artifact in the agent invocation's

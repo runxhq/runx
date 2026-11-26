@@ -324,7 +324,7 @@ are appropriate; disclose when it was supplied rather than freshly observed.
 provides bounded discovery; `configure` manages local bindings. The store
 owns durable event operations and concurrency. A connector credential
 is resolved by that connector's native credential boundary, not this skill.
-Brand-voice and taste-profile may supply approved context; this skill applies it
+Brand-voice may supply approved context; this skill applies it
 to Reddit. General writing may use `ghostwrite`, but Reddit account selection,
 community admission and exact publication remain with this skill and its selected
 connector. Do not rerun supplied fresh evidence or an already completed effect.

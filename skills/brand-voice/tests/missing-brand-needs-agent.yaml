@@ -6,7 +6,7 @@ inputs:
       content: Proof-first governed operations.
 expect:
   status: sealed
-  steps: [index, digest, reject]
+  steps: [voice, index, digest, reject]
   step_outputs:
     reject:
       subset:

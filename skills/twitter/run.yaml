@@ -172,7 +172,7 @@ methods:
         optional: true
       brand_context:
         type: object
-        description: Brand-voice or taste-profile packet excerpt for public content.
+        description: Brand-voice packet excerpt for public content.
         properties:
           schema: {type: string, minLength: 1, maxLength: 256}
           data: {type: object, additionalProperties: true}

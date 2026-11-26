@@ -26,7 +26,7 @@ shared_inputs:
       reply_to: {type: string, format: email, maxLength: 320}
   audience:
     type: string
-    description: Reader segment this prospect belongs to. Supplied brand and taste context applies only when it declares this exact audience.
+    description: Reader segment this prospect belongs to. Supplied brand voice context applies only when it declares this exact audience.
     minLength: 1
     maxLength: 200
   purpose:
@@ -94,7 +94,6 @@ methods:
         items: {type: string, minLength: 1, maxLength: 4000}
         optional: true
       brand_context: {packet: runx/brand-voice.context.v1, description: 'Scoped validated brand voice, selected by the caller.', optional: true}
-      taste_context: {packet: runx/taste-profile.context.v1, description: 'Scoped validated taste, selected by the caller.', optional: true}
       memory: {}
       recipient_memory: {}
       follows:
@@ -168,7 +167,6 @@ methods:
         evidence_pack: $input.evidence_pack
         facts: $input.facts
         brand_context: $input.brand_context
-        taste_context: $input.taste_context
         memory: $input.memory
         recipient_memory: $input.recipient_memory
         follows: $input.follows
@@ -309,7 +307,6 @@ methods:
       memory: {}
       recipient_memory: {}
       brand_context: {packet: runx/brand-voice.context.v1, description: 'Scoped validated brand voice every lead is drafted in, selected by the caller.', optional: true}
-      taste_context: {packet: runx/taste-profile.context.v1, description: 'Scoped validated taste every lead is drafted with, selected by the caller.', optional: true}
       leads:
         type: array
         description: The leads, each prepared on its own. One lead's hold or failure is that lead's outcome. A run's inputs are at most 64 MiB in all, the most its record holds, so 300 leads average at most about 220 KB each.
@@ -421,7 +418,6 @@ methods:
         memory: $input.memory
         recipient_memory: $input.recipient_memory
         brand_context: $input.brand_context
-        taste_context: $input.taste_context
         leads: $input.leads
       calls:
         skills: [../lead-enrichment#enrich, ../lead-qualify#qualify, .#prepare]

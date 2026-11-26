@@ -109,7 +109,6 @@ methods:
       publication_target: {}
       boundary_kind: {type: string, default: external, description: Later delivery boundary; this prepares no delivery approval., enum: [internal, external], optional: true}
       brand_context: {}
-      taste_context: {}
       source_packets:
         type: array
         default: []
@@ -161,7 +160,6 @@ methods:
           publication_target: $input.publication_target
           boundary_kind: $input.boundary_kind
           brand_context: $input.brand_context
-          taste_context: $input.taste_context
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
           content_publish_packet: {packet: runx/ghostwrite.publish.v1}
@@ -179,7 +177,6 @@ methods:
       publication_target: {}
       boundary_kind: {type: string, default: external, description: Later delivery boundary; this prepares no delivery approval., enum: [internal, external], optional: true}
       brand_context: {}
-      taste_context: {}
       research_packet:
         packet: runx/research.packet.v1
         description: Existing source-bound research supplied unchanged to the canonical writer.
@@ -195,7 +192,6 @@ methods:
           channel: $input.channel
           evidence_pack: $input.research_packet
           brand_context: $input.brand_context
-          taste_context: $input.taste_context
           voice_guide: Write for the declared reader and channel, preserve source bindings, and distinguish evidence from inference.
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
@@ -226,4 +222,3 @@ shared_inputs:
     optional: true
     description: Provider-neutral destination metadata for the later delivery lane. An empty object supplies no destination; this method never delivers it.
   brand_context: {packet: runx/brand-voice.context.v1, description: Optional scoped brand voice admitted by the canonical writer., optional: true}
-  taste_context: {packet: runx/taste-profile.context.v1, description: Optional scoped taste admitted by the canonical writer., optional: true}

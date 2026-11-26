@@ -44,7 +44,7 @@ publishes, posts, sends, or claims provider acknowledgement.
 `draft` composes `admit`, `write` and `verify`, and is how every skill
 writes: a message to a person, a reply, a post or a brief. `admit` binds a
 ready research packet or the exact supplied facts by its native digest and
-optionally admits digest-bound `brand-voice` and `taste-profile` context.
+optionally admits digest-bound `brand-voice` context.
 `write` is one writing turn and its reader's read: the writer bases each
 material claim on admitted evidence, and the reader holds a draft with a real
 problem for its reader. `verify` finishes the draft with its footer and the
@@ -71,16 +71,16 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   Facts do not require a research run or a model-authored packet/digest. Native
   admission binds their exact bytes; they remain operator-supplied assertions,
   not independent provider verification or approval to publish.
-- Optional writing-context packets apply voice or taste. A packet is admitted
-  only when its declared `applicability` names the requested `audience` exactly
-  and lists the requested `channel` among its brand `channels` or taste
-  `surfaces`. A packet outside that scope, or one that declares none, returns
+- An optional `brand-voice` packet applies the brand's voice and what the
+  person taught it. It is admitted only when its declared `applicability`
+  names the requested `audience` exactly and lists the requested `channel`
+  among its `channels`. A packet outside that scope, or one that declares none, returns
   `needs_more_evidence` so the right context can be supplied. Each admitted
   packet's exact digest, the audience and channel it was admitted for, and only
   the rules actually used are recorded.
 - Apply the admitted context's structured `profile` and `applicability`, not
   just its evidence-rule summaries. Brand vocabulary, cadence, claim limits and
-  channel adjustments matter; taste principles, examples and dislikes matter.
+  channel adjustments matter.
 - `memory`, optional, names the memory levels to recall from before writing,
   with `focus` saying what the draft answers, so what's known about it comes
   first. Without a focus, or for a reply, only the person's standing rules

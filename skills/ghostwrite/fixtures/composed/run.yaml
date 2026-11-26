@@ -56,30 +56,6 @@ methods:
             stop_conditions: []
             receipt_notes: {authority: context-only, mutation: false}
             validation: {status: pass, findings: []}
-          taste_context:
-            decision: ready
-            subject: runx operators
-            applicability: {surfaces: [brief], audience: operators, expires_when: [The evidence set changes materially.]}
-            taste_profile:
-              principles: [Make the workflow visible.]
-              likes: [Dense operational surfaces.]
-              dislikes: [Decorative filler.]
-              decision_rules: [Choose operational clarity.]
-              examples_to_emulate: []
-              examples_to_avoid: []
-            evidence:
-              evidence_digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
-              sources:
-                - {source_id: "source:1", kind: liked, label: Operator-approved surface.}
-              bindings:
-                - {rule: Make the workflow visible., source_ids: ["source:1"], confidence: explicit}
-                - {rule: Dense operational surfaces., source_ids: ["source:1"], confidence: explicit}
-                - {rule: Decorative filler., source_ids: ["source:1"], confidence: explicit}
-                - {rule: Choose operational clarity., source_ids: ["source:1"], confidence: explicit}
-            redactions: []
-            stop_conditions: []
-            receipt_notes: {authority: context-only, mutation: false}
-            validation: {status: pass, findings: []}
       - id: digest
         tool: data.digest
         inputs:

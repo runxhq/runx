@@ -69,10 +69,6 @@ shared_inputs:
     packet: runx/brand-voice.context.v1
     description: Validated runx/brand-voice.context.v1 packet.
     optional: true
-  taste_context:
-    packet: runx/taste-profile.context.v1
-    description: Validated runx/taste-profile.context.v1 packet.
-    optional: true
   follows:
     type: object
     description: The sender's earlier messages in the thread this one follows, oldest first, and what has passed between them since, said plainly. The writer's context, never evidence. A draft that follows them keeps the first one's subject and says nothing they said.
@@ -122,7 +118,6 @@ methods:
         optional: true
       quoted: {}
       brand_context: {}
-      taste_context: {}
       memory:
         type: array
         description: The memory levels to recall what's known about the draft's focus from, as runx/memory#index takes them, narrowing where the run works ($run.memory), which it reads without them; an empty list recalls nothing. What it recalls reaches the writing turn as context, never as evidence a claim may cite. The person's standing rules aren't recalled here, since every turn of the run is given them.
@@ -167,7 +162,6 @@ methods:
           facts: $input.facts
           replying_to: $input.replying_to
           brand_context: $input.brand_context
-          taste_context: $input.taste_context
       - id: reject
         when:
           value: $steps.admit.evidence_context.decision
@@ -372,7 +366,7 @@ methods:
         outputs:
           content_draft: {type: object}
   admit:
-    description: Admit the evidence packet, and any voice or taste context, that a draft may use, by digest.
+    description: Admit the evidence packet, and any brand voice context, that a draft may use, by digest.
     inputs:
       objective: {}
       audience: {}
@@ -383,7 +377,6 @@ methods:
       facts: {}
       replying_to: {}
       brand_context: {}
-      taste_context: {}
       profile_schema: {}
     result_from:
       - prepare
@@ -413,12 +406,6 @@ methods:
           value:
             type: brand_voice
             packet: $input.brand_context
-      - id: digest-taste-context
-        tool: data.digest
-        inputs:
-          value:
-            type: taste_profile
-            packet: $input.taste_context
       - id: prepare
         inputs:
           objective: $input.objective
@@ -428,12 +415,10 @@ methods:
           evidence_kind: $steps.select-source.selected_source.kind
           replying_to: $input.replying_to
           brand_context: $input.brand_context
-          taste_context: $input.taste_context
           profile_schema: $input.profile_schema
           their_message_digest: $steps.digest-their-message.digest_result.digest
           evidence_packet_digest: $steps.digest-evidence.digest_result.digest
           brand_context_digest: $steps.digest-brand-context.digest_result.digest
-          taste_context_digest: $steps.digest-taste-context.digest_result.digest
         tool:
           module: ghostwrite.mjs
           export: prepareEvidence

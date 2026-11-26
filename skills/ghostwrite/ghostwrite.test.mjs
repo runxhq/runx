@@ -13,7 +13,7 @@ import {
   reviewContextUse,
 } from "./ghostwrite.mjs";
 const digest = "sha256:" + "a".repeat(64);
-const tasteDigest = "sha256:" + "b".repeat(64);
+const otherDigest = "sha256:" + "b".repeat(64);
 const evidence_pack = {
   decision: "ready",
   validation: { status: "pass" },
@@ -35,13 +35,6 @@ const brandContext = (applicability) => ({
   },
   stop_conditions: ["unsupported claims"],
 });
-const tasteContext = (applicability) => ({
-  decision: "ready",
-  validation: { status: "pass" },
-  applicability,
-  taste_profile: { dislikes: ["generic compliments"] },
-  evidence: { bindings: [{ rule: "specific useful advice" }] },
-});
 const prepare = (contexts) =>
   prepareEvidence({
     objective: "Offer a useful review",
@@ -51,7 +44,6 @@ const prepare = (contexts) =>
     evidence_kind: "research_packet",
     evidence_packet_digest: digest,
     brand_context_digest: digest,
-    taste_context_digest: tasteDigest,
     ...contexts,
   }).evidence_context;
 const binding = (
@@ -92,25 +84,25 @@ test("admission preserves source applicability and target scope without treating
   assert.equal(result.reviewed_draft.decision, "ready");
 });
 
-test("writing keeps preferences typed and builds its binding checklist only during verification", () => {
-  const packet = tasteContext({ surfaces: ["email"], audience: "operators" });
-  packet.taste_profile = {
-    principles: ["Be specific."],
-    dislikes: ["Boasting about scale."],
-    examples_to_avoid: ["We reviewed forty pipelines."],
-    examples_to_emulate: ["Could we look at one release?"],
+test("writing keeps the voice typed and builds its binding checklist only during verification", () => {
+  const packet = brandContext({ channels: ["email"], audience: "operators", boundaries: [] });
+  packet.brand_voice = {
+    voice_principles: ["Be specific."],
+    vocabulary: { use: ["one release"], avoid: ["Boasting about scale."] },
+    cadence: ["Could we look at one release?"],
+    claim_rules: { safe: [], requires_proof: [], forbidden: ["We reviewed forty pipelines."] },
   };
-  const entries = Object.values(packet.taste_profile).flat();
+  const entries = ["Be specific.", "Boasting about scale.", "We reviewed forty pipelines."];
   packet.evidence.bindings = entries.map((rule) => ({ rule }));
-  const context = prepare({ taste_context: packet });
-  assert.deepEqual(context.writing_contexts[0].profile, packet.taste_profile);
+  const context = prepare({ brand_context: packet });
+  assert.deepEqual(context.writing_contexts[0].profile, packet.brand_voice);
   assert.equal(context.writing_contexts[0].rules, undefined, "examples must not become flat instructions");
   assert.equal(context.context_requirements, undefined, "a verification allowlist is not writing guidance");
   const checked = reviewContextUse({
     evidence_context: context,
     content_draft: {
       decision: "ready",
-      context_binding: { applied: [{ ...binding(tasteDigest), applied_rules: ["Be specific."] }] },
+      context_binding: { applied: [{ ...binding(digest), applied_rules: ["Be specific."] }] },
     },
   });
   assert.equal(checked.reviewed_draft.decision, "ready");
@@ -153,24 +145,15 @@ test("an out-of-scope or uncertain writer judgment withholds and preserves the a
   assert.match(withheld.review_context.blockers[0], /writer returned needs_more_evidence/);
 });
 
-test("every admitted context needs one explicit review, even when labels happen to match", () => {
+test("the admitted context needs exactly one explicit review, even when labels happen to match", () => {
   const ctx = prepare({
     brand_context: brandContext({
       channels: ["email"],
       audience: "operators",
       boundaries: [],
     }),
-    taste_context: tasteContext({
-      surfaces: ["email"],
-      audience: "operators",
-      expires_when: [],
-    }),
   });
-  for (const applied of [
-    [],
-    [binding(digest)],
-    [binding(digest), binding(digest), binding(tasteDigest)],
-  ]) {
+  for (const applied of [[], [binding(otherDigest)], [binding(digest), binding(digest)]]) {
     assert.equal(
       reviewContextUse({
         evidence_context: ctx,
@@ -184,7 +167,7 @@ test("every admitted context needs one explicit review, even when labels happen 
       evidence_context: ctx,
       content_draft: {
         decision: "ready",
-        context_binding: { applied: [binding(digest), binding(tasteDigest)] },
+        context_binding: { applied: [binding(digest)] },
       },
     }).reviewed_draft.decision,
     "ready",
@@ -202,10 +185,10 @@ test("missing declared source scope still blocks structural admission", () => {
     assert.match(ctx.blockers.join(" "), /no declared/);
   }
   const wrongField = prepare({
-    taste_context: tasteContext({
-      channels: ["email"],
+    brand_context: brandContext({
+      surfaces: ["email"],
       audience: "operators",
-      expires_when: [],
+      boundaries: [],
     }),
   });
   assert.equal(wrongField.decision, "needs_more_evidence");
@@ -253,7 +236,7 @@ test("packaging retains source checks and does not bypass a missing context revi
     draft: {
       title: "t",
       body: "b",
-      claims: [{ claim: "c", source_digests: [tasteDigest] }],
+      claims: [{ claim: "c", source_digests: [otherDigest] }],
     },
   });
   assert.equal(

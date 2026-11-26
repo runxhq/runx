@@ -175,7 +175,7 @@ decisions, and receipts needed to take it live and follow adoption afterward.
 
 ### Outreach: facts → fit → a useful first contact
 
-![Outreach composition: lead-enrichment and lead-qualify establish facts and fit; research, brand-voice, taste-profile, and contact eligibility feed cold-outreach. Its ghostwrite admission and verification surround the draft. message#send sends the accepted email through the chosen mail connector, under approval, once, and read back.](docs/assets/readme/outreach.svg)
+![Outreach composition: lead-enrichment and lead-qualify establish facts and fit; research, brand-voice, and contact eligibility feed cold-outreach. Its ghostwrite admission and verification surround the draft. message#send sends the accepted email through the chosen mail connector, under approval, once, and read back.](docs/assets/readme/outreach.svg)
 
 [`lead-enrichment`](skills/lead-enrichment/SKILL.md) normalizes supplied facts
 about a confidently matched subject.
@@ -184,8 +184,8 @@ ICP and keeps commercial fit separate from contact eligibility.
 [`cold-outreach`](skills/cold-outreach/SKILL.md) takes that context, supported
 research, and the exact recipient's suppression state to prepare one email.
 
-The draft can use [`brand-voice`](skills/brand-voice/SKILL.md) and
-[`taste-profile`](skills/taste-profile/SKILL.md) without allowing either to
+The draft can use [`brand-voice`](skills/brand-voice/SKILL.md), the brand's
+`VOICE.md` and what the person approved and declined, without letting it
 invent product claims. `cold-outreach` has `ghostwrite#draft` write the email:
 it admits the evidence and writing context, writes, reads the draft as its
 reader would, and checks its source bindings afterward. Missing eligibility,

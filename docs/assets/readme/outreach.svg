@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="454" viewBox="0 0 1120 454" role="img" aria-labelledby="title desc">
   <title id="title">Outreach: facts, fit, writing context and delivery</title>
-  <desc id="desc">Lead-enrichment feeds lead-qualify. Research, brand-voice, taste-profile and recipient contact eligibility feed cold-outreach. Inside it, ghostwrite admit precedes a writing turn and ghostwrite verify. The caller sends the accepted draft through message and the mail connector the run chooses. Approval gates delivery; readback and recipient outcomes inform future contact. Missing evidence or eligibility produces a hold.</desc>
+  <desc id="desc">Lead-enrichment feeds lead-qualify. Research, brand-voice and recipient contact eligibility feed cold-outreach. Inside it, ghostwrite admit precedes a writing turn and ghostwrite verify. The caller sends the accepted draft through message and the mail connector the run chooses. Approval gates delivery; readback and recipient outcomes inform future contact. Missing evidence or eligibility produces a hold.</desc>
   <defs>
     <style>
       :root{color-scheme:light dark;--bg:#fcfbf9;--card:#fff;--line:#e4e0d9;--ink:#242522;--muted:#666963;--p:#7957be;--t:#087f79;--a:#b06c10;--b:#346ab6}
@@ -33,7 +33,7 @@
   <rect class="card" x="575" y="24" width="220" height="74" rx="11"/>
   <text class="title" x="593" y="55">research</text><text class="label" x="593" y="80">Facts + source digests</text>
   <rect class="card" x="840" y="24" width="250" height="74" rx="11"/>
-  <text class="title" x="858" y="55">brand-voice · taste-profile</text><text class="label" x="858" y="80">Scoped writing context</text>
+  <text class="title" x="858" y="55">brand-voice</text><text class="label" x="858" y="80">Scoped writing context</text>
   <rect class="card" x="24" y="147" width="250" height="68" rx="11"/>
   <text class="title" x="42" y="175">Contact policy</text><text class="label" x="42" y="198">Recipient + suppression state</text>
   <rect x="24" y="237" width="250" height="53" rx="11" fill="var(--card)" stroke="var(--a)" stroke-dasharray="3 4"/>
