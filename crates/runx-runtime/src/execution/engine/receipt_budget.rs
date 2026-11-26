@@ -16,11 +16,16 @@
 //! Each of these is counted under its own key, once, whichever path reaches
 //! it first: the tally of one drive, or of a session's passes, never counts
 //! a receipt twice.
+//!
+//! How deep the tree goes is bounded the same way, and for every run: a
+//! receipt tree holds [`MAX_RECEIPT_TREE_DEPTH`] levels, as each verifier
+//! holds it to, so a child run is started only where its receipts fit
+//! ([`tree_holds_child`]). That is what bounds how deep runs nest.
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
-use runx_contracts::CallTarget;
+use runx_contracts::{CallTarget, MAX_RECEIPT_TREE_DEPTH};
 
 use crate::RuntimeError;
 use crate::execution::run_record::{
@@ -78,6 +83,25 @@ impl ReceiptTally {
             counted.receipts = counted.receipts.saturating_sub(receipts);
         }
     }
+}
+
+/// The levels a run's receipts take below its own: a step's, a call's of
+/// that step, and a call's of the script a turn's call runs.
+const RUN_LEVELS: usize = 3;
+
+/// How many levels below its root's the receipt of a child run sits, when
+/// its parent's own sits `parent` below and the child is started `path`
+/// levels into the parent: one for a step of it, and one more for each call
+/// beneath that step. Each seals its receipt beneath the one that started
+/// it, and the child run beneath the last.
+pub(crate) fn child_depth(parent: usize, path: usize) -> usize {
+    parent.saturating_add(path).saturating_add(1)
+}
+
+/// Whether a receipt tree holds a child run whose own receipt sits `depth`
+/// levels below its root's, with the receipts the child seals beneath it.
+pub(crate) fn tree_holds_child(depth: usize) -> bool {
+    depth.saturating_add(RUN_LEVELS) <= MAX_RECEIPT_TREE_DEPTH
 }
 
 /// The key of run `run_id`'s own receipt and the steps its record holds.

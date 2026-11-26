@@ -509,7 +509,8 @@ and the run continues; an act that cannot be done ends with
 `{"failure": {"reason": ...}}` instead, which fails its step with that reason,
 and a skill call whose child act failed settles failed with it. A run whose host authority sets `max_fanout` or
 `max_child_depth` refuses a skill call that would start more child runs in one
-turn, or nest them deeper, than it allows. A host sets what the run may change
+turn, or nest them deeper, than it allows. Whatever its authority sets, a
+run's child runs nest only as deep as its receipt tree holds (see Receipts). A host sets what the run may change
 with `effects` and where its tools may go with `reach` (see Effects and reach,
 below); a host whose own agent works the run sets `effects: ask` and
 `reach: workspace`.
@@ -1638,6 +1639,18 @@ a run holds its tree to it as a budget, as a script holds its calls to
 `max_calls`: each step and call counts its receipt as it is admitted, at every
 depth, and one that would take the tree past it is refused before it runs
 (`receipt_budget_exceeded`), so a run that did its work always seals.
+
+The tree's 64 levels are what bound how deep runs nest, alike on every
+machine. A child run seals its receipt beneath the step or call that started
+it, so a level of nesting takes two levels of the tree through a skill step,
+three through a call a turn or a script step makes, and four through a call
+a turn's script makes. A child run whose receipts would pass the tree is
+refused before it starts, and a method whose declared chain of skills would
+is refused before its run does. No setting raises this, since every verifier
+holds a tree to it; a delegation's `max_child_depth` holds a run to fewer
+levels. How deep a run nests never depends on its thread's stack: a child
+run executes beneath the step that called it, and runx gives each level
+the stack it needs.
 
 Native `receipt.prove` and `receipt.query` expose redacted metadata and tree
 verification. `receipt.read` additionally requires `receipt.claim.read` and

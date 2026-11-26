@@ -1830,7 +1830,8 @@ where
     /// settles without starting one (`child_settled`).
     fn child_refusal(&self, index: u32) -> Result<Option<String>, RuntimeError> {
         let options = &self.scope.runtime.options;
-        if let Some(reason) = super::child_depth_refusal(options) {
+        let step = call_step_id(self.scope.step_id, index);
+        if let Some(reason) = super::child_depth_refusal(options, &step) {
             return Ok(Some(reason));
         }
         let Some(limit) = options

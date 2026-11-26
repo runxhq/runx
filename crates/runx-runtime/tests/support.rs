@@ -191,6 +191,26 @@ pub(crate) fn read_test_first_step_receipt(
     read_test_signed_receipt(receipt_dir, id)
 }
 
+/// How many levels the receipt tree `receipt_id` heads holds below it, as
+/// its receipts were sealed.
+pub(crate) fn read_test_receipt_tree_depth(
+    receipt_dir: &Path,
+    receipt_id: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut depth = 0;
+    for child in &read_test_signed_receipt(receipt_dir, receipt_id)?
+        .lineage
+        .children
+    {
+        let id = child
+            .uri
+            .strip_prefix("runx:receipt:")
+            .ok_or("a child reference is not a receipt uri")?;
+        depth = depth.max(1 + read_test_receipt_tree_depth(receipt_dir, id)?);
+    }
+    Ok(depth)
+}
+
 /// Makes `root` a plugin holding copies of the kernel fixture connectors
 /// `ids`, such as `fixture/chat`: how a project reaches connectors without a
 /// registry. No test reaches a live provider connector.

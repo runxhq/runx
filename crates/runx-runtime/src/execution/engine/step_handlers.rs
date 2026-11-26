@@ -828,7 +828,7 @@ where
     )?;
     let recorded = log.load()?;
     if recorded.is_none()
-        && let Some(reason) = super::child_depth_refusal(&runtime.options)
+        && let Some(reason) = super::child_depth_refusal(&runtime.options, &nested.step.id)
     {
         return Err(RuntimeError::AuthorityDenied {
             verb: runx_contracts::AuthorityVerb::Execute,

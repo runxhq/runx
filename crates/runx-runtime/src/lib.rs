@@ -67,6 +67,7 @@ mod services;
 pub mod settings;
 pub mod simulation;
 mod skill_package;
+mod stack;
 mod time;
 mod workspace_lock;
 pub use process::detached::{

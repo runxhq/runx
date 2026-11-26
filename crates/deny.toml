@@ -53,6 +53,10 @@ allow = [
 ]
 confidence-threshold = 0.8
 exceptions = [
+  # psm, which stacker switches stacks with, packs its assembly at build time
+  # with rust-lang's port of LLVM's archive writer. The LLVM exception only
+  # adds permissions to Apache-2.0, and none of the crate ships in a binary.
+  { name = "ar_archive_writer", version = "=0.5.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
   # Darwin libproc builds its SDK bindings with clang-sys, which loads libclang through libloading.
   { name = "libloading", version = "=0.8.9", allow = ["ISC"] },
   { name = "ring", version = "=0.17.14", allow = ["ISC"] },

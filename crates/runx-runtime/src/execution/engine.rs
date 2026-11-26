@@ -49,7 +49,7 @@ pub(crate) use admission::declared_operations_refusal;
 pub(crate) use call_pool::CallPool;
 pub use call_stops::CallCancel;
 pub(crate) use call_stops::{CallStop, CallStops, CallWork};
-pub(crate) use receipt_budget::ReceiptTally;
+pub(crate) use receipt_budget::{ReceiptTally, child_depth, tree_holds_child};
 pub use step_handlers::{StatedTrust, state_trust};
 pub(crate) use step_handlers::{TurnAsk, ask_turn, read_now};
 use steps::WorkflowExecution;
@@ -282,11 +282,28 @@ fn operation_resends(
         })
 }
 
-/// Why the run's delegation refuses a child run one level below this run.
-pub(crate) fn child_depth_refusal(options: &RuntimeOptions) -> Option<String> {
-    let limit = options.run_authority.as_ref()?.max_child_depth?;
-    (options.run.depth() + 1 > limit)
-        .then(|| format!("the run's delegation lets child runs nest at most {limit} deep"))
+/// Why a child run started at `step`, a step of this run or a call of one,
+/// is refused for how deep it would nest: deeper than the run's delegation
+/// lets child runs, or so deep that its receipts would pass what a receipt
+/// tree holds. The second bounds every run alike: each verifier holds a
+/// tree to it, so no setting raises it.
+pub(crate) fn child_depth_refusal(options: &RuntimeOptions, step: &str) -> Option<String> {
+    let delegated = options
+        .run_authority
+        .as_ref()
+        .and_then(|authority| authority.max_child_depth);
+    if let Some(limit) = delegated.filter(|limit| options.run.depth() + 1 > *limit) {
+        return Some(format!(
+            "the run's delegation lets child runs nest at most {limit} deep"
+        ));
+    }
+    let depth = receipt_budget::child_depth(options.run.receipt_depth(), step.split('/').count());
+    (!receipt_budget::tree_holds_child(depth)).then(|| {
+        format!(
+            "a run's receipt tree holds {} levels, and this child run's receipts would pass them",
+            runx_contracts::MAX_RECEIPT_TREE_DEPTH
+        )
+    })
 }
 
 /// Where a run reads the time it observes something happen: the system
@@ -1081,10 +1098,24 @@ where
         )
     }
 
+    /// Every run executes through here, a child run beneath the step that
+    /// called it, so here each is given the stack its level needs.
+    fn run_workflow_with_host_outcome(
+        &self,
+        workflow_dir: &Path,
+        workflow: Workflow,
+        host: &mut dyn Host,
+        terminal_outcome: WorkflowTerminalOutcome,
+    ) -> Result<WorkflowRun, RuntimeError> {
+        crate::stack::with_room(|| {
+            self.run_workflow_to_its_ending(workflow_dir, workflow, host, terminal_outcome)
+        })
+    }
+
     // Function rationale: workflow execution drives one ordered
     // ready-node loop (admit, dispatch to host, fold outcomes, advance frontier)
     // whose step sequencing must stay in a single scope to keep the run auditable.
-    fn run_workflow_with_host_outcome(
+    fn run_workflow_to_its_ending(
         &self,
         workflow_dir: &Path,
         workflow: Workflow,
@@ -2093,6 +2124,49 @@ mod tests {
                 "the ephemeral overlay reached the kernel store"
             );
         }
+        Ok(())
+    }
+
+    /// A child run is refused where it would nest deeper than its run's
+    /// delegation lets it, and, whatever that says, where its receipts
+    /// would pass what a receipt tree holds: through script calls, each
+    /// level taking three of the tree's sixty-four, the twenty-first.
+    #[test]
+    fn a_child_run_nests_no_deeper_than_its_delegation_or_its_receipt_tree_holds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, log) = scratch_log("run_nested");
+        // A run `levels` below its root, each started by a call of a step.
+        let at = |levels: usize| -> Result<RuntimeOptions, Box<dyn std::error::Error>> {
+            let mut run = log.clone();
+            for _ in 0..levels {
+                run = run.child("down/0")?;
+            }
+            Ok(RuntimeOptions::new(
+                BTreeMap::new(),
+                RuntimeReceiptSignatureConfig::fixture()?,
+                run,
+            ))
+        };
+        assert_eq!(super::child_depth_refusal(&at(19)?, "down/0"), None);
+        assert_eq!(
+            super::child_depth_refusal(&at(20)?, "down/0").as_deref(),
+            Some(
+                "a run's receipt tree holds 64 levels, and this child run's receipts would pass them"
+            )
+        );
+
+        let mut delegated = at(2)?;
+        let lets = |levels| crate::RunAuthority {
+            max_child_depth: Some(levels),
+            ..crate::RunAuthority::default()
+        };
+        delegated.run_authority = Some(lets(3));
+        assert_eq!(super::child_depth_refusal(&delegated, "down/0"), None);
+        delegated.run_authority = Some(lets(2));
+        assert_eq!(
+            super::child_depth_refusal(&delegated, "down/0").as_deref(),
+            Some("the run's delegation lets child runs nest at most 2 deep")
+        );
         Ok(())
     }
 

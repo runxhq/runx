@@ -2962,6 +2962,16 @@ fn nested_depth_through_script_calls_is_counted_and_bounded() -> TestResult {
         .into_iter()
         .collect()
     );
+    // Each of those levels takes three of the run's receipt tree, its step,
+    // the step's call and the child run, and the last run's step one more:
+    // what bounds how deep runs nest counts them so.
+    assert_eq!(
+        crate::support::read_test_receipt_tree_depth(
+            &temp.path().join("receipts"),
+            text(output, "receipt_id").ok_or("missing receipt_id")?,
+        )?,
+        3 * 3 + 1
+    );
 
     let bounded = run_nested(temp.path(), skill_dir, Some(2))?;
     let output = object(&bounded.output)?;
@@ -2971,6 +2981,51 @@ fn nested_depth_through_script_calls_is_counted_and_bounded() -> TestResult {
         Some("0>1>2xrefused"),
         "the call that would nest a third deep is refused: {output:?}"
     );
+    Ok(())
+}
+
+/// A chain of packages `levels` deep, each a skill step that calls the
+/// next, the last digesting a value: `chain-0` is the root.
+fn write_chain(root: &Path, levels: usize) -> TestResult<PathBuf> {
+    for level in 0..=levels {
+        let step = if level == levels {
+            "      - id: digest\n        tool: data.digest\n        inputs: {value: deep, encoding: utf8_text}\n"
+                .to_owned()
+        } else {
+            format!("      - id: down\n        skill: ../chain-{}\n", level + 1)
+        };
+        crate::support::write_test_skill_package(
+            &root.join(format!("chain-{level}")),
+            &format!(
+                "---\nname: chain-{level}\ndescription: Calls the next level.\n---\n# Chain {level}\n\nCall the next.\n"
+            ),
+            &format!("minimum_runx: 0.12.0\nmethods:\n  go:\n    steps:\n{step}"),
+        )?;
+    }
+    Ok(root.join("chain-0"))
+}
+
+/// A run nests as deep as its receipt tree holds, whatever stack its thread
+/// started with: thirty child runs through skill steps, each executing
+/// beneath the step that called it and taking two levels of the tree, seal
+/// a tree that verifies.
+#[test]
+fn a_run_nests_as_deep_as_its_receipt_tree_holds_on_its_threads_own_stack() -> TestResult {
+    const LEVELS: usize = 30;
+    let temp = tempdir()?;
+    let nested = run_nested(temp.path(), write_chain(temp.path(), LEVELS)?, None)?;
+    let output = object(&nested.output)?;
+    assert_eq!(text(output, "status"), Some("sealed"), "{output:?}");
+    let receipts = temp.path().join("receipts");
+    let receipt_id = text(output, "receipt_id").ok_or("missing receipt_id")?;
+    assert_eq!(
+        crate::support::read_test_receipt_tree_depth(&receipts, receipt_id)?,
+        2 * LEVELS + 1
+    );
+    let signature = crate::support::test_signature_config()?;
+    let trees = runx_runtime::receipts::store::LocalReceiptStore::new(&receipts)
+        .verify_trees(Some(receipt_id), signature.signature_policy())?;
+    assert!(trees.valid(), "{trees:?}");
     Ok(())
 }
 

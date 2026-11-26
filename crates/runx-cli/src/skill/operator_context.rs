@@ -94,12 +94,8 @@ pub(super) fn write_operator_context(
         chain.entry.package.directory.display()
     ));
     out.push_str(&format!(
-        "chain_nodes: {} / {}\nchain_content_bytes: {} / {}\nchain_max_depth: {}\n",
-        chain.node_count,
-        chain.max_nodes,
-        chain.content_bytes,
-        chain.max_content_bytes,
-        chain.max_depth,
+        "chain_nodes: {} / {}\nchain_content_bytes: {} / {}\n",
+        chain.node_count, chain.max_nodes, chain.content_bytes, chain.max_content_bytes,
     ));
     append_node(&mut out, &chain.entry, true)?;
     let _ignored = writeln!(std::io::stderr(), "{out}");

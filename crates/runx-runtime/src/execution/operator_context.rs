@@ -30,7 +30,6 @@ use super::workflow::{
     load_step_skill,
 };
 
-const MAX_CHAIN_DEPTH: usize = 16;
 const MAX_CHAIN_NODES: usize = 128;
 const MAX_CHAIN_CONTENT_BYTES: usize = 4 * 1024 * 1024;
 const OPERATOR_CONTEXT_CREATED_AT: &str = "operator-context-preflight";
@@ -39,7 +38,6 @@ const OPERATOR_CONTEXT_CREATED_AT: &str = "operator-context-preflight";
 pub struct SkillOperatorContextOptions {
     env: BTreeMap<String, String>,
     cwd: PathBuf,
-    max_depth: usize,
     max_nodes: usize,
     max_content_bytes: usize,
     effects: RuntimeEffectRegistry,
@@ -51,7 +49,6 @@ impl SkillOperatorContextOptions {
         Self {
             env,
             cwd,
-            max_depth: MAX_CHAIN_DEPTH,
             max_nodes: MAX_CHAIN_NODES,
             max_content_bytes: MAX_CHAIN_CONTENT_BYTES,
             effects: RuntimeEffectRegistry::default(),
@@ -70,7 +67,6 @@ pub struct SkillOperatorContextChain {
     pub entry: SkillOperatorContextNode,
     pub node_count: usize,
     pub content_bytes: usize,
-    pub max_depth: usize,
     pub max_nodes: usize,
     pub max_content_bytes: usize,
 }
@@ -244,7 +240,6 @@ fn expand_chain(
         entry,
         node_count: state.node_count,
         content_bytes: state.content_bytes,
-        max_depth: state.options.max_depth,
         max_nodes: state.options.max_nodes,
         max_content_bytes: state.options.max_content_bytes,
     })
@@ -269,6 +264,7 @@ struct NodeInput {
     method: SkillMethodDefinition,
     requested_method: Option<String>,
     env: BTreeMap<String, String>,
+    /// How many levels below the entry's the receipt of its run would sit.
     depth: usize,
 }
 
@@ -287,7 +283,8 @@ impl ExpansionState {
         &mut self,
         input: NodeInput,
     ) -> Result<SkillOperatorContextNode, SkillRunError> {
-        let result = self.expand_admitted_node(&input);
+        // Each level of the chain is walked beneath the one that names it.
+        let result = crate::stack::with_room(|| self.expand_admitted_node(&input));
         // The deepest failing node records itself first as the error unwinds.
         if result.is_err() && self.blocked_at.is_none() {
             self.blocked_at = Some(input.node_path.clone());
@@ -386,9 +383,11 @@ impl ExpansionState {
             };
             let loaded =
                 load_step_skill(workflow_dir, &child, StepSkillLoadOptions::from_disk(env))?;
-            let child_path = match &step.kind {
-                StepKind::Skill(_) => node_path.clone(),
-                _ => format!("{node_path}[{}]", target.skill),
+            // A skill step's child seals its receipt beneath the step's,
+            // and a turn's or a script's beneath the call that started it.
+            let (child_path, path) = match &step.kind {
+                StepKind::Skill(_) => (node_path.clone(), 1),
+                _ => (format!("{node_path}[{}]", target.skill), 2),
             };
             children.push(self.expand_loaded_child(
                 child_path,
@@ -396,7 +395,7 @@ impl ExpansionState {
                 target.method.as_deref(),
                 loaded,
                 env,
-                depth + 1,
+                super::engine::child_depth(depth, path),
             )?);
         }
         let tools = step_tools(step);
@@ -576,10 +575,12 @@ impl ExpansionState {
     }
 
     fn admit_node(&mut self, depth: usize) -> Result<(), SkillRunError> {
-        if depth > self.options.max_depth {
+        // A chain nests as deep as the run it declares may: where a receipt
+        // tree holds each child run's receipts.
+        if !super::engine::tree_holds_child(depth) {
             return Err(blocked(format!(
-                "operator context chain exceeds maximum depth {}",
-                self.options.max_depth
+                "operator context chain nests deeper than a run's receipt tree holds, {} levels",
+                runx_contracts::MAX_RECEIPT_TREE_DEPTH
             )));
         }
         self.node_count = self
@@ -1208,34 +1209,45 @@ methods:
         )?;
         assert!(error.to_string().contains("contains a cycle"));
 
-        let mut previous = temp.path().join("deep-entry");
-        write_skill(&previous, "entry", "# Deep")?;
-        let root = previous.clone();
-        for index in 0..=MAX_CHAIN_DEPTH {
-            let next = previous.join(format!("child-{index}"));
-            write_skill(&next, "entry", "# Child")?;
-            write_entry_workflow(&previous, &format!("./child-{index}"), "")?;
-            previous = next;
+        // A chain of skill steps as deep as a receipt tree holds: each
+        // level takes two of its sixty-four, and a run's own receipts three.
+        let fits = 30;
+        let level = |index: usize| temp.path().join(format!("level-{index}"));
+        let ends = |index: usize| -> Result<(), Box<dyn Error>> {
+            write_skill(
+                &level(index),
+                "entry",
+                "# Child\n\n## Agent task: done\n\nDone.",
+            )?;
+            write_file(
+                &level(index).join("run.yaml"),
+                "minimum_runx: 0.12.0\nmethods:\n  agent:\n    steps:\n      - id: agent\n        agent: done\n        outputs:\n          result: {type: object}\n",
+            )
+        };
+        for index in 0..fits {
+            write_skill(&level(index), "entry", "# Level")?;
+            write_entry_workflow(&level(index), &format!("../level-{}", index + 1), "")?;
         }
-        write_skill(
-            &previous,
-            "entry",
-            "# Child\n\n## Agent task: done\n\nDone.",
-        )?;
-        write_file(
-            &previous.join("run.yaml"),
-            "minimum_runx: 0.12.0\nmethods:\n  agent:\n    steps:\n      - id: agent\n        agent: done\n        outputs:\n          result: {type: object}\n",
-        )?;
-        let error = operator_context_error(
+        ends(fits)?;
+        let load = || {
             load_skill_operator_context_chain(
-                &root,
+                &level(0),
                 None,
                 SkillOperatorContextOptions::new(BTreeMap::new(), temp.path().to_path_buf()),
-            ),
-            "depth overflow must fail",
-        )?;
+            )
+        };
+        let chain = load()?;
+        assert_eq!(chain.node_count, fits + 1, "the deepest chain a tree holds");
+
+        // One level deeper, and its receipts would pass the tree.
+        write_skill(&level(fits), "entry", "# Level")?;
+        write_entry_workflow(&level(fits), &format!("../level-{}", fits + 1), "")?;
+        ends(fits + 1)?;
+        let error = operator_context_error(load(), "a chain past the receipt tree must fail")?;
         assert!(
-            error.to_string().contains("exceeds maximum depth"),
+            error
+                .to_string()
+                .contains("nests deeper than a run's receipt tree holds"),
             "unexpected depth error: {error}"
         );
         Ok(())

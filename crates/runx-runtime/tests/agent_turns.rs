@@ -1901,6 +1901,19 @@ fn a_script_starts_no_more_child_runs_than_its_turn_may() -> TestResult {
             .is_some_and(|reason| reason.contains("so it calls ../digest-child as digest-child")),
         "{output:?}"
     );
+    // A level of nesting through a turn's script takes four of the run's
+    // receipt tree: beneath the turn's step, the script's call, the call the
+    // script made and the child run it started, whose step is one more.
+    let sealed = turn.complete(TURN, input(serde_json::json!({"answer": "digested"}))?)?;
+    let sealed = object(&sealed.output)?;
+    assert_eq!(
+        crate::support::read_test_receipt_tree_depth(
+            &temp.path().join("receipts"),
+            text(sealed, "receipt_id").ok_or("missing receipt_id")?,
+        )?,
+        4 + 1,
+        "{sealed:?}"
+    );
     Ok(())
 }
 

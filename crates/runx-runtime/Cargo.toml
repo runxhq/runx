@@ -129,6 +129,9 @@ chrono.workspace = true
 croner = { version = "4.0.3", default-features = false, features = ["jiff"] }
 jiff = { version = "0.2.35", features = ["tzdb-bundle-always"] }
 sha2.workspace = true
+# More stack for nested work that has little left (src/stack.rs), as rustc
+# grows its own: how deep runs nest is never the thread's stack to decide.
+stacker = "0.1.25"
 hmac = "0.13.0"
 subtle.workspace = true
 thiserror.workspace = true

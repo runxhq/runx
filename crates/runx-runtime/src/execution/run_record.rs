@@ -1385,6 +1385,19 @@ impl RunLog {
         u32::try_from(depth).unwrap_or(u32::MAX)
     }
 
+    /// How many levels this run's own receipt sits below its root's: one
+    /// for each step and call on its path, and one for each run, since each
+    /// seals its receipt beneath the one that started it.
+    pub(crate) fn receipt_depth(&self) -> usize {
+        let runs = usize::try_from(self.depth()).unwrap_or(usize::MAX);
+        self.0
+            .run_id
+            .split('/')
+            .skip(1)
+            .count()
+            .saturating_add(runs)
+    }
+
     /// Whether anything recorded under `step`, a call's step in this run,
     /// claimed work that leaves something behind, in any drive: a step of
     /// its child run, or a call its child run or its script made that did
