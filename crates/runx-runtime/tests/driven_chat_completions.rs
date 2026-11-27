@@ -358,7 +358,8 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
 
 /// A call that may change something, sent again by its model just as it was
 /// made and completed, is that call: it runs once, and its model is given its
-/// result again.
+/// result again. Sent again after another call that may change something, it
+/// runs again.
 #[test]
 fn a_call_sent_again_as_it_completed_runs_once() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
@@ -372,17 +373,21 @@ fn a_call_sent_again_as_it_completed_runs_once() -> Result<(), Box<dyn std::erro
         skill_dir.join("run.yaml"),
         "minimum_runx: 0.12.0\nmethods:\n  proof:\n    steps:\n      - id: verify\n        agent: proof\n        calls:\n          tools: [data.digest]\n        outputs:\n          status: {type: string}\n",
     )?;
-    let script = json!({"source": "export default async function (ctx) { return { ran: true }; }"})
-        .to_string();
-    let call = move |id: &str| json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id": id,"type":"function","function":{"name":"script","arguments": script}}]}}]});
+    let script = |ran: &str| {
+        json!({"source": format!("export default async function (ctx) {{ return {{ ran: \"{ran}\" }}; }}")})
+            .to_string()
+    };
+    let call = move |id: &str, ran: &str| json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id": id,"type":"function","function":{"name":"script","arguments": script(ran)}}]}}]});
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
     let server = std::thread::spawn(move || {
         serve_responses(
             listener,
             [
-                call("call-first"),
-                call("call-again"),
+                call("call-first", "first"),
+                call("call-again", "first"),
+                call("call-other", "other"),
+                call("call-after", "first"),
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
             ],
         )
@@ -415,7 +420,7 @@ fn a_call_sent_again_as_it_completed_runs_once() -> Result<(), Box<dyn std::erro
             inputs: BTreeMap::new(),
             env,
             cwd: temp.path().to_path_buf(),
-            drive: DrivePolicy::inline(Some(4))?,
+            drive: DrivePolicy::inline(Some(6))?,
         },
         None,
         None,
@@ -427,10 +432,14 @@ fn a_call_sent_again_as_it_completed_runs_once() -> Result<(), Box<dyn std::erro
     let receipt_id = output["receipt_id"].as_str().ok_or("missing receipt_id")?;
     let workflow = crate::support::read_test_signed_receipt(&receipts, receipt_id)?;
     let step = crate::support::read_test_first_step_receipt(&receipts, &workflow)?;
-    assert_eq!(step.lineage.children.len(), 1, "the script ran once");
+    assert_eq!(
+        step.lineage.children.len(),
+        3,
+        "the first script ran once, the other once, and the first again after it"
+    );
     let requests = finish_server(server)?;
     let result_of = |id: &str| -> Result<Value, Box<dyn std::error::Error>> {
-        let content = requests[2]["messages"]
+        let content = requests[4]["messages"]
             .as_array()
             .into_iter()
             .flatten()
@@ -439,9 +448,14 @@ fn a_call_sent_again_as_it_completed_runs_once() -> Result<(), Box<dyn std::erro
             .ok_or_else(|| format!("no result for {id}"))?;
         runx_runtime::scripted_model::tool_result(content).ok_or_else(|| "a result".into())
     };
-    let (first, again) = (result_of("call-first")?, result_of("call-again")?);
+    let (first, again, after) = (
+        result_of("call-first")?,
+        result_of("call-again")?,
+        result_of("call-after")?,
+    );
     assert_eq!(first["index"], again["index"], "the same call: {again}");
     assert_eq!(first["outcome"], again["outcome"]);
+    assert_ne!(first["index"], after["index"], "a new call: {after}");
     Ok(())
 }
 

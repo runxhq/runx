@@ -4241,34 +4241,41 @@ where
         // something made since, is that call, never a second: a model or a
         // host that sends what it just did again, having lost or doubted the
         // reply, asks for it once (surface.md, T10). A repeat it means is a
-        // call with other inputs.
-        let reads = self
-            .tools()?
-            .into_iter()
-            .map(|tool| (tool.target, tool.reads))
-            .collect::<Vec<_>>();
-        let changes = |target: &CallTarget| match target {
-            CallTarget::Load => false,
-            target => !reads
-                .iter()
-                .any(|(offered, reads)| *reads && offered == target),
-        };
-        if changes(&target)
-            && let Some(last) = self
+        // call with other inputs. What may change something is asked of the
+        // turn's tools only once such a call is found.
+        let digest = crate::execution::run_record::call_input_digest;
+        let wanted = digest(&input, &[])?;
+        let mut repeated = None;
+        for call in self.ledger.recorded()? {
+            if call.target == target
+                && matches!(call.outcome, CallOutcome::Completed(_))
+                && repeated
+                    .as_ref()
+                    .is_none_or(|earlier: &RecordedCall| call.index > earlier.index)
+                && digest(&call.input, &call.context)? == wanted
+            {
+                repeated = Some(call.clone());
+            }
+        }
+        if let Some(earlier) = repeated {
+            let reads = self
+                .tools()?
+                .into_iter()
+                .filter(|tool| tool.reads)
+                .map(|tool| tool.target)
+                .collect::<Vec<_>>();
+            let changes = |target: &CallTarget| {
+                !matches!(target, CallTarget::Load) && !reads.contains(target)
+            };
+            let changed_since = self
                 .ledger
                 .recorded()?
                 .iter()
-                .filter(|call| changes(&call.target))
-                .max_by_key(|call| call.index)
-                .cloned()
-            && matches!(last.outcome, CallOutcome::Completed(_))
-            && last.target == target
-        {
-            let digest = crate::execution::run_record::call_input_digest;
-            if digest(&last.input, &last.context)? == digest(&input, &[])? {
-                let result = self
-                    .ledger
-                    .result(&Made::of(&last), &last.outcome, &last.outputs)?;
+                .any(|call| call.index > earlier.index && changes(&call.target));
+            if changes(&target) && !changed_since {
+                let result =
+                    self.ledger
+                        .result(&Made::of(&earlier), &earlier.outcome, &earlier.outputs)?;
                 return Ok(Admission::Settled(Box::new(result)));
             }
         }
