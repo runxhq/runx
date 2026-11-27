@@ -26,6 +26,7 @@ use runx_contracts::{
 };
 
 use super::super::{TURN_COMPLETE_TOOL, TURN_READ_TOOL};
+use super::texts::{self, attribute};
 use super::{call_line, digests, load_guidance, model_view};
 
 /// Every turn's guard, the last of runx's words in its system's text: what
@@ -205,29 +206,11 @@ pub(crate) fn brief(
         let mut inputs = envelope.inputs.clone();
         digests::shorten_object(&mut inputs);
         // Text stays text: an input of more than one line is given whole, as
-        // it was written, in a block of its own, since a model quoting it
-        // from JSON copies JSON's escapes into its quotation.
-        let texts = inputs
-            .iter()
-            .filter_map(|(name, value)| match value {
-                JsonValue::String(text) if text.contains('\n') => {
-                    Some((name.clone(), text.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        for (name, _) in &texts {
-            inputs.remove(name);
-        }
-        if !inputs.is_empty() {
-            opening.push(block("given", &json(&inputs)?));
-        }
-        for (name, text) in &texts {
-            opening.push(format!(
-                "<given name=\"{}\">\n{text}\n</given>",
-                attribute(name)
-            ));
-        }
+        // it was written, before the inputs it is one of ([`texts`]).
+        let (texts, inputs) = texts::lifted(&inputs, texts::Reach::Inputs, "given")
+            .map_err(|error| error.to_string())?;
+        opening.extend(texts);
+        opening.push(block("given", &json(&inputs)?));
     }
     if !rules.is_empty() {
         opening.push(block(
@@ -326,21 +309,6 @@ fn runx_rule(rounds: Option<u32>) -> String {
 /// A block of the brief: `text` between `tag`'s marks.
 fn block(tag: &str, text: &str) -> String {
     format!("<{tag}>\n{}\n</{tag}>", text.trim())
-}
-
-/// `value` as an attribute holds it.
-fn attribute(value: &str) -> Cow<'_, str> {
-    if value.contains(['"', '<', '>', '&']) {
-        Cow::Owned(
-            value
-                .replace('&', "&amp;")
-                .replace('"', "&quot;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;"),
-        )
-    } else {
-        Cow::Borrowed(value)
-    }
 }
 
 /// One of the project's files, by its path.
@@ -926,8 +894,8 @@ mod tests {
         assert_eq!(
             built.opening,
             format!(
-                "<given>\n{{\"source_id\":\"in_1\"}}\n</given>\n\n\
-                 <given name=\"content\">\n{email}\n</given>\n\n\
+                "<given at=\"/content\">\n{email}\n</given>\n\n\
+                 <given>\n{{\"content\":\"the text in the <given> block before this JSON\",\"source_id\":\"in_1\"}}\n</given>\n\n\
                  Do the task in <task> on what is given here, and answer with {TURN_COMPLETE_TOOL}."
             )
         );

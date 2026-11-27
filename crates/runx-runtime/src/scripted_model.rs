@@ -12,6 +12,8 @@ use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
 
+use crate::execution::engine::turn::projection::texts::{put_back, read_back};
+
 /// Read one keyless `POST /v1/chat/completions` and return its JSON body.
 ///
 /// # Errors
@@ -188,9 +190,7 @@ pub fn run_context(request: &Value) -> Option<Value> {
         .and_then(|given| serde_json::from_str::<Value>(given).ok())
         .unwrap_or_else(|| json!({}));
     // A text input of several lines is given whole in a block of its own.
-    for (name, text) in named_texts(opening) {
-        inputs[name] = json!(text);
-    }
+    put_back(&mut inputs, opening, "given");
     let rules = blocks(opening, "rules")
         .flat_map(|rules| rules.lines().skip(1))
         .filter_map(|line| line.strip_prefix("- "))
@@ -218,27 +218,11 @@ pub fn run_context(request: &Value) -> Option<Value> {
     }))
 }
 
-/// Each `<given name="...">` block in `text`: its name and its text as
-/// written.
-fn named_texts(text: &str) -> Vec<(String, &str)> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some((_, after)) = rest.split_once("<given name=\"") {
-        let Some((name, after)) = after.split_once("\">\n") else {
-            break;
-        };
-        let Some((block, next)) = after.split_once("\n</given>") else {
-            break;
-        };
-        let name = name
-            .replace("&quot;", "\"")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&");
-        found.push((name, block));
-        rest = next;
-    }
-    found
+/// A tool message's result as runx gives a model one: its JSON, each text it
+/// gives whole put back in its place. None for a message that isn't one.
+#[must_use]
+pub fn tool_result(content: &str) -> Option<Value> {
+    read_back(content, "text")
 }
 
 /// Each `<tag>` block's text in `text`, in order.
@@ -302,7 +286,7 @@ pub fn memory_reader(request: &Value) -> Value {
         .rev()
         .find(|message| message["role"] == "tool")
         .and_then(|message| message["content"].as_str())
-        .and_then(|content| serde_json::from_str::<Value>(content).ok())
+        .and_then(tool_result)
         .unwrap_or(Value::Null);
     let output = &result["outcome"]["output"];
     match called {

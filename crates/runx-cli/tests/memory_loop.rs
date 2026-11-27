@@ -359,7 +359,7 @@ fn assert_page_delivered(requests: &[Value]) -> TestResult {
             .filter(|message| message["role"] == "tool")
         {
             if let Some(content) = message["content"].as_str()
-                && let Ok(page) = serde_json::from_str::<Value>(content)
+                && let Some(page) = runx_runtime::scripted_model::tool_result(content)
                 && let Some(text) = page["text"].as_str()
                 && let Ok(data) = serde_json::from_str::<Value>(text)
                 && data["content"] == PAGE

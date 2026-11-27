@@ -1858,13 +1858,15 @@ fn a_managed_turn_rejects_invalid_read_arguments_and_retains_every_page()
             "a malformed control returns an input error: {start}"
         );
         assert!(
-            serde_json::from_str::<Value>(content).is_err(),
+            runx_runtime::scripted_model::tool_result(content).is_none(),
             "a malformed control must not return a page or status: {start}"
         );
     }
     let mut reconstructed = String::new();
     for offset in [0, 32_000, 64_000] {
-        let page: Value = serde_json::from_str(result_for(&format!("page-{offset}"))?)?;
+        let page =
+            runx_runtime::scripted_model::tool_result(result_for(&format!("page-{offset}"))?)
+                .ok_or("a page")?;
         assert_eq!(page["offset"], offset);
         assert_eq!(page["total"], document.chars().count());
         let text = page["text"].as_str().ok_or("missing page text")?;

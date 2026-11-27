@@ -869,7 +869,7 @@ fn a_conversation_gives_only_its_commands_with_their_own_arguments() -> TestResu
                 .then(|| message["content"].as_str())
                 .flatten()
         })
-        .map(serde_json::from_str::<serde_json::Value>)
+        .map(|content| runx_runtime::scripted_model::tool_result(content).ok_or("a call's result"))
         .collect::<Result<Vec<_>, _>>()?;
     let command_results = command_results
         .iter()

@@ -30,6 +30,7 @@ use crate::RuntimeError;
 
 pub(crate) mod brief;
 pub(crate) mod digests;
+pub(crate) mod texts;
 mod tools;
 
 #[cfg(any(feature = "agent", test))]
@@ -465,7 +466,7 @@ pub(crate) fn turn_read(
     })();
     match read {
         Ok(page) => Ok(Read {
-            content: json_text(&page)?,
+            content: texts::shown(&page, texts::Reach::Objects, "text")?,
             is_error: false,
             guidance: None,
         }),
@@ -534,7 +535,7 @@ pub(crate) fn presented(
     if short {
         digests::shorten_view(&mut view);
     }
-    let mut content = json_text(&view)?;
+    let mut content = texts::shown(&view, texts::Reach::Objects, "text")?;
     if content.chars().count() as u64 > TURN_READ_PAGE_CHARS {
         let preview = call_line(&view)?;
         content = format!(
@@ -762,7 +763,7 @@ pub(crate) fn call_line(call: &TurnCallView) -> Result<String, RuntimeError> {
     let (status, result) = match &call.outcome {
         TurnCallViewOutcome::Completed { output, .. } => (
             "completed",
-            serde_json::to_string_pretty(output).map_err(written)?,
+            texts::shown(output, texts::Reach::Objects, "text")?,
         ),
         TurnCallViewOutcome::Failed { reason, .. } => ("failed", reason.as_str().to_owned()),
         TurnCallViewOutcome::Refused { reason } => ("refused", reason.as_str().to_owned()),

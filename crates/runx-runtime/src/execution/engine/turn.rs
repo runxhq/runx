@@ -165,6 +165,10 @@ pub trait Turn {
         }
         let text = match value {
             JsonValue::String(text) => text,
+            // A call read by its locator is what its model is given whole.
+            other if for_model && matches!(named, TurnLocator::Call(_)) => {
+                projection::texts::shown(&other, projection::texts::Reach::Objects, "text")?
+            }
             other => serde_json::to_string_pretty(&other)
                 .map_err(|source| RuntimeError::json("reading a turn's item", source))?,
         };
