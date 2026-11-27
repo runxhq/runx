@@ -151,7 +151,7 @@ test("on a model that charges, what's said first waits for the day budget asked 
   await page.getByPlaceholder("Talk to runx").fill("what's on today?");
   await page.keyboard.press("Enter");
   const turn = page.locator(".thread .t-turn").filter({ hasText: "what's on today?" });
-  await expect(turn.locator(".t-queued")).toHaveText("Queued Talk to runx needs setting up first.");
+  await expect(turn.locator(".t-queued")).toHaveText("Queued · Talk to runx needs setting up first.");
   // What it needs is asked in the thread, under what waits for it, in the person's terms: a day's spend.
   const ask = page.locator(".thread .t-asks .day-budget");
   await expect(ask).toContainText("Talk to runx may spend up to");
@@ -198,6 +198,23 @@ test("what's told is in the thread at once; said about a loop with @, it's in th
   await expect(page.locator(".composer .t-about")).toHaveCount(0);
   await turns.last().locator(".t-about").click();
   await expect(page.locator("section.page.loop .log li.told").first()).toContainText("why did you hold Marcus?");
+});
+
+test("Enter sends matching text and Shift+Enter adds a line", async ({ page, open }) => {
+  await open("mixed", "#talk");
+  const box = page.getByPlaceholder("Talk to runx"), turns = page.locator(".thread .t-turn");
+  await box.fill("settings");
+  const suggestion = page.getByRole("option", { name: "Settings screen" });
+  await expect(suggestion).toHaveAttribute("aria-selected", "false");
+  await box.press("ArrowDown");
+  await expect(suggestion).toHaveAttribute("aria-selected", "true");
+  await box.press("Shift+Enter");
+  await expect(box).toHaveValue("settings\n");
+  await expect(turns).toHaveCount(7);
+  await box.press("Enter");
+  await expect(turns).toHaveCount(8);
+  await expect(turns.last()).toContainText("settings");
+  await expect(page).toHaveURL(/#talk$/);
 });
 
 test("a turn that asks for an approval is answered where it asks, and leaves what waits", async ({ page, open }) => {

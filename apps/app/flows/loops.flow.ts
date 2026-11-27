@@ -252,6 +252,7 @@ test("Talk to runx finds a loop by its name and opens it", async ({ page, open }
   await expect(page.locator(".c-menu code").first()).toBeVisible();
   for (const hint of await page.locator(".c-menu code").allTextContents()) expect(["command", "loop", "screen", "registry", "say it about this loop"]).toContain(hint);
   await box.fill("open payables");
+  await box.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(page.locator("section.page.loop h1")).toHaveText("payables");
 });
