@@ -4,7 +4,7 @@
 //! context, in blocks that each say what they are. The system's text holds
 //! the person's goal, the task, the rest of its manual, any guidance and
 //! loaded manual, and runx's own rule. The person's first turn holds what is
-//! asked, what is given, the person's rules, the project's files and its
+//! asked, the time now, what is given, the person's rules, the project's files and its
 //! voice, what else is known and the calls already made, and closes on one
 //! line saying what to do. Text stays text and data stays JSON, and nothing
 //! is shown that a model can't use: no locator, size or time on what's given
@@ -93,7 +93,7 @@ pub(crate) struct Brief {
 
 /// What a driver knows of the turn it briefs.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Shape {
+pub(crate) struct Shape<'a> {
     /// Whether it can read what it isn't given whole: the run's earlier
     /// context and its calls' whole results.
     pub(crate) can_read: bool,
@@ -106,6 +106,11 @@ pub(crate) struct Shape {
     /// correct what it holds. A turn that can't is given what memory holds
     /// in words alone, with no handle it has no use for.
     pub(crate) reaches_memory: bool,
+    /// The time now where the person is, in words ([`crate::time::now_in_words`]).
+    /// A turn isn't told it by anything else it's given: a loop's entry holds
+    /// the instant in UTC, which is another day for half of every day away
+    /// from it, and most turns are given no loop's entry.
+    pub(crate) now: Option<&'a str>,
 }
 
 /// The act's brief: its goal, its task and manual, what it's asked and
@@ -127,7 +132,7 @@ pub(crate) fn brief(
     envelope: &AgentContextEnvelope,
     calls: &[&TurnCallResult],
     given: &mut BTreeSet<String>,
-    shape: Shape,
+    shape: Shape<'_>,
 ) -> Result<Brief, String> {
     let mut manuals = String::new();
     let mut made = String::new();
@@ -211,6 +216,11 @@ pub(crate) fn brief(
     let mut opening = Vec::new();
     if !asked.is_empty() {
         opening.push(block("asked", &asked));
+    }
+    // When it is, where the person is: what "today", "tomorrow" and "this
+    // week" mean in what the turn reads and writes.
+    if let Some(now) = shape.now {
+        opening.push(block("now", now));
     }
     if !envelope.inputs.is_empty() {
         let mut inputs = envelope.inputs.clone();
@@ -730,6 +740,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )
     }
@@ -860,6 +871,37 @@ mod tests {
                  <given>\n{{\"content\":\"the text in the <given> block before this JSON\",\"source_id\":\"in_1\"}}\n</given>\n\n\
                  Do the task in <task> on what is given here, and answer with {TURN_COMPLETE_TOOL}."
             )
+        );
+        Ok(())
+    }
+
+    /// A turn is told the time where the person is, after what it's asked
+    /// and before what it's given.
+    #[test]
+    fn a_turn_is_told_the_time_where_the_person_is() -> Result<(), Box<dyn std::error::Error>> {
+        let built = brief(
+            &"read".into(),
+            &envelope(
+                "## Agent task: read\n\nRead the email.\n",
+                serde_json::json!({"source_id": "in_1"}),
+                vec![],
+            )?,
+            &[],
+            &mut BTreeSet::new(),
+            Shape {
+                can_read: false,
+                rounds: None,
+                by_tool: true,
+                reaches_memory: false,
+                now: Some("Saturday 28 November 2026, 08:30, Australia/Hobart (UTC+11)"),
+            },
+        )?;
+        assert!(
+            built.opening.starts_with(
+                "<now>\nSaturday 28 November 2026, 08:30, Australia/Hobart (UTC+11)\n</now>\n\n<given>\n"
+            ),
+            "{}",
+            built.opening
         );
         Ok(())
     }

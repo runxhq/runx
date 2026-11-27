@@ -34,6 +34,48 @@ pub fn now() -> SystemTime {
     }
 }
 
+/// The time now as a turn is told it: the day, the date and the time of day
+/// where this machine is, with its zone, as a person there would say it. A
+/// turn told the instant in UTC reads the wrong day for half of every day
+/// east or west of it, and one told nothing takes the date from its
+/// training.
+#[must_use]
+pub(crate) fn now_in_words() -> String {
+    in_words(now(), &jiff::tz::TimeZone::system())
+}
+
+/// The instant `at` in `zone`, in words: `Saturday 28 November 2026, 08:30,
+/// Australia/Hobart (UTC+11)`. A zone with no name, a fixed offset, is its
+/// offset alone.
+pub(crate) fn in_words(at: SystemTime, zone: &jiff::tz::TimeZone) -> String {
+    let Ok(instant) = jiff::Timestamp::try_from(at) else {
+        let millis = at.duration_since(UNIX_EPOCH).map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+        return iso8601_from_unix_millis(millis);
+    };
+    let there = instant.to_zoned(zone.clone());
+    let when = there.strftime("%A %-d %B %Y, %H:%M");
+    // Its offset from UTC, a whole hour said without its minutes.
+    let seconds = there.offset().seconds();
+    let (sign, behind) = if seconds < 0 {
+        ('-', -seconds)
+    } else {
+        ('+', seconds)
+    };
+    let (hours, minutes) = (behind / 3600, behind % 3600 / 60);
+    let offset = if minutes == 0 {
+        format!("UTC{sign}{hours}")
+    } else {
+        format!("UTC{sign}{hours}:{minutes:02}")
+    };
+    match zone.iana_name() {
+        Some(name) if name != "UTC" => format!("{when}, {name} ({offset})"),
+        _ if seconds == 0 => format!("{when}, UTC"),
+        _ => format!("{when}, {offset}"),
+    }
+}
+
 /// Deterministic fixture timestamp for test and oracle callers that must
 /// keep receipt content stable. Live runtime paths should call [`now_iso8601`].
 pub(crate) const DEFAULT_CREATED_AT: &str = "2026-05-18T00:00:00Z";
@@ -131,4 +173,41 @@ pub(crate) fn lookback_since(period: &str, as_of: Option<&str>) -> Result<String
         .and_then(|value| value.checked_sub(amount.saturating_mul(unit_seconds)))
         .ok_or("period is outside the supported timestamp range")?;
     Ok(iso8601_from_unix_seconds(epoch_seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn is told the time where the person is, with its zone: the
+    /// instant that is Friday evening in UTC is Saturday morning in Hobart.
+    #[test]
+    fn the_time_is_said_as_a_person_in_its_zone_would_say_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let at = UNIX_EPOCH + Duration::from_secs(1_795_815_000);
+        assert_eq!(
+            iso8601_from_unix_seconds(1_795_815_000),
+            "2026-11-27T21:30:00Z"
+        );
+        let hobart = crate::loop_file::named_zone("Australia/Hobart").ok_or("no Hobart")?;
+        assert_eq!(
+            in_words(at, &hobart),
+            "Saturday 28 November 2026, 08:30, Australia/Hobart (UTC+11)"
+        );
+        assert_eq!(
+            in_words(at, &jiff::tz::TimeZone::UTC),
+            "Friday 27 November 2026, 21:30, UTC"
+        );
+        let kolkata = crate::loop_file::named_zone("Asia/Kolkata").ok_or("no Kolkata")?;
+        assert_eq!(
+            in_words(at, &kolkata),
+            "Saturday 28 November 2026, 03:00, Asia/Kolkata (UTC+5:30)"
+        );
+        let new_york = crate::loop_file::named_zone("America/New_York").ok_or("no New York")?;
+        assert_eq!(
+            in_words(at, &new_york),
+            "Friday 27 November 2026, 16:30, America/New_York (UTC-5)"
+        );
+        Ok(())
+    }
 }

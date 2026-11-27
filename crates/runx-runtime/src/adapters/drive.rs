@@ -291,6 +291,7 @@ impl Drive {
         let (prompt, bytes, can_work, sent) = {
             let mut given = BTreeSet::new();
             let invocation = calls.turn.invocation();
+            let now = crate::time::now_in_words();
             let prompt = build_prompt(
                 &invocation.task,
                 &invocation.envelope,
@@ -302,6 +303,7 @@ impl Drive {
                     by_tool: !(single_round
                         && config.dialect == ModelDialect::ChatCompletionsSchema),
                     reaches_memory: !single_round && tools.iter().any(calls_memory),
+                    now: Some(&now),
                 },
             )
             .map_err(&fail)?;
@@ -1078,7 +1080,7 @@ fn build_prompt(
     envelope: &runx_contracts::AgentContextEnvelope,
     calls: &[&TurnCallResult],
     given: &mut BTreeSet<String>,
-    shape: brief::Shape,
+    shape: brief::Shape<'_>,
 ) -> Result<Prompt, DriveError> {
     let brief = brief::brief(task, envelope, calls, given, shape).map_err(DriveError::sanitized)?;
     // The conversation's earlier turns go as its own turns, between the
@@ -1183,6 +1185,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )?;
         assert_eq!(prompt.inline_current, BTreeSet::from([0, 1, 2]));
@@ -1213,6 +1216,7 @@ mod tests {
                     rounds: None,
                     by_tool: true,
                     reaches_memory: true,
+                    now: None,
                 },
             )?;
             Ok(prompt
@@ -1302,6 +1306,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
@@ -1389,6 +1394,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )?;
 
@@ -1464,6 +1470,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )?;
         assert!(
@@ -1514,6 +1521,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
@@ -1580,6 +1588,7 @@ mod tests {
                 rounds: None,
                 by_tool: true,
                 reaches_memory: true,
+                now: None,
             },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
