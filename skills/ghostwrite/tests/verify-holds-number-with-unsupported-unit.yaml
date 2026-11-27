@@ -17,10 +17,11 @@ inputs:
     decision: ready
     draft:
       title: Workshop update
-      body: The workshop ran 2024 classes.
-      claims:
-        - claim: The workshop ran 2024 classes.
+      statements:
+        - said_by: sender
           source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]
+          support: [The workshop ran 12 classes in 2024.]
+          text: The workshop ran 2024 classes.
     context_binding: {applied: []}
     review_checklist: []
 expect:

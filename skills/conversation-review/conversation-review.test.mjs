@@ -50,8 +50,10 @@ test("a reply is written from the sender's own messages and facts, answering the
       objective: "Reply in this conversation to the latest message, answering only what the thread and the sender's facts support.",
       audience: "the people in this conversation",
       channel: "conversation reply",
-      facts: ["You wrote: " + source.thread.messages[0].text],
       replying_to: "requester wrote in \"Registry completion status\":\n\nCan you confirm the registry work is finished?",
+      // What the sender already wrote is theirs to say again: the
+      // conversation before the message it answers.
+      earlier: [{ by: "sender", text: source.thread.messages[0].text }],
     },
   });
   // With nothing the sender may say, no reply is written, and the review holds for context.

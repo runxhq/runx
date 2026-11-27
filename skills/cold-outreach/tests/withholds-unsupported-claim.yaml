@@ -42,13 +42,10 @@ host:
         decision: ready
         draft:
           title: A review of your public guide
-          body: 'Your guide already converts most of your readers. We can offer a bounded review of it.
-
-
-            Example team'
-          claims:
-          - claim: The guide converts most readers.
-            source_digests: ['sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff']
+          statements:
+          - {said_by: sender, source_digests: ['sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'], support: [The guide converts most readers.], text: Your guide already converts most of your readers.}
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: We can offer a bounded review of it.}
+          - {said_by: none, source_digests: [], support: [], text: Example team, starts_paragraph: true}
         review_checklist: []
         context_binding: {applied: []}
     reader:
@@ -71,5 +68,5 @@ expect:
           draft: null
           draft_packet_digest: null
           delivery_status: not_sent
-          blockers: ['the draft was withheld: claim must bind only admitted source digests']
+          blockers: ["the draft was withheld: \"The guide converts most readers.\" isn't in what \"Your guide already converts most of your readers.\" rests on."]
   receipt: {schema: runx.receipt.v1}

@@ -25,10 +25,9 @@ host:
         decision: ready
         draft:
           title: "Re: the room"
-          body: You quoted A$900 for the room. Our budget is fixed, so can you improve it?
-          claims:
-            - {claim: Mia quoted A$900 for the room., said_by: them, source_digests: [sha256:c6168f78d74ff42385abfa11c6cdb3625b281fc2d5ab7ecc71e0f0edafae1d81]}
-            - {claim: Our budget for the room is fixed., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+          statements:
+            - {said_by: them, source_digests: [sha256:c6168f78d74ff42385abfa11c6cdb3625b281fc2d5ab7ecc71e0f0edafae1d81], support: ["We can do the room for A$900 on the 3rd."], text: 'You quoted "A$900" for the room.'}
+            - {said_by: sender, source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], support: [Our budget for the room is fixed.], text: "Our budget is fixed, so can you improve it?"}
         review_checklist: []
         context_binding: {applied: []}
 expect:

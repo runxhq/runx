@@ -29,10 +29,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Background exports
-          body: Exports of any size now run in the background and email you a link when they're done.
-          claims:
-            - {claim: "Exports of any size now run in the background and email a link when finished.", source_digests: ["sha256:ada6beac9ee948e6e474c63fb195fd462315da8abacd867ae4867f1246e898e8"]}
+          title: "Background exports"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:ada6beac9ee948e6e474c63fb195fd462315da8abacd867ae4867f1246e898e8"], support: ["Exports of any size now run in the background and email a link when finished."], text: "Exports of any size now run in the background and email you a link when they're done."}
         review_checklist: []
         context_binding: {applied: []}
 expect:

@@ -65,6 +65,19 @@ shared_inputs:
     minLength: 1
     maxLength: 65536
     optional: true
+  earlier:
+    type: array
+    description: The messages before the one a reply answers, oldest first, each with who wrote it, when, and what it said. Each is admitted by its own digest; the sender's are the sender's evidence, which a statement of theirs may rest on, and theirs are evidence of what they said, as `replying_to` is.
+    maxItems: 50
+    items:
+      type: object
+      additionalProperties: false
+      required: [by, text]
+      properties:
+        by: {enum: [sender, them]}
+        at: {type: string, format: date-time}
+        text: {type: string, minLength: 1, maxLength: 32768}
+    optional: true
   brand_context:
     packet: runx/brand-voice.context.v1
     description: Validated runx/brand-voice.context.v1 packet.
@@ -139,6 +152,7 @@ methods:
         maxLength: 512
         optional: true
       replying_to: {}
+      earlier: {}
       follows: {}
       footer: {}
     result_from:
@@ -161,6 +175,7 @@ methods:
           evidence_pack: $input.evidence_pack
           facts: $input.facts
           replying_to: $input.replying_to
+          earlier: $input.earlier
           brand_context: $input.brand_context
       - id: reject
         when:
@@ -292,30 +307,41 @@ methods:
                 properties:
                   title:
                     type: string
-                  body:
-                    type: string
-                  claims:
+                  statements:
                     type: array
+                    description: The draft's statements in the order they're read, which runx joins into its body.
                     items:
                       type: object
+                      additionalProperties: false
                       properties:
-                        claim:
+                        said_by:
                           type: string
+                          enum: [sender, them, none]
+                          description: "sender: the sender's, resting on the sender's evidence or quoted words. them: reports what they said. none: a greeting or a question."
                         source_digests:
                           type: array
                           items:
                             type: string
-                        said_by:
+                        support:
+                          type: array
+                          description: The exact words of what it rests on that say it.
+                          items:
+                            type: string
+                        text:
                           type: string
-                          enum: [sender, them]
-                          description: Sender claims cite approved sender evidence. Claims reporting what the recipient wrote use them and cite only that message.
+                        starts_paragraph:
+                          type: boolean
+                        starts_line:
+                          type: boolean
+                          description: It starts a line of its own within its paragraph, as a list item does.
                       required:
-                        - claim
+                        - said_by
                         - source_digests
+                        - support
+                        - text
                 required:
                   - title
-                  - body
-                  - claims
+                  - statements
               context_binding: $input.profile_schema
               review_checklist:
                 type: array
@@ -326,10 +352,16 @@ methods:
               - draft
               - context_binding
               - review_checklist
+      # What's read is what was checked: the body is joined from the statements.
+      - id: assemble
+        tool: {module: ghostwrite.mjs, export: assembleDraft}
+        inputs: {content_draft: $steps.author.content_draft}
+        outputs:
+          content_draft: {type: object}
       - id: withheld
         when: {value: $steps.author.content_draft.decision, not_equals: ready}
         tool: {module: ghostwrite.mjs, export: asWritten}
-        inputs: {content_draft: $steps.author.content_draft}
+        inputs: {content_draft: $steps.assemble.content_draft}
         outputs:
           content_draft: {type: object}
       - id: reader
@@ -340,7 +372,7 @@ methods:
           inherit: false
           entries: [$steps.recall.entries]
         inputs:
-          draft: $steps.author.content_draft.draft
+          draft: $steps.assemble.content_draft.draft
           evidence_context: $input.evidence_context
           voice_guide: $input.voice_guide
           follows: $input.follows
@@ -360,7 +392,7 @@ methods:
         when: {value: $steps.author.content_draft.decision, equals: ready}
         tool: {module: ghostwrite.mjs, export: foldReading}
         inputs:
-          content_draft: $steps.author.content_draft
+          content_draft: $steps.assemble.content_draft
           reading: $steps.reader.reading
           revision: $input.revision
         outputs:
@@ -376,6 +408,7 @@ methods:
       evidence_pack: {}
       facts: {}
       replying_to: {}
+      earlier: {}
       brand_context: {}
       profile_schema: {}
     result_from:
@@ -414,6 +447,7 @@ methods:
           evidence_pack: $steps.select-source.selected_source.evidence
           evidence_kind: $steps.select-source.selected_source.kind
           replying_to: $input.replying_to
+          earlier: $input.earlier
           brand_context: $input.brand_context
           profile_schema: $input.profile_schema
           their_message_digest: $steps.digest-their-message.digest_result.digest
@@ -509,10 +543,12 @@ methods:
         tool: evidence.verify_artifact
         inputs:
           artifact_name: content_draft_packet
+          # Every statement a draft makes was checked against what it rests
+          # on; one that only greets and asks makes no claim to bind.
+          require_claim_bindings: false
           required_paths:
             - draft.title
             - draft.body
-            - draft.claims
           authoritative_bindings:
             - target_path: content_brief.objective
               source_path: objective

@@ -8,11 +8,10 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: how can i tell if a request reached my server?
-          body: the browser reports a failed request, but i cannot tell whether it reached my server. what should i check first in the network tab and server logs?
-          claims:
-            - claim: the browser reports a failed request, but i cannot tell whether it reached my server. what should i check first in the network tab and server logs?
-              source_digests: ["sha256:678c0fb39ec0658ae085746cc15752705d9891150626530708a242bed92922a7"]
+          title: "how can i tell if a request reached my server?"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:678c0fb39ec0658ae085746cc15752705d9891150626530708a242bed92922a7"], support: ["the browser reports a failed request, but i cannot tell whether it reached my server."], text: "the browser reports a failed request, but i cannot tell whether it reached my server."}
+          - {said_by: "none", source_digests: [], support: [], text: "what should i check first in the network tab and server logs?"}
         review_checklist: []
         context_binding: {applied: []}
     research/write/1/author#reader:
@@ -21,11 +20,10 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Re
-          body: does it appear in the network tab? that should tell you whether the browser actually sent it.
-          claims:
-            - claim: does it appear in the network tab? that should tell you whether the browser actually sent it.
-              source_digests: ["sha256:02ad20015b401de803acf401e3c93d5a4b4c9e030bf5c0d0044af7155d0252e0"]
+          title: "Re"
+          statements:
+          - {said_by: "none", source_digests: [], support: [], text: "does it appear in the network tab?"}
+          - {said_by: "sender", source_digests: ["sha256:02ad20015b401de803acf401e3c93d5a4b4c9e030bf5c0d0044af7155d0252e0"], support: ["that should tell you whether the browser actually sent it."], text: "that should tell you whether the browser actually sent it."}
         review_checklist: []
         context_binding: {applied: []}
     research:

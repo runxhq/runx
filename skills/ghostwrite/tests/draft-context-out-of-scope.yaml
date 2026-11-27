@@ -90,10 +90,7 @@ host:
     author:
       content_draft:
         decision: needs_more_evidence
-        draft:
-          title: ""
-          body: ""
-          claims: []
+        draft: null
         context_binding:
           applied: []
         review_checklist:

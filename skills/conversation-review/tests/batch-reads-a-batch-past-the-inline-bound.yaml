@@ -59,9 +59,8 @@ host:
         decision: ready
         draft:
           title: "Re: The export"
-          body: Exports over 1 GB run in the background and email a link when finished, so it won't time out.
-          claims:
-          - {claim: "Exports over 1 GB run in the background and email a link when finished.", source_digests: ["sha256:f23bd779ebc0f87db8d5a413d8812d2fb0289f5d388cade9cb7752a21409c60f"]}
+          statements:
+          - {said_by: sender, source_digests: ["sha256:f23bd779ebc0f87db8d5a413d8812d2fb0289f5d388cade9cb7752a21409c60f"], support: ["Exports over 1 GB run in the background and email a link when finished."], text: "Exports over 1 GB run in the background and email a link when finished, so it won't time out."}
         review_checklist: []
         context_binding: {applied: []}
     judge:

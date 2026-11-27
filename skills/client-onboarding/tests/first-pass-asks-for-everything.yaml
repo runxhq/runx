@@ -53,10 +53,11 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Getting started
-          body: "Hi Priya,\n\nTo get started I need your logo and brand colours, and access to your analytics account. For the kickoff, which suits you: 2026-12-01T23:00:00.000Z or 2026-12-03T23:00:00.000Z?"
-          claims:
-            - {claim: "Onboarding still needs the logo, brand colours and analytics access, and two kickoff times are free.", source_digests: ["sha256:c61a2bab2340acee8cefebb71317dcc0c19c2f377f171733769dc714b5ba8df9"]}
+          title: "Getting started"
+          statements:
+          - {said_by: "none", source_digests: [], support: [], text: "Hi Priya,"}
+          - {said_by: "sender", source_digests: ["sha256:c61a2bab2340acee8cefebb71317dcc0c19c2f377f171733769dc714b5ba8df9"], support: ["your logo and brand colours","access to your analytics account"], text: "To get started I need your logo and brand colours, and access to your analytics account.", starts_paragraph: true}
+          - {said_by: "none", source_digests: ["sha256:c61a2bab2340acee8cefebb71317dcc0c19c2f377f171733769dc714b5ba8df9"], support: ["A 30-minute kickoff can start at 2026-12-01T23:00:00.000Z.","A 30-minute kickoff can start at 2026-12-03T23:00:00.000Z."], text: "For the kickoff, which suits you: 2026-12-01T23:00:00.000Z or 2026-12-03T23:00:00.000Z?"}
         review_checklist: []
         context_binding: {applied: []}
 expect:

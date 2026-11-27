@@ -17,10 +17,10 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Sourcey output path
-          body: Thanks for flagging this. Which output directory did you expect Sourcey to use?
-          claims:
-          - {claim: 'This issue is open and titled "Sourcey output path is unclear".', source_digests: ["sha256:7742a43a92b2eb82a460138df83f1cb19302cc97d6298d9f4bb8ff98201cc9c7"]}
+          title: "Sourcey output path"
+          statements:
+          - {said_by: "none", source_digests: [], support: [], text: "Thanks for flagging this."}
+          - {said_by: "none", source_digests: [], support: [], text: "Which output directory did you expect Sourcey to use?"}
         review_checklist: []
         context_binding: {applied: []}
     draft:

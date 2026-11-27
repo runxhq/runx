@@ -57,10 +57,9 @@ host:
         decision: ready
         draft:
           title: A review of your public guide
-          body: "Since we last spoke, the review has grown to cover rollback rehearsals. As I said, we will review one release pipeline for free and show you where the risk hides."
-          claims:
-          - claim: The sender offers a bounded documentation review.
-            source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
+          statements:
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: 'Since we last spoke, the review has grown to cover rollback rehearsals.'}
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: 'As I said, we will review one release pipeline for free and show you where the risk hides.'}
         review_checklist: []
         context_binding: {applied: []}
     write/revise#author:
@@ -68,10 +67,8 @@ host:
         decision: ready
         draft:
           title: A review of your public guide
-          body: "Since we last spoke, the review has grown to cover rollback rehearsals."
-          claims:
-          - claim: The sender offers a bounded documentation review.
-            source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
+          statements:
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: 'Since we last spoke, the review has grown to cover rollback rehearsals.'}
         review_checklist: []
         context_binding: {applied: []}
     extract:

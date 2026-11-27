@@ -45,12 +45,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Governed action stays visible
-          body: runx receipts bind operator actions to authority evidence.
-          claims:
-            - claim: Receipts bind actions to authority evidence.
-              source_digests:
-                - sha256:1111111111111111111111111111111111111111111111111111111111111111
+          title: "Governed action stays visible"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:1111111111111111111111111111111111111111111111111111111111111111"], support: ["Receipts bind actions to authority evidence."], text: "runx receipts bind operator actions to authority evidence."}
         context_binding:
           applied:
             - packet_digest: sha256:abd07f80d3c915d54ee1811724301380de4a70aca5675bbf496a2839f183ba6c
@@ -64,10 +61,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Receipts
-          body: runx receipts bind operator actions to authority evidence.
-          claims:
-            - {claim: "runx receipts bind operator actions to authority evidence.", source_digests: ["sha256:50c80585df736f9760276c9cc1e6706a621853b02ecb52b77f21d46f02802c6a"]}
+          title: "Receipts"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:50c80585df736f9760276c9cc1e6706a621853b02ecb52b77f21d46f02802c6a"], support: ["runx receipts bind operator actions to authority evidence."], text: "runx receipts bind operator actions to authority evidence."}
         review_checklist: []
         context_binding: {applied: []}
     draft:

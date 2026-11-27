@@ -30,10 +30,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: How to move a runx skill into a package root
-          body: runx now enforces package-rooted skills.
-          claims:
-            - {claim: runx now enforces package-rooted skills., source_digests: ["sha256:ea32cf8c8270182409c5e3b547a07792d42739ca0c640ad1b97973493ef5dbe4"]}
+          title: "How to move a runx skill into a package root"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:ea32cf8c8270182409c5e3b547a07792d42739ca0c640ad1b97973493ef5dbe4"], support: ["runx now enforces package-rooted skills."], text: "runx now enforces package-rooted skills."}
         review_checklist: []
         context_binding: {applied: []}
 expect:

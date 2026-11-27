@@ -36,12 +36,12 @@ host:
         decision: ready
         draft:
           title: Evidence-bound execution is the architecture
-          body: Receipts bind operator actions to explicit authority evidence.
-          claims:
-            - claim: Receipts bind operator actions to explicit authority evidence.
-              said_by: sender
+          statements:
+            - said_by: sender
               source_digests:
                 - sha256:1111111111111111111111111111111111111111111111111111111111111111
+              support: [Receipts bind actions to authority evidence.]
+              text: Receipts bind operator actions to explicit authority evidence.
         review_checklist: [Confirm the source remains current.]
         context_binding: {applied: []}
 expect:

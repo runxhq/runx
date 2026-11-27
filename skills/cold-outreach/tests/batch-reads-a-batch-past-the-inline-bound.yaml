@@ -85,13 +85,11 @@ host:
         decision: ready
         draft:
           title: Source-bound build notifications for your release work
-          body: 'Morgan, you are evaluating release automation. Our workflow sends build notifications bound to their source. Would a short walkthrough help?
-
-
-            Example Ops'
-          claims:
-          - claim: The prospect is evaluating release automation, and the product supports source-bound build notifications.
-            source_digests: ['sha256:b181b461c20de4db9d9d93be512dfe728eae6ce10521808bc880f2a6a51a8fba']
+          statements:
+          - {said_by: sender, source_digests: ['sha256:b181b461c20de4db9d9d93be512dfe728eae6ce10521808bc880f2a6a51a8fba'], support: [The fictional prospect is evaluating release automation.], text: 'Morgan, you are evaluating release automation.'}
+          - {said_by: sender, source_digests: ['sha256:b181b461c20de4db9d9d93be512dfe728eae6ce10521808bc880f2a6a51a8fba'], support: [The fictional product supports source-bound build notifications.], text: Our workflow sends build notifications bound to their source.}
+          - {said_by: none, source_digests: [], support: [], text: Would a short walkthrough help?}
+          - {said_by: none, source_digests: [], support: [], text: Example Ops, starts_paragraph: true}
         review_checklist: [Confirm current contact eligibility before any send.]
         context_binding: {applied: []}
     reader:

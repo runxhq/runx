@@ -23,13 +23,10 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: A quiet morning, and GitHub unread
-          body: Nothing that arrived needs you. GitHub's runxhq/runx couldn't be read, since no GitHub account is connected.
-          claims:
-            - claim: Nothing that arrived needs the person.
-              source_digests: [sha256:ff9a4a2c8b39d7ca73281f6a440255c63adfa8ba660572ccc8a10492d7aba69e]
-            - claim: GitHub runxhq/runx couldn't be read.
-              source_digests: [sha256:ff9a4a2c8b39d7ca73281f6a440255c63adfa8ba660572ccc8a10492d7aba69e]
+          title: "A quiet morning, and GitHub unread"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:ff9a4a2c8b39d7ca73281f6a440255c63adfa8ba660572ccc8a10492d7aba69e"], support: ["Nothing that arrived needs the person."], text: "Nothing that arrived needs you."}
+          - {said_by: "sender", source_digests: ["sha256:ff9a4a2c8b39d7ca73281f6a440255c63adfa8ba660572ccc8a10492d7aba69e"], support: ["couldn't be read"], text: "GitHub's runxhq/runx couldn't be read, since no GitHub account is connected."}
         review_checklist: [Each line is a fact the brief was given.]
         context_binding: {applied: []}
 expect:

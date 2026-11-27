@@ -30,8 +30,9 @@ fn response(request: &Value) -> TestResult<Value> {
         if context["task"] != "ghostwrite-draft" {
             return Err("the selected writing task did not reach the model".into());
         }
-        // The writer cites the admitted evidence it was given, by digest,
-        // and offers what its objective says the sender offers.
+        // The writer rests each statement on the admitted evidence that says
+        // it, by digest and in its words, and offers what its objective says
+        // the sender offers, in the sender's own words.
         let evidence = &inputs["evidence_context"];
         let cited = evidence["source_digests"]
             .as_array()
@@ -39,11 +40,20 @@ fn response(request: &Value) -> TestResult<Value> {
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
+        let fact = evidence["evidence_log"]
+            .as_array()
+            .ok_or("no admitted evidence")?
+            .iter()
+            .filter_map(|entry| entry["claim"].as_str())
+            .find(|claim| claim.contains("B2B software"))
+            .ok_or("no fact that the company sells B2B software")?;
         let offer = inputs["quoted"][0].as_str().ok_or("no offer")?;
         json!({"content_draft": {
             "decision": "ready",
-            "draft": {"title": offer, "body": format!("Your company sells B2B software. {offer}"),
-                "claims": [{"claim": "The fictional company sells B2B software.", "source_digests": cited}]},
+            "draft": {"title": offer, "statements": [
+                {"said_by": "sender", "source_digests": cited, "support": [fact], "text": "Your company sells B2B software."},
+                {"said_by": "sender", "source_digests": [], "support": [offer], "text": offer}
+            ]},
             "review_checklist": ["Confirm current contact eligibility before any send."],
             "context_binding": {"applied": []}
         }})

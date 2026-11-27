@@ -24,9 +24,8 @@ host:
         decision: ready
         draft:
           title: Unsupported expansion
-          body: This adds a claim the evidence does not support.
-          claims:
-            - {claim: Unsupported claim., source_digests: [sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff]}
+          statements:
+            - {said_by: sender, source_digests: [sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff], support: [Unsupported claim.], text: This adds a claim the evidence does not support.}
         review_checklist: []
         context_binding: {applied: []}
     revise#author:
@@ -34,9 +33,8 @@ host:
         decision: ready
         draft:
           title: Supported claim
-          body: One supported claim.
-          claims:
-            - {claim: One supported claim., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]}
+          statements:
+            - {said_by: sender, source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], support: [One supported claim.], text: One supported claim.}
         review_checklist: []
         context_binding: {applied: []}
 expect:

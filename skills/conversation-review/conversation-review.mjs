@@ -1,8 +1,16 @@
-/** What the sender may say: what they were given to, and their own messages in the thread. */
-function sayable({facts, thread}) {
-  const own = thread.messages.filter((entry) => entry.is_self === true && entry.text?.trim())
-    .map((entry) => (entry.occurred_at ? "You wrote at " + entry.occurred_at + ": " : "You wrote: ") + entry.text);
-  return [...(Array.isArray(facts) ? facts : []), ...own];
+/**
+ * The conversation before the message a reply answers, oldest first, as
+ * ghostwrite takes it: who wrote each and when. What the sender wrote there
+ * is theirs to say again.
+ */
+function before({body, thread}) {
+  const messages = thread.messages.filter((entry) => entry.text?.trim());
+  const answered = messages.findLastIndex((entry) => entry.text === body && entry.is_self !== true);
+  return (answered < 0 ? messages : messages.slice(0, answered)).slice(-50).map((entry) => ({
+    by: entry.is_self === true ? "sender" : "them",
+    ...(entry.occurred_at ? {at: entry.occurred_at} : {}),
+    text: entry.text,
+  }));
 }
 
 /** The message a reply answers, with who wrote it. */
@@ -18,18 +26,22 @@ function answering({title, body, thread}) {
  * from what the sender may say, answering the message under review.
  */
 export function writing({title, body, thread, source_complete, facts, draft}) {
-  const known = sayable({facts, thread});
+  const given = Array.isArray(facts) ? facts : [];
+  const earlier = before({body, thread});
   const replying_to = answering({title, body, thread});
+  // The sender can say what they were given, or what they already wrote.
+  const sayable = given.length > 0 || earlier.some((message) => message.by === "sender");
   const write = draft.kind === "reply" && source_complete === true && !thread.coverage_incomplete
-    && known.length > 0 && known.length <= 100;
+    && sayable && given.length <= 100;
   return {
     write,
     writing: write ? {
       objective: "Reply in this conversation to the latest message, answering only what the thread and the sender's facts support.",
       audience: "the people in this conversation",
       channel: "conversation reply",
-      facts: known,
+      ...(given.length > 0 ? {facts: given} : {}),
       replying_to,
+      ...(earlier.length > 0 ? {earlier} : {}),
     } : {},
   };
 }

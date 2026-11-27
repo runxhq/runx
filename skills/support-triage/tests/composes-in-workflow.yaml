@@ -8,11 +8,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: 'Re: How do I verify my sending domain?'
-          body: Open Settings > Domains and select Verify.
-          claims:
-          - claim: Open Settings > Domains and select Verify.
-            source_digests: ["sha256:89a61cfbc42caf42ad05917ebb519591e75c9b7dd0024336dea689ae41018968"]
+          title: "Re: How do I verify my sending domain?"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:89a61cfbc42caf42ad05917ebb519591e75c9b7dd0024336dea689ae41018968"], support: ["docs:domain-verification"], text: "Open Settings > Domains and select Verify."}
         review_checklist: []
         context_binding: {applied: []}
     triage#judge:

@@ -25,9 +25,8 @@ host:
         decision: ready
         draft:
           title: "Re: the review"
-          body: Yes, 50% off stands, and reviews take two weeks.
-          claims:
-            - {claim: Reviews take two weeks., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+          statements:
+            - {said_by: sender, source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], support: [Reviews take two weeks.], text: "Yes, 50% off stands, and reviews take two weeks."}
         review_checklist: []
         context_binding: {applied: []}
     revise#author:

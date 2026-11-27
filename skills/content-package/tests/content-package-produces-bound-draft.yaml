@@ -64,15 +64,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Evidence-bound execution is the architecture
-          body: runx binds operator actions to authority evidence and packages deterministic operations behind portable skills.
-          claims:
-            - claim: Receipts bind operator actions to authority evidence.
-              source_digests:
-                - sha256:73787240c39884b7f5b3d67b3f6508dc0409ea144e49e7c7975f2f77f9f05d7b
-            - claim: Portable skills separate judgment from deterministic operations.
-              source_digests:
-                - sha256:c951e0e102215f739709aa280773536f95d4560e1299999af9c2362db6a118dc
+          title: "Evidence-bound execution is the architecture"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:73787240c39884b7f5b3d67b3f6508dc0409ea144e49e7c7975f2f77f9f05d7b","sha256:c951e0e102215f739709aa280773536f95d4560e1299999af9c2362db6a118dc"], support: ["Receipts bind actions to authority and verification evidence.","Portable skills separate judgment from deterministic operations."], text: "runx binds operator actions to authority evidence and packages deterministic operations behind portable skills."}
         review_checklist:
           - Confirm both source bindings remain present.
         context_binding: {applied: []}

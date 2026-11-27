@@ -42,10 +42,11 @@ host:
         decision: ready
         draft:
           title: A review of your public guide
-          body: "Your public guide explains how receipts bind actions to authority evidence. Would a short review help?\n\nThanks,\nExample team"
-          claims:
-          - claim: The recipient has a public guide and the sender offers a bounded documentation review.
-            source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
+          statements:
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['The recipient published a guide about receipts binding actions to authority evidence'], text: Your public guide explains how receipts bind actions to authority evidence.}
+          - {said_by: none, source_digests: [], support: [], text: Would a short review help?}
+          - {said_by: none, source_digests: [], support: [], text: 'Thanks,', starts_paragraph: true}
+          - {said_by: none, source_digests: [], support: [], text: Example team, starts_line: true}
         review_checklist: [Confirm current contact eligibility before any send.]
         context_binding: {applied: []}
     reader:

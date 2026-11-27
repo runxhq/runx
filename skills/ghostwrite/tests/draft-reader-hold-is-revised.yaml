@@ -41,9 +41,9 @@ host:
         decision: ready
         draft:
           title: Quarterly update
-          body: "Receipts bind operator actions to explicit authority evidence.\n\nSam"
-          claims:
-            - {claim: Receipts bind operator actions to explicit authority evidence., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]}
+          statements:
+            - {said_by: sender, source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], support: [Receipts bind actions to authority evidence.], text: Receipts bind operator actions to explicit authority evidence.}
+            - {said_by: none, source_digests: [], support: [], text: Sam, starts_paragraph: true}
         review_checklist: []
         context_binding: {applied: []}
     revise#author:
@@ -51,9 +51,8 @@ host:
         decision: ready
         draft:
           title: Receipts bind actions to authority
-          body: Receipts bind operator actions to explicit authority evidence.
-          claims:
-            - {claim: Receipts bind operator actions to explicit authority evidence., source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111]}
+          statements:
+            - {said_by: sender, source_digests: [sha256:1111111111111111111111111111111111111111111111111111111111111111], support: [Receipts bind actions to authority evidence.], text: Receipts bind operator actions to explicit authority evidence.}
         review_checklist: []
         context_binding: {applied: []}
 expect:

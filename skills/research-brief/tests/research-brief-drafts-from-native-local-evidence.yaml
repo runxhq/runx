@@ -32,11 +32,9 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Keep generic evidence admission native
-          body: runx should admit and bind evidence once, while skills supply domain judgment.
-          claims:
-            - claim: Generic evidence admission belongs in the native runtime.
-              source_digests: [sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45]
+          title: "Keep generic evidence admission native"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45"], support: ["Generic evidence admission belongs in the native runtime."], text: "runx should admit and bind evidence once, while skills supply domain judgment."}
         review_checklist: [Preserve the native ownership boundary.]
         context_binding: {applied: []}
 expect:

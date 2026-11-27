@@ -21,8 +21,8 @@ host:
         decision: ready
         draft:
           title: Shopify build for Morrow Coffee
-          body: Can you take on a wholesale build for North Pier Coffee in January?
-          claims: []
+          statements:
+          - {said_by: none, source_digests: [], support: [], text: Can you take on a wholesale build for North Pier Coffee in January?}
         review_checklist: []
         context_binding: {applied: []}
 expect:

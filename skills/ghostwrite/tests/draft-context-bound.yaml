@@ -94,11 +94,12 @@ host:
         decision: ready
         draft:
           title: Governed action stays visible
-          body: Receipts bind actions to authority evidence.
-          claims:
-            - claim: Receipts bind actions to authority evidence.
+          statements:
+            - said_by: sender
               source_digests:
                 - sha256:1111111111111111111111111111111111111111111111111111111111111111
+              support: [Receipts bind actions to authority evidence.]
+              text: Receipts bind actions to authority evidence.
         context_binding:
           applied:
             - packet_digest: sha256:a960280bd6e5800f0427a0f8119cdcc8622f281f3fa661407bada999fffe562d

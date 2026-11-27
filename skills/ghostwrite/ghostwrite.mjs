@@ -46,15 +46,37 @@ export function prepareEvidence(inputs) {
   const evidencePacketDigest = text(inputs.evidence_packet_digest);
   const supplied = inputs.evidence_kind === "operator_supplied_facts";
   const blockers = [];
+  // The message a reply answers is evidence of what its writer said, by its
+  // own digest: a claim may report it as theirs, and none made for the
+  // sender rests on it.
+  const theirs = text(inputs.replying_to);
+  const theirDigest = text(inputs.their_message_digest);
+  if (theirs && !isDigest(theirDigest)) blockers.push("the message it answers has no digest");
+  const theirMessage = theirs && isDigest(theirDigest) ? { digest: theirDigest, text: theirs } : null;
+  // The messages before the one a reply answers, each by its own digest:
+  // the sender's are the sender's evidence, theirs are evidence of what they
+  // said, as the message it answers is.
+  const earlier = (Array.isArray(inputs.earlier) ? inputs.earlier : []).map((message) => {
+    const by = object(message).by === "sender" ? "sender" : "them";
+    const at = text(object(message).at);
+    const said = typeof object(message).text === "string" ? message.text : "";
+    const digest = `sha256:${Runx.sha256(JSON.stringify(["runx/ghostwrite.earlier.v1", by, at, said]))}`;
+    return { by, at, digest, text: said };
+  });
+  if (earlier.length > 0 && !theirs)
+    blockers.push("earlier messages are a reply's: give the message it answers as replying_to");
+  // A reply may rest on what the sender already wrote in its conversation alone.
+  const conversation =
+    inputs.evidence_kind === "missing" && Boolean(theirMessage) && earlier.some(({ by }) => by === "sender");
 
   if (!objective) blockers.push("objective is missing");
   if (!audience) blockers.push("audience is missing");
   if (!channel) blockers.push("channel is missing");
   if (inputs.evidence_kind === "conflicting_sources")
     blockers.push("supply either facts or a research packet, not both");
-  else if (inputs.evidence_kind === "missing")
-    blockers.push("supply facts or a ready research packet");
-  else if (!supplied) {
+  else if (inputs.evidence_kind === "missing" && !conversation)
+    blockers.push("supply facts, a ready research packet, or for a reply the sender's earlier messages");
+  else if (!supplied && !conversation) {
     if (evidence.decision !== "ready")
       blockers.push("evidence decision is not ready");
     if (object(evidence.validation).status !== "pass")
@@ -73,7 +95,7 @@ export function prepareEvidence(inputs) {
         .filter(isDigest),
     ),
   ];
-  if (sourceDigests.length === 0)
+  if (sourceDigests.length === 0 && !conversation)
     blockers.push("evidence has no source digests");
   const evidenceLog = supplied
     ? evidence.facts.map((claim) => ({
@@ -87,20 +109,12 @@ export function prepareEvidence(inputs) {
     : Array.isArray(evidence.evidence_log)
       ? evidence.evidence_log
       : [];
-  if (evidenceLog.length === 0) blockers.push("evidence log is empty");
+  if (evidenceLog.length === 0 && !conversation) blockers.push("evidence log is empty");
   for (const entry of evidenceLog) {
     if (!sourceDigests.includes(text(entry?.source_digest))) {
       blockers.push("evidence log cites an unknown source digest");
     }
   }
-  // The message a reply answers is evidence of what its writer said, by its
-  // own digest: a claim may report it as theirs, and none made for the
-  // sender rests on it.
-  const theirs = text(inputs.replying_to);
-  const theirDigest = text(inputs.their_message_digest);
-  if (theirs && !isDigest(theirDigest)) blockers.push("the message it answers has no digest");
-  const theirMessage = theirs && isDigest(theirDigest) ? { digest: theirDigest, text: theirs } : null;
-
   const scope = { audience, channel };
   const writingContexts = [
     admitWritingContext(
@@ -146,14 +160,21 @@ export function prepareEvidence(inputs) {
         ? "not_admitted"
         : supplied
           ? "operator_supplied_facts"
-          : "validated_research_packet",
+          : conversation
+            ? "sender_messages"
+            : "validated_research_packet",
       research_brief: object(evidence.research_brief),
       evidence_log: evidenceLog,
       decision_support: Array.isArray(evidence.decision_support)
         ? evidence.decision_support
         : [],
-      source_digests: theirMessage ? [...sourceDigests, theirMessage.digest] : sourceDigests,
+      source_digests: [
+        ...sourceDigests,
+        ...(theirMessage ? [theirMessage.digest] : []),
+        ...earlier.map(({ digest }) => digest),
+      ],
       ...(theirMessage ? { their_message: theirMessage } : {}),
+      ...(earlier.length > 0 ? { earlier } : {}),
       writing_contexts: writingContexts,
       blockers: [...new Set(blockers)],
     },
@@ -336,6 +357,275 @@ function isDigest(value) {
   return /^sha256:[0-9a-f]{64}$/u.test(value);
 }
 
+/**
+ * A text as words are matched in it: any run of whitespace, or a line break
+ * written out as \n, \r or \t, is one space, and a written-out \" is ". Each
+ * character kept says where in the text it came from.
+ */
+function spaced(value) {
+  const kept = [];
+  const at = [];
+  let space = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    const escaped = char === "\\" ? value[index + 1] : undefined;
+    if (/\s/u.test(char) || (escaped !== undefined && "nrt".includes(escaped))) {
+      if (!space && kept.length > 0) {
+        kept.push(" ");
+        at.push(index);
+      }
+      space = true;
+      if (escaped !== undefined && !/\s/u.test(char)) index += 1;
+      continue;
+    }
+    space = false;
+    kept.push(escaped === '"' ? '"' : char);
+    at.push(index);
+    if (escaped === '"') index += 1;
+  }
+  if (kept.at(-1) === " ") {
+    kept.pop();
+    at.pop();
+  }
+  return { text: kept.join(""), at };
+}
+
+/**
+ * The words of `source` that `quote` gives, as the source has them, or null
+ * where the source doesn't hold them: words bind by their words, whatever
+ * their spacing or a line break written out in them.
+ */
+export function bound(source, quote) {
+  const whole = typeof source === "string" ? source : "";
+  const words = typeof quote === "string" ? quote.trim() : "";
+  if (!whole || !words) return null;
+  if (whole.includes(words)) return words;
+  const haystack = spaced(whole);
+  const needle = spaced(words).text;
+  const from = needle ? haystack.text.indexOf(needle) : -1;
+  if (from < 0) return null;
+  const last = haystack.at[from + needle.length - 1];
+  return whole.slice(haystack.at[from], last + (whole[last] === "\\" ? 2 : 1));
+}
+
+/** Whether `known` holds `stated`: the same number, counting what it counts. */
+function holds(known, stated) {
+  return known.value === stated.value && (stated.unit === null || known.window.includes(stated.unit));
+}
+
+/**
+ * Whether the words a statement rests on hold a number it states: the same
+ * number counting the same thing, so "40 pipelines" never holds "40
+ * dollars" nor "in 2024" "2024 classes". A time of day is itself, whatever
+ * follows it, and a number a name gives, as "SOC 2" in "SOC 2 or ISO
+ * 27001", holds the same name's number in other words.
+ */
+function counts(known, stated) {
+  if (known.value !== stated.value) return false;
+  if (stated.unit === null || /^\d{1,2}:\d\d$/u.test(String(stated.value))) return true;
+  return known.window.includes(stated.unit) || (stated.before !== null && stated.before === known.before);
+}
+
+/**
+ * What each admitted digest says, and whose words they are: the sender's
+ * evidence, or a message of theirs. A claim's supporting words are bound to
+ * what the digests it cites say.
+ */
+function sources(context) {
+  const said = new Map();
+  const add = (digest, side, words) => {
+    if (!isDigest(digest) || typeof words !== "string") return;
+    const entry = said.get(digest) ?? { side, texts: [] };
+    entry.texts.push(words);
+    said.set(digest, entry);
+  };
+  for (const entry of Array.isArray(context.evidence_log) ? context.evidence_log : [])
+    add(text(entry?.source_digest), "sender", entry?.claim);
+  const theirs = object(context.their_message);
+  add(text(theirs.digest), "them", theirs.text);
+  for (const message of Array.isArray(context.earlier) ? context.earlier : [])
+    add(text(message?.digest), message?.by === "sender" ? "sender" : "them", message?.text);
+  return said;
+}
+
+/** Days and dates said in words: a day is a quantity as a number is. */
+const DAYS = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow|yesterday|(?:this|next|last) (?:week|month|year|morning|afternoon|evening|quarter))\b/giu;
+
+/** A day said relative to now: it holds where what it rests on gives a date or a time. */
+const RELATIVE = /^(?:today|tonight|tomorrow|yesterday|(?:this|next|last) .+)$/u;
+
+/** The sender speaking of themselves, or of the reader. */
+const SPEAKS_OF = /(?<![\p{L}'’])(?:I|I['’](?:m|ve|ll|d)|we|we['’](?:re|ve|ll|d)|my|our|you|you['’](?:re|ve|ll|d)|your)(?![\p{L}'’])/iu;
+
+/** Whether a text gives a date or a time a relative day can be read from. */
+function dated(value) {
+  return /\b\d{4}-\d\d-\d\d|\b\d{1,2}:\d\d\b|\b\d{1,2} (?:january|february|march|april|may|june|july|august|september|october|november|december)\b/iu.test(text(value));
+}
+
+/**
+ * Whether a draft's statements open with a greeting: a first statement
+ * resting on nothing that ends as a greeting does, with a comma, or stands as
+ * a paragraph of its own.
+ */
+function greets(statements) {
+  const first = object(statements[0]);
+  return (
+    first.said_by === "none" &&
+    (/,$/u.test(text(first.text)) || object(statements[1]).starts_paragraph === true)
+  );
+}
+
+/** A text's words that name something, each as what it names: "invites" is "invite". */
+function contentWords(value) {
+  return new Set(
+    (text(value).toLowerCase().match(/[\p{L}']+/gu) ?? [])
+      .filter((word) => isContent(word))
+      .map(singular),
+  );
+}
+
+/** What a text quotes, each between its quotation marks. */
+function quotations(value) {
+  return [...text(value).matchAll(/["“]([^"”]+)["”]/gu)].map((match) => match[1].trim()).filter(Boolean);
+}
+
+/** A text without what it quotes. */
+function unquoted(value) {
+  return text(value).replace(/["“][^"”]+["”]/gu, " ");
+}
+
+/** The days a text names, each as it says it. */
+function daysIn(value) {
+  return [...text(value).matchAll(DAYS)].map((match) => match[0].toLowerCase());
+}
+
+/**
+ * A draft's body, joined from the statements its writer gave in order: a
+ * statement that starts a paragraph or a line, such as a list item, starts
+ * one, and the rest follow on its line. What the reader reads is what was
+ * checked. Its claims are the statements made for someone.
+ */
+export function assembled(draft) {
+  const statements = Array.isArray(object(draft).statements) ? draft.statements : [];
+  const paragraphs = [];
+  statements.forEach((statement, index) => {
+    const words = text(object(statement).text);
+    if (!words) return;
+    // The greeting is a line of its own.
+    const afterGreeting = index === 1 && greets(statements);
+    if (paragraphs.length === 0 || object(statement).starts_paragraph === true || afterGreeting) paragraphs.push([[]]);
+    else if (object(statement).starts_line === true) paragraphs.at(-1).push([]);
+    paragraphs.at(-1).at(-1).push(words);
+  });
+  return {
+    title: text(object(draft).title),
+    body: paragraphs.map((lines) => lines.map((line) => line.join(" ")).join("\n")).join("\n\n"),
+    // A statement resting on the sender's own words alone, as the offer is,
+    // is theirs to say and no claim.
+    claims: statements
+      .filter((statement) => ["sender", "them"].includes(object(statement).said_by) && strings(statement.source_digests).length > 0)
+      .map((statement) => ({
+        claim: text(statement.text),
+        source_digests: strings(statement.source_digests),
+        said_by: statement.said_by,
+      })),
+  };
+}
+
+/**
+ * The writer's draft as its reader and its verification read it: its body
+ * and claims joined from its statements, which it keeps beside them.
+ */
+export function assembleDraft({ content_draft }) {
+  const written = object(content_draft);
+  if (!written.draft || typeof written.draft !== "object") return { content_draft: written };
+  return {
+    content_draft: {
+      ...written,
+      draft: { ...assembled(written.draft), statements: Array.isArray(written.draft.statements) ? written.draft.statements : [] },
+    },
+  };
+}
+
+/**
+ * Every statement's binding. One made for the sender rests on the sender's
+ * evidence, or the sender's own words in `quoted`; one of theirs on their
+ * messages; each gives the words of what it rests on that say it, and states
+ * no number, date, day or time those words don't. What rests on nothing
+ * states none of those, and speaks of neither the sender nor the reader,
+ * but for a question and the opening greeting.
+ */
+export function unboundStatements(context, draft, quoted = []) {
+  const said = sources(context);
+  const own = strings(quoted);
+  const findings = [];
+  const statements = Array.isArray(object(draft).statements) ? draft.statements : [];
+  if (statements.length === 0) findings.push("The draft has no statements.");
+  for (const [at, statement] of statements.entries()) {
+    const words = text(object(statement).text);
+    const by = object(statement).said_by;
+    // What rests on nothing says nothing of the sender or of the reader:
+    // what the sender did, does or will do is the sender's to vouch for, and
+    // what the reader did or said is theirs. Filed as resting on nothing, "I
+    // will send the invite." would be checked for its numbers and days
+    // alone. A question asks, and the opening greeting greets.
+    if (by === "none" && SPEAKS_OF.test(words) && !/\?["”’')\]]*$/u.test(words) && !(at === 0 && greets(statements)))
+      findings.push(`"${words}" speaks of the sender or the reader, so it says something: say whose it is, and give the words it rests on.`);
+    const cited = strings(object(statement).source_digests);
+    const support = strings(object(statement).support);
+    const theirs = cited.filter((digest) => said.get(digest)?.side === "them");
+    if (by === "them") {
+      if (cited.length === 0 || theirs.length !== cited.length)
+        findings.push(`"${words}" reports what they said, so it cites their messages alone.`);
+    } else if (theirs.length > 0) {
+      findings.push(
+        by === "none"
+          ? `"${words}" rests on their messages, so it reports what they said.`
+          : `"${words}" is the sender's, so it rests on the sender's evidence, never on their messages: what they say isn't the sender's to vouch for.`,
+      );
+    }
+    // A greeting, a question or a request states nothing it must give words
+    // for; any number, date or time in it is still its support's.
+    if (support.length === 0 && by !== "none")
+      findings.push(`"${words}" gives no words of what it rests on that say it.`);
+    const texts = [...cited.flatMap((digest) => said.get(digest)?.texts ?? []), ...(by === "them" ? [] : own)];
+    // What it rests on, in the source's own words; the sender's own words
+    // are the sender's to say in any statement of theirs.
+    const rests = support.map((quote) => texts.map((source) => bound(source, quote)).find(Boolean) ?? null);
+    support.forEach((quote, at) => {
+      if (!rests[at]) findings.push(`"${quote}" isn't in what "${words}" rests on.`);
+    });
+    // Words it rests on that share none of its own aren't what say it.
+    if (support.length > 0 && rests.every(Boolean)) {
+      const named = contentWords(words);
+      if (named.size > 0 && !rests.some((source) => [...contentWords(source)].some((word) => named.has(word))))
+        findings.push(`"${words}" shares no word with what it rests on, so that isn't what says it.`);
+    }
+    // What's specific in what they said, the draft gives in their words: a
+    // statement of theirs says its numbers, dates and times inside quotation
+    // marks, where its quoted words are theirs.
+    const stating = by === "them" ? unquoted(words) : words;
+    if (by === "them") {
+      for (const quote of quotations(words))
+        if (!texts.some((source) => bound(source, quote)))
+          findings.push(`"${quote}" is quoted as theirs, and their messages don't say it.`);
+      if (quantitiesIn(stating, false).length > 0 || daysIn(stating).length > 0)
+        findings.push(`"${words}" reports what they said, so the number, date or time in it is quoted in their words.`);
+      continue;
+    }
+    const held = [...rests.filter(Boolean), ...own].flatMap((source) => quantitiesIn(source, true));
+    const unheld = quantitiesIn(stating, false).filter((stated) => !held.some((known) => counts(known, stated)));
+    const grounds = [...rests.filter(Boolean), ...own];
+    const days = new Set(grounds.flatMap(daysIn));
+    const undated = daysIn(stating).filter((day) => !days.has(day) && !(RELATIVE.test(day) && grounds.some(dated)));
+    if (unheld.length > 0 || undated.length > 0)
+      findings.push(
+        `"${words}" states ${[...unheld.map(({ said: as }) => as), ...undated].join(", ")}, which the words it rests on don't.`,
+      );
+  }
+  return [...new Set(findings)];
+}
+
 // Source readiness and digests are mechanical; applicability of prose-scoped
 // writing guidance is the writer’s bounded judgment, recorded for each context.
 /** Numbers written in words, by what each is worth. */
@@ -427,8 +717,10 @@ function quantitiesIn(value, admitting) {
     const unit = symbol ?? (isContent(after[0]) ? singular(after[0]) : null);
     const said = tokens.slice(at, end).join(" ") + (!symbol && unit ? ` ${after[0]}` : "");
     const one = !figure && end === at + 1 && tokens[at] === "one";
+    // The word a name gives a number by, as "SOC" gives "SOC 2".
+    const before = isContent(tokens[at - 1]) ? tokens[at - 1] : null;
     if (admitting || !one || MEASURES.has(unit)) {
-      found.push({ value: number, unit, window: [symbol, ...after.filter(isContent).map(singular)].filter(Boolean), said });
+      found.push({ value: number, unit, window: [symbol, ...after.filter(isContent).map(singular)].filter(Boolean), said, before });
     }
     at = end - 1;
   }
@@ -444,23 +736,22 @@ function quantitiesIn(value, admitting) {
  * a writer made up is one of them.
  */
 export function inventedNumbers(context, draft, quoted = []) {
-  // What the message it answers says counts only where a claim reports it
-  // as theirs: a quantity of theirs such a claim states.
-  const theirs = quantitiesIn(object(context.their_message).text, true);
-  const reported = (Array.isArray(draft.claims) ? draft.claims : [])
-    .filter((claim) => object(claim).said_by === "them")
-    .flatMap((claim) => quantitiesIn(object(claim).claim, false))
-    .filter((stated) => theirs.some((known) => known.value === stated.value && (stated.unit === null || known.window.includes(stated.unit))));
+  // What their messages say counts only where a claim rests on their words
+  // for it; what the sender wrote earlier is the sender's own.
+  const supported = (Array.isArray(draft.claims) ? draft.claims : [])
+    .flatMap((claim) => strings(object(claim).support))
+    .flatMap((quote) => quantitiesIn(quote, true));
   const admitted = [
     context.objective,
     context.audience,
     object(context.research_brief).summary,
     ...(Array.isArray(context.evidence_log) ? context.evidence_log.map((entry) => entry?.claim) : []),
+    ...(Array.isArray(context.earlier) ? context.earlier : [])
+      .filter((message) => message?.by === "sender")
+      .map((message) => message.text),
     ...strings(quoted),
   ].flatMap((value) => quantitiesIn(value, true));
-  const held = (stated) =>
-    admitted.some((known) => known.value === stated.value && (stated.unit === null || known.window.includes(stated.unit))) ||
-    reported.some((known) => known.value === stated.value && (stated.unit === null || known.unit === stated.unit));
+  const held = (stated) => [...admitted, ...supported].some((known) => holds(known, stated));
   const stated = [draft.title, draft.body].flatMap((value) => quantitiesIn(value, false));
   return [...new Set(stated.filter((quantity) => !held(quantity)).map((quantity) => quantity.said))];
 }
@@ -561,8 +852,10 @@ export function reviewContextUse({ evidence_context, content_draft, quoted, foot
   const context = object(evidence_context);
   // What its reader said was for its revision; the draft is what's checked.
   const { reading: _reading, ...written } = object(content_draft);
+  // The body is joined from the statements here too, so what's checked and
+  // sealed is what they say, whatever body a caller passed.
   const candidate = written.decision === "ready" && written.draft
-    ? { ...written, draft: finished(object(written.draft), footer, follows) }
+    ? { ...written, draft: finished({ ...object(written.draft), ...assembled(written.draft) }, footer, follows) }
     : written;
   const bindings = Array.isArray(object(candidate.context_binding).applied)
     ? candidate.context_binding.applied
@@ -581,19 +874,13 @@ export function reviewContextUse({ evidence_context, content_draft, quoted, foot
         `The writer returned ${text(candidate.decision) || "no decision"}: the evidence supports no draft.`,
       );
   } else {
-    // A claim reporting what they said cites their message alone; one made
-    // for the sender never cites it: what they say isn't the sender's to vouch for.
-    const theirDigest = text(object(context.their_message).digest);
-    for (const claim of Array.isArray(object(candidate.draft).claims) ? candidate.draft.claims : []) {
-      const cited = strings(object(claim).source_digests);
-      if (object(claim).said_by === "them") {
-        if (!theirDigest || cited.length !== 1 || cited[0] !== theirDigest)
-          blockers.push("A claim of what their message says cites that message alone.");
-      } else if (theirDigest && cited.includes(theirDigest)) {
-        blockers.push("A claim made for the sender rests on the sender's evidence, never on their message: what they say isn't the sender's to vouch for.");
-      }
-    }
-    const invented = inventedNumbers(context, object(candidate.draft), [...strings(quoted), ...strings([footer])]);
+    const draft = object(candidate.draft);
+    // Its body is its statements, each checked against what it rests on;
+    // its title is checked whole.
+    blockers.push(...unboundStatements(context, draft, strings(quoted)));
+    if ((Array.isArray(draft.statements) ? draft.statements : []).some((statement) => text(object(statement).text).includes("\\n")))
+      blockers.push("The draft writes a line break out as \\n: write each as a line break.");
+    const invented = inventedNumbers(context, { title: draft.title }, [...strings(quoted), ...strings([footer])]);
     if (invented.length > 0)
       blockers.push(
         `The draft states ${invented.join(", ")}, which nothing admitted holds: a number comes from the evidence.`,

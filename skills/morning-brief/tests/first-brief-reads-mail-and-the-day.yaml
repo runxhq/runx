@@ -66,13 +66,12 @@ host:
       content_draft:
         decision: ready
         draft:
-          title: Priya asks to move the review
-          body: "Priya asks to move the review to Thursday. Today: the design review with Priya. One other thread arrived that doesn't need you. Mail and the calendar were read to the end."
-          claims:
-            - claim: Priya asks to move the review to Thursday.
-              source_digests: [sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7]
-            - claim: The design review with Priya is today.
-              source_digests: [sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7]
+          title: "Priya asks to move the review"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7"], support: ["Mail from priya@northwind.example \"Re: Your release notes\": Can we move the review to Thursday?"], text: "Priya asks to move the review to Thursday."}
+          - {said_by: "sender", source_digests: ["sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7"], support: ["From 2026-11-26T10:00:00+11:00 to 2026-11-26T10:30:00+11:00: Design review with Priya."], text: "Today: the design review with Priya."}
+          - {said_by: "sender", source_digests: ["sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7"], support: ["other thread or change arrived that didn't need the person"], text: "One other thread arrived that doesn't need you."}
+          - {said_by: "sender", source_digests: ["sha256:d325bd45e0178632cc6b0df70fc49037b1048acd0724e09487f3a9c3d98dfad7"], support: ["read to the end"], text: "Mail and the calendar were read to the end."}
         review_checklist: [Each line is a fact the brief was given.]
         context_binding: {applied: []}
 expect:
