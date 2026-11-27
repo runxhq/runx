@@ -38,12 +38,104 @@ pub(crate) fn lifted(
     value: &impl Serialize,
     reach: Reach,
     tag: &str,
-) -> Result<(Vec<String>, Value), RuntimeError> {
-    let mut value = serde_json::to_value(value)
-        .map_err(|source| RuntimeError::json("giving a model a value's texts", source))?;
+) -> Result<(Vec<String>, Ordered), RuntimeError> {
+    let read = |source| RuntimeError::json("giving a model a value's texts", source);
+    let mut value = serde_json::to_string(value)
+        .and_then(|written| serde_json::from_str::<Ordered>(&written))
+        .map_err(read)?;
     let mut texts = Vec::new();
     lift(&mut value, &mut String::new(), reach, tag, &mut texts);
     Ok((texts, value))
+}
+
+/// A JSON value with each object's fields in the order it was written: a
+/// call's view as its own type orders it, its output before its artifacts,
+/// as its model reads it.
+#[derive(Debug)]
+pub(crate) enum Ordered {
+    Object(Vec<(String, Ordered)>),
+    Array(Vec<Ordered>),
+    Scalar(Value),
+}
+
+impl Serialize for Ordered {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self {
+            Self::Object(fields) => {
+                let mut map = serializer.serialize_map(Some(fields.len()))?;
+                for (key, value) in fields {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+            Self::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(item)?;
+                }
+                seq.end()
+            }
+            Self::Scalar(value) => value.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> serde::de::Visitor<'de> for Read {
+            type Value = Ordered;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Ordered, A::Error> {
+                let mut fields = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Ordered>()? {
+                    fields.push((key, value));
+                }
+                Ok(Ordered::Object(fields))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Ordered, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<Ordered>()? {
+                    items.push(item);
+                }
+                Ok(Ordered::Array(items))
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::Bool(value)))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::from(value)))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::from(value)))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::from(value)))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::String(value.to_owned())))
+            }
+            fn visit_string<E>(self, value: String) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::String(value)))
+            }
+            fn visit_unit<E>(self) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::Null))
+            }
+            fn visit_none<E>(self) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::Null))
+            }
+        }
+        deserializer.deserialize_any(Read)
+    }
 }
 
 /// `value` as one text a model reads: its texts' blocks, then its JSON.
@@ -111,8 +203,14 @@ pub(crate) fn attribute(value: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn lift(value: &mut Value, pointer: &mut String, reach: Reach, tag: &str, texts: &mut Vec<String>) {
-    let Value::Object(object) = value else {
+fn lift(
+    value: &mut Ordered,
+    pointer: &mut String,
+    reach: Reach,
+    tag: &str,
+    texts: &mut Vec<String>,
+) {
+    let Ordered::Object(object) = value else {
         return;
     };
     for (key, field) in object.iter_mut() {
@@ -120,7 +218,7 @@ fn lift(value: &mut Value, pointer: &mut String, reach: Reach, tag: &str, texts:
         pointer.push('/');
         pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
         match field {
-            Value::String(text) if text.contains('\n') => {
+            Ordered::Scalar(Value::String(text)) if text.contains('\n') => {
                 let text = std::mem::replace(
                     text,
                     format!("the text in the <{tag}> block before this JSON"),
@@ -131,7 +229,7 @@ fn lift(value: &mut Value, pointer: &mut String, reach: Reach, tag: &str, texts:
                 ));
             }
             // A task's inputs give only their own; a list's items keep theirs.
-            Value::Object(_) if matches!(reach, Reach::Objects) => {
+            Ordered::Object(_) if matches!(reach, Reach::Objects) => {
                 lift(field, pointer, reach, tag, texts);
             }
             _ => {}
@@ -184,6 +282,29 @@ mod tests {
         Ok(())
     }
 
+    /// A value is given in its own fields' order: a call's output before
+    /// what runx keeps of it.
+    #[test]
+    fn a_value_keeps_the_order_of_its_fields() -> Result<(), String> {
+        #[derive(serde::Serialize)]
+        struct Outcome {
+            status: &'static str,
+            output: serde_json::Value,
+            artifacts: serde_json::Value,
+        }
+        let outcome = Outcome {
+            status: "completed",
+            output: json!({"file_list": {"path": "feeds"}}),
+            artifacts: json!({"file_list": {"ref": "runx:project-artifact:sha256:7f69"}}),
+        };
+        let text = shown(&outcome, Reach::Objects, "text").map_err(|error| error.to_string())?;
+        assert_eq!(
+            text,
+            "{\"status\":\"completed\",\"output\":{\"file_list\":{\"path\":\"feeds\"}},\"artifacts\":{\"file_list\":{\"ref\":\"runx:project-artifact:sha256:7f69\"}}}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_tasks_inputs_give_only_their_own_texts() -> Result<(), String> {
         let inputs = json!({
@@ -193,6 +314,7 @@ mod tests {
         });
         let (texts, value) =
             lifted(&inputs, Reach::Inputs, "given").map_err(|error| error.to_string())?;
+        let value = serde_json::to_value(&value).map_err(|error| error.to_string())?;
         assert_eq!(
             texts,
             ["<given at=\"/content\">\nHi Sam,\n\nThursday works.\n</given>"]
