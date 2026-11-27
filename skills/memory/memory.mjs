@@ -757,7 +757,10 @@ class Lines {
   constructor() {
     // Each stream's lines in key order, so a key's longest shared start is
     // with a neighbour, and weighing a line costs no walk of its stream.
-    Object.assign(this, { groups: [], used: 0, sorted: new Map() });
+    // `listing` says, for a stream whose documents are listed in part, how
+    // many of how many: a turn shown five lines of four hundred takes them
+    // for all there is unless it's told.
+    Object.assign(this, { groups: [], used: 0, sorted: new Map(), listing: new Map() });
   }
 
   /// The line `item` shows, whole or without its summary.
@@ -830,6 +833,8 @@ class Lines {
           .filter(({ event }) => !(event.data?.subject?.startsWith(`${DOCS}/`) && event.data.text === event.data.summary))
           .map(({ key, event }) => dataOf({ stream, key, event })),
       };
+      const listed = items.some(({ event }) => event.data?.subject === MAP) ? this.listing.get(stream) : undefined;
+      if (listed) data.listed = listed;
       const summary = [header, ...items.map(Lines.text)].join("\n");
       entries.push({
         schema: SCHEMA,
@@ -1045,6 +1050,15 @@ export async function index(ctx, { levels: named, place, max_characters = 4096, 
     } catch (error) {
       if (!refused(error)) throw error;
     }
+  }
+  // Where a stream's documents are listed in part, or not at all, its map's
+  // group says how many of how many: the few a focus's words matched are the
+  // best guess at what was asked, never all there is.
+  for (const group of shown.groups) {
+    if (group.apart !== workspace.apart) continue;
+    const held = group.items.find(({ event }) => event.data?.subject === MAP)?.event.data?.documents;
+    const documents = group.items.filter(({ event }) => event.data?.subject?.startsWith(`${DOCS}/`)).length;
+    if (Number.isInteger(held) && documents < held) shown.listing.set(group.stream, { documents, of: held });
   }
   // Rules past the budget lose their summaries newest first.
   for (let at = ruleLines.length - 1; at >= 0 && shown.used > budget; at -= 1) shown.bare(ruleLines[at]);

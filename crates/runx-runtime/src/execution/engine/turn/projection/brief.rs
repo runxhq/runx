@@ -153,7 +153,7 @@ pub(crate) fn brief(
     let mut goal = None;
     let mut said = Vec::new();
     let mut rules = Vec::new();
-    let mut remembered = Vec::new();
+    let mut remembered: Vec<(String, Vec<String>)> = Vec::new();
     let mut guidance = Vec::new();
     let mut known = Vec::new();
     let mut earlier = Vec::new();
@@ -167,7 +167,17 @@ pub(crate) fn brief(
                 shape.reaches_memory,
                 memory::Form::Rule,
             )?),
-            Place::Memory => remembered.push(memory::group(entry, shape.reaches_memory)?),
+            Place::Memory => {
+                // Entries under one heading read as one group: memory gives a
+                // stream's documents apart from its facts, and a search gives
+                // each match as an entry of its own.
+                let heading = memory::heading(entry, shape.reaches_memory);
+                let lines = memory::lines(entry, shape.reaches_memory, memory::Form::Fact)?;
+                match remembered.iter_mut().find(|(held, _)| *held == heading) {
+                    Some((_, held)) => held.extend(lines),
+                    None => remembered.push((heading, lines)),
+                }
+            }
             Place::Guidance => guidance.push(block("guidance", &guidance_text(entry)?)),
             Place::Known => known.push(block(
                 "known",
@@ -246,7 +256,11 @@ pub(crate) fn brief(
             &format!(
                 "{}\n\n{}",
                 memory::note(shape.reaches_memory),
-                remembered.join("\n\n")
+                remembered
+                    .iter()
+                    .map(|(heading, lines)| format!("{heading}\n{}", lines.join("\n")))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
             ),
         ));
     }
