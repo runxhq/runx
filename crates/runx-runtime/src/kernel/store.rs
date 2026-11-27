@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -333,6 +333,15 @@ impl std::fmt::Debug for KernelStore {
     }
 }
 
+/// What's told, with its store's path, each time a kernel store in this
+/// process commits a batch.
+type Committed = Arc<dyn Fn(&Path) + Send + Sync>;
+
+fn committed() -> &'static RwLock<Option<Committed>> {
+    static COMMITTED: OnceLock<RwLock<Option<Committed>>> = OnceLock::new();
+    COMMITTED.get_or_init(|| RwLock::new(None))
+}
+
 fn open_stores() -> &'static Mutex<HashMap<PathBuf, Weak<KernelStore>>> {
     static STORES: OnceLock<Mutex<HashMap<PathBuf, Weak<KernelStore>>>> = OnceLock::new();
     STORES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -343,6 +352,17 @@ impl KernelStore {
     /// configuration, not the identity of standing kernel state.
     pub fn for_project(paths: &crate::paths::RunxPaths) -> Result<Arc<Self>, KernelStoreError> {
         Self::open(paths.project())
+    }
+
+    /// Tell `heard` each time any kernel store in this process commits a
+    /// batch, with that store's path, once the commit is made and its writer
+    /// let go. A host that serves views of these stores tells whoever watches
+    /// them that they moved as each run records what it does, not only as
+    /// the pass that drives it ends. The last one set is told.
+    pub fn on_commit(heard: impl Fn(&Path) + Send + Sync + 'static) {
+        *committed()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(heard));
     }
 
     /// Open, creating if needed, the store inside `root`.
@@ -434,7 +454,25 @@ impl KernelStore {
         self.commit(batch, Durability::Durable, Some((E::KIND, root, sequence)))
     }
 
+    /// Write the batch, then tell whoever hears this process's commits.
     fn commit(
+        &self,
+        batch: Vec<Append>,
+        durability: Durability,
+        standing: Option<(&str, &str, u64)>,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        let versions = self.write(batch, durability, standing)?;
+        let heard = committed()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(heard) = heard {
+            heard(&self.path);
+        }
+        Ok(versions)
+    }
+
+    fn write(
         &self,
         batch: Vec<Append>,
         durability: Durability,

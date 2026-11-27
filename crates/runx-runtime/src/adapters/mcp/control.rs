@@ -7,7 +7,7 @@
 //! watches a view when its store moved.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rmcp::model::{
@@ -86,16 +86,38 @@ impl Control {
 pub struct ControlPort {
     pub(crate) port: PortServer,
     pub(crate) control: Control,
+    /// A round of telling sessions their views changed is queued and hasn't
+    /// begun: a change until it begins is told in it.
+    queued: Arc<AtomicBool>,
 }
 
 impl ControlPort {
     /// Tell every session the views it watches changed: each reads them
     /// again at the store's new position.
     pub fn changed(&self) {
-        let subscribers = self.control.subscribers.clone();
-        self.port
-            .handle
-            .spawn(async move { subscribers.changed().await });
+        (self.teller())();
+    }
+
+    /// `changed`, as something any thread may call, as often as stores move:
+    /// changes that come while a round is queued are told in that round, so
+    /// a run's burst of writes is one round, and one more for those after it
+    /// began.
+    pub fn teller(&self) -> impl Fn() + Send + Sync + 'static {
+        let (handle, subscribers, queued) = (
+            self.port.handle.clone(),
+            self.control.subscribers.clone(),
+            Arc::clone(&self.queued),
+        );
+        move || {
+            if queued.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let (subscribers, queued) = (subscribers.clone(), Arc::clone(&queued));
+            handle.spawn(async move {
+                queued.store(false, Ordering::Release);
+                subscribers.changed().await;
+            });
+        }
     }
 }
 
@@ -123,7 +145,11 @@ pub fn serve_control_port(
         routes,
         body_most,
     )?;
-    Ok(ControlPort { port, control })
+    Ok(ControlPort {
+        port,
+        control,
+        queued: Arc::new(AtomicBool::new(false)),
+    })
 }
 
 /// Who's subscribed to which view, across every session: when a store

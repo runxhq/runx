@@ -136,6 +136,44 @@ fn a_conflicting_stream_refuses_the_whole_batch() {
 }
 
 #[test]
+fn each_commit_is_told_with_its_store_once_its_writer_lets_go_and_a_refused_batch_is_not() {
+    let (_root, store) = store();
+    // Every store in the process tells one hook: this one hears its own.
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    {
+        let (heard, mine, store) = (
+            Arc::clone(&heard),
+            store.path().to_path_buf(),
+            Arc::clone(&store),
+        );
+        KernelStore::on_commit(move |path| {
+            if path == mine {
+                // Told once the commit is made and its writer let go, so
+                // whatever it tells may write at once.
+                heard.lock().unwrap().push(store.writer.try_lock().is_ok());
+            }
+        });
+    }
+    let moved =
+        |key, expected, amount| Append::kernel(key, expected, &Ledger::Moved { amount }).unwrap();
+    store.append(vec![moved("a", Expected::Absent, 1)]).unwrap();
+    store
+        .append(vec![moved("a", Expected::Absent, 2)])
+        .expect_err("stale expectation");
+    store
+        .append(vec![
+            moved("a", Expected::Version(1), 3),
+            moved("b", Expected::Absent, 4),
+        ])
+        .unwrap();
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [true, true],
+        "one telling a commit, none for the refused batch"
+    );
+}
+
+#[test]
 fn a_batch_spans_streams_atomically() {
     let (_root, store) = store();
     let versions = store

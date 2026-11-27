@@ -799,8 +799,21 @@ fn sim_mode_takes_each_due_time_as_now_without_waiting() -> TestResult {
         let first = sim_said(&root)?.ok_or("sim mode says where its clock stands")?;
         let from = first["millis"].as_i64().ok_or("an instant")?;
         let hours = 3 * 3_600_000;
-        let later = watch_sim(&root, |said| {
-            said["millis"].as_i64().is_some_and(|at| at >= from + hours)
+        // Until the ticker has run at three hours on: its clock reaching that
+        // time comes before the wake due then has run.
+        let later = watch_sim_until(&root, |said| {
+            if !said["millis"].as_i64().is_some_and(|at| at >= from + hours) {
+                return Ok(None);
+            }
+            let loops: Value =
+                serde_json::from_slice(&runx(&root, &["loops", "--json"]).output()?.stdout)?;
+            let ran = match loops["loops"][0]["last"]["at"].as_str() {
+                Some(last) => {
+                    chrono::DateTime::parse_from_rfc3339(last)?.timestamp_millis() >= from + hours
+                }
+                None => false,
+            };
+            Ok(ran.then(|| said.clone()))
         })?;
         let status = runx(&root, &["status"]).output()?;
         Ok((

@@ -887,6 +887,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         Condvar::new(),
     ));
     let port = serve_port(workspace, listener, &bell, &dir)?;
+    // Whoever watches a view hears it moved as each run records what it does,
+    // in any store this process writes, not only as the pass driving it ends.
+    let tell = port.teller();
+    runx_runtime::KernelStore::on_commit(move |_| tell());
     let serving = Serving {
         pid: std::process::id(),
         port: port_number,
