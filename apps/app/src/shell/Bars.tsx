@@ -13,7 +13,7 @@ export function Down() {
   const { ui, now, linked } = useApp(), link = ui.link.value;
   if (link.ok) return null;
   return <div class="down" role="status"><i class="dot failing" /><b>{DOWN[link.why]}</b><em>{`since ${when(link.since, now.value)}`}</em>
-    {link.why === "unlinked" && linked ? <Btn cls="go" onClick={linked.unlink}>Link again</Btn> : <em>showing what it last said</em>}</div>;
+    {link.why === "unlinked" && linked ? <Btn cls="go" onClick={linked.relink}>Link again</Btn> : <em>showing what it last said</em>}</div>;
 }
 
 export function Toast() {

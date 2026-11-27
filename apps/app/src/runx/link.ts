@@ -66,7 +66,12 @@ function database(): Promise<IDBDatabase> {
 async function inStore<T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await database();
   try {
-    return await new Promise<T>((resolve, reject) => { const request = act(db.transaction(STORE, mode).objectStore(STORE)); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+    return await new Promise<T>((resolve, reject) => {
+      const transaction = db.transaction(STORE, mode);
+      const request = act(transaction.objectStore(STORE));
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error ?? new Error("The browser couldn't save the link."));
+    });
   } finally { db.close(); }
 }
 export const readLink = () => inStore<Link | undefined>("readonly", (store) => store.get(KEY)).catch(() => undefined);

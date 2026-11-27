@@ -17,7 +17,7 @@ import type { ViewStore } from "./views.js";
 import type { Ui } from "./ui.js";
 
 /** The link this app reaches runx by, when it has one. */
-export type Linked = { readonly client: string; readonly unlink: () => void };
+export type Linked = { readonly client: string; readonly relink: () => void; readonly unlink: () => void };
 /** The fixtures, in development at `?fixture=<situation>`: which situation, and how to draw another or link a runx. */
 /** `cards` are sample Start cards, where a package's own will be once runx's skills view carries one. */
 export type Fixtures = { readonly order: readonly string[]; readonly labels: Readonly<Record<string, string>>; readonly current: string; readonly pick: (key: string) => void; readonly link: () => void; readonly cards: readonly StartCard[] };

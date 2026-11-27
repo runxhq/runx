@@ -1315,7 +1315,7 @@ u.seen { background: var(--mark); }
 .lk label { display: grid; gap: 6px; font-size: 12px; color: var(--mut); }
 .lk label input { height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raise); color: var(--text); font-size: 14px; }
 .lk .said { min-height: 1.2em; color: var(--bad); font-size: 13px; }
-.lk .btn { justify-self: start; }
+.lk .link-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* A package in a workspace that doesn't load: not in round 9; listed beneath the skills, never dropped. */
 .mlist .sh.bad { margin-top: 18px; }

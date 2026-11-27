@@ -3,7 +3,7 @@
    and holds nothing but fixed labels. */
 import { Control, useForm } from "../forms/Form.js";
 import type { Schema } from "../forms/schema.js";
-import { keepLink, link, readCode, type Link } from "../runx/link.js";
+import { keepLink, link, type Link } from "../runx/link.js";
 import { Btn } from "../ui/kit.js";
 
 /** What a person would call this browser on this device, as a starting name. */
@@ -23,11 +23,19 @@ const LINKING: Schema = {
   },
 };
 
-export function LinkScreen({ relay, linked }: { readonly relay: string; readonly linked: (made: Link) => void }) {
+export function LinkScreen({ relay, linked, cancel }: { readonly relay: string; readonly linked: (made: Link) => void; readonly cancel?: () => void }) {
   const form = useForm<{ code: string; name: string }>(LINKING, { code: "", name: browserName() }, {
     "/code": { placeholder: "XXXX-XXXX-XXXX", focus: true, enter: () => void submit() }, "/name": { enter: () => void submit() },
   });
-  const submit = () => form.submit(async ({ code, name }) => { const made = await link(relay, readCode(code) ?? code, name.trim()); await keepLink(made); linked(made); });
+  const hasCode = !!form.value.code.trim();
+  const submit = () => {
+    if (!hasCode) return;
+    return form.submit(async ({ code, name }) => {
+      const made = await link(relay, code, name.trim());
+      await keepLink(made);
+      linked(made);
+    });
+  };
   const said = form.error("/code") ?? form.error("/name") ?? form.foot;
   return <div class="pal link"><div class="pbox">
     <div class="pin"><img src={`${import.meta.env.BASE_URL}runx.svg`} alt="" /><Control form={form} pointer="/code" /></div>
@@ -35,8 +43,11 @@ export function LinkScreen({ relay, linked }: { readonly relay: string; readonly
       <h1>Link runx</h1>
       <p>On the computer runx runs on, run <code>runx link</code> and enter the code it prints.</p>
       <label><span>This browser</span><Control form={form} pointer="/name" /></label>
-      <p class="said" role="alert">{said ?? ""}</p>
-      <Btn cls="go" kbd="↵" disabled={form.busy} onClick={() => void submit()}>Link</Btn>
+      {said && <p class="said" role="alert">{said}</p>}
+      <div class="link-actions">
+        <Btn cls="go" kbd="↵" disabled={form.busy || !hasCode} onClick={() => void submit()}>{form.busy ? "Linking…" : "Link"}</Btn>
+        {cancel && <Btn disabled={form.busy} onClick={cancel}>Back to runx</Btn>}
+      </div>
     </div>
   </div></div>;
 }

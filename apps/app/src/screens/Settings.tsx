@@ -44,7 +44,7 @@ function Notifications() {
   useEffect(() => { void notify.read(); }, [notify]);
   const box = (rows: preact.ComponentChildren) => <section><h2>Notifications</h2><div class="box">{rows}</div></section>;
   // A browser linked before its relay kept keys for notifying is linked again: said as what to do, with the way there.
-  if (!n && notify.relink.value && linked) return box(<div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>It was linked before this relay sent notifications. Link it again to turn them on here.</em></span><Btn onClick={linked.unlink}>Link again</Btn></div>);
+  if (!n && notify.relink.value && linked) return box(<div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>It was linked before this relay sent notifications. Link it again to turn them on here.</em></span><Btn onClick={linked.relink}>Link again</Btn></div>);
   if (!n) return box(<div class="srow"><em class={notify.error.value ? "bad" : ""}>{notify.error.value ?? "…"}</em></div>);
   if (!n.key) return box(<div class="srow"><em>This relay doesn't send notifications</em></div>);
   const key = n.key, mine = n.browsers.find((b) => b.client === here), state = push.state.value, on = state === "on" && !!mine;

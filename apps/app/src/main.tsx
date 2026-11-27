@@ -46,10 +46,34 @@ function drawRunx(made: Link) {
   const scope = `link:${made.home}:${made.client}`, cache = indexedCache(__BUILD__);
   void start(mcpSource(`${made.relay}/link/mcp`, { sign: (body, session) => signed(made, body, session) }), cloudTeller(made), cache, scope, {
     here: made.client,
-    linked: { client: made.client, async unlink() { forgetDrafts(scope); await Promise.all([forgetLink(), cache.forget(scope)]); location.replace(`${location.pathname}?link`); } },
+    linked: {
+      client: made.client,
+      relink() { location.assign(pairingUrl(true)); },
+      async unlink() {
+        await forgetLink();
+        forgetDrafts(scope);
+        await cache.forget(scope);
+        location.replace(pairingUrl(true));
+      },
+    },
   });
 }
-const withoutLink = () => { history.replaceState(null, "", location.pathname + location.hash); location.reload(); };
+
+function pairingUrl(pairing: boolean) {
+  const url = new URL(location.href);
+  if (pairing) url.searchParams.set("link", "");
+  else url.searchParams.delete("link");
+  return url;
+}
+
+function drawLink(previous?: Link) {
+  const resume = (made: Link) => {
+    history.replaceState(null, "", pairingUrl(false));
+    drawRunx(made);
+  };
+  render(<LinkScreen relay={params.get("relay") ?? previous?.relay ?? relay} linked={resume}
+    cancel={previous ? () => resume(previous) : undefined} />, root);
+}
 
 /** The fixture the address asks for, in development only: one of the situations, else the first. */
 const fixture = import.meta.env.DEV ? params.get("fixture") : null;
@@ -70,7 +94,7 @@ if (fixture != null) {
     },
   });
 } else {
-  const linked = params.has("link") ? null : await readLink();
-  if (linked) drawRunx(linked);
-  else render(<LinkScreen relay={relay} linked={withoutLink} />, root);
+  const linked = await readLink();
+  if (linked && !params.has("link")) drawRunx(linked);
+  else drawLink(linked);
 }
