@@ -4279,14 +4279,17 @@ where
         // something made since, is that call, never a second: a model or a
         // host that sends what it just did again, having lost or doubted the
         // reply, asks for it once (surface.md, T10). A repeat it means is a
-        // call with other inputs. What may change something is asked of the
-        // turn's tools only once such a call is found.
+        // call with other inputs. A call that failed did nothing to send
+        // twice, and made again it runs again: what stopped it may have been
+        // put right since, as when the person sets the driver it lacked.
+        // What may change something is asked of the turn's tools only once
+        // such a call is found.
         let digest = crate::execution::run_record::call_input_digest;
         let wanted = digest(&input, &[])?;
         let mut repeated = None;
         for call in self.ledger.recorded()? {
             if call.target == target
-                && matches!(call.outcome, CallOutcome::Completed(_))
+                && matches!(&call.outcome, CallOutcome::Completed(run) if run.outcome.succeeded())
                 && repeated
                     .as_ref()
                     .is_none_or(|earlier: &RecordedCall| call.index > earlier.index)
