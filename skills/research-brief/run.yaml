@@ -81,6 +81,8 @@ methods:
           channel: $input.channel
           voice_guide: Lead with the decision, distinguish verified evidence from inference, and preserve open questions.
           evidence_pack: $steps.research-topic.research_packet
+          # A brief states what its evidence holds: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
 
@@ -153,6 +155,8 @@ methods:
           channel: $input.channel
           voice_guide: Lead with the decision, distinguish verified evidence from inference, and preserve open questions.
           evidence_pack: $steps.research-topic.research_packet
+          # A brief states what its evidence holds: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
   ecosystem:
@@ -220,6 +224,8 @@ methods:
           channel: $input.channel
           voice_guide: Lead with what changed and its operational implication; distinguish verified change, inference, uncertainty, and recommended posture.
           evidence_pack: $steps.research-topic.research_packet
+          # A brief states what its evidence holds: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
 
@@ -333,5 +339,7 @@ methods:
           channel: $input.channel
           voice_guide: Lead with the decision, distinguish evidence from inference, and preserve alternatives and open questions.
           evidence_pack: $input.research_packet
+          # A brief states what its evidence holds: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}

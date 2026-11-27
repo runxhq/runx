@@ -70,6 +70,8 @@ methods:
           channel: $input.channel
           voice_guide: Write for the declared audience and channel, preserve evidence bindings, and separate verified claims from inference.
           evidence_pack: $steps.research-topic.research_packet
+          # A brief states what its evidence holds: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
 
@@ -193,6 +195,8 @@ methods:
           evidence_pack: $input.research_packet
           brand_context: $input.brand_context
           voice_guide: Write for the declared reader and channel, preserve source bindings, and distinguish evidence from inference.
+          # A brief states what its evidence holds: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: package-content

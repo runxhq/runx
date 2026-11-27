@@ -41,7 +41,9 @@ function brief(act, input) {
     audience: "the account's followers on X",
     channel: "x " + act.kind,
     facts: strings(params.say),
-    ...(replying_to ? { replying_to } : {}),
+    // A post or a thread says something its facts hold. What answers
+    // another post may only ask.
+    ...(replying_to ? { replying_to } : { requires_claim: true }),
     ...(guide ? { voice_guide: guide } : {}),
   };
 }

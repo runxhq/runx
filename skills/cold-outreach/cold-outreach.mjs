@@ -95,6 +95,10 @@ export function admitContact({
     ...(brand_context !== undefined ? { brand_context } : {}),
     quoted: [offer],
     footer: required_footer,
+    // A cold email makes at least one claim its evidence holds: the reason
+    // this reader is written to. The offer alone is the sender's to say to
+    // anyone.
+    requires_claim: true,
     ...(thread ? { follows: thread } : {}),
     ...(memory ? { memory } : {}),
     ...(recipient_memory === false ? {} : { focus: prospect.email }),

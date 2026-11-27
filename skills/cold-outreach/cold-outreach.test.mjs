@@ -32,6 +32,9 @@ test("admission returns the brief it judged and what ghostwrite is given to writ
     facts: value.facts,
     quoted: [value.offer],
     footer: value.required_footer,
+    // A cold email makes a claim its evidence holds, which cold-outreach
+    // asks of ghostwrite: the offer alone is the sender's to say to anyone.
+    requires_claim: true,
     focus: value.prospect.email,
   });
 });

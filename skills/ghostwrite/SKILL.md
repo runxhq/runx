@@ -114,6 +114,10 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   take them as the sender's to give, so the draft may make that offer in
   its own terms, and the numbers they hold count as admitted. They say
   nothing of the reader, so a claim about the reader still rests on evidence.
+- `requires_claim`, optional, says the draft must make at least one claim its
+  evidence holds, and is withheld without one. The skill that asks for the
+  draft knows: a first email, a brief or a post needs one, and a reply that
+  only greets and asks doesn't, so nothing is required without it.
 - `verify` takes the evidence context `admit` returned and the candidate draft
   written from it. The admitted context, not the candidate, is the authority
   for source digests and context rules.

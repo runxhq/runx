@@ -134,6 +134,8 @@ export function admitScan(inputs) {
       audience: text(inputs.community_context) || `the readers of m/${text(inputs.submolt)}`,
       channel: "moltbook post",
       facts: evidence.slice(0, 100).map((source) => `${text(source.topic)}: ${text(source.summary)}`.slice(0, 4000)),
+      // A post says what the scan observed: one that makes no claim isn't one.
+      requires_claim: true,
       ...(text(inputs.operator_guidance) ? { voice_guide: text(inputs.operator_guidance) } : {}),
     } : {},
   };

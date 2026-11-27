@@ -197,6 +197,8 @@ export async function write(ctx, inputs) {
       channel: `reddit ${action.kind}`,
       facts: say,
       ...(!post && replying_to.trim() ? { replying_to } : {}),
+      // A post says something its facts hold. A comment may only ask.
+      ...(post ? { requires_claim: true } : {}),
       voice_guide: voiceGuide(voice, action),
     });
     const packet = written?.data ?? written ?? {};

@@ -113,6 +113,8 @@ methods:
           audience: The person whose mailbox, repositories and calendar these are.
           channel: brief
           facts: $steps.facts.facts
+          # A brief states what its facts hold: one that makes no claim isn't one.
+          requires_claim: true
         outputs:
           # ghostwrite checks its own runx/ghostwrite.draft.v1 packet.
           content_draft_packet: {type: object, optional: true}

@@ -114,6 +114,11 @@ shared_inputs:
     maxItems: 10
     items: {type: string, maxLength: 3000}
     optional: true
+  requires_claim:
+    type: boolean
+    description: Whether the draft must make at least one claim its evidence holds, which the skill that asks for it knows. A first email, a brief or a post does. A reply that only greets and asks doesn't, so without it none is required.
+    default: false
+    optional: true
 methods:
   draft:
     description: Write one draft from admitted evidence and check its claim and writing-context bindings.
@@ -155,6 +160,7 @@ methods:
       earlier: {}
       follows: {}
       footer: {}
+      requires_claim: {}
     result_from:
       - reject
       - keep
@@ -224,6 +230,7 @@ methods:
           quoted: $input.quoted
           footer: $input.footer
           follows: $input.follows
+          requires_claim: $input.requires_claim
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: review-draft
@@ -257,6 +264,7 @@ methods:
           quoted: $input.quoted
           footer: $input.footer
           follows: $input.follows
+          requires_claim: $input.requires_claim
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: keep
@@ -470,6 +478,7 @@ methods:
       quoted: {}
       footer: {}
       follows: {}
+      requires_claim: {}
     result_from:
       - reject
       - finalize
@@ -544,8 +553,9 @@ methods:
         inputs:
           artifact_name: content_draft_packet
           # Every statement a draft makes was checked against what it rests
-          # on; one that only greets and asks makes no claim to bind.
-          require_claim_bindings: false
+          # on. Whether it must make a claim at all is the rule of the skill
+          # that asked for it: a reply that only greets and asks makes none.
+          require_claim_bindings: $input.requires_claim
           required_paths:
             - draft.title
             - draft.body
