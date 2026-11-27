@@ -9,7 +9,7 @@ import { Icon } from "../ui/icons.js";
 import { Block, Btn, Chip, Facts, Unread } from "../ui/kit.js";
 import { KIND, OUTCOME, PART, PART_CLASS, SAID, TALK } from "../ui/labels.js";
 import { waitingSel } from "../ui/marks.js";
-import { callBad, callMs, callWait, loopHref, skillOf, stepAddressOf, stepCalls, targetOf, underOf, wokenWords } from "../ui/runs.js";
+import { callBad, callMs, callWait, loopHref, runHref, skillOf, stepAddressOf, stepCalls, targetOf, underOf, wokenWords } from "../ui/runs.js";
 import { LoopTile } from "../ui/tiles.js";
 import { ago, clock, instant, ms, num, tok, when } from "../ui/time.js";
 import { CallRow, Nested, Result } from "./today/Exhibit.js";
@@ -25,7 +25,8 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   if (!view) return <Unread title="Run" error={error} />;
   const run = view.run, loop = view.wake?.loop, home = homeOf(workspace, loop), t = now.value;
   const waiting = view.waiting.length > 0 && run.state !== "sealed";
-  const cls = waiting ? "waiting" : run.state === "running" ? "running" : run.outcome === "completed" ? "done" : run.outcome ?? "running";
+  const cls = waiting ? "waiting" : run.outcome === "completed" ? "done" : run.outcome ?? run.state;
+  const failed = run.outcome === "failed" || run.outcome === "blocked" || run.outcome === "timed_out";
   // Its own steps, each round of one a part. A run one of them started is drawn under what started it, inside its time.
   const parts: Part[] = view.steps.filter((step) => !step.under).flatMap((step): Part[] => step.rounds?.length ? step.rounds.map((round) => ({ step, round: round.round, calls: round.calls as Call[], mc: round.model_calls })) : [{ step, calls: (step.calls ?? []) as Call[], mc: [] }]);
   const under = underOf(view);
@@ -56,10 +57,10 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
       <div class="crumbs">{home === "talk" ? <a class="crumb" href="#talk">{TALK}</a>
         : <><a class="crumb" href={`#${home}`}>{home === "loops" ? "Loops" : "Skills"}</a>{loop && <a class="crumb" href={loopHref(workspace, loop)}>{loop}</a>}</>}<span class="crumb line" title={run.run_id}>{when(started, t)}</span></div>
       <div class="rt"><LoopTile workspace={workspace} name={loop ?? skillOf(run.skill)} cls="xl" /><h1><code>{`${run.skill}#${run.method}`}</code></h1><Chip text={OUTCOME[cls] ?? cls} cls={cls} /></div>
-      {view.line ? <p class={`brief${run.why?.trim() === view.line ? " bad" : ""}`}>{inline(view.line)}</p> : null}
-      <Facts rows={[view.wake && ["Woken by", wokenWords(view.wake.woken_by)], view.wake?.late && ["Due", `${clock(instant(view.wake.late.due))}${view.wake.late.away ? ` · runx was off until ${clock(instant(view.wake.late.away.until))}` : ""}`, "late"], [waiting && view.waiting.some(({ request }) => request.kind === "setup") ? "Requested" : "Started", when(started, t)],
-        [sealed ? "Ended" : waiting ? "Waiting since" : "Running for", sealed ? when(sealed, t) : waiting ? when(waitFrom, t) : ago(t - started)], ["Rounds", parts.filter((p) => p.round != null).length],
-        ["Model", view.usage ? `${tok(view.usage.tokens.input_tokens)} in · ${tok(view.usage.tokens.output_tokens)} out · ${tok(view.usage.tokens.cached_input_tokens ?? 0)} cached` : "–"], run.why?.trim() && run.why.trim() !== view.line && ["Reason", run.why, "bad"]]} />
+      {view.line ? <p class={`brief${failed && run.why?.trim() === view.line ? " bad" : ""}`}>{inline(view.line)}</p> : null}
+      <Facts rows={[view.wake && ["Woken by", view.wake.woken_by.by?.kind === "run" ? <a href={runHref(workspace, view.wake.woken_by.by.id)}>{wokenWords(view.wake.woken_by)}</a> : wokenWords(view.wake.woken_by)], view.wake?.late && ["Due", `${clock(instant(view.wake.late.due))}${view.wake.late.away ? ` · runx was off until ${clock(instant(view.wake.late.away.until))}` : ""}`, "late"], [waiting && view.waiting.some(({ request }) => request.kind === "setup") ? "Requested" : "Started", when(started, t)],
+        [sealed ? "Ended" : waiting ? "Waiting since" : run.state === "running" ? "Running for" : "Last active", sealed ? when(sealed, t) : waiting ? when(waitFrom, t) : run.state === "running" ? ago(t - started) : when(instant(run.updated_at), t)], ["Rounds", parts.filter((p) => p.round != null).length],
+        ["Model", view.usage ? `${tok(view.usage.tokens.input_tokens)} in · ${tok(view.usage.tokens.output_tokens)} out · ${tok(view.usage.tokens.cached_input_tokens ?? 0)} cached` : "–"], run.why?.trim() && run.why.trim() !== view.line && ["Reason", run.why, failed ? "bad" : ""]]} />
       <div class="strip">
         {parts.flatMap((p, i) => [modelMs(p) ? <i class="m" title={`${i + 1} · model · ${ms(modelMs(p))}`} style={{ width: `${(modelMs(p) / total) * scale * 100}%` }} /> : null, ...p.calls.filter((c) => own(c)).map((c) => <i class={callBad(c) ? "bad" : "c"} title={`${targetOf(c)} · ${ms(own(c))}`} style={{ width: `${(own(c) / total) * scale * 100}%` }} />)])}
         {waiting ? <i class="w" style={{ width: "20%" }}>{ago(t - waitFrom)}</i> : waited ? <i class="w" style={{ width: "20%" }}>{ms(waited)}</i> : null}

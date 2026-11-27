@@ -13,7 +13,7 @@ export const PAUSED = { retry: "Try what failed again", skip: "Leave what failed
 /** The decision a request asks of the person, in a word: what their yes does to what it shows. */
 export const ASKS: Record<string, string> = { message: "Send", command: "Run", purchase: "Pay", change: "Approve", document: "Approve", table: "Approve", question: "Answer", retry: "Retry", proposal: "Accept" };
 export const MANY: Record<string, string> = { message: "messages", change: "changes", command: "commands", purchase: "purchases", document: "documents", table: "tables", question: "questions", retry: "retries", proposal: "proposals" };
-export const OUTCOME: Record<string, string> = { done: "Done", failed: "Failed", couldnt_run: "Couldn't run", running: "Running", waiting: "Waiting on you", stranded: "Waiting on an older runx", declined: "Declined", superseded: "Superseded", blocked: "Blocked", killed: "Killed", timed_out: "Timed out", deferred: "Deferred" };
+export const OUTCOME: Record<string, string> = { done: "Done", failed: "Failed", couldnt_run: "Couldn't run", running: "Running", stopped: "Stopped", paused: "Paused", waiting: "Waiting on you", stranded: "Waiting on an older runx", declined: "Declined", superseded: "Superseded", blocked: "Blocked", killed: "Killed", timed_out: "Timed out", deferred: "Deferred" };
 /** What the person said to a request, by runx's word for it. */
 export const SAID: Record<string, string> = { approved: "Approved", declined: "Declined", answered: "Answered", "sent again": "Sent again", "not sent again": "Not sent again" };
 export const SERVING: Record<string, string> = { answers: "answers", busy: "busy", starting: "starting", fails: "fails", waiting: "waiting" };
@@ -26,9 +26,13 @@ export const WHO: Record<string, string> = { clock: "clock", proposed: "planned"
 /** Why a message no run has taken yet waits, by what the conversation's live run waits on: the next run takes it when
     that one ends. */
 export const BEHIND: Record<NonNullable<LoopSummary["live"]>["waits_on"], string> = {
-  nothing: "the turn before it is still at work", turn: "the turn before it is still at work", person: "the turn before it waits on you",
-  time: "the turn before it waits for a time", reconciliation: "the turn before it is finding out how an action ended",
-  orphaned: "the turn before it stopped mid-run, and runx takes it up again", older_runx: "the turn before it is an earlier runx's, and only your close ends it",
+  nothing: "until the current reply finishes.",
+  turn: "until the current reply finishes.",
+  person: "while the previous request waits for your response.",
+  time: "until the previous request resumes.",
+  reconciliation: "while runx checks the previous action.",
+  orphaned: "while runx resumes the interrupted request.",
+  older_runx: "until you close the earlier run.",
 };
 /** Why what's said to runx waits, while its conversation still needs something set up: asked under it, in Talk. */
 export const SETUP_FIRST = "Talk to runx needs setting up first";

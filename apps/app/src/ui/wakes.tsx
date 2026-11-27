@@ -22,6 +22,7 @@ export const wakeLine = (wake: Wake) => (wakeWord(wake) === wakeClass(wake) ? wa
 
 export function WakeLine({ workspace, wake, now }: { readonly workspace: string; readonly wake: Wake; readonly now: number }) {
   const cls = wakeClass(wake), line = wakeLine(wake), why = whyOf(wake.ended?.ending);
+  const shortenedReason = !!line?.endsWith("…") && why?.startsWith(line.slice(0, -1));
   // A run of one of the loop's methods, the person's or one a run gave, names the method it ran.
   const method = wake.woken_by.kind === "person" ? wake.woken_by.name : undefined, retried = wake.woken_by.retried_by;
   // A run a retry started is that retry's: the column says so, and who gave it is said in full where there's room.
@@ -29,6 +30,6 @@ export function WakeLine({ workspace, wake, now }: { readonly workspace: string;
   return <li class="wake"><time>{when(instant(wake.started), now)}</time><span class="who" title={retried ? `retried by ${RETRIER[retried.kind]}` : undefined}>{who}</span>
     <a href={runHref(workspace, wake.run)} title={wake.run}>
       <b class={cls}>{OUTCOME[wakeWord(wake)] ?? OUTCOME[cls]}</b><em class="n took">{tookAll([wake])}</em><em class="n">{tokensIn([wake])}</em>
-      <span class="said">{method ? <code class="nm">{method}</code> : null}{line ? <span class="line">{inline(line)}</span> : null}{why && why !== line ? <em class="bad">{why}</em> : null}</span>
+      <span class="said">{method ? <code class="nm">{method}</code> : null}{line && !shortenedReason ? <span class="line">{inline(line)}</span> : null}{why && why !== line ? <em class="bad">{why}</em> : null}</span>
     </a></li>;
 }

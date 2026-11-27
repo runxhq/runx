@@ -104,11 +104,11 @@ test("a loop made from a skill and not started says so, and starts from its page
 
   await expect(sheet).toHaveCount(0);
   await expect(page.locator("section.page.loop h1")).toHaveText("watch-docs");
-  await expect(page.locator(".lhead2")).toContainText("not started");
+  await expect(page.locator(".lhead2")).toContainText("Not started");
   const start = page.locator(".lacts").getByRole("button", { name: "Start" });
   await expect(start).toHaveClass(/\bgo\b/);
   await start.click();
-  await expect(page.locator(".lhead2")).not.toContainText("not started");
+  await expect(page.locator(".lhead2")).not.toContainText("Not started");
   await expect(page.locator(".lacts").getByRole("button", { name: "Stop" })).toBeVisible();
 });
 
@@ -119,7 +119,7 @@ test("Make and start opens the loop on its page, running, and says so in runx's 
   await expect(sheet).toHaveCount(0);
   await expect(page.locator("section.page.loop h1")).toHaveText("watch-docs");
   await expect(page.locator("#toast")).toHaveText("started watch-docs");
-  await expect(page.locator(".lhead2")).not.toContainText("not started");
+  await expect(page.locator(".lhead2")).not.toContainText("Not started");
 });
 
 test("Make and start groups shared connection setup and waits for the other connection", async ({ page, open }) => {
@@ -170,7 +170,7 @@ test("Make and start groups shared connection setup and waits for the other conn
   await sheet.getByRole("button", { name: "Start loop" }).click();
   await expect(sheet).toHaveCount(0);
   await expect(page.locator("section.page.loop h1")).toHaveText("team-calendar");
-  await expect(page.locator(".lhead2")).not.toContainText("not started");
+  await expect(page.locator(".lhead2")).not.toContainText("Not started");
 });
 
 test("a draft survives a reload, resumes from Loops and can be discarded", async ({ page, open }) => {
@@ -233,11 +233,11 @@ test("a loop keeps the active authority and budget until the person starts the s
   await sheet.getByRole("combobox", { name: "Authority" }).selectOption("outreach-fixture");
   await sheet.getByRole("spinbutton", { name: "Daily spending limit (USD)" }).fill("2.50");
   await sheet.getByRole("button", { name: /^Save\b/ }).click();
-  await expect(page.getByText("an edit waits for Start")).toBeVisible();
+  await expect(page.getByText("Start to apply changes")).toBeVisible();
   await expect(page.locator(".lside")).toContainText("$0.00");
   await expect(buttons.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await buttons.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(page.getByText("an edit waits for Start")).toHaveCount(0);
+  await expect(page.getByText("Start to apply changes")).toHaveCount(0);
   await expect(page.locator(".lside")).toContainText("outreach-fixture");
   await expect(page.locator(".lside")).toContainText("$2.50");
 });

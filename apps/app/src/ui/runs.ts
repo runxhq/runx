@@ -18,7 +18,13 @@ export const wakeClass = (wake: Wake) => (wake.open === "person" ? "waiting" : w
 /** A wake in a word, as `OUTCOME` labels it: how it stands, and for one that ended, how the person or runx ended it. */
 export const wakeWord = (wake: Wake) => { const cls = wakeClass(wake); return cls === "done" ? endedAs(wake.ended?.ending) : cls; };
 /** What woke a run, in words, and who retried it when a retry started it. */
-export const wokenWords = (w: WokenBy) => `${w.name ?? WOKEN[w.kind] ?? w.kind}${w.retried_by ? `, retried by ${RETRIER[w.retried_by.kind]}` : ""}`;
+export function wokenWords(w: WokenBy): string {
+  const actor = w.by && RETRIER[w.by.kind];
+  const origin = (w.kind === "manual" || w.kind === "person") && actor
+    ? (w.name ? `${w.name} · ${actor}` : actor)
+    : w.name ?? WOKEN[w.kind] ?? w.kind;
+  return w.retried_by ? `${origin}, retried by ${RETRIER[w.retried_by.kind]}` : origin;
+}
 /** Whether a loop's state is one that wakes. */
 export const live = (state?: string) => state != null && state !== "stopped" && state !== "paused" && state !== "new";
 

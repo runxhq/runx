@@ -170,7 +170,7 @@ test("on a model that charges, what's said first waits for the day budget asked 
 test("what's said while the turn before it is open waits for the next run, and says what that turn waits on", async ({ page, open }) => {
   await open("heavy", "#talk");
   const queued = page.locator(".thread .t-turn").filter({ hasText: "which of them can wait" });
-  await expect(queued.locator(".t-queued")).toHaveText("Queued the turn before it is still at work.");
+  await expect(queued.locator(".t-queued")).toHaveText("Queued until the current reply finishes.");
   await expect(queued.locator(".t-queued")).not.toHaveClass(/\bbad\b/);
 });
 
@@ -307,7 +307,7 @@ test("Stop ends the turn answering, which then says it was stopped; a turn the m
   await expect(page.getByRole("button", { name: "Stop the run answering" })).toHaveCount(0);
   await open("trouble", "#talk");
   await expect(turns.filter({ hasText: "October summary" })).toContainText("Its model couldn't answer before it replied: the model at 127.0.0.1:8080 refused the connection.");
-  await expect(turns.last().locator(".t-queued")).toHaveText("Queued the model can't be reached.");
+  await expect(turns.last().locator(".t-queued")).toHaveText("Queued · the model can't be reached.");
   await expect(turns.filter({ hasText: "what's overdue" })).toHaveCount(0);
 });
 

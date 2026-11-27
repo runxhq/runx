@@ -195,9 +195,10 @@ function Queued({ workspace }: { readonly workspace: string }) {
   // A turn still open holds the next message until it ends, so what that turn waits on is why this one waits.
   const stuck = loop?.why && loop.state !== "running" && loop.state !== "new" ? loop.why : undefined, behind = loop?.live ? BEHIND[loop.live.waits_on] : undefined;
   const why = (setup ?? stuck ?? behind ?? overdue?.why)?.replace(/\.$/, "");
+  const detail = why ? (behind && !setup && !stuck ? ` ${why}.` : ` · ${why}.`) : "";
   const again = stuck && !setup && loop?.retry_at ? ` runx tries again at ${when(instant(loop.retry_at), now.value)}.` : "";
   const bad = !!stuck && !setup;
-  return <div class="t-run"><p class={`t-queued${bad ? " bad" : ""}`}><i class={`dot ${bad ? "failing" : setup ? "you" : "stopped"}`} /><b>Queued</b>{why ? <span>{` ${why}.${again}`}</span> : null}</p></div>;
+  return <div class="t-run"><p class={`t-queued${bad ? " bad" : ""}`}><i class={`dot ${bad ? "failing" : setup ? "you" : "stopped"}`} /><b>Queued</b>{detail ? <span>{detail}{again}</span> : null}</p></div>;
 }
 
 /** The messages a run took together, oldest first: it answers them once, so they're one exchange. Messages no run has

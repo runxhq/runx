@@ -12,14 +12,14 @@ import { pickToday } from "../store/ui.js";
 import { uri, type LoopView, type ScheduleLane } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
 import { answered } from "../runx/source.js";
-import { Block, Btn, Chip, Confirm, Facts, Seg, Unread } from "../ui/kit.js";
+import { Block, Btn, Chip, Confirm, Facts, Seg, StateDot, Unread } from "../ui/kit.js";
 import { goalFacts } from "../ui/goal.js";
 import { KIND, OUTCOME, PAUSED, SAID, STATE, TALK } from "../ui/labels.js";
 import { qid, Track, Usage, waitingSel } from "../ui/marks.js";
 import { loopHref, proposalTitle, proposedFor, runHref, skillHref, skillOf } from "../ui/runs.js";
 import { laneOf, useMonth } from "../ui/schedule.js";
 import { isLoopAction, loopSkill } from "../ui/skills.js";
-import { LoopTile, SkillTile } from "../ui/tiles.js";
+import { LoopTile } from "../ui/tiles.js";
 import { ago, clock, DAY, dayAfter, dayLabel, dayStart, hour, instant, monthShort, when } from "../ui/time.js";
 import { WakeLine } from "../ui/wakes.js";
 import { waitingIn } from "./Loops.js";
@@ -47,7 +47,7 @@ function LoopChart({ lane }: { readonly lane: ScheduleLane | undefined }) {
 }
 
 export function Loop({ workspace, name, resume = false }: { readonly workspace: string; readonly name: string; readonly resume?: boolean }) {
-  const { now, ui, commands, draftScope } = useApp(), { today, loopsDocs, skills, wsName, skillNamed, isConversation } = useCore(), month = useMonth();
+  const { now, ui, commands, draftScope } = useApp(), { today, skills, wsName, skillNamed, isConversation } = useCore(), month = useMonth();
   const { data: view, error } = useView<LoopView>(uri.loop(workspace, name));
   const runAction = useTool("loop_run");
   const inspect = useLoopSetup();
@@ -85,6 +85,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
   // A way its runs ended, as their receipts name it; and how many of its latest ended the way its last did.
   const ended = (outcome: string) => OUTCOME[outcome === "completed" ? "done" : outcome] ?? outcome, holds = loop.runs?.holding?.count ?? 0;
   const bound = loopSkill(skills?.skills ?? [], workspace, file?.calls ?? view.written?.calls ?? loop.calls);
+  const calledSkill = held ?? bound;
   const actionMethods = runAction ? bound?.methods.filter((method) => method.launches?.includes("loop_action")) ?? [] : [];
   const showAction = (method: string, inputs?: Readonly<Record<string, unknown>>) =>
     () => { ui.sheet.value = { mode: "action", workspace, loop: name, method, inputs }; };
@@ -147,26 +148,34 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
   const feeds = (file?.wakes_on ?? []).filter((on) => on.feed);
   return <section class="page loop">
     <header class="lhead2">
-      <div class="lline">
-        {isConversation(workspace, name) ? <a class="crumb" href="#talk">{TALK}</a> : <a class="crumb" href="#loops">Loops</a>}{(loopsDocs?.length ?? 0) > 1 ? <span class="crumb">{wsName(workspace)}</span> : null}
-        <LoopTile workspace={workspace} name={name} cls="md" /><h1 class="nm">{name}</h1><Chip text={STATE[loop.state]} cls={loop.state} />
-        {loop.state === "new" ? <Chip text="not started: it wakes once you start it" cls="late" /> : null}
-        {view.pending_revision ? <Chip text="an edit waits for Start" cls="late" /> : null}
-        {waitingIn(loop) ? <Chip text={`${waitingIn(loop)} waiting on you`} cls="you" /> : null}
-        <div class="lacts">
+      <nav class="loop-path" aria-label="Breadcrumb">
+        {isConversation(workspace, name) ? <a href="#talk">{TALK}</a> : <a href="#loops">Loops</a>}
+        <Icon name="chevron" /><span>{wsName(workspace)}</span>
+      </nav>
+      <div class="loop-heading">
+        <div class="loop-identity">
+          <LoopTile workspace={workspace} name={name} cls="xl" />
+          <h1>{name}</h1>
+          <span class="loop-status"><StateDot loop={loop} />{loop.state === "new" ? "Not started" : STATE[loop.state]}</span>
+        </div>
+        {file?.brief || loop.why ? <p class="brief">{file?.brief ?? loop.why}</p> : null}
+        <div class="lacts" role="group" aria-label="Loop actions">
+          {loop.can.includes("start") ? <Btn cls={loop.state === "new" || view.pending_revision ? "go" : ""} disabled={checking || !!currentSetup?.requirements.length} onClick={() => void start()}>Start</Btn> : null}
           {loop.can.includes("run_now") ? <Btn cls={loop.state === "new" ? "" : "ink"} onClick={act("loop_run_now")}><Icon name="run" />Run now</Btn> : null}
           {loop.can.includes("stop") ? <Btn onClick={act("loop_stop")}><Icon name="stop" />Stop</Btn> : null}
-          {inspect && view.written ? <Btn disabled={checking} onClick={() => void check()}>{checking ? "Checking setup…" : "Check setup"}</Btn> : null}
-          {loop.can.includes("start") ? <Btn cls={loop.state === "new" || view.pending_revision ? "go" : ""} disabled={checking || !!currentSetup?.requirements.length} onClick={() => void start()}>Start</Btn> : null}
+          {inspect && view.written && !currentSetup?.requirements.length ? <Btn disabled={checking} onClick={() => void check()}>{checking ? "Checking setup…" : "Check setup"}</Btn> : null}
           {loop.can.includes("retry") ? <Btn title={PAUSED.retry} onClick={act("loop_retry")}>Retry</Btn> : null}
           {loop.can.includes("skip") ? <Btn title={PAUSED.skip} onClick={act("loop_skip")}>Resume</Btn> : null}
           {view.written ? <Btn onClick={() => { ui.sheet.value = { mode: "edit", workspace, loop: name }; }}>Edit</Btn>
             : <Confirm label="Remove" ask={`Remove ${name}`} says="It has no file, only its record. It stops and leaves your loops; its record and its runs' receipts stay." act={async () => { const done = await commands.attempt("loop_remove", { workspace, loop: name }); commands.toast([done.said]); location.hash = "#loops"; }} />}
-          {held ? <a class="btn" href={skillHref(held.package)}><SkillTile name={skill} /><code>{loop.calls ?? ""}</code></a> : <span class="btn"><SkillTile name={skill} /><code>{loop.calls ?? ""}</code></span>}
+          {currentSetup?.requirements.length && !setupOpen ? <button class="btn setup-notice" type="button" onClick={() => void check()}><Icon name="key" />Finish setup</button> : null}
         </div>
       </div>
-      <p class="brief">{file?.brief ?? loop.why ?? ""}</p>
-      {currentSetup?.requirements.length && !setupOpen ? <button class="setup-notice" type="button" onClick={() => void check()}><Icon name="key" />Finish setting up this loop <Icon name="arrow" /></button> : null}
+      <div class="loop-details">
+        {loop.calls && <span class="loop-source">Skill {calledSkill ? <a href={skillHref(calledSkill.package)} title={loop.calls}><code>{loop.calls.replace(/^\.\/skills\//, "")}</code></a> : <code>{loop.calls}</code>}</span>}
+        {view.pending_revision && <span>Start to apply changes</span>}
+        {waitingIn(loop) > 0 && <span>{waitingIn(loop)} waiting on you</span>}
+      </div>
     </header>
     {setupOpen ? <SetupDialog at={{ workspace, loop: name }} revision={currentSetup?.revision}
       requirements={currentSetup?.requirements ?? []} reviewing={checking} error={setupError}
