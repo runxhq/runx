@@ -129,11 +129,13 @@ impl WorkerPool {
     fn start<'s>(
         &'s self,
         mut state: MutexGuard<'s, PoolState>,
-        launch_plan: &WorkerLaunchPlan,
+        launch_plan: &Arc<WorkerLaunchPlan>,
     ) -> Result<(WorkerSession, MutexGuard<'s, PoolState>), RuntimeError> {
         state.starting = state.starting.saturating_add(1);
         drop(state);
-        let started = WorkerSession::start(launch_plan);
+        let started =
+            spare::take(launch_plan).map_or_else(|| WorkerSession::start(launch_plan), Ok);
+        spare::refill(launch_plan);
         let mut state = lock(&self.state, "recording JavaScript worker startup")?;
         state.starting = state.starting.saturating_sub(1);
         self.available.notify_all();
@@ -312,6 +314,61 @@ impl Drop for WorkerLease<'_> {
                 }
             }
             Leased::Evicted => {}
+        }
+    }
+}
+
+/// A worker started ahead and never used, kept by a process that asks for
+/// one, the always-on: the next pool that would start a worker by the same
+/// plan takes it instead and has another started behind it. It's a run's own
+/// as any worker a pool starts is: none has ever run a script on it.
+pub(crate) mod spare {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::super::session::{WorkerLaunchPlan, WorkerSession};
+
+    static KEEP: AtomicBool = AtomicBool::new(false);
+    static STARTING: AtomicBool = AtomicBool::new(false);
+    static SPARE: Mutex<Option<(Arc<WorkerLaunchPlan>, WorkerSession)>> = Mutex::new(None);
+
+    /// Keep a spare from now on, once a pool has started its first worker.
+    pub(crate) fn keep() {
+        KEEP.store(true, Ordering::Relaxed);
+    }
+
+    /// The spare, when it was started by `plan`.
+    pub(super) fn take(plan: &WorkerLaunchPlan) -> Option<WorkerSession> {
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.as_ref().is_some_and(|(by, _)| **by == *plan) {
+            return spare.take().map(|(_, session)| session);
+        }
+        None
+    }
+
+    /// Start a spare by `plan` behind the pool, when one is kept and none is
+    /// held or starting.
+    pub(super) fn refill(plan: &Arc<WorkerLaunchPlan>) {
+        if !KEEP.load(Ordering::Relaxed)
+            || SPARE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+            || STARTING.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let plan = Arc::clone(plan);
+        let started = std::thread::Builder::new()
+            .name("runx-js-spare".to_owned())
+            .spawn(move || {
+                if let Ok(session) = WorkerSession::start(&plan) {
+                    *SPARE.lock().unwrap_or_else(PoisonError::into_inner) = Some((plan, session));
+                }
+                STARTING.store(false, Ordering::Release);
+            });
+        if started.is_err() {
+            STARTING.store(false, Ordering::Release);
         }
     }
 }

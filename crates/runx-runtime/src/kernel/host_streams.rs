@@ -136,6 +136,13 @@ impl HostStreams {
         Ok((self.store.key(), self.store.position()?))
     }
 
+    /// What names these streams across every store and host: their store's
+    /// key and their host's kind.
+    #[must_use]
+    pub fn identity(&self) -> (String, String) {
+        (self.store.key(), self.host.kind())
+    }
+
     /// The version `key` is at: 0 when it holds nothing.
     pub fn version(&self, key: &str) -> Result<u64, HostStreamError> {
         Ok(self.store.version_of(&self.host.kind(), key)?)

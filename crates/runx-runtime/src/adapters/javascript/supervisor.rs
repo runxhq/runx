@@ -12,6 +12,11 @@ use runx_contracts::javascript_worker::{
 use crate::RuntimeError;
 
 mod pool;
+
+/// Keep a worker started ahead for the next pool that starts one (`pool::spare`).
+pub(super) fn keep_a_spare() {
+    pool::spare::keep();
+}
 mod process;
 mod response_reader;
 mod session;

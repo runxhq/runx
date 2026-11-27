@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome, RunState};
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
-use runx_runtime::registry::resolve::resolve_skill_path;
+use runx_runtime::registry::resolve::{resolve_skill_package, resolve_skill_path};
 use runx_runtime::{HostEvents, HostName, RunAuthority, StreamScope};
 use serde_json::{Map, Value, json};
 
@@ -2206,6 +2206,12 @@ impl Loops {
     /// The package a loop's `calls` names, as a run resolves it.
     pub(crate) fn skill_path(&self, calls: &Calls) -> Result<PathBuf, String> {
         self.bind(calls).map(|bound| bound.skill_path)
+    }
+
+    /// The package a loop's `calls` names, for what reads only it, such as
+    /// one of its methods: nothing of its closure is fetched.
+    pub(crate) fn package_path(&self, calls: &Calls) -> Result<PathBuf, String> {
+        resolve_skill_package(std::path::Path::new(&calls.skill), &self.cwd, &self.env)
     }
 }
 

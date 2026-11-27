@@ -245,6 +245,9 @@ struct Session {
     socket: Socket,
     client: Client,
     next: u64,
+    /// How many times a view it watches was told to have moved while it
+    /// waited on an answer.
+    told: usize,
 }
 
 impl Session {
@@ -292,6 +295,7 @@ impl Session {
             socket,
             client,
             next: 1,
+            told: 0,
         })
     }
 
@@ -301,7 +305,15 @@ impl Session {
         self.next += 1;
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         send(&mut self.socket, self.client.frame("s1", "s1", &message)?)?;
-        let answered = answer(&mut self.socket, id)?;
+        let answered = loop {
+            let frame = next(&mut self.socket)?;
+            if frame["message"]["id"] == id {
+                break frame["message"].clone();
+            }
+            if frame["message"]["method"] == "notifications/resources/updated" {
+                self.told += 1;
+            }
+        };
         answered
             .get("result")
             .cloned()
@@ -796,6 +808,99 @@ fn a_linked_person_sets_the_conversations_budget_and_hears_its_turn_at_work() ->
     });
     assert!(runx(&root, &["off"]).status()?.success());
     walked
+}
+
+/// A message on the always-on (performance.md, journey 10): once its first
+/// message has been answered, a message reads, verifies and installs no
+/// package, and opens no store. Always-ons in turn serve one workspace: the
+/// first makes its conversation, then one answers one message and the next
+/// two, each from a start alike, so they differ by a message after the
+/// first.
+#[test]
+fn a_message_after_the_first_reads_no_package_and_opens_no_store() -> TestResult {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env};
+
+    let root = temp_root("runx-link-message-work");
+    let _on = AlwaysOn::of(&root);
+    fs::create_dir_all(root.join("loops"))?;
+    let model = ScriptedModel::serve(|_| complete("reply", &json!({"reply": "Noted."})))?;
+    let env = drive_env(model.endpoint(), "scripted-model");
+    let set = runx(&root, &["config", "set", "agent.model", "scripted-model"])
+        .envs(env.iter().cloned())
+        .output()?;
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    answered(&root, &env, 1)?;
+    let one = answered(&root, &env, 1)?;
+    let two = answered(&root, &env, 2)?;
+    for work in [
+        "packages_read",
+        "package_verifications",
+        "package_installs",
+        "store_opens",
+    ] {
+        assert!(one[work].is_u64(), "{work}: {one}");
+        assert_eq!(two[work], one[work], "{work}: one message {one}, two {two}");
+    }
+    Ok(())
+}
+
+/// The work counts of an always-on of the workspace at `root`, run with
+/// `env`, that answered `messages` messages from a linked person, each said
+/// once the one before had its reply.
+fn answered(root: &Path, env: &[(String, String)], messages: usize) -> TestResult<Value> {
+    let counts = root.join("work-counts.json");
+    assert!(
+        runx(root, &["on"])
+            .envs(env.iter().cloned())
+            .env("RUNX_PERF_COUNTS_PATH", &counts)
+            .status()?
+            .success()
+    );
+    let walked = linked(root, env).and_then(|(socket, code)| {
+        let mut session = Session::open(socket, &code)?;
+        let workspace = session.read("runx://loops")?["workspace"].clone();
+        let workspace = workspace.as_str().ok_or("a workspace")?.to_owned();
+        // What runx weighs of its bundled skills once a process is weighed
+        // by the first read of them: done before the messages, it's alike in
+        // each process however long it lives.
+        session.read("runx://skills")?;
+        session.request("resources/subscribe", json!({"uri": "runx://loops"}))?;
+        let mut last = session.read("runx://loops")?["conversation"]["last"]["run"].clone();
+        for said in 0..messages {
+            let told = session.call(
+                "loop_message",
+                json!({"workspace": workspace, "loop": "runx", "text": format!("note {said}")}),
+            )?;
+            assert_ne!(told["isError"], true, "{told}");
+            // Its reply is in once the conversation's last run is another,
+            // and none of its runs is live. Read again on each telling,
+            // whether it came while a read was answered or after.
+            last = loop {
+                session.told = 0;
+                let conversation = session.read("runx://loops")?["conversation"].clone();
+                if conversation["live"].is_null() && conversation["last"]["run"] != last {
+                    assert_eq!(
+                        conversation["last"]["ending"]["as"], "answered",
+                        "{conversation}"
+                    );
+                    break conversation["last"]["run"].clone();
+                }
+                if session.told == 0 {
+                    while next(&mut session.socket)?["message"]["method"]
+                        != "notifications/resources/updated"
+                    {}
+                }
+            };
+        }
+        Ok(())
+    });
+    assert!(runx(root, &["off"]).status()?.success());
+    walked?;
+    Ok(serde_json::from_str(&fs::read_to_string(&counts)?)?)
 }
 
 /// A linked person browses the registry runx installs from, installs a skill

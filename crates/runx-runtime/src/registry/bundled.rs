@@ -4,17 +4,18 @@
 //! and never into a project, and binds as `runx/<name>` only while its bytes
 //! are the ones the CLI carries (D30).
 
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::LazyLock;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use runx_contracts::sha256_prefixed;
 use serde::Deserialize;
 
 use super::install::{InstallCandidate, InstallLocalSkillOptions, install_bundled_skill};
 use super::package_files::registry_bundle_digest;
-use super::{InstallLocalSkillResult, RegistryPublishPackageParts};
+use super::{InstallLocalSkillResult, InstallStatus, RegistryPublishPackageParts};
 use crate::RunxPaths;
+use crate::skill_package::{PackageStamp, listing_stamp, package_stamp};
 
 static BUNDLE: LazyLock<Result<BundledSkills, String>> = LazyLock::new(|| {
     let mut bundle: BundledSkills = serde_json::from_str(include_str!("../../bundled-skills.json"))
@@ -210,17 +211,79 @@ impl BundledSkill {
         &self.version
     }
 
+    /// Its package, validated once a process: its bytes are the runtime's
+    /// own and never change while it runs.
     pub(crate) fn validated_package(
         &self,
     ) -> Result<runx_parser::ValidatedSkillPackage, runx_parser::SkillPackageError> {
-        super::package_files::validate_registry_skill_package(
+        static VALIDATED: LazyLock<Mutex<HashMap<String, runx_parser::ValidatedSkillPackage>>> =
+            LazyLock::new(Mutex::default);
+        if let Some(validated) = VALIDATED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.skill_id)
+        {
+            return Ok(validated.clone());
+        }
+        let validated = super::package_files::validate_registry_skill_package(
             &self.package.markdown,
             self.package.profile_document.as_deref(),
             &self.package.package_files,
-        )
+        )?;
+        VALIDATED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.skill_id.clone(), validated.clone());
+        Ok(validated)
     }
 
+    /// Its copy in the home, materialized once a process: what it gave is
+    /// given again while the copy's files read as they did when it was made,
+    /// and the project's added connectors list the same names and versions
+    /// (a carried connector is written only where its version isn't), and
+    /// made again once either changes.
     fn materialize(
+        &self,
+        paths: &RunxPaths,
+        expected_digest: Option<&str>,
+    ) -> Result<InstallLocalSkillResult, String> {
+        type Key = (PathBuf, PathBuf, String, Option<String>);
+        type Made = (PackageStamp, PackageStamp, InstallLocalSkillResult);
+        static MADE: LazyLock<Mutex<HashMap<Key, Made>>> = LazyLock::new(Mutex::default);
+        let key = (
+            paths.bundled_skills(),
+            paths.added_connectors(),
+            self.skill_id.clone(),
+            expected_digest.map(str::to_owned),
+        );
+        let stamps = |made: &InstallLocalSkillResult| -> Option<(PackageStamp, PackageStamp)> {
+            let copy = package_stamp(made.destination.parent()?).ok()??;
+            let carried = listing_stamp(&key.1, 2).ok()??;
+            Some((copy, carried))
+        };
+        let made = MADE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some((copy, carried, made)) = made
+            && stamps(&made) == Some((copy, carried))
+        {
+            return Ok(InstallLocalSkillResult {
+                status: InstallStatus::Unchanged,
+                ..made
+            });
+        }
+        let made = self.install(paths, expected_digest)?;
+        if let Some((copy, carried)) = stamps(&made) {
+            MADE.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, (copy, carried, made.clone()));
+        }
+        Ok(made)
+    }
+
+    fn install(
         &self,
         paths: &RunxPaths,
         expected_digest: Option<&str>,
@@ -270,5 +333,41 @@ impl BundledSkill {
             },
         )
         .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::collections::BTreeMap;
+
+    use crate::RunxPaths;
+
+    /// A bundled skill is materialized into the home once a process, and
+    /// made again when its copy goes.
+    #[test]
+    fn a_bundled_skills_copy_removed_while_runx_runs_is_put_back_on_its_next_use() {
+        let temp = tempfile::tempdir().expect("temporary home and workspace");
+        let env = BTreeMap::from([(
+            crate::paths::RUNX_HOME_ENV.to_owned(),
+            temp.path().join("home").display().to_string(),
+        )]);
+        let paths = RunxPaths::resolve(&env, temp.path());
+        let skill = &super::bundled_skills().expect("the bundle")[0].skill_id;
+        let made = super::materialize_bundled_skill(skill, &paths, None)
+            .expect("it materializes")
+            .expect("it's bundled");
+        let again = super::materialize_bundled_skill(skill, &paths, None)
+            .expect("it materializes again")
+            .expect("it's bundled");
+        assert_eq!(again.status, super::InstallStatus::Unchanged);
+        assert_eq!(again.destination, made.destination);
+        let copy = made.destination.parent().expect("its copy's directory");
+        std::fs::remove_dir_all(copy).expect("its copy removed");
+        let back = super::materialize_bundled_skill(skill, &paths, None)
+            .expect("it materializes once more")
+            .expect("it's bundled");
+        assert!(back.destination.is_file(), "{}", back.destination.display());
     }
 }

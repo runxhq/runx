@@ -153,14 +153,17 @@ pub fn today_part(
         // A reply is read in the conversation's thread: Today says in a line
         // what it answered, in the person's own words, never the reply again.
         if loops.conversation() == Some(&name) {
-            let mut said = BTreeMap::new();
-            loops.each_inbox(&name, |version, _, event| {
-                if let crate::records::InboxEvent::Message { text, .. } = event {
-                    said.insert(version, text);
-                }
-            })?;
+            let thread = crate::conversation::thread(loops, &name)?;
+            let said = thread
+                .messages
+                .iter()
+                .filter_map(|(version, _, event)| match event {
+                    crate::records::InboxEvent::Message { text, .. } => Some((*version, text)),
+                    _ => None,
+                })
+                .collect::<BTreeMap<_, _>>();
             let mut replied = BTreeSet::new();
-            for (version, answer) in crate::conversation::message_answers(loops, &name)? {
+            for (version, answer) in crate::conversation::answers_in(&name, &thread) {
                 if let runx_contracts::views::MessageAnswer::Replied { run, at, .. } = answer
                     && unseen(at.as_str())
                     && let Some(text) = said.get(&version)

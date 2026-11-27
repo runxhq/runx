@@ -7,7 +7,7 @@
 //! watches a view when its store moved.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rmcp::model::{
@@ -86,36 +86,68 @@ impl Control {
 pub struct ControlPort {
     pub(crate) port: PortServer,
     pub(crate) control: Control,
-    /// A round of telling sessions their views changed is queued and hasn't
-    /// begun: a change until it begins is told in it.
-    queued: Arc<AtomicBool>,
+    /// What moved since the views were last told, while a telling is on its
+    /// way: what moves until it begins is told in it.
+    pending: Arc<Mutex<Pending>>,
+}
+
+/// What moved, as whoever watches a view is told of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moved {
+    /// A store, by its key ([`crate::KernelStore::key`]): told to the views
+    /// whose last read named it, and those whose reads name no store.
+    Store(String),
+    /// Anything at all: told to every view.
+    Anything,
+}
+
+/// What has moved since the views were last told, and whether a telling of
+/// it is on its way.
+#[derive(Default)]
+struct Pending {
+    on_its_way: bool,
+    stores: BTreeSet<String>,
+    anything: bool,
 }
 
 impl ControlPort {
-    /// Tell every session the views it watches changed: each reads them
-    /// again at the store's new position.
+    /// Every view moved: each session is told of each it watches.
     pub fn changed(&self) {
-        (self.teller())();
+        (self.teller())(Moved::Anything);
     }
 
-    /// `changed`, as something any thread may call, as often as stores move:
-    /// changes that come while a round is queued are told in that round, so
-    /// a run's burst of writes is one round, and one more for those after it
-    /// began.
-    pub fn teller(&self) -> impl Fn() + Send + Sync + 'static {
-        let (handle, subscribers, queued) = (
+    /// What tells whoever watches a view that what it shows moved, as
+    /// something any thread may call, as often as stores move: what moves
+    /// while a telling is on its way is told in it, so a run's burst of
+    /// writes is one telling, and one more for those after it began.
+    pub fn teller(&self) -> impl Fn(Moved) + Send + Sync + 'static {
+        let (handle, subscribers, pending) = (
             self.port.handle.clone(),
             self.control.subscribers.clone(),
-            Arc::clone(&self.queued),
+            Arc::clone(&self.pending),
         );
-        move || {
-            if queued.swap(true, Ordering::AcqRel) {
+        move |moved| {
+            let mut held = pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match moved {
+                Moved::Store(key) => {
+                    held.stores.insert(key);
+                }
+                Moved::Anything => held.anything = true,
+            }
+            if std::mem::replace(&mut held.on_its_way, true) {
                 return;
             }
-            let (subscribers, queued) = (subscribers.clone(), Arc::clone(&queued));
+            drop(held);
+            let (subscribers, pending) = (subscribers.clone(), Arc::clone(&pending));
             handle.spawn(async move {
-                queued.store(false, Ordering::Release);
-                subscribers.changed().await;
+                let moved = std::mem::take(
+                    &mut *pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                subscribers.changed(&moved).await;
             });
         }
     }
@@ -148,25 +180,50 @@ pub fn serve_control_port(
     Ok(ControlPort {
         port,
         control,
-        queued: Arc::new(AtomicBool::new(false)),
+        pending: Arc::new(Mutex::new(Pending::default())),
     })
 }
 
-/// Who's subscribed to which view, across every session: when a store
-/// moves, each hears that the views it watches changed.
+/// Who's subscribed to which view, across every session: when what a view
+/// shows moves, each session watching it hears so. How often it reads again
+/// is the client's: a burst of commits is one telling while it's on its way.
 #[derive(Clone, Default)]
 struct Subscribers(Arc<Mutex<BTreeMap<u64, Subscribed>>>);
 
 /// A session's peer, and the views it watches.
-type Subscribed = (Peer<RoleServer>, BTreeSet<String>);
+type Subscribed = (Peer<RoleServer>, BTreeMap<String, Watch>);
+
+/// A view a session watches: the stores its last read named, None until it
+/// has read one naming a store, and how many reads of it are on their way.
+#[derive(Clone, Default)]
+struct Watch {
+    stores: Option<BTreeSet<String>>,
+    reading: usize,
+}
+
+impl Watch {
+    /// Whether what moved is something this view shows: a store its last
+    /// read named; for one that named none, or one being read, which may name
+    /// another, any store.
+    fn shows(&self, moved: &Pending) -> bool {
+        moved.anything
+            || match &self.stores {
+                Some(stores) if self.reading == 0 => {
+                    moved.stores.iter().any(|store| stores.contains(store))
+                }
+                _ => !moved.stores.is_empty(),
+            }
+    }
+}
 
 impl Subscribers {
     fn add(&self, session: u64, peer: Peer<RoleServer>, uri: String) {
         if let Ok(mut held) = self.0.lock() {
             held.entry(session)
-                .or_insert_with(|| (peer, BTreeSet::new()))
+                .or_insert_with(|| (peer, BTreeMap::new()))
                 .1
-                .insert(uri);
+                .entry(uri)
+                .or_default();
         }
     }
 
@@ -178,12 +235,57 @@ impl Subscribers {
         }
     }
 
-    /// Tell every subscriber the views it watches changed. A session that's
-    /// gone is dropped.
-    async fn changed(&self) {
-        let held = self.0.lock().map(|held| held.clone()).unwrap_or_default();
+    /// Session `session` begins to read `uri`: until the read is done, any
+    /// store that moves is told, since the read may name it.
+    fn reading(&self, session: u64, uri: &str) {
+        if let Ok(mut held) = self.0.lock()
+            && let Some(watch) = held
+                .get_mut(&session)
+                .and_then(|(_, uris)| uris.get_mut(uri))
+        {
+            watch.reading += 1;
+        }
+    }
+
+    /// Session `session` read `uri` as `documents`: the view shows what the
+    /// stores their positions (`at`) name hold, and is told again when one of
+    /// them moves.
+    fn read(&self, session: u64, uri: &str, documents: &[Value]) {
+        let named = documents
+            .iter()
+            .filter_map(|document| document.get("at").and_then(Value::as_object))
+            .flat_map(|at| at.keys().cloned())
+            .collect::<BTreeSet<_>>();
+        if let Ok(mut held) = self.0.lock()
+            && let Some(watch) = held
+                .get_mut(&session)
+                .and_then(|(_, uris)| uris.get_mut(uri))
+        {
+            watch.stores = (!named.is_empty()).then_some(named);
+            watch.reading = watch.reading.saturating_sub(1);
+        }
+    }
+
+    /// Tell each session of each view it watches that shows what `moved`
+    /// names. A session that's gone is dropped.
+    async fn changed(&self, moved: &Pending) {
+        let told = match self.0.lock() {
+            Ok(held) => held
+                .iter()
+                .map(|(session, (peer, uris))| {
+                    let uris = uris
+                        .iter()
+                        .filter(|(_, watch)| watch.shows(moved))
+                        .map(|(uri, _)| uri.clone())
+                        .collect::<Vec<_>>();
+                    (*session, peer.clone(), uris)
+                })
+                .filter(|(_, _, uris)| !uris.is_empty())
+                .collect::<Vec<_>>(),
+            Err(_) => return,
+        };
         let mut gone = Vec::new();
-        for (session, (peer, uris)) in held {
+        for (session, peer, uris) in told {
             for uri in uris {
                 if peer
                     .notify_resource_updated(ResourceUpdatedNotificationParam::new(uri))
@@ -300,7 +402,15 @@ impl ServerHandler for ControlSession {
             Arc::clone(&self.by),
             request.uri.clone(),
         );
-        let documents = apart(move || host.read(&by, &uri)).await?.map_err(failed)?;
+        self.control.subscribers.reading(self.id, &request.uri);
+        let read = apart(move || host.read(&by, &uri)).await;
+        let documents = read.as_ref().ok().and_then(|read| read.as_ref().ok());
+        self.control.subscribers.read(
+            self.id,
+            &request.uri,
+            documents.map_or(&[][..], Vec::as_slice),
+        );
+        let documents = read?.map_err(failed)?;
         Ok(ReadResourceResponse::from(ReadResourceResult::new(
             documents
                 .into_iter()

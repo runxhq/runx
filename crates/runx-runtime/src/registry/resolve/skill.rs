@@ -154,17 +154,36 @@ pub fn resolve_skill_path(
     cwd: &Path,
     env: &BTreeMap<String, String>,
 ) -> Result<PathBuf, String> {
-    let options = SkillResolverOptions {
+    let options = command_options(env);
+    let resolved = resolve_skill_ref(skill_ref, cwd, options, true)?
+        .ok_or_else(|| unresolved(skill_ref, cwd, options.env))?;
+    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
+    Ok(resolved.runnable_path)
+}
+
+/// The package a workspace command's `skill_ref` names, as
+/// [`resolve_skill_path`] resolves it, with nothing of its closure fetched:
+/// what reads only the package itself, such as one of its methods, never
+/// waits on the skills it calls.
+pub fn resolve_skill_package(
+    skill_ref: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
+    let options = command_options(env);
+    resolve_skill_ref(skill_ref, cwd, options, true)?
+        .map(|resolved| resolved.runnable_path)
+        .ok_or_else(|| unresolved(skill_ref, cwd, options.env))
+}
+
+const fn command_options(env: &BTreeMap<String, String>) -> SkillResolverOptions<'_> {
+    SkillResolverOptions {
         env,
         registry: None,
         expected_digest: None,
         absent_pins: AbsentPins::Fail,
         holder: Holder::Project,
-    };
-    let resolved = resolve_skill_ref(skill_ref, cwd, options, true)?
-        .ok_or_else(|| unresolved(skill_ref, cwd, options.env))?;
-    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
-    Ok(resolved.runnable_path)
+    }
 }
 
 /// A skill arrives when run, and so does every registry skill its methods

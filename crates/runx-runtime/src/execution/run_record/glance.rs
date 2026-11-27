@@ -141,21 +141,90 @@ pub fn glance(
 /// its next event, and a step that ended, or a run that sealed, waits on
 /// nothing.
 pub(super) fn fold(store: &KernelStore, run_id: &str) -> Result<RunGlance, RunRecordError> {
-    let mut glance = RunGlance::default();
-    // The person's requests the tree waits on now, by address: when it
-    // began waiting on each, and the step that asked.
-    let mut open: BTreeMap<String, (String, StepAt)> = BTreeMap::new();
-    // Each call that waits on a request, with the address it waits at.
-    let mut calls: BTreeMap<(StepAt, u32), String> = BTreeMap::new();
-    // Each request the run asked, by its digest, as the blob that holds it.
-    let mut asked: BTreeMap<String, String> = BTreeMap::new();
-    let mut after = 0;
+    // A tree is only ever appended to, in commit order, and its glance a fold
+    // of it in that order: what this process folded of it before is folded on
+    // from the commit it stood at. A store behind that commit is another, and
+    // its tree is folded whole.
+    let key = (store.key(), run_id.to_owned());
+    let position = store.position()?;
+    let mut folding = folds()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .filter(|folding| folding.after <= position)
+        .cloned()
+        .unwrap_or_default();
+    let from = folding.after;
+    folding.advance(store, run_id)?;
+    if folding.after != from {
+        folds()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, folding.clone());
+    }
+    let Folding {
+        mut glance, open, ..
+    } = folding;
+    glance.waiting = open
+        .into_iter()
+        .map(|(address, (since, _))| (address, since))
+        .collect();
+    Ok(glance)
+}
+
+/// Each run tree this process glanced, by its store and its run.
+type Folds = std::collections::HashMap<(String, String), Folding>;
+
+fn folds() -> &'static std::sync::Mutex<Folds> {
+    static FOLDS: std::sync::OnceLock<std::sync::Mutex<Folds>> = std::sync::OnceLock::new();
+    FOLDS.get_or_init(std::sync::Mutex::default)
+}
+
+/// A run tree's glance as far as it's folded: the glance, what the fold
+/// keeps of the tree to go on, and the commit it's folded to.
+#[derive(Clone, Default)]
+struct Folding {
+    glance: RunGlance,
+    /// The person's requests the tree waits on now, by address: when it
+    /// began waiting on each, and the step that asked.
+    open: BTreeMap<String, (String, StepAt)>,
+    /// Each call that waits on a request, with the address it waits at.
+    calls: BTreeMap<(StepAt, u32), String>,
+    /// Each request the run asked, by its digest, as the blob that holds it.
+    asked: BTreeMap<String, String>,
+    after: u64,
+}
+
+impl Folding {
+    /// Fold on the tree's events committed after the commit it stands at.
+    fn advance(&mut self, store: &KernelStore, run_id: &str) -> Result<(), RunRecordError> {
+        let Self {
+            glance,
+            open,
+            calls,
+            asked,
+            after,
+        } = self;
+        advance(store, run_id, glance, open, calls, asked, after)
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn advance(
+    store: &KernelStore,
+    run_id: &str,
+    glance: &mut RunGlance,
+    open: &mut BTreeMap<String, (String, StepAt)>,
+    calls: &mut BTreeMap<(StepAt, u32), String>,
+    asked: &mut BTreeMap<String, String>,
+    after: &mut u64,
+) -> Result<(), RunRecordError> {
     loop {
-        let page = store.tree_after::<RunEvent>(run_id, after, PAGE)?;
+        let page = store.tree_after::<RunEvent>(run_id, *after, PAGE)?;
         let Some(last) = page.last() else {
             break;
         };
-        after = last.sequence;
+        *after = last.sequence;
         for event in page {
             let at = event.recorded.committed_at;
             let run = event.key;
@@ -280,11 +349,7 @@ pub(super) fn fold(store: &KernelStore, run_id: &str) -> Result<RunGlance, RunRe
             }
         }
     }
-    glance.waiting = open
-        .into_iter()
-        .map(|(address, (since, _))| (address, since))
-        .collect();
-    Ok(glance)
+    Ok(())
 }
 
 /// A request a hold asks: where, its digest, the blob that holds it,

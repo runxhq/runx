@@ -2,6 +2,13 @@ mod bundle;
 mod paged;
 mod supervisor;
 
+/// From now on this process keeps a JavaScript worker started ahead, never
+/// used, for the next run that starts one: a long-lived process, the
+/// always-on, starts no worker on a run's path once its first has started.
+pub fn keep_a_spare_worker() {
+    supervisor::keep_a_spare();
+}
+
 use std::sync::Arc;
 use std::time::Instant;
 

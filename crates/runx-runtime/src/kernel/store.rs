@@ -314,14 +314,64 @@ impl Durability {
 
 /// The protected store for one project workspace. Open it through [`KernelStore::open`]
 /// or [`KernelStore::for_project`], which share one store per database within
-/// the process. A single writer orders commits. Reads use one lazy WAL
-/// connection so they can see the last committed state during a full flush.
-/// Both connections close with the last holder. A workspace is one kernel:
-/// its instances, standing approvals and effect custody travel together.
+/// the process. A single writer orders commits. Reads use WAL connections of
+/// their own, opened as reads need them up to one for each thread the machine
+/// runs at once, so a read never waits on another while a core is free, and
+/// each sees the last committed state during a full flush. Every connection
+/// closes with the last holder. A workspace is one kernel: its instances,
+/// standing approvals and effect custody travel together.
 pub struct KernelStore {
     path: PathBuf,
-    reader: OnceLock<Mutex<Connection>>,
+    readers: Readers,
     writer: Mutex<Connection>,
+}
+
+/// A store's read connections: those idle, how many are open, and as many as
+/// may be.
+struct Readers {
+    idle: Mutex<(Vec<Connection>, usize)>,
+    freed: std::sync::Condvar,
+    most: usize,
+}
+
+impl Readers {
+    fn new() -> Self {
+        Self {
+            idle: Mutex::new((Vec::new(), 0)),
+            freed: std::sync::Condvar::new(),
+            most: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        }
+    }
+}
+
+/// A read connection, lent until it drops.
+pub(crate) struct Reader<'a> {
+    readers: &'a Readers,
+    connection: Option<Connection>,
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.connection
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("a reader holds its connection until it drops"))
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            self.readers
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0
+                .push(connection);
+            self.readers.freed.notify_one();
+        }
+    }
 }
 
 impl std::fmt::Debug for KernelStore {
@@ -388,6 +438,7 @@ impl KernelStore {
         // Opening can wait on SQLite or build an index. Keep the registry
         // available to other workspaces and publish just one writer.
         let connection = schema::open(&path)?;
+        crate::work_counts::count(crate::work_counts::Work::StoreOpen);
         let mut stores = stores
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -397,7 +448,7 @@ impl KernelStore {
         stores.retain(|_, store| store.strong_count() > 0);
         let store = Arc::new(Self {
             path: path.clone(),
-            reader: OnceLock::new(),
+            readers: Readers::new(),
             writer: Mutex::new(connection),
         });
         stores.insert(path, Arc::downgrade(&store));
@@ -414,7 +465,14 @@ impl KernelStore {
     /// nothing of where it lies, so no view carries a person's directories.
     #[must_use]
     pub fn key(&self) -> String {
-        runx_contracts::sha256_prefixed(self.path.as_os_str().as_encoded_bytes())
+        Self::key_of(&self.path)
+    }
+
+    /// The key of the store at `path`, as [`Self::key`] names it: what's
+    /// told of a commit is its store's path.
+    #[must_use]
+    pub fn key_of(path: &Path) -> String {
+        runx_contracts::sha256_prefixed(path.as_os_str().as_encoded_bytes())
     }
 
     /// The authoritative project state directory this store was opened in.
@@ -1216,18 +1274,46 @@ impl KernelStore {
             .map_err(|source| self.database("listing stream heads", source))
     }
 
-    fn read_lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, KernelStoreError> {
-        let reader = match self.reader.get() {
-            Some(reader) => reader,
-            None => {
-                let connection = schema::open_reader(&self.path)
-                    .map_err(|source| self.database("opening the reader", source))?;
-                self.reader.get_or_init(|| Mutex::new(connection))
-            }
-        };
-        Ok(reader
+    /// An idle read connection, else a new one while fewer are open than
+    /// the machine runs threads at once, else the first one another read
+    /// gives back.
+    fn read_lock(&self) -> Result<Reader<'_>, KernelStoreError> {
+        let readers = &self.readers;
+        let mut idle = readers
+            .idle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(connection) = idle.0.pop() {
+                return Ok(Reader {
+                    readers,
+                    connection: Some(connection),
+                });
+            }
+            if idle.1 < readers.most {
+                idle.1 += 1;
+                drop(idle);
+                return match schema::open_reader(&self.path) {
+                    Ok(connection) => Ok(Reader {
+                        readers,
+                        connection: Some(connection),
+                    }),
+                    Err(source) => {
+                        readers
+                            .idle
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .1 -= 1;
+                        readers.freed.notify_one();
+                        Err(self.database("opening a reader", source))
+                    }
+                };
+            }
+            idle = readers
+                .freed
+                .wait(idle)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {

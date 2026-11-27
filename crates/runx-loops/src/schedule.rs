@@ -294,8 +294,9 @@ pub(crate) fn lane(
         inboxes.push((conversation.clone(), true));
     }
     for (inbox, about_only) in inboxes {
-        let mut answers = crate::conversation::message_answers(loops, &inbox)?;
-        loops.each_inbox(&inbox, |version, at, event| {
+        let thread = crate::conversation::thread(loops, &inbox)?;
+        let mut answers = crate::conversation::answers_in(&inbox, &thread);
+        for (version, at, event) in thread.messages {
             if let InboxEvent::Message {
                 identity,
                 by,
@@ -303,7 +304,7 @@ pub(crate) fn lane(
                 about,
             } = event
                 && (!about_only || about.as_deref() == Some(name.as_str()))
-                && instant(at).is_some_and(|at| range.holds(at))
+                && instant(&at).is_some_and(|at| range.holds(at))
             {
                 messages.push(LoopMessage {
                     id: identity.into(),
@@ -314,7 +315,7 @@ pub(crate) fn lane(
                     answer: answers.remove(&version),
                 });
             }
-        })?;
+        }
     }
     messages.sort_by(|left, right| left.at.cmp(&right.at));
     Ok(ScheduleLane {

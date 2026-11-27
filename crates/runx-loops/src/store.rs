@@ -12,6 +12,15 @@ use crate::{LoopError, Loops};
 /// How many events one read of a stream takes.
 const PAGE: usize = 500;
 
+/// Each loop record this process folded, by its store, its host and its
+/// key, with the version it was folded to.
+type Folded = std::collections::HashMap<(String, String, String), (LoopState, u64)>;
+
+fn folded() -> &'static std::sync::Mutex<Folded> {
+    static FOLDED: std::sync::OnceLock<std::sync::Mutex<Folded>> = std::sync::OnceLock::new();
+    FOLDED.get_or_init(std::sync::Mutex::default)
+}
+
 /// What a commit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Committed {
@@ -32,8 +41,30 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 impl Loops {
     /// Loop `name`'s state, folded from its whole record.
     pub(crate) fn read(&self, name: &LoopName) -> Result<LoopState, LoopError> {
-        let mut state = LoopState::default();
-        self.each_fact(name, |version, event| state.apply(version, &event))?;
+        // A record is only ever appended to, and its state a fold of it in
+        // order: what this process folded of it before is folded on from
+        // where it stood, by the facts committed since. A record behind
+        // where that stood is another, folded whole.
+        let (store, host) = self.streams.identity();
+        let key = (store, host, Keys::of(name).record);
+        let head = self.streams.version(&key.2)?;
+        let (mut state, mut at) = folded()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .filter(|(_, at)| *at <= head)
+            .cloned()
+            .unwrap_or_default();
+        if at < head {
+            self.each_fact_after(name, at, |version, event| {
+                state.apply(version, &event);
+                at = at.max(version);
+            })?;
+            folded()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, (state.clone(), at));
+        }
         Ok(state)
     }
 
@@ -114,15 +145,15 @@ impl Loops {
         Ok(events)
     }
 
-    /// Each event of loop `name`'s inbox, in order, with its version and
-    /// when it committed.
-    pub(crate) fn each_inbox(
+    /// Each event of loop `name`'s inbox after version `after`, in order,
+    /// with its version and when it was committed.
+    pub(crate) fn each_inbox_after(
         &self,
         name: &LoopName,
+        mut after: u64,
         mut each: impl FnMut(u64, &str, InboxEvent),
     ) -> Result<(), LoopError> {
         let keys = Keys::of(name);
-        let mut after = 0;
         loop {
             let page = self.streams.read_after(&keys.inbox, after, PAGE)?;
             let Some(last) = page.last() else {
@@ -140,6 +171,17 @@ impl Loops {
     /// The inbox's version: how many events it holds.
     pub(crate) fn inbox_version(&self, name: &LoopName) -> Result<u64, LoopError> {
         Ok(self.streams.version(&Keys::of(name).inbox)?)
+    }
+
+    /// The record's version: how many entries it holds.
+    pub(crate) fn record_version(&self, name: &LoopName) -> Result<u64, LoopError> {
+        Ok(self.streams.version(&Keys::of(name).record)?)
+    }
+
+    /// What names loop `name`'s streams across every store and host.
+    pub(crate) fn streams_of(&self, name: &LoopName) -> (String, String, String) {
+        let (store, host) = self.streams.identity();
+        (store, host, name.as_str().to_owned())
     }
 
     /// The append that puts `facts` on loop `name`'s record after the

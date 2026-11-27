@@ -183,6 +183,7 @@ fn install_skill(
     options: &InstallLocalSkillOptions,
     bundled: bool,
 ) -> Result<InstallLocalSkillResult, InstallError> {
+    crate::work_counts::count(crate::work_counts::Work::PackageInstall);
     let validated = validate_install_candidate(candidate, options, bundled)?;
     let paths = install_paths(candidate, options, &validated.install.skill.name);
     let signature = candidate

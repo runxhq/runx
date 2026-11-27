@@ -59,6 +59,7 @@ pub(super) struct WorkerSession {
     pub(super) source_digest: String,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct WorkerLaunchPlan {
     command: String,
     args: Vec<String>,

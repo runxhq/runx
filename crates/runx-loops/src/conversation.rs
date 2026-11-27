@@ -54,7 +54,7 @@ impl Loops {
             self.require(name)?;
         }
         let to = self.messages_to(name)?;
-        if to == *name && !self.answers(name)? && self.conversation.as_ref() != Some(name) {
+        if to == *name && self.conversation.as_ref() != Some(name) && !self.answers(name)? {
             return Err(LoopError::Refused(format!(
                 "loop {name} answers no messages, and its host names no conversation to answer for it"
             )));
@@ -102,7 +102,7 @@ impl Loops {
             return Ok(false);
         };
         Ok(self
-            .skill_path(&file.calls)
+            .package_path(&file.calls)
             .is_ok_and(|skill| method_answers(&skill, &file.calls.method).unwrap_or(false)))
     }
 
@@ -315,17 +315,17 @@ impl Loops {
         const RUN: u8 = 2;
         let mut all = Vec::new();
         let mut sent = Vec::new();
-        self.each_inbox(name, |version, at, event| {
+        for (version, at, event) in thread(self, name)?.messages {
             if let InboxEvent::Message { text, about, .. } = event
                 && version < before
             {
-                sent.push((version, instant(at)));
+                sent.push((version, instant(&at)));
                 all.push((
                     (version, MESSAGE),
                     json!({ "at": at, "from": "person", "text": text, "about": about }),
                 ));
             }
-        })?;
+        }
         let mut took = std::collections::BTreeMap::new();
         let mut answered = std::collections::BTreeSet::new();
         self.each_fact(name, |_, event| match event {
@@ -418,41 +418,106 @@ impl Loops {
     }
 }
 
-/// How each message in loop `name`'s inbox is answered, by its version: the
-/// run whose wake took it, and that run's reply once it settled.
-pub(crate) fn message_answers(
-    loops: &Loops,
-    name: &LoopName,
-) -> Result<std::collections::BTreeMap<u64, MessageAnswer>, LoopError> {
-    use std::collections::BTreeMap;
-    let mut took: Vec<(u64, u64, String)> = Vec::new();
-    let mut replies: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut ended: BTreeMap<String, Ending> = BTreeMap::new();
-    loops.each_fact(name, |_, event| match event {
-        RecordEvent::Woke {
-            run, from, through, ..
-        } => took.push((from, through, run)),
-        RecordEvent::Proposed {
-            run,
-            proposal: Proposal::Reply { text },
-            refused: None,
-            at,
+/// A loop's thread as this process folded it: the person's messages in its
+/// inbox, each with its version and when it was committed, and what its
+/// record says of the runs that took them, each folded to the version it was
+/// read to. Its inbox and record are only ever appended to, so each read
+/// folds on what was committed since; one behind where that stood is
+/// another, folded whole.
+#[derive(Clone, Default)]
+pub(crate) struct Thread {
+    inbox_at: u64,
+    pub(crate) messages: Vec<(u64, String, InboxEvent)>,
+    record_at: u64,
+    took: Vec<(u64, u64, String)>,
+    replies: std::collections::BTreeMap<String, (String, String)>,
+    ended: std::collections::BTreeMap<String, Ending>,
+}
+
+type Threads = std::collections::HashMap<(String, String, String), Thread>;
+
+fn threads() -> &'static std::sync::Mutex<Threads> {
+    static THREADS: std::sync::OnceLock<std::sync::Mutex<Threads>> = std::sync::OnceLock::new();
+    THREADS.get_or_init(std::sync::Mutex::default)
+}
+
+/// Loop `name`'s thread, folded on to what its inbox and record hold now.
+pub(crate) fn thread(loops: &Loops, name: &LoopName) -> Result<Thread, LoopError> {
+    let key = loops.streams_of(name);
+    let (inbox, record) = (loops.inbox_version(name)?, loops.record_version(name)?);
+    let mut thread = threads()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .filter(|thread| thread.inbox_at <= inbox && thread.record_at <= record)
+        .cloned()
+        .unwrap_or_default();
+    let was = (thread.inbox_at, thread.record_at);
+    if thread.inbox_at < inbox {
+        let Thread {
+            inbox_at, messages, ..
+        } = &mut thread;
+        loops.each_inbox_after(name, *inbox_at, |version, at, event| {
+            *inbox_at = (*inbox_at).max(version);
+            if matches!(event, InboxEvent::Message { .. }) {
+                messages.push((version, at.to_owned(), event));
+            }
+        })?;
+    }
+    if thread.record_at < record {
+        let Thread {
+            record_at,
+            took,
+            replies,
+            ended,
             ..
-        } => {
-            replies.insert(run, (at, text));
-        }
-        RecordEvent::Settled { run, ending, .. } => {
-            ended.insert(run, ending);
-        }
-        _ => {}
-    })?;
-    let mut answers = BTreeMap::new();
-    let mut versions = Vec::new();
-    loops.each_inbox(name, |version, _, event| {
-        if matches!(event, InboxEvent::Message { .. }) {
-            versions.push(version);
-        }
-    })?;
+        } = &mut thread;
+        loops.each_fact_after(name, *record_at, |version, event| {
+            *record_at = (*record_at).max(version);
+            match event {
+                RecordEvent::Woke {
+                    run, from, through, ..
+                } => took.push((from, through, run)),
+                RecordEvent::Proposed {
+                    run,
+                    proposal: Proposal::Reply { text },
+                    refused: None,
+                    at,
+                    ..
+                } => {
+                    replies.insert(run, (at, text));
+                }
+                RecordEvent::Settled { run, ending, .. } => {
+                    ended.insert(run, ending);
+                }
+                _ => {}
+            }
+        })?;
+    }
+    if (thread.inbox_at, thread.record_at) != was {
+        threads()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, thread.clone());
+    }
+    Ok(thread)
+}
+
+/// How each message of `thread`, loop `name`'s, is answered, by its version:
+/// the run whose wake took it, and that run's reply once it settled.
+pub(crate) fn answers_in(
+    name: &LoopName,
+    thread: &Thread,
+) -> std::collections::BTreeMap<u64, MessageAnswer> {
+    let Thread {
+        messages,
+        took,
+        replies,
+        ended,
+        ..
+    } = thread;
+    let mut answers = std::collections::BTreeMap::new();
+    let versions = messages.iter().map(|(version, ..)| *version);
     for version in versions {
         // The latest wake that took it: a failed one's batch is taken again.
         let Some((_, _, run)) = took
@@ -482,7 +547,7 @@ pub(crate) fn message_answers(
         };
         answers.insert(version, answer);
     }
-    Ok(answers)
+    answers
 }
 
 /// Why a run that took the person's message ended without replying, in

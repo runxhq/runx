@@ -251,6 +251,15 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         )
     })?;
     let package_root = resolve_owning_package_root(&directory)?;
+    // Read once a process while its bytes stand: a load whose files the file
+    // system says are as they were is the load it made then.
+    let stamp = package_stamp(&package_root)?;
+    if let Some(loaded) = stamp
+        .as_ref()
+        .and_then(|stamp| loads().kept(&directory, stamp))
+    {
+        return Ok(loaded);
+    }
     let mut source = SkillPackageSource::default();
     collect_package_source(&package_root, &package_root, &mut source)?;
     crate::work_counts::count(crate::work_counts::Work::PackageRead);
@@ -259,14 +268,169 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         .filter(|path| package.manifest_at(path).is_some());
     let resolved_input_packet_schemas =
         crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &package_root)?;
-    Ok(LoadedSkillPackage {
+    let loaded = LoadedSkillPackage {
         directory,
         package_root,
         profile_path,
         package,
         resolved_input_packet_schemas,
         kept_signature: None,
+    };
+    // Kept only when nothing moved while it was read: a file written between
+    // the stamp and its read would otherwise stand for bytes it isn't.
+    if let Some(stamp) = stamp
+        && package_stamp(&loaded.package_root)?.as_ref() == Some(&stamp)
+    {
+        loads().keep(&loaded.directory, stamp, &loaded);
+    }
+    Ok(loaded)
+}
+
+/// What a package's bytes are, as the file system says without their being
+/// read: each entry a load reads, by its path in the package, with its size,
+/// its inode, when it was last written and when it last changed. A file's
+/// change time is the kernel's, set by every write and every change to its
+/// metadata and never set back from user space, so a file written in place
+/// reads as changed even with its size and modification time put back. None
+/// where the platform says no change time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PackageStamp(Vec<(String, EntryStamp)>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EntryStamp {
+    link: bool,
+    len: u64,
+    device: u64,
+    inode: u64,
+    written: (i64, i64),
+    changed: (i64, i64),
+}
+
+/// The stamp of the package rooted at `root`: the entries
+/// [`collect_package_source`] reads, walked the same way.
+pub(crate) fn package_stamp(root: &Path) -> Result<Option<PackageStamp>, RuntimeError> {
+    let mut entries = Vec::new();
+    if stamp_entries(root, root, &mut entries)? {
+        Ok(Some(PackageStamp(entries)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// The stamp of what `dir` lists to `depth` levels: each entry, a directory
+/// as much as a file, with its size, inode and times, and nothing of what's
+/// below the last level. A directory's times move as an entry comes into it
+/// or leaves, so this says what's there, not what each file holds.
+pub(crate) fn listing_stamp(
+    dir: &Path,
+    depth: usize,
+) -> Result<Option<PackageStamp>, RuntimeError> {
+    let mut entries = Vec::new();
+    if list_entries(dir, dir, depth, &mut entries)? {
+        Ok(Some(PackageStamp(entries)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn list_entries(
+    root: &Path,
+    current: &Path,
+    depth: usize,
+    entries: &mut Vec<(String, EntryStamp)>,
+) -> Result<bool, RuntimeError> {
+    for entry in read_dir_sorted(current)? {
+        let metadata = fs::symlink_metadata(&entry.path).map_err(|source| {
+            RuntimeError::io(format!("reading {}", entry.path.display()), source)
+        })?;
+        let Some(stamp) = entry_stamp(&metadata) else {
+            return Ok(false);
+        };
+        let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+        entries.push((relative.to_string_lossy().into_owned(), stamp));
+        if metadata.is_dir() && depth > 1 && !list_entries(root, &entry.path, depth - 1, entries)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn stamp_entries(
+    root: &Path,
+    current: &Path,
+    entries: &mut Vec<(String, EntryStamp)>,
+) -> Result<bool, RuntimeError> {
+    for entry in read_dir_sorted(current)? {
+        if ignored_package_entry(&entry.name)
+            || (current == root && entry.name == crate::registry::SIGNATURE_FILE)
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&entry.path).map_err(|source| {
+            RuntimeError::io(format!("reading {}", entry.path.display()), source)
+        })?;
+        if metadata.is_dir() {
+            if !stamp_entries(root, &entry.path, entries)? {
+                return Ok(false);
+            }
+            continue;
+        }
+        let Some(stamp) = entry_stamp(&metadata) else {
+            return Ok(false);
+        };
+        let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+        entries.push((relative.to_string_lossy().into_owned(), stamp));
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn entry_stamp(metadata: &fs::Metadata) -> Option<EntryStamp> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some(EntryStamp {
+        link: metadata.file_type().is_symlink(),
+        len: metadata.len(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        written: (metadata.mtime(), metadata.mtime_nsec()),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
     })
+}
+
+#[cfg(not(unix))]
+fn entry_stamp(_: &fs::Metadata) -> Option<EntryStamp> {
+    None
+}
+
+/// The packages this process loaded, by the directory each was loaded from,
+/// each with the stamp its bytes had: one load for each directory, replaced
+/// when its bytes change.
+struct Loads(
+    std::sync::Mutex<std::collections::HashMap<PathBuf, (PackageStamp, LoadedSkillPackage)>>,
+);
+
+fn loads() -> &'static Loads {
+    static LOADS: std::sync::OnceLock<Loads> = std::sync::OnceLock::new();
+    LOADS.get_or_init(|| Loads(std::sync::Mutex::default()))
+}
+
+impl Loads {
+    fn kept(&self, directory: &Path, stamp: &PackageStamp) -> Option<LoadedSkillPackage> {
+        let kept = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.get(directory)
+            .filter(|(was, _)| was == stamp)
+            .map(|(_, loaded)| loaded.clone())
+    }
+
+    fn keep(&self, directory: &Path, stamp: PackageStamp, loaded: &LoadedSkillPackage) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(directory.to_path_buf(), (stamp, loaded.clone()));
+    }
 }
 
 /// Every file of the package at `directory`'s root, as a load reads it: its
@@ -311,33 +475,14 @@ pub(crate) fn refuse_inputs_no_tool_takes(
     Ok(())
 }
 
-/// A package's validation, once per exact source. Validation is a pure
-/// function of the package bytes, and one run loads the same package for every
-/// step and module call that names it, so each distinct source is parsed once
-/// per process. Any changed byte is another source.
+/// A package's validation, counted by its source's identity. A load keeps
+/// what it validated while the package's bytes stand ([`Loads`]), so the
+/// same package is validated again only once they change.
 fn validated_package(
     source: SkillPackageSource,
 ) -> Result<runx_parser::ValidatedSkillPackage, runx_parser::SkillPackageError> {
-    use std::sync::{Mutex, OnceLock};
-
-    const RETAINED: usize = 64;
-    static VALIDATED: OnceLock<Mutex<BTreeMap<[u8; 32], runx_parser::ValidatedSkillPackage>>> =
-        OnceLock::new();
-
-    let key = source_identity(&source);
-    let cache = VALIDATED.get_or_init(Mutex::default);
-    if let Some(validated) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
-        return Ok(validated);
-    }
-    crate::work_counts::package_verified(key);
-    let validated = validate_skill_package(source)?;
-    if let Ok(mut cache) = cache.lock() {
-        if cache.len() >= RETAINED {
-            cache.clear();
-        }
-        cache.insert(key, validated.clone());
-    }
-    Ok(validated)
+    crate::work_counts::package_verified(source_identity(&source));
+    validate_skill_package(source)
 }
 
 /// A package source's identity: the digest of every path and its bytes, and
@@ -624,6 +769,36 @@ mod tests {
     use super::discover_workspace_skill_package_dirs;
 
     const MANUAL: &str = "---\nname: demo\ndescription: Demo skill.\n---\n\n# Demo\n";
+
+    /// A package is read once while its bytes stand, and again once they
+    /// change: a file written in place reads as changed even with its size
+    /// and modification time put back.
+    #[test]
+    fn a_package_written_in_place_loads_its_new_bytes_whatever_its_size_and_mtime_say() {
+        let temp = tempfile::tempdir().expect("temporary workspace");
+        let root = temp.path();
+        let manual = root.join("SKILL.md");
+        fs::write(&manual, MANUAL).expect("manual");
+        let first = super::load_validated_skill_package(root).expect("the package loads");
+        assert!(first.package.manual_markdown.contains("Demo skill."));
+        let again = super::load_validated_skill_package(root).expect("the package loads again");
+        assert_eq!(again.package.manual_markdown, first.package.manual_markdown);
+        let written = fs::metadata(&manual)
+            .and_then(|metadata| metadata.modified())
+            .expect("its modification time");
+        fs::write(&manual, MANUAL.replace("Demo skill.", "Demo skirt.")).expect("rewritten");
+        fs::File::options()
+            .write(true)
+            .open(&manual)
+            .and_then(|file| file.set_modified(written))
+            .expect("its modification time put back");
+        let changed = super::load_validated_skill_package(root).expect("the package loads");
+        assert!(
+            changed.package.manual_markdown.contains("Demo skirt."),
+            "{}",
+            changed.package.manual_markdown
+        );
+    }
 
     /// A step that gives a core tool an input it doesn't take is named, with
     /// the input and what the tool takes, before anything runs.

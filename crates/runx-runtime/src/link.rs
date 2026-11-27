@@ -312,6 +312,7 @@ type Attending = Arc<std::sync::Mutex<Option<Vec<Attention>>>>;
 
 /// The link the always-on runx holds: one connection to its relay, and a
 /// session of its control server for each client's.
+#[derive(Clone)]
 pub struct LinkHolder {
     kick: Arc<Notify>,
     attending: Attending,
